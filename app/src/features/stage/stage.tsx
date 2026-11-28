@@ -1,22 +1,12 @@
-import { fullscreenElement } from "./playback-fullscreen";
 import { Maximize2 } from "lucide-react";
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { ChannelId } from "../../client/contracts";
-import {
-  focusGuideFallback,
-  handleGuideDockArrowKey,
-} from "../guide/guide-navigation";
-import {
-  focusIsInChannelBar,
-  isPictureTap,
-  visibleStageControls,
-} from "./stage-dom";
+import { handleGuideDockArrowKey } from "../guide/guide-navigation";
+import { focusIsInChannelBar, isPictureTap } from "./stage-dom";
 import "./stage.css";
 
 /** Inputs for the picture and the block of information beside it. */
 export interface StageProps {
-  /** On a TV the shell keeps focus on an actionable control. */
-  readonly television?: boolean;
   /** The playing Channel, or null while nothing is playing. */
   readonly playingChannel: ChannelId | null;
   /** The player for the playing Channel; null shows the standby note. */
@@ -33,15 +23,13 @@ export interface StageProps {
   /**
    * Returns from the guide to the full picture. With it, a tap on the picture
    * and the button beside the docked picture both do so: pocket's way back.
-   * On a TV, which has no watch mode, it takes the docked picture fullscreen.
    * Null in Theater, where the masthead and the keys do it.
    */
   readonly onShowPicture: (() => void) | null;
 }
 
-/** Presents live playback above its information so native Android video never obscures controls. */
+/** Presents live playback beside or above its information. */
 export function Stage({
-  television = false,
   playingChannel,
   player,
   info,
@@ -52,9 +40,9 @@ export function Stage({
   const stageRef = useRef<HTMLElement>(null);
   const monitorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (playingChannel === null || television) return;
-    // Let search dialogs restore focus first, then dismiss the soft keyboard
-    // without scrolling the fixed stage away from its native video viewport.
+    if (playingChannel === null) return;
+    // Let search dialogs restore focus first, then move focus to the picture
+    // without scrolling the fixed stage.
     const frame = requestAnimationFrame(() => {
       // A press in the channel bar changed the Channel: focus stays on the
       // button, ready for the next press.
@@ -63,7 +51,7 @@ export function Stage({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [playingChannel, television]);
+  }, [playingChannel]);
 
   const handleStageKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (
@@ -72,27 +60,12 @@ export function Stage({
       event.ctrlKey ||
       event.metaKey ||
       event.nativeEvent.isComposing ||
-      fullscreenElement() != null ||
-      document.querySelector('[role="menu"][data-open]') !== null ||
+      document.fullscreenElement != null ||
       !(event.target instanceof HTMLElement)
     ) {
       return;
     }
     const { key, target } = event;
-    // On a TV the docked picture's box has controls only when the player
-    // could not load: its Reload and Close actions, reached by Center on the
-    // Channel. Back and Down return to the Guide, not out of the app.
-    const loadNoticeActions = television
-      ? target.closest<HTMLElement>(".playback-load-notice__actions")
-      : null;
-    if (loadNoticeActions !== null && (key === "Escape" || key === "ArrowDown")) {
-      event.preventDefault();
-      event.stopPropagation();
-      focusGuideFallback(document.querySelector(".programme-guide"), {
-        requireLayoutBox: true,
-      });
-      return;
-    }
     if (
       key !== "ArrowUp" &&
       key !== "ArrowDown" &&
@@ -102,19 +75,9 @@ export function Stage({
       return;
     }
     const stage = stageRef.current;
-    if (stage === null) return;
-    if (target.classList.contains("stage__undock")) {
+    if (stage !== null && target.classList.contains("stage__undock")) {
       handleGuideDockArrowKey(event, stage);
-      return;
     }
-    if (loadNoticeActions === null) return;
-    if (key === "ArrowLeft" || key === "ArrowRight") {
-      stepHorizontal(event, visibleStageControls(loadNoticeActions, "button"), target);
-      return;
-    }
-    // Up: nothing lies above the box.
-    event.preventDefault();
-    event.stopPropagation();
   };
 
   return (
@@ -128,7 +91,6 @@ export function Stage({
         className="stage__monitor"
         ref={monitorRef}
         tabIndex={-1}
-        // A tap on native Android video reaches the page under it.
         onClick={
           onShowPicture === null
             ? undefined
@@ -150,12 +112,12 @@ export function Stage({
         <button
           className="stage__undock"
           type="button"
-          aria-label={television ? "Watch full screen" : "Back to the picture"}
+          aria-label="Back to the picture"
           onClick={() => {
             onShowPicture();
             // The button leaves the layout with the guide; focus goes on to
             // the picture it returned to.
-            if (!television) monitorRef.current?.focus({ preventScroll: true });
+            monitorRef.current?.focus({ preventScroll: true });
           }}
         >
           <Maximize2 aria-hidden="true" />
@@ -185,18 +147,4 @@ export function Stage({
       ) : null}
     </section>
   );
-}
-
-function stepHorizontal(
-  event: KeyboardEvent<HTMLElement>,
-  items: readonly HTMLElement[],
-  target: HTMLElement,
-): void {
-  const index = items.indexOf(target);
-  if (index === -1) return;
-  event.preventDefault();
-  event.stopPropagation();
-  items[event.key === "ArrowRight" ? index + 1 : index - 1]?.focus({
-    preventScroll: true,
-  });
 }

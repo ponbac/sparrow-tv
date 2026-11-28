@@ -8,20 +8,8 @@
  * Every selector is scoped to the pocket layout: in-tree elements through
  * `.shell[data-layout="pocket"]`, portalled ones through the root. The
  * player's stylesheet loads after this one, so overrides of its rules win by
- * specificity, never by order. Nothing here moves over time: native Android
- * video follows the picture's box late, so the box only ever jumps.
- *
- * `data-dock` sizes the picture and `data-mode` decides what is shown under
- * it. They differ while the picture cannot follow its box. Rules that read
- * either sit in the block that excludes short landscape windows, where the
- * picture and the guide are side by side whatever the mode.
- *
- * While the picture cannot follow its box, the shell also writes the size
- * the box has to the root as `--pocket-pinned-w` and `--pocket-pinned-h`
- * (`usePicturePin`). Every rule that sizes the box, or places something by
- * its size, reads them first, so a window that changes size in that time
- * (the soft keyboard opens) leaves the box, the guide and the sheets where
- * the native picture still is.
+ * specificity, never by order. Nothing here moves over time: every layout
+ * transition is an instant jump.
  */
 
 /* The picture and the sheets under it read their sizes from the root, so the
@@ -59,11 +47,11 @@
 }
 
 :root[data-shell][data-shell-layout="pocket"][data-shell-playing="true"][data-shell-dock="true"] {
-  --pocket-picture-h: var(--pocket-pinned-h, var(--pocket-band-h));
+  --pocket-picture-h: var(--pocket-band-h);
 }
 
 :root[data-shell][data-shell-layout="pocket"][data-shell-playing="true"][data-shell-dock="false"] {
-  --pocket-picture-h: var(--pocket-pinned-h, var(--pocket-monitor-h));
+  --pocket-picture-h: var(--pocket-monitor-h);
 }
 
 .shell[data-layout="pocket"] {
@@ -143,12 +131,6 @@
 
 /* Picture */
 
-/* As wide as its place in the layout, or as it was when the picture stopped
-   following it. */
-.shell[data-layout="pocket"] .stage__monitor {
-  width: var(--pocket-pinned-w, auto);
-}
-
 /* Focus rests here after a tune; it is not a control to mark. */
 .shell[data-layout="pocket"] .stage__monitor:focus-visible {
   outline: 0;
@@ -173,14 +155,14 @@
 }
 
 /* The player is all picture: its controls sit in the info block. Fullscreen
-   on Android is the player's own section, which keeps its heading and bar. */
-.shell[data-layout="pocket"] .hosted-player:not(:fullscreen, [popover="manual"]) {
+   uses the player's own section, which keeps its heading and bar. */
+.shell[data-layout="pocket"] .hosted-player:not(:fullscreen) {
   grid-template-rows: minmax(0, 1fr);
 }
 
 /* Clipped, not removed: the heading names the player and its state is read out. */
 .shell[data-layout="pocket"]
-  .hosted-player:not(:fullscreen, [popover="manual"])
+  .hosted-player:not(:fullscreen)
   .hosted-player__heading {
   position: absolute;
   width: 1px;
@@ -192,13 +174,11 @@
   white-space: nowrap;
 }
 
-/* Player-only fullscreen keeps the bar inside the fullscreen subtree. On a
-   phone-sized screen it is a touch-sized, scrollable strip rather than
-   Theater's portalled More menu. Media3's native surface keeps its own
-   non-overlay control rows (hosted-player.css). */
+/* Player-only fullscreen keeps the bar inside the fullscreen subtree as a
+   touch-sized, scrollable strip on narrow or short viewports. */
 @media (max-width: 1050px), (max-height: 600px) {
   .shell[data-layout="pocket"]
-    .hosted-player:is(:fullscreen, [popover="manual"]):not([data-native-video="true"])
+    .hosted-player:fullscreen
     .hosted-player__heading {
     padding:
       max(0.75rem, env(safe-area-inset-top))
@@ -208,7 +188,7 @@
   }
 
   .shell[data-layout="pocket"]
-    .hosted-player:is(:fullscreen, [popover="manual"]):not([data-native-video="true"])
+    .hosted-player:fullscreen
     .hosted-player__controls {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -221,20 +201,20 @@
   }
 
   .shell[data-layout="pocket"]
-    .hosted-player:is(:fullscreen, [popover="manual"]):not([data-native-video="true"])
+    .hosted-player:fullscreen
     .hosted-player__controls > * {
     flex-shrink: 0;
   }
 
   .shell[data-layout="pocket"]
-    .hosted-player:is(:fullscreen, [popover="manual"]):not([data-native-video="true"])
+    .hosted-player:fullscreen
     .hosted-player__controls button {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }
 
   .shell[data-layout="pocket"]
-    .hosted-player:is(:fullscreen, [popover="manual"]):not([data-native-video="true"])
+    .hosted-player:fullscreen
     .hosted-player__primary-control {
     position: relative;
     order: -1;
@@ -242,7 +222,7 @@
 
   /* Keep accessible names and acceptance labels, without widening the strip. */
   .shell[data-layout="pocket"]
-    .hosted-player:is(:fullscreen, [popover="manual"]):not([data-native-video="true"])
+    .hosted-player:fullscreen
     .hosted-player__primary-control > span {
     position: absolute;
     width: 1px;
@@ -293,8 +273,7 @@
 }
 
 .shell[data-layout="pocket"]
-  .now-playing__state[data-state="autoplay-blocked"],
-.shell[data-layout="pocket"] .now-playing__state[data-state="silent"] {
+  .now-playing__state[data-state="autoplay-blocked"] {
   color: var(--amber);
 }
 
@@ -475,62 +454,16 @@
   }
 }
 
-/* The one control that gives way: it counts as its narrowest when the row
-   decides whether to wrap, then takes the room the buttons leave, up to the
-   width of its longest name. */
 .shell[data-layout="pocket"]
   .hosted-player__controls[data-variant="compact"]
-  > .hosted-player__audio-track {
-  min-width: 3.5rem;
-  max-width: max-content;
-  flex: 999 1 0;
-  order: 3;
-  padding-left: 0.75rem;
-  color: var(--dim);
-}
-
-.shell[data-layout="pocket"]
-  .hosted-player__controls[data-variant="compact"]
-  > .hosted-player__audio-track
-  select {
-  min-width: 0;
-  max-width: none;
-  flex: 1 1 auto;
-  padding: 0 0.75rem 0 0.4375rem;
-  color: var(--dim);
-  font-size: 0.8125rem;
-  text-overflow: ellipsis;
-}
-
-.shell[data-layout="pocket"]
-  .hosted-player__controls[data-variant="compact"]
-  > :is(.hosted-player__picture-in-picture, .hosted-player__fullscreen) {
+  > .hosted-player__fullscreen {
   order: 5;
-}
-
-.shell[data-layout="pocket"]
-  .hosted-player__controls[data-variant="compact"]
-  > .hosted-player__switch {
-  order: 6;
-}
-
-.shell[data-layout="pocket"]
-  .hosted-player__controls[data-variant="compact"]
-  > .hosted-player__more {
-  order: 7;
 }
 
 .shell[data-layout="pocket"]
   .hosted-player__controls[data-variant="compact"]
   > .hosted-player__stop {
   order: 8;
-}
-
-.shell[data-layout="pocket"]
-  .hosted-player__controls[data-variant="compact"]
-  > .hosted-player__status {
-  order: 9;
-  padding: 0 0.625rem;
 }
 
 .shell[data-layout="pocket"]
@@ -555,19 +488,6 @@
   margin: 0 0.25rem 0 0.5rem;
   padding: 0 0.75rem;
   font-size: 0.875rem;
-}
-
-/* A narrow row, across a phone or in the left column of a short landscape
-   window, has no room for the words and the Audio Track both. The track
-   cannot be changed while playback waits to be resumed or restarted. */
-@media (max-width: 29.9375rem), (max-width: 1050px) and (max-height: 600px) and (orientation: landscape) {
-  .shell[data-layout="pocket"]
-    .hosted-player__controls[data-variant="compact"]:has(
-      > .hosted-player__recovery
-    )
-    > .hosted-player__audio-track {
-    display: none;
-  }
 }
 
 /* Channel bar: the Channel before, the guide, the Channel after. */
@@ -718,7 +638,7 @@
 
 .shell[data-layout="pocket"]
   .programme-guide__toolbar
-  .feeds-trigger:not([data-attention="true"], [data-popup-open], :hover) {
+  .feeds-trigger:not([data-popup-open], :hover) {
   background: none;
 }
 
@@ -1134,13 +1054,6 @@
   }
 }
 
-/* The More menu keeps to the room under the picture; where that is less
-   than it needs, it scrolls. */
-:root[data-shell][data-shell-layout="pocket"] .hosted-player__menu {
-  max-height: var(--available-height);
-  overflow-y: auto;
-}
-
 /* Search results stack the name over its detail: the list is never wide
    enough for both on one line. A detail too long for its line runs on to
    the next, so the times at its end are never cut. */
@@ -1155,7 +1068,7 @@
   white-space: normal;
 }
 
-/* Modes and the dock: tall pocket windows and televisions. */
+/* Modes and the dock: tall pocket windows. */
 /* The search button opens the guide; in the guide the field is in view. */
 .shell[data-layout="pocket"]:where([data-pocket="stacked"])[data-mode="guide"] .shell__find {
   display: none;
@@ -1166,7 +1079,7 @@
 }
 
 .shell[data-layout="pocket"]:where([data-pocket="stacked"])[data-dock="true"] .stage__monitor {
-  width: var(--pocket-pinned-w, var(--pocket-band-w));
+  width: var(--pocket-band-w);
 }
 
 /* The band is too small for the player's sentences. */
@@ -1238,20 +1151,10 @@
   display: none;
 }
 
-/* The guide was opened while the picture could not follow its box: the
-   picture keeps its width and the info block gives way. A tap on the
-   picture returns to it. */
-.shell[data-layout="pocket"]:where([data-pocket="stacked"])[data-mode="guide"][data-dock="false"]
-  .now-playing {
-  display: none;
-}
-
 /* Docked: the band. The picture at the left, three lines beside it. */
 
 .shell[data-layout="pocket"]:where([data-pocket="stacked"])[data-mode="guide"][data-dock="true"] .stage {
-  grid-template-columns:
-    var(--pocket-pinned-w, var(--pocket-band-w))
-    minmax(0, 1fr);
+  grid-template-columns: var(--pocket-band-w) minmax(0, 1fr);
   grid-template-rows: auto;
 }
 
@@ -1345,30 +1248,6 @@
   height: 1.1875rem;
 }
 
-/* While mpv holds the picture there is no watch mode to reach the controls
-   from: they take a row of their own under the band, and the band has
-   nothing to return to. */
-
-.shell[data-layout="pocket"]:where([data-pocket="stacked"])[data-mode="guide"][data-dock="true"][data-external="true"]
-  .now-playing {
-  height: auto;
-  grid-template-rows: 1.125rem 1.25rem 1.125rem auto;
-  padding-right: 0.6875rem;
-  overflow: visible;
-}
-
-.shell[data-layout="pocket"]:where([data-pocket="stacked"])[data-mode="guide"][data-dock="true"][data-external="true"]
-  .now-playing__controls {
-  display: block;
-  margin: calc((var(--pocket-band-h) - var(--band-lines-h)) / 2) -0.6875rem
-    0 calc(-1 * (var(--pocket-band-w) + 0.6875rem));
-}
-
-.shell[data-layout="pocket"]:where([data-pocket="stacked"])[data-mode="guide"][data-dock="true"][data-external="true"]
-  .stage__undock {
-  display: none;
-}
-
 /* The search results run the width of the window, not of the field. */
 :root[data-shell][data-shell-layout="pocket"]:where([data-shell-pocket="stacked"]) .board-search__positioner {
   width: calc(100vw - 1.25rem);
@@ -1400,11 +1279,8 @@
 /* A phone on its side: the picture, its lower third and the controls in the
    left column, the guide in the right, both always in view. Modes and the
    dock change nothing here. */
-/* A picture held at its size keeps its width, and its column with it. */
 .shell[data-layout="pocket"]:where([data-pocket="split"])[data-playing="true"] .shell__workspace {
-  grid-template-columns:
-    minmax(var(--pocket-pinned-w, 0px), 45fr)
-    minmax(0, 55fr);
+  grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
   grid-template-rows: minmax(0, 1fr);
 }
 
@@ -1412,10 +1288,9 @@
   grid-area: 1 / 2;
 }
 
-/* The picture gives way here: it takes what the info block leaves. Held
-   at its size it gives way no longer, and the info block is cut instead. */
+/* The picture gives way here: it takes what the info block leaves. */
 .shell[data-layout="pocket"]:where([data-pocket="split"]) .stage {
-  grid-template-rows: var(--pocket-pinned-h, minmax(0, 1fr)) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 .shell[data-layout="pocket"]:where([data-pocket="split"]) .now-playing {
@@ -1426,10 +1301,8 @@
   -webkit-line-clamp: 1;
 }
 
-/* The picture takes what the info block leaves, and native Android video
-   does not follow its box while paused or failed. So the control row is
-   one line of a fixed height whatever it holds: it scrolls sideways
-   rather than wrap, and the status messages come last in it. */
+/* Keep the control row on one fixed-height line so the picture keeps stable
+   room in short landscape viewports. */
 .shell[data-layout="pocket"]:where([data-pocket="split"]) .now-playing__controls {
   height: calc(2.75rem + 1px);
   min-height: 0;
@@ -1449,14 +1322,6 @@
 .shell[data-layout="pocket"]:where([data-pocket="split"])
   .hosted-player__controls[data-variant="compact"]::-webkit-scrollbar {
   display: none;
-}
-
-.shell[data-layout="pocket"]:where([data-pocket="split"])
-  .hosted-player__controls[data-variant="compact"]
-  > .hosted-player__status {
-  width: auto;
-  min-width: 0;
-  overflow: visible;
 }
 
 .shell[data-layout="pocket"]:where([data-pocket="split"]) .shell__find,

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientResult, PlaybackDescriptor, SparrowClient } from "../../client/contracts";
 import { clientSchemas } from "../../client/contracts";

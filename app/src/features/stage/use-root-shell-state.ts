@@ -3,7 +3,7 @@ import { useInsertionEffect } from "react";
 /** The shell's state that page-wide rules read from the root element. */
 export interface RootShellState {
   readonly layout: "theater" | "pocket";
-  readonly pocket: "television" | "split" | "stacked" | null;
+  readonly pocket: "split" | "stacked" | null;
   readonly playing: boolean;
   readonly dock: boolean;
   readonly retained: boolean;

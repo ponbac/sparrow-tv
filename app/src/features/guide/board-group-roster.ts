@@ -30,11 +30,7 @@ export function groupDisplayName(name: string): string {
   return name === "" ? "Ungrouped" : name;
 }
 
-/**
- * Parses unknown storage JSON into a set of excluded Channel Group names.
- * Unrecognized or oversized payloads become an empty set.
- */
-export function parsePersistedExclusions(raw: unknown): ReadonlySet<string> {
+function parsePersistedExclusions(raw: unknown): ReadonlySet<string> {
   const parsed = persistedExclusionsSchema.safeParse(raw);
   if (!parsed.success) {
     return new Set();
@@ -42,10 +38,7 @@ export function parsePersistedExclusions(raw: unknown): ReadonlySet<string> {
   return new Set(parsed.data.excluded);
 }
 
-/**
- * Projects excluded Channel Group names into the versioned persistence DTO.
- */
-export function serializeExclusions(excluded: ReadonlySet<string>): string {
+function serializeExclusions(excluded: ReadonlySet<string>): string {
   return JSON.stringify({ excluded: [...excluded] });
 }
 

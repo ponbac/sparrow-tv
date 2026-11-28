@@ -17,47 +17,27 @@ import type {
   ClientError,
   GuideWindowChannel,
 } from "../../client/contracts";
-import {
-  ChannelGroupLane,
-  type GuideTime,
-  type GuideView,
-} from "./channel-group-lane";
-import { useMoreButtonFocusHandoff } from "./dialog-navigation";
+import { ChannelGroupLane, type GuideTime } from "./channel-group-lane";
 import {
   guideFamilies,
   preferredVariant,
   type GuideFamily,
   type VariantPreferences,
 } from "./guide-families";
-import {
-  followTimelineWindow,
-  handleGuideArrowKey,
-  revealTimelineCell,
-  scrollBoardToReveal,
-  settleGuideNavigation,
-} from "./guide-navigation";
-import { GuidePreview, type GuidePreviewSource } from "./guide-preview";
-import { createPreviewStore, previewFocusOf } from "./guide-preview-store";
+import { handleGuideArrowKey } from "./guide-navigation";
 import {
   clockLabel,
   clockMarks,
-  windowDays,
   playheadPercent,
   type ClockWindow,
 } from "./guide-window";
 import { revealScrollTop } from "./list-scroll";
 import { ProgrammeGuideRow } from "./programme-guide-row";
 import { ProgrammeListRow } from "./programme-list-row";
-import { ProgrammeTimelineRow } from "./programme-timeline-row";
-import { TelevisionGuideRows, type TelevisionRowsHandle } from "./television-guide-rows";
 import "./programme-guide.css";
 
 /** Inputs for the guide: Theater's timetable or pocket's now-and-next list. */
 export interface ProgrammeGuideProps {
-  /** Keeps the More channels action reachable during a TV page load. */
-  readonly television?: boolean;
-  /** The TV Guide shares its toolbar with the shell's wordmark and clock. */
-  readonly masthead?: { readonly wordmark: ReactNode; readonly clock: ReactNode };
   readonly rows: readonly GuideWindowChannel[];
   readonly groups: readonly ChannelGroup[];
   readonly activeGroup: string | null;
@@ -80,25 +60,11 @@ export interface ProgrammeGuideProps {
   readonly mode: "watch" | "guide";
   /** The time pocket's list looks at; null in Theater. */
   readonly time: GuideTime | null;
-  /**
-   * The TV Guide's layout: the now-and-next grid or the timeline, and the
-   * lane's chip that swaps them. Absent elsewhere.
-   */
-  readonly view?: GuideView | null;
-  /**
-   * Where the TV band's panel about the focused Channel reads descriptions.
-   * Absent where there is no such panel.
-   */
-  readonly preview?: GuidePreviewSource | null;
   readonly loading: boolean;
   readonly replacing: boolean;
   readonly error: ClientError | null;
   readonly hasMore: boolean;
   readonly loadingMore: boolean;
-  readonly emptyState?: {
-    readonly title: string;
-    readonly detail: string;
-  };
   readonly onSelectGroup: (group: string | null) => void;
   readonly onPrefetchGroup: (group: string | null) => void;
   readonly excludedGroups: ReadonlySet<string>;
@@ -126,8 +92,6 @@ const AUTO_LOAD_FOCUS_TAIL_ROWS = 8;
  * Channel.
  */
 export const ProgrammeGuide = memo(function ProgrammeGuide({
-  television = false,
-  masthead,
   rows,
   groups,
   activeGroup,
@@ -139,14 +103,11 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
   layout,
   mode,
   time,
-  view = null,
-  preview = null,
   loading,
   replacing,
   error,
   hasMore,
   loadingMore,
-  emptyState,
   onSelectGroup,
   onPrefetchGroup,
   excludedGroups,
@@ -166,33 +127,6 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
   useLayoutEffect(() => {
     previousFamilies.current = families;
   }, [families]);
-  const timeline = television && view?.current === "timeline";
-  const windowed = television && layout === "pocket";
-  const televisionRows = useRef<TelevisionRowsHandle>(null);
-  const revealIndex = useCallback((index: number) => {
-    televisionRows.current?.revealIndex(index);
-  }, []);
-  const playingIndex = useMemo(() => {
-    const channel = playingChannel ?? lastPlayedChannel;
-    if (!windowed || channel === null) return -1;
-    return families.findIndex((family) =>
-      family.variants.some((variant) => variant.channel.id === channel),
-    );
-  }, [families, lastPlayedChannel, playingChannel, windowed]);
-  const [previewStore] = useState(createPreviewStore);
-  const navigating = useRef(false);
-  const duringNavigation = (move: () => void) => {
-    navigating.current = true;
-    try {
-      move();
-    } finally {
-      navigating.current = false;
-    }
-  };
-  useLayoutEffect(() => () => previewStore.cancelPending(), [activeGroup, mode, previewStore, timeline]);
-  const windowMinutes =
-    (guideWindow.endsAt.getTime() - guideWindow.startsAt.getTime()) / 60_000;
-  const nowMinutes = (now.getTime() - guideWindow.startsAt.getTime()) / 60_000;
   const nowFraction = playheadPercent(guideWindow, now) / 100;
   const nowLeft = `calc(var(--guide-gutter) + (100% - var(--guide-gutter)) * ${nowFraction})`;
   const [channelNameTooltip] = useState(() => Tooltip.createHandle<string>());
@@ -214,42 +148,6 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
     autoLoadTriggeredForCountRef.current = rows.length;
     onLoadMore();
   }, [canAutoLoad, onLoadMore, rows.length]);
-  const { buttonProps: moreButtonHandlers, firstNewRow } = useMoreButtonFocusHandoff({
-    television,
-    active: mode === "guide",
-    busy: paginationBusy,
-    hasError: error !== null,
-    scopeKey: activeGroup ?? "__all__",
-    rowCount: families.length,
-    canAutoLoad,
-    onRequestAutoLoad: requestAutoLoad,
-    onManualLoadMore: onLoadMore,
-    resolveTarget: ({ existingRows, hasError, buttonConnected }) => {
-      const board = boardRef.current;
-      if (board === null) return null;
-      const channelButtons = board.querySelectorAll<HTMLButtonElement>(
-        ".programme-guide__row .programme-guide__channel",
-      );
-      if (hasError) {
-        return (
-          board.querySelector<HTMLButtonElement>(
-            ".programme-guide__retained button",
-          ) ?? channelButtons[channelButtons.length - 1]
-        );
-      }
-      const appended = windowed
-        ? board.querySelector<HTMLButtonElement>(`[data-guide-index="${existingRows}"] .programme-guide__channel`)
-        : channelButtons[existingRows];
-      if (appended) return appended;
-      return buttonConnected ? null : channelButtons[channelButtons.length - 1];
-    },
-    revealTarget: (target) => {
-      const board = boardRef.current;
-      if (board !== null) {
-        scrollBoardToReveal(board, target);
-      }
-    },
-  });
 
   useEffect(() => {
     if (
@@ -277,8 +175,6 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
         requestAutoLoad();
       }
     };
-    // On large TV viewports (e.g. 4K Shield), the first page can fit inside
-    // the multi-column grid with no scrollbar; scrolling downward still loads.
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY <= 0) {
         return;
@@ -301,27 +197,11 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
 
   const onRowsFocus = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
-      const focus = previewFocusOf(event.target);
-      if (focus !== null) previewStore.set(focus, navigating.current);
-      const board = boardRef.current;
-      if (
-        board !== null &&
-        event.target instanceof HTMLElement &&
-        event.target.classList.contains("programme-guide__programme")
-      ) {
-        revealTimelineCell(board, event.target);
-      }
       if (!canAutoLoad || !(event.target instanceof Element)) {
         return;
       }
       const row = event.target.closest<HTMLElement>(".programme-guide__row");
       if (row === null) {
-        return;
-      }
-      if (row.dataset.guideIndex !== undefined) {
-        if (families.length - Number(row.dataset.guideIndex) <= AUTO_LOAD_FOCUS_TAIL_ROWS) {
-          requestAutoLoad();
-        }
         return;
       }
       let followingRows = 0;
@@ -336,30 +216,9 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
         requestAutoLoad();
       }
     },
-    [boardRef, canAutoLoad, families.length, previewStore, requestAutoLoad],
+    [canAutoLoad, requestAutoLoad],
   );
-  // A fresh timeline starts at the window's first half hour.
-  useLayoutEffect(() => {
-    const board = boardRef.current;
-    if (board === null) return;
-    board.style.setProperty("--tl-offset", "0");
-    board.dataset.nowHidden = "false";
-  }, [boardRef, timeline]);
-  // When the window moves on, the timeline keeps showing the same time, so a
-  // focused cell does not slide out from under the focus.
-  const windowStart = guideWindow.startsAt.getTime();
-  const shownWindowStart = useRef(windowStart);
-  useLayoutEffect(() => {
-    const moved = (windowStart - shownWindowStart.current) / 60_000;
-    shownWindowStart.current = windowStart;
-    const board = boardRef.current;
-    if (board === null || !timeline) return;
-    followTimelineWindow(board, moved);
-  }, [boardRef, timeline, windowStart]);
-  const boardEmpty =
-    emptyState === undefined &&
-    groups.length > 0 &&
-    excludedGroups.size === groups.length;
+  const boardEmpty = groups.length > 0 && excludedGroups.size === groups.length;
   // What a row is given whichever body shows it.
   const rowProps = (family: GuideFamily) => ({
     family,
@@ -387,22 +246,19 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
       ref={sectionRef}
       className="programme-guide"
       data-layout={layout}
-      data-view={view?.current}
       aria-label="Programme guide"
       onKeyDownCapture={(event) => {
         const section = sectionRef.current;
         if (section === null) return;
-        duringNavigation(() => handleGuideArrowKey(event, {
+        handleGuideArrowKey(event, {
           section,
           workspace: section.closest<HTMLElement>(".shell__workspace"),
           board: boardRef.current,
           layout,
           mode,
-          television,
-          televisionWindow: windowed ? { columns: timeline ? 1 : 3, familyCount: families.length, revealIndex } : undefined,
           hasMore,
           onRequestMore: requestAutoLoad,
-        }));
+        });
       }}
       onKeyDown={(event) => {
         if (
@@ -432,33 +288,16 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
       }}
     >
       <header className="programme-guide__toolbar">
-        {masthead?.wordmark}
         {search}
         {feeds}
         <div className="programme-guide__status">{status}</div>
-        {masthead?.clock}
       </header>
-
-      {preview === null ? null : (
-        <GuidePreview
-          source={preview}
-          store={previewStore}
-          families={families}
-          variantPreferences={variantPreferences}
-          playingChannel={playingChannel}
-          now={now}
-          windowStart={guideWindow.startsAt}
-        />
-      )}
 
       <div className="programme-guide__body">
         <ChannelGroupLane
-          television={television}
           groups={groups}
           activeGroup={activeGroup}
           time={time}
-          view={view}
-          orientation={timeline ? "vertical" : "horizontal"}
           excluded={excludedGroups}
           onSelectGroup={onSelectGroup}
           onPrefetchGroup={onPrefetchGroup}
@@ -471,10 +310,6 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
             className="programme-guide__board"
             ref={boardRef}
             aria-busy={loading || replacing}
-            data-view={timeline ? "timeline" : undefined}
-            data-window-minutes={timeline ? windowMinutes : undefined}
-            data-now-minutes={timeline ? nowMinutes : undefined}
-            style={timeline ? { "--tl-now": nowMinutes } : undefined}
           >
             {layout === "theater" ? (
               <GuideRuler
@@ -483,8 +318,6 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
                 nowFraction={nowFraction}
                 nowLeft={nowLeft}
               />
-            ) : timeline ? (
-              <TimelineRuler window={guideWindow} now={now} />
             ) : null}
 
             {loading && rows.length === 0 ? (
@@ -501,15 +334,11 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
             ) : rows.length === 0 ? (
               <GuideNotice
                 tone="empty"
-                title={
-                  emptyState?.title ??
-                  (boardEmpty ? "Every group is hidden" : "No channels here")
-                }
+                title={boardEmpty ? "Every group is hidden" : "No channels here"}
               >
-                {emptyState?.detail ??
-                  (boardEmpty
-                    ? "Open Choose groups and show a group to fill the guide."
-                    : "This group has no channels right now.")}
+                {boardEmpty
+                  ? "Open Choose groups and show a group to fill the guide."
+                  : "This group has no channels right now."}
               </GuideNotice>
             ) : layout === "theater" ? (
               <Tooltip.Provider delay={400}>
@@ -530,48 +359,12 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
                 </div>
                 <ChannelNameTooltip handle={channelNameTooltip} />
               </Tooltip.Provider>
-            ) : windowed ? (
-              <TelevisionGuideRows
-                key={JSON.stringify([activeGroup, timeline])}
-                families={families}
-                timeline={timeline}
-                playingIndex={playingIndex}
-                firstNewRow={firstNewRow}
-                handle={televisionRows}
-                onCommit={(board) => duringNavigation(() => settleGuideNavigation(board, {
-                  familyCount: families.length,
-                  hasMore,
-                  busy: paginationBusy,
-                  hasError: error !== null,
-                  onRequestMore: requestAutoLoad,
-                  revealIndex,
-                }))}
-                onFocus={onRowsFocus}
-                renderRow={(family, index) => timeline ? (
-                  <ProgrammeTimelineRow
-                    key={family.number}
-                    guideIndex={index}
-                    {...rowProps(family)}
-                    window={guideWindow}
-                  />
-                ) : (
-                  <ProgrammeListRow
-                    key={family.number}
-                    guideIndex={index}
-                    {...rowProps(family)}
-                    channelIcon
-                    at={time?.chosen ?? null}
-                    pending={replacing}
-                  />
-                )}
-              />
             ) : (
               <div className="programme-guide__rows" onFocus={onRowsFocus}>
                 {families.map((family) => (
                   <ProgrammeListRow
                     key={family.number}
                     {...rowProps(family)}
-                    channelIcon={television}
                     at={time?.chosen ?? null}
                     pending={replacing}
                   />
@@ -593,10 +386,16 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
                 className="programme-guide__more"
                 type="button"
                 aria-disabled={paginationBusy || undefined}
-                {...moreButtonHandlers}
-                onFocus={(event) => {
-                  if (windowed) revealIndex(families.length - 1);
-                  moreButtonHandlers.onFocus(event);
+                onFocus={() => {
+                  if (canAutoLoad) requestAutoLoad();
+                }}
+                onClick={() => {
+                  if (paginationBusy) return;
+                  if (canAutoLoad) {
+                    requestAutoLoad();
+                  } else {
+                    onLoadMore();
+                  }
                 }}
               >
                 {replacing
@@ -619,8 +418,7 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
  * mode puts the playing row in the middle of the list. A change of Channel
  * while the list is on screen moves the list only when the row is out of
  * view, so a row just chosen stays under the finger. The offset is assigned
- * directly: `scrollIntoView` may also scroll the clipped ancestors and drag
- * the picture's box with them.
+ * directly: `scrollIntoView` may also scroll the clipped ancestors.
  */
 function useListScroll({
   layout,
@@ -714,50 +512,6 @@ function GuideRuler({
   );
 }
 
-/**
- * The TV timeline's ruler: a mark at every half hour of the window, and a
- * tab on the now line. Placed against the first minute the timeline shows.
- */
-function TimelineRuler({
-  window,
-  now,
-}: {
-  readonly window: ClockWindow;
-  readonly now: Date;
-}) {
-  const start = window.startsAt.getTime();
-  return (
-    <div className="programme-guide__timeline-ruler" aria-hidden="true">
-      {/* The day of the first minute shown. Each day the window touches has
-          its label; CSS shows the one under the board's --tl-offset. */}
-      <span className="programme-guide__timeline-day">
-        {windowDays(window, now).map((day, index, days) => (
-          <span
-            key={day.fromMinute}
-            style={{
-              "--day-from": index === 0 ? -1_000_000 : day.fromMinute,
-              "--day-to": index === days.length - 1 ? 1_000_000 : day.toMinute,
-            }}
-          >
-            {day.label}
-          </span>
-        ))}
-      </span>
-      <div className="programme-guide__ticks">
-        {clockMarks(window).map((mark) => (
-          <time
-            key={mark.toISOString()}
-            style={{ "--at": (mark.getTime() - start) / 60_000 }}
-          >
-            {clockLabel(mark)}
-          </time>
-        ))}
-        <span className="programme-guide__now-tab">Now {clockLabel(now)}</span>
-      </div>
-    </div>
-  );
-}
-
 /** One Base UI tooltip reused across Channel name triggers. */
 function ChannelNameTooltip({
   handle,
@@ -822,7 +576,6 @@ function guideErrorCopy(error: ClientError): string {
     case "not-found":
     case "stale-cursor":
       return "The channels changed while the guide was opening.";
-    case "mpv-failed":
     case "playback-failed":
     case "service-unavailable":
     case "transport":

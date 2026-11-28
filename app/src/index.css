@@ -71,8 +71,7 @@ button:disabled {
   background: var(--amber);
 }
 
-.catalog-loading,
-.startup-failure {
+.catalog-loading {
   display: grid;
   min-height: 100vh;
   place-content: center;
@@ -98,11 +97,6 @@ button:disabled {
   font-stretch: 84%;
   font-weight: 700;
   line-height: 1.1;
-}
-
-.startup-failure {
-  font-size: 1.0625rem;
-  line-height: 1.5;
 }
 
 @keyframes catalog-pulse {

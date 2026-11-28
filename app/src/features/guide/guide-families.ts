@@ -101,61 +101,6 @@ export function preferredVariant(
 }
 
 /**
- * The variant a search result row tunes, as `preferredVariant` chooses it for
- * the guide row: the stored quality when the row has it, otherwise the
- * highest quality. The variants are one guide row's, so they share a group
- * and a base name.
- */
-export function preferredChannel(
-  variants: readonly [ChannelSummary, ...ChannelSummary[]],
-  preferences: VariantPreferences,
-): ChannelSummary {
-  const first = variants[0];
-  const stored = preferences.get(
-    familyKey({ group: first.group, title: channelTitle(first) }),
-  );
-  let best = first;
-  for (const channel of variants) {
-    const quality = channel.variant?.quality;
-    if (quality !== undefined && quality === stored) {
-      return channel;
-    }
-    if (channelQualityRank(channel) > channelQualityRank(best)) {
-      best = channel;
-    }
-  }
-  return best;
-}
-
-/** Orders a guide row's variants from the lowest picture quality up. */
-export function byQuality(
-  left: ChannelSummary,
-  right: ChannelSummary,
-): number {
-  return channelQualityRank(left) - channelQualityRank(right);
-}
-
-/** The closest lower quality in the family of the Channel that actually stalled. */
-export function lowerQualityVariant(
-  rows: readonly GuideWindowChannel[],
-  channel: ChannelSummary,
-): ChannelSummary | null {
-  const current = rows.find((row) => row.channel.id === channel.id);
-  if (current === undefined) return null;
-  const currentRank = qualityRank(current);
-  let best: GuideWindowChannel | null = null;
-  let bestRank = -1;
-  for (const row of rows) {
-    const rank = qualityRank(row);
-    if (row.channel.number === current.channel.number && rank < currentRank && rank > bestRank) {
-      best = row;
-      bestRank = rank;
-    }
-  }
-  return best?.channel ?? null;
-}
-
-/**
  * The variant whose Programmes stand for the family: the preferred one, or
  * the first variant with any when the preferred one has no guide data.
  */

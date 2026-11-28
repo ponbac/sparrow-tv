@@ -12,12 +12,12 @@ const shellAttributes = () =>
 
 describe("useRootShellState", () => {
   it("mirrors the shell onto the root, clears it while loading and on unmount", () => {
-    const docked: RootShellState = { layout: "pocket", pocket: "television", playing: true, dock: true, retained: false };
+    const docked: RootShellState = { layout: "pocket", pocket: "stacked", playing: true, dock: true, retained: false };
     const view = renderHook<void, RootShellState | null>((state) => useRootShellState(state), { initialProps: docked });
     expect(shellAttributes()).toEqual({
       "data-shell": "",
       "data-shell-layout": "pocket",
-      "data-shell-pocket": "television",
+      "data-shell-pocket": "stacked",
       "data-shell-playing": "true",
       "data-shell-dock": "true",
     });

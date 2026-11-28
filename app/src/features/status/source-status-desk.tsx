@@ -13,33 +13,22 @@ import type {
 } from "../../client/contracts";
 import "./source-status-desk.css";
 
-/** Inputs for independent source status and an optional manual refresh control. */
+/** Inputs for independent source status and manual refresh. */
 export interface SourceStatusDeskProps {
-  /** Keeps Refresh focusable while busy and adapts clipboard failure copy for TV. */
-  readonly television?: boolean;
   readonly status: CatalogStatus | null;
   readonly refreshing: boolean;
   readonly refreshResult: ClientResult<RefreshReport> | null;
   readonly latestEvent: SparrowEvent | null;
   readonly onRefresh: () => void;
-  readonly manualRefresh?: boolean;
-  /** Whether the current runtime can play Channels after browse succeeds. */
-  readonly playbackAvailable?: boolean;
-  /** Ownership language for source state; defaults compatibly from playback. */
-  readonly sourceScope?: "deployment" | "device";
 }
 
 /** Renders independent M3U/EPG state, manual refresh feedback, and safe diagnostics. */
 export function SourceStatusDesk({
-  television = false,
   status,
   refreshing,
   refreshResult,
   latestEvent,
   onRefresh,
-  manualRefresh = true,
-  playbackAvailable = true,
-  sourceScope = playbackAvailable ? "deployment" : "device",
 }: SourceStatusDeskProps) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
     "idle",
@@ -84,22 +73,19 @@ export function SourceStatusDesk({
     <section className="source-desk" aria-labelledby="source-desk-heading">
       <header className="source-desk__heading">
         <h2 id="source-desk-heading">Source status</h2>
-        {manualRefresh ? (
-          <button
-            className="source-desk__refresh"
-            type="button"
-            disabled={refreshUnavailable || (!television && refreshing)}
-            aria-disabled={television && refreshing ? true : undefined}
-            aria-busy={refreshing}
-            onClick={() => {
-              if (refreshDisabled) return;
-              onRefresh();
-            }}
-          >
-            <RefreshCw aria-hidden="true" />
-            {refreshing ? "Refresh in progress" : "Refresh sources"}
-          </button>
-        ) : null}
+        <button
+          className="source-desk__refresh"
+          type="button"
+          disabled={refreshDisabled}
+          aria-busy={refreshing}
+          onClick={() => {
+            if (refreshDisabled) return;
+            onRefresh();
+          }}
+        >
+          <RefreshCw aria-hidden="true" />
+          {refreshing ? "Refresh in progress" : "Refresh sources"}
+        </button>
       </header>
 
       <div className="source-desk__grid" aria-live="polite">
@@ -112,15 +98,10 @@ export function SourceStatusDesk({
           state={status?.epg ?? null}
           configured={status?.configuration.epgConfigured ?? null}
           catalogAvailable={status !== null && status.generation !== null}
-          playbackAvailable={playbackAvailable}
-          sourceScope={sourceScope}
         />
       </div>
 
-      <RefreshFeedback
-        result={refreshResult}
-        playbackAvailable={playbackAvailable}
-      />
+      <RefreshFeedback result={refreshResult} />
 
       <details className="source-desk__diagnostics">
         <summary>Diagnostics you can copy</summary>
@@ -141,9 +122,7 @@ export function SourceStatusDesk({
             {copyState === "copied"
               ? "Copied"
               : copyState === "failed"
-                ? television
-                  ? "Clipboard unavailable"
-                  : "Select text to copy"
+                ? "Select text to copy"
                 : "Copy diagnostics"}
           </button>
         </div>
@@ -157,22 +136,16 @@ function SourceCard({
   state,
   configured = true,
   catalogAvailable = false,
-  playbackAvailable = true,
-  sourceScope,
 }: {
   readonly title: string;
   readonly state: SourceState | null;
   readonly configured?: boolean | null;
   readonly catalogAvailable?: boolean;
-  readonly playbackAvailable?: boolean;
-  readonly sourceScope?: "deployment" | "device";
 }) {
   const presentation = sourcePresentation(
     state,
     configured,
     catalogAvailable,
-    playbackAvailable,
-    sourceScope ?? (playbackAvailable ? "deployment" : "device"),
   );
   return (
     <article className="source-card" data-state={presentation.tone}>
@@ -180,9 +153,7 @@ function SourceCard({
         <h3>{title}</h3>
         <strong className="source-card__state">{presentation.label}</strong>
       </header>
-      <p data-restates-label={presentation.restatesLabel ? true : undefined}>
-        {presentation.detail}
-      </p>
+      <p>{presentation.detail}</p>
       {presentation.time === null ? null : (
         <time dateTime={presentation.time.value}>
           {presentation.time.label} {formatTime(presentation.time.value)}
@@ -202,10 +173,8 @@ function SourceCard({
 
 function RefreshFeedback({
   result,
-  playbackAvailable,
 }: {
   readonly result: ClientResult<RefreshReport> | null;
-  readonly playbackAvailable: boolean;
 }) {
   if (result === null) {
     return null;
@@ -236,7 +205,7 @@ function RefreshFeedback({
       <p>
         {failureTitle === null
           ? `${outcomes} ${refreshSuccessCopy(result.value)}`
-          : `${outcomes} ${refreshFailureDetail(result.value, playbackAvailable)}`}
+          : `${outcomes} ${refreshFailureDetail(result.value)}`}
       </p>
     </div>
   );
@@ -265,8 +234,6 @@ interface SourcePresentation {
     | "absent";
   readonly label: string;
   readonly detail: string;
-  /** The detail only says again what the label says; the TV leaves it out. */
-  readonly restatesLabel: boolean;
   readonly time: {
     readonly label: string;
     readonly value: IsoInstant;
@@ -279,14 +246,12 @@ function sourcePresentation(
   state: SourceState | null,
   configured: boolean | null,
   catalogAvailable: boolean,
-  playbackAvailable: boolean,
-  sourceScope: "deployment" | "device",
 ): SourcePresentation {
   if (configured === false) {
     return sourcePresentationValue(
       "absent",
       "Not set up",
-      absentGuideCopy(sourceScope, catalogAvailable, playbackAvailable),
+      absentGuideCopy(catalogAvailable),
     );
   }
   if (state === null || configured === null) {
@@ -305,7 +270,6 @@ function sourcePresentation(
         "The latest copy is in use.",
         {
           time: { label: "Checked", value: state.validatedAt },
-          restatesLabel: true,
         },
       );
     case "stale":
@@ -316,7 +280,6 @@ function sourcePresentation(
         {
           time: { label: "Last checked", value: state.validatedAt },
           nextAttemptAt: state.nextAttemptAt,
-          restatesLabel: true,
         },
       );
     case "refreshing":
@@ -330,7 +293,6 @@ function sourcePresentation(
           : "The saved copy stays in use while the refresh runs.",
         {
           time: { label: "Started", value: state.startedAt },
-          restatesLabel: state.validatedAt !== null,
         },
       );
     case "failed":
@@ -347,7 +309,6 @@ function sourcePresentation(
               : { label: "Last checked", value: state.validatedAt },
           nextAttemptAt: state.nextAttemptAt,
           failure: safeFailureSummary(state.failure),
-          restatesLabel: state.validatedAt !== null,
         },
       );
     case "unavailable":
@@ -369,26 +330,15 @@ function sourcePresentation(
           : "The saved copy stays in use until the refresh can run.",
         {
           time: { label: "Waiting since", value: state.deferredAt },
-          restatesLabel: state.validatedAt !== null,
         },
       );
   }
 }
 
-function absentGuideCopy(
-  sourceScope: "deployment" | "device",
-  catalogAvailable: boolean,
-  playbackAvailable: boolean,
-): string {
-  const owner = sourceScope === "device" ? "This device" : "This server";
-  if (catalogAvailable) {
-    return playbackAvailable
-      ? `${owner} has no guide source. You can still browse, search and play channels.`
-      : `${owner} has no guide source. You can still browse and search channels.`;
-  }
-  return playbackAvailable
-    ? `${owner} has no guide source. Browsing, search and playback start once the channel source loads.`
-    : `${owner} has no guide source. Browsing and search start once the channel source loads.`;
+function absentGuideCopy(catalogAvailable: boolean): string {
+  return catalogAvailable
+    ? "This server has no guide source. You can still browse, search and play channels."
+    : "This server has no guide source. Browsing, search and playback start once the channel source loads.";
 }
 
 function sourcePresentationValue(
@@ -396,17 +346,13 @@ function sourcePresentationValue(
   label: string,
   detail: string,
   telemetry: Partial<
-    Pick<
-      SourcePresentation,
-      "time" | "nextAttemptAt" | "failure" | "restatesLabel"
-    >
+    Pick<SourcePresentation, "time" | "nextAttemptAt" | "failure">
   > = {},
 ): SourcePresentation {
   return {
     tone,
     label,
     detail,
-    restatesLabel: false,
     time: null,
     nextAttemptAt: null,
     failure: null,
@@ -426,24 +372,18 @@ function refreshSuccessCopy(report: RefreshReport): string {
     : "The catalog is up to date.";
 }
 
-function refreshFailureDetail(
-  report: RefreshReport,
-  playbackAvailable: boolean,
-): string {
-  const availableFeatures = playbackAvailable
-    ? "Browsing and playback"
-    : "Channel browsing and search";
+function refreshFailureDetail(report: RefreshReport): string {
   const catalogAvailable = report.status.generation !== null;
 
   if (report.m3u._tag !== "failed") {
     return catalogAvailable
-      ? `Any saved guide copy stays in use. ${availableFeatures} stay available because the channel source loaded.`
-      : `The guide source failed and no channel source has loaded. ${availableFeatures} are unavailable.`;
+      ? "Any saved guide copy stays in use. Browsing and playback stay available because the channel source loaded."
+      : "The guide source failed and no channel source has loaded. Browsing and playback are unavailable.";
   }
 
   return catalogAvailable
-    ? `The channel source failed, but its saved copy stays in use. ${availableFeatures} stay available from that copy.`
-    : `The channel source failed and there is no saved copy. ${availableFeatures} are unavailable until a refresh succeeds.`;
+    ? "The channel source failed, but its saved copy stays in use. Browsing and playback stay available from that copy."
+    : "The channel source failed and there is no saved copy. Browsing and playback are unavailable until a refresh succeeds.";
 }
 
 function refreshOutcomeSummary(outcome: RefreshOutcome): string {
@@ -532,7 +472,6 @@ function refreshErrorCopy(error: ClientError): {
     case "not-found":
     case "stale-cursor":
     case "playback-failed":
-    case "mpv-failed":
       return {
         title: "Refresh returned an unexpected result",
         detail: "Read the source status above, then try again.",

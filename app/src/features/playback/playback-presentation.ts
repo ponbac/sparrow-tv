@@ -1,19 +1,13 @@
 import type { HostedPlaybackFailure } from "./mpegts-engine";
-import type { SystemPlayerFailure } from "./playback-failure";
 
-/** Safe failure vocabulary renderable by the shared playback chrome. */
-export type PlaybackFailure =
-  | HostedPlaybackFailure
-  | SystemPlayerFailure
-  | "cleanup-unconfirmed";
+/** Safe failure vocabulary renderable by the hosted playback chrome. */
+export type PlaybackFailure = HostedPlaybackFailure;
 
-/** User-visible state shared by hosted and installed live playback transports. */
+/** User-visible state owned by hosted live playback. */
 export type PlayerState =
   | { readonly _tag: "starting" }
   | { readonly _tag: "playing" }
   | { readonly _tag: "autoplay-blocked" }
-  | { readonly _tag: "suspending" }
-  | { readonly _tag: "paused" }
   | {
       readonly _tag: "recovering";
       readonly attempt: number;
@@ -51,18 +45,6 @@ export function playerPresentation(state: PlayerState): {
         title: "The signal is ready",
         detail: "Your browser needs one more gesture before playing sound.",
       };
-    case "suspending":
-      return {
-        status: "Releasing",
-        title: "Releasing the live signal",
-        detail: "Sparrow is confirming that transport work has stopped.",
-      };
-    case "paused":
-      return {
-        status: "Paused",
-        title: "Live playback is paused",
-        detail: "The provider request is released. Resume to return at the live edge.",
-      };
     case "recovering":
       return {
         status: "Reconnecting",
@@ -87,16 +69,12 @@ export function isRetryable(failure: PlaybackFailure): boolean {
     case "source-unavailable":
     case "source-timeout":
     case "stream-interrupted":
-    case "system-player-unavailable":
       return true;
     case "channel-not-found":
     case "source-rejected":
     case "source-invalid":
     case "media-unsupported":
     case "browser-unsupported":
-    case "system-player-missing":
-    case "system-player-incompatible":
-    case "cleanup-unconfirmed":
       return false;
   }
 }
@@ -111,16 +89,11 @@ export function retryLabel(failure: PlaybackFailure): string {
     case "source-unavailable":
     case "source-timeout":
       return "Try signal again";
-    case "system-player-unavailable":
-      return "Try system player again";
     case "channel-not-found":
     case "source-rejected":
     case "source-invalid":
     case "media-unsupported":
     case "browser-unsupported":
-    case "system-player-missing":
-    case "system-player-incompatible":
-    case "cleanup-unconfirmed":
       return "";
   }
 }
@@ -189,32 +162,6 @@ function failurePresentation(
         status: "Player missing",
         title: "This browser cannot play MPEG-TS",
         detail: "Open Sparrow in a browser with Media Source live playback support.",
-      };
-    case "system-player-missing":
-      return {
-        status: "mpv missing",
-        title: "System mpv is required for Linux playback",
-        detail: "Install mpv, then restart playback.",
-      };
-    case "system-player-incompatible":
-      return {
-        status: "mpv update needed",
-        title: "System mpv is not supported",
-        detail: "Update mpv to a supported version, then restart playback.",
-      };
-    case "system-player-unavailable":
-      return {
-        status: "Player unavailable",
-        title: "The system player stopped",
-        detail: retryable
-          ? "Retry playback to reopen the system player at the live edge."
-          : "Restart playback after checking the system mpv installation.",
-      };
-    case "cleanup-unconfirmed":
-      return {
-        status: "Cleanup needed",
-        title: "Playback cleanup was not confirmed",
-        detail: "Sparrow will not open another request until the installed receiver confirms cleanup.",
       };
   }
 }

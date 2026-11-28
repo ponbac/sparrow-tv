@@ -634,8 +634,7 @@
 .shell[data-layout="theater"] .group-roster-trigger:hover,
 .shell[data-layout="theater"] .group-roster-trigger[data-popup-open],
 .shell[data-layout="theater"] .feeds-trigger:hover,
-.shell[data-layout="theater"] .feeds-trigger[data-popup-open],
-.shell[data-layout="theater"] .feeds-trigger[data-attention="true"] {
+.shell[data-layout="theater"] .feeds-trigger[data-popup-open] {
   color: var(--amber);
   background: none;
 }

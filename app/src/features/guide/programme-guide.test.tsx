@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clientSchemas,
@@ -11,6 +12,7 @@ import {
   type GuideWindowChannel,
 } from "../../client/contracts";
 import { channelFixture } from "../../test/channel-fixture";
+import { Stage } from "../stage/stage";
 import type { GuideTime } from "./channel-group-lane";
 import { familyKey, type VariantPreferences } from "./guide-families";
 import { ProgrammeGuide } from "./programme-guide";
@@ -63,54 +65,6 @@ describe("ProgrammeGuide channel names", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       LONG_CHANNEL_NAME,
     );
-  });
-});
-
-describe("ProgrammeGuide TV pagination", () => {
-  it.each(["now", "timeline"] as const)("hands focus from More to the next page of a long %s guide", (view) => {
-    const rows = Array.from({ length: 90 }, (_, index) => ({
-      ...LONG_CHANNEL_ROW,
-      channel: channelFixture({ id: `station-${index}`, name: `Station ${index + 1}`, group: "Stations", number: index + 1 }),
-    }));
-    const guide = renderGuide({ television: true, layout: "pocket", view, rows: rows.slice(0, 60), hasMore: true });
-    const more = screen.getByRole("button", { name: "More channels" });
-    act(() => more.focus());
-    guide.rerender({ loadingMore: true });
-    expect(more).toHaveFocus();
-    guide.rerender({ rows });
-    expect(screen.getByRole("button", { name: "Tune Station 61" })).toHaveFocus();
-  });
-
-  it("keeps More channels focused while loading, then focuses the first new row", async () => {
-    const user = userEvent.setup();
-    const loadMore = vi.fn();
-    const view = renderGuide({
-      television: true,
-      layout: "pocket",
-      hasMore: true,
-      loadMore,
-    });
-    const more = screen.getByRole("button", { name: "More channels" });
-    more.focus();
-    await user.keyboard("{Enter}");
-    expect(loadMore).toHaveBeenCalledTimes(1);
-    view.rerender({ loadingMore: true });
-    expect(more).toHaveFocus();
-    expect(more).toHaveAttribute("aria-disabled", "true");
-    await user.keyboard("{Enter}");
-    expect(loadMore).toHaveBeenCalledTimes(1);
-
-    view.rerender({
-      hasMore: false,
-      rows: [
-        LONG_CHANNEL_ROW,
-        {
-          ...LONG_CHANNEL_ROW,
-          channel: channelFixture({ id: "news", name: "News", group: "News", number: 2 }),
-        },
-      ],
-    });
-    expect(screen.getByRole("button", { name: "Tune News" })).toHaveFocus();
   });
 });
 
@@ -388,10 +342,8 @@ describe("ProgrammeGuide pocket list", () => {
   });
 
   it("says the guide is not loaded for a time past the Programmes a Channel's row was cut to", () => {
-    // The catalog keeps the earliest hundred Programmes of a Channel: with
-    // three minutes each they end five hours into the window.
-    const shorts = Array.from({ length: 100 }, (_, index) =>
-      programme(`Short ${index + 1}`, index * 3, index * 3 + 3),
+    const shorts = Array.from({ length: 4 }, (_, index) =>
+      programme(`Short ${index + 1}`, index * 30, index * 30 + 30),
     );
     renderGuide({
       layout: "pocket",
@@ -399,7 +351,7 @@ describe("ProgrammeGuide pocket list", () => {
         { ...variant("clips", "Clips", "hd", 103, shorts), programmesTruncated: true },
         variant("eurosport", "Eurosport", "hd", 102, shorts),
       ],
-      time: timeChoice({ chosen: minutesFromStart(360) }),
+      time: timeChoice({ chosen: minutesFromStart(180) }),
     });
     const afterOf = (name: string) =>
       rowText(requireRow(screen.getByRole("button", { name: `Tune ${name}` })));
@@ -411,7 +363,7 @@ describe("ProgrammeGuide pocket list", () => {
     // The same Programmes, known to be all there are: nothing is on then.
     expect(afterOf("Eurosport")).toMatchObject({
       on: "Eurosport",
-      after: `Nothing listed at ${clockLabel(minutesFromStart(360))}`,
+      after: `Nothing listed at ${clockLabel(minutesFromStart(180))}`,
     });
   });
 
@@ -451,7 +403,7 @@ describe("ProgrammeGuide pocket list", () => {
       [clockLabel(minutesFromStart(60)), "false"],
       [clockLabel(minutesFromStart(120)), "true"],
     ]);
-    // Android acceptance counts the group buttons: a time is not one of them.
+    // Acceptance checks count group buttons: a time chip is not one of them.
     expect(times.querySelector("[data-acceptance-group]")).toBeNull();
     expect(
       screen.getByRole("radiogroup", { name: "Channel groups" }),
@@ -597,29 +549,6 @@ describe("ProgrammeGuide Channel Groups", () => {
     ).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Show News" }));
     expect(onSetGroupExcluded).toHaveBeenCalledWith("News", false);
-  });
-
-  it("keeps distant TV groups reachable from the lane and the complete roster", async () => {
-    const groups = Array.from({ length: 100 }, (_, index) => ({
-      name: `Group ${index + 1}`, channelCount: 1,
-    }));
-    const { rerender } = renderGuide({ television: true, layout: "pocket", groups });
-    const lane = within(screen.getByRole("radiogroup", { name: "Channel groups" }));
-    const firstPage = lane.getAllByRole("radio");
-    expect(firstPage.length).toBeLessThan(groups.length);
-    expect(firstPage[0]).toHaveAttribute("aria-setsize", "101");
-    const last = firstPage[firstPage.length - 1];
-    act(() => last.focus());
-    const next = lane.getAllByRole("radio")[firstPage.length];
-    fireEvent.keyDown(last, { key: "ArrowRight" });
-    expect(next).toHaveFocus();
-    fireEvent.keyDown(next, { key: "ArrowLeft" });
-    expect(last).toHaveFocus();
-
-    await userEvent.click(screen.getByRole("button", { name: "Choose groups" }));
-    expect(await screen.findByRole("button", { name: "Group 100, 1 channels" })).toBeVisible();
-    rerender({ activeGroup: "Group 100" });
-    expect(lane.getByRole("radio", { name: /Group 100/, hidden: true })).toHaveAttribute("aria-checked", "true");
   });
 
   it("lets the roster search, select, and exclude Channel Groups", async () => {
@@ -827,7 +756,7 @@ describe("ProgrammeGuide D-pad and arrow navigation", () => {
     expect(screen.getByRole("button", { name: "Tune SVT1" })).toHaveFocus();
   });
 
-  it("prefers toolbar buttons on ArrowUp to avoid popping up TV keyboards, while still letting ArrowLeft reach search and ArrowDown leave it", () => {
+  it("prefers toolbar buttons on ArrowUp while still letting ArrowLeft reach search and ArrowDown leave it", () => {
     render(
       <ProgrammeGuide
         rows={[SVT1_SD, SVT1_HD]}
@@ -885,17 +814,219 @@ describe("ProgrammeGuide D-pad and arrow navigation", () => {
     fireEvent.keyDown(searchInput, { key: "ArrowDown" });
     expect(allChip).toHaveFocus();
   });
+
+  it("navigates across the open time row, docked picture return button, and Escape dismissal", () => {
+    function HostedDockGuide() {
+      const [timeOpen, setTimeOpen] = useState(true);
+      const [chosen, setChosen] = useState<Date | null>(null);
+      return (
+        <div className="shell" data-mode="guide" data-dock="true">
+          <main className="shell__workspace">
+            <Stage
+              playingChannel={SVT1_HD.channel.id}
+              player={null}
+              info={null}
+              rail={null}
+              keyHints={false}
+              onShowPicture={() => undefined}
+            />
+            <ProgrammeGuide
+              rows={[SVT1_HD, SVT2_HD]}
+              groups={GROUPS}
+              activeGroup={null}
+              window={WINDOW}
+              now={NOW}
+              playingChannel={SVT1_HD.channel.id}
+              variantPreferences={new Map()}
+              layout="pocket"
+              mode="guide"
+              time={{
+                open: timeOpen,
+                chosen,
+                options: [minutesFromStart(60), minutesFromStart(120)],
+                onToggle: () => setTimeOpen((open) => !open),
+                onChoose: setChosen,
+              }}
+              loading={false}
+              replacing={false}
+              error={null}
+              hasMore={false}
+              loadingMore={false}
+              onSelectGroup={vi.fn()}
+              onPrefetchGroup={vi.fn()}
+              excludedGroups={new Set()}
+              onSetGroupExcluded={vi.fn()}
+              onRestoreExcludedGroups={vi.fn()}
+              onPreparePlayback={vi.fn()}
+              onTune={vi.fn()}
+              onTuneVariant={vi.fn()}
+              onRetry={vi.fn()}
+              onLoadMore={vi.fn()}
+              search={null}
+              feeds={<button type="button">Sources</button>}
+              status={null}
+            />
+          </main>
+        </div>
+      );
+    }
+
+    render(<HostedDockGuide />);
+    const stage = document.querySelector<HTMLElement>(".stage")!;
+    giveBox(stage, new DOMRect(0, 0, 200, 80));
+    const undock = screen.getByRole("button", { name: "Back to the picture" });
+    giveBox(undock, new DOMRect(160, 0, 40, 80));
+    const when = screen.getByRole("button", { name: "Now", expanded: true });
+    giveBox(when, new DOMRect(210, 40, 80, 40));
+    const allRadio = screen.getByRole("radio", { name: "All" });
+    giveBox(allRadio, new DOMRect(300, 40, 80, 40));
+    const times = within(screen.getByRole("group", { name: "Time" })).getAllByRole("button");
+    giveBox(times[0], new DOMRect(10, 90, 80, 40));
+    giveBox(times[1], new DOMRect(100, 90, 80, 40));
+    const svt1 = screen.getByRole("button", { name: "Tune SVT1" });
+    giveBox(svt1, new DOMRect(0, 140, 200, 44));
+
+    act(() => allRadio.focus());
+    fireEvent.keyDown(allRadio, { key: "ArrowDown" });
+    expect(times[0]).toHaveFocus();
+
+    fireEvent.keyDown(times[0], { key: "ArrowRight" });
+    expect(times[1]).toHaveFocus();
+    fireEvent.keyDown(times[1], { key: "ArrowLeft" });
+    expect(times[0]).toHaveFocus();
+
+    fireEvent.keyDown(times[0], { key: "ArrowDown" });
+    expect(svt1).toHaveFocus();
+    fireEvent.keyDown(svt1, { key: "ArrowUp" });
+    expect(times[0]).toHaveFocus();
+
+    fireEvent.keyDown(times[0], { key: "ArrowUp" });
+    expect(undock).toHaveFocus();
+    fireEvent.keyDown(undock, { key: "ArrowDown" });
+    expect(times[0]).toHaveFocus();
+
+    fireEvent.keyDown(times[0], { key: "Escape", isComposing: true });
+    expect(screen.getByRole("group", { name: "Time" })).toBeInTheDocument();
+    fireEvent.keyDown(times[0], { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Time" })).toBeNull();
+    expect(when).toHaveFocus();
+  });
+
+  it("steps between the last row, retained error Try again, and More channels on ArrowDown/ArrowUp", () => {
+    render(
+      <ProgrammeGuide
+        rows={[SVT1_HD, SVT2_HD]}
+        groups={GROUPS}
+        activeGroup={null}
+        window={WINDOW}
+        now={NOW}
+        playingChannel={null}
+        variantPreferences={new Map()}
+        layout="pocket"
+        mode="guide"
+        time={null}
+        loading={false}
+        replacing={false}
+        error={{ _tag: "transport", retryable: true, message: "offline" }}
+        hasMore
+        loadingMore={false}
+        onSelectGroup={vi.fn()}
+        onPrefetchGroup={vi.fn()}
+        excludedGroups={new Set()}
+        onSetGroupExcluded={vi.fn()}
+        onRestoreExcludedGroups={vi.fn()}
+        onPreparePlayback={vi.fn()}
+        onTune={vi.fn()}
+        onTuneVariant={vi.fn()}
+        onRetry={vi.fn()}
+        onLoadMore={vi.fn()}
+        search={null}
+        feeds={null}
+        status={null}
+      />,
+    );
+
+    const lastRow = screen.getByRole("button", { name: "Tune SVT2" });
+    const retry = screen.getByRole("button", { name: "Try again" });
+    const more = screen.getByRole("button", { name: "More channels" });
+    giveBox(lastRow, new DOMRect(0, 100, 300, 44));
+    giveBox(retry, new DOMRect(0, 160, 200, 40));
+    giveBox(more, new DOMRect(0, 210, 300, 40));
+
+    act(() => lastRow.focus());
+    fireEvent.keyDown(lastRow, { key: "ArrowDown" });
+    expect(retry).toHaveFocus();
+    fireEvent.keyDown(retry, { key: "ArrowDown" });
+    expect(more).toHaveFocus();
+    fireEvent.keyDown(more, { key: "ArrowUp" });
+    expect(retry).toHaveFocus();
+    fireEvent.keyDown(retry, { key: "ArrowUp" });
+    expect(lastRow).toHaveFocus();
+  });
+
+  it("focuses and reveals the active Channel Group when Show all restores hidden groups", async () => {
+    const user = userEvent.setup();
+    const onRestoreAll = vi.fn();
+    render(
+      <ProgrammeGuide
+        rows={[SVT1_HD]}
+        groups={GROUPS}
+        activeGroup="News"
+        window={WINDOW}
+        now={NOW}
+        playingChannel={null}
+        variantPreferences={new Map()}
+        layout="pocket"
+        mode="guide"
+        time={null}
+        loading={false}
+        replacing={false}
+        error={null}
+        hasMore={false}
+        loadingMore={false}
+        onSelectGroup={vi.fn()}
+        onPrefetchGroup={vi.fn()}
+        excludedGroups={new Set(["Cinema"])}
+        onSetGroupExcluded={vi.fn()}
+        onRestoreExcludedGroups={onRestoreAll}
+        onPreparePlayback={vi.fn()}
+        onTune={vi.fn()}
+        onTuneVariant={vi.fn()}
+        onRetry={vi.fn()}
+        onLoadMore={vi.fn()}
+        search={null}
+        feeds={null}
+        status={null}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Choose groups" }));
+    const rosterList = document.querySelector<HTMLElement>(".group-roster__list")!;
+    const newsPick = screen.getByRole("button", { name: "News, 4 channels" });
+    Object.defineProperty(rosterList, "clientHeight", {
+      configurable: true,
+      value: 180,
+    });
+    rosterList.scrollTop = 0;
+    giveBox(rosterList, new DOMRect(0, 100, 400, 180));
+    giveBox(newsPick, new DOMRect(0, 520, 300, 44));
+
+    const showAll = screen.getByRole("button", { name: "Show all" });
+    act(() => showAll.focus());
+    fireEvent.click(showAll);
+    expect(onRestoreAll).toHaveBeenCalledTimes(1);
+    expect(newsPick).toHaveFocus();
+    expect(rosterList.scrollTop).toBeGreaterThan(0);
+  });
 });
 
 interface GuideOverrides {
-  readonly television?: boolean;
   readonly hasMore?: boolean;
   readonly loadingMore?: boolean;
   readonly loadMore?: () => void;
   /** The timeline unless a test is about pocket's list. */
   readonly layout?: "theater" | "pocket";
   readonly mode?: "watch" | "guide";
-  readonly view?: "now" | "timeline";
   readonly time?: GuideTime;
   readonly replacing?: boolean;
   readonly rows?: readonly GuideWindowChannel[];
@@ -926,7 +1057,6 @@ function renderGuide(overrides: GuideOverrides = {}) {
 function guide(overrides: GuideOverrides) {
   return (
     <ProgrammeGuide
-      television={overrides.television ?? false}
       rows={overrides.rows ?? [LONG_CHANNEL_ROW]}
       groups={overrides.groups ?? []}
       activeGroup={overrides.activeGroup ?? null}
@@ -937,7 +1067,6 @@ function guide(overrides: GuideOverrides) {
       layout={overrides.layout ?? "theater"}
       mode={overrides.mode ?? "guide"}
       time={overrides.time ?? null}
-      view={overrides.view === undefined ? null : { current: overrides.view, onToggle: vi.fn() }}
       loading={false}
       replacing={overrides.replacing ?? false}
       error={null}
@@ -998,6 +1127,17 @@ function requirePart(container: HTMLElement, selector: string): HTMLElement {
   return part;
 }
 
+function giveBox(element: HTMLElement, rect: DOMRect): void {
+  Object.defineProperty(element, "getBoundingClientRect", {
+    configurable: true,
+    value: () => rect,
+  });
+  Object.defineProperty(element, "getClientRects", {
+    configurable: true,
+    value: () => [rect],
+  });
+}
+
 function mockScrollerOverflow(
   scroller: HTMLElement,
   size: { readonly clientWidth: number; readonly scrollWidth: number },
@@ -1020,89 +1160,3 @@ function mockScrollerOverflow(
     },
   });
 }
-
-describe("TV Guide browsing through a long list", () => {
-  it("keeps the focused origin through a virtual-window jump when six Down presses wait for a page", () => {
-    const rows = Array.from({ length: 65 }, (_, index) => ({
-      channel: channelFixture({ id: `number-${index}`, name: `Number ${index + 1}`, group: "North", number: index + 1 }),
-      programmes: [], programmesTruncated: false,
-    }));
-    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
-      return this.matches(".programme-guide__board") ? 180 : 0;
-    });
-    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      return DOMRect.fromRect({ height: this.matches(".programme-guide__row") ? 60 : 0 });
-    });
-    try {
-      const firstPage = rows.slice(0, 17);
-      const guide = renderGuide({ layout: "pocket", television: true, view: "now", hasMore: true, rows: firstPage });
-      const origin = screen.getByRole("button", { name: "Tune Number 16" });
-      act(() => origin.focus());
-      for (let press = 0; press < 6; press++) fireEvent.keyDown(origin, { key: "ArrowDown" });
-      expect(origin).toHaveFocus();
-
-      guide.rerender({ rows, hasMore: false });
-      expect(screen.getByRole("button", { name: "Tune Number 34" })).toHaveFocus();
-    } finally {
-      bounds.mockRestore();
-      height.mockRestore();
-    }
-  });
-
-  it.each(["now", "timeline"] as const)("moves through the %s view and requests more only near the loaded end", (view) => {
-    const columns = view === "now" ? 3 : 1;
-    const rows = Array.from({ length: 121 }, (_, index) => ({
-      channel: channelFixture({ id: `north-${index}`, name: `North ${index + 1}`, group: "North", number: index + 1 }),
-      programmes: [programme("On now", 0, 60)], programmesTruncated: false,
-    }));
-    const loadMore = vi.fn();
-    // jsdom supplies no geometry. The TV has room for four 60px lines.
-    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
-      return this.matches(".programme-guide__board") ? 240 : 0;
-    });
-    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const board = this.closest<HTMLElement>(".programme-guide__board");
-      const row = this.closest<HTMLElement>(".programme-guide__row");
-      if (board === this) return DOMRect.fromRect({ width: 960, height: 240 });
-      if (row && board) {
-        const index = Number(row.dataset.number) - 1;
-        return DOMRect.fromRect({
-          x: index % columns * 960 / columns,
-          y: Math.floor(index / columns) * 60 - board.scrollTop,
-          width: 960 / columns, height: 60,
-        });
-      }
-      return DOMRect.fromRect();
-    });
-    try {
-      const guide = renderGuide({ layout: "pocket", television: true, view, rows, hasMore: true, onLoadMore: loadMore });
-      const board = requirePart(guide.container, ".programme-guide__board");
-      const focusedNumber = () => Number(document.activeElement?.closest<HTMLElement>(".programme-guide__row")?.dataset.number);
-      const move = (key: "ArrowDown" | "ArrowUp", expected: number) => {
-        fireEvent.keyDown(document.activeElement ?? document.body, { key });
-        expect(focusedNumber()).toBe(expected);
-      };
-      const start = view === "timeline"
-        ? requirePart(board, ".programme-guide__programme")
-        : screen.getByRole("button", { name: "Tune North 1" });
-      act(() => start.focus());
-      expect(board.querySelectorAll(".programme-guide__row").length).toBeLessThan(rows.length);
-      for (let n = 1 + columns; n <= 61; n += columns) move("ArrowDown", n);
-      move("ArrowUp", 61 - columns);
-      expect(loadMore).not.toHaveBeenCalled();
-      expect(board.querySelectorAll(".programme-guide__row").length).toBeLessThan(rows.length);
-      for (let n = 61; n <= 121; n += columns) move("ArrowDown", n);
-      expect(loadMore).toHaveBeenCalled();
-      move("ArrowUp", 121 - columns);
-      if (view === "timeline") expect(document.activeElement).toHaveClass("programme-guide__programme");
-
-      const south = channelFixture({ id: "south", name: "South Coast", group: "South", number: 200 });
-      guide.rerender({ activeGroup: "South", hasMore: false, rows: [{ channel: south, programmes: [], programmesTruncated: false }] });
-      expect(screen.getByRole("button", { name: "Tune South Coast" })).toBeVisible();
-      expect(board.querySelectorAll(".programme-guide__row")).toHaveLength(1);
-    } finally {
-      bounds.mockRestore();
-      height.mockRestore();
-    }
-  });
-});

@@ -1,21 +1,6 @@
 import { useEffect, useRef } from "react";
 import { playerFullscreenButton } from "./stage-dom";
 
-/** What the shell knows of the picture when a phone is turned. */
-export interface TurnFullscreenPicture {
-  /**
-   * A turn onto the side should take the picture fullscreen: there is a live
-   * picture in the page and it is what the viewer is looking at. A turn made
-   * while browsing the guide, or with nothing playing, only turns the layout.
-   */
-  readonly watching: boolean;
-  /**
-   * The picture moves with its box. A native picture that is paused or has
-   * failed stays where it was, so leaving fullscreen under it must wait.
-   */
-  readonly follows: boolean;
-}
-
 /**
  * Takes the picture fullscreen when a phone is turned on its side, and back
  * out when it is turned upright again.
@@ -23,14 +8,10 @@ export interface TurnFullscreenPicture {
  * A document may go fullscreen without a press only from inside the event
  * that reports the turn, so the player's own Full screen button is pressed
  * there, in the same task. Fullscreen the viewer asked for is theirs to
- * leave: turning back ends only fullscreen that a turn began. It ends it once
- * the picture can follow its box, which may be later than the turn.
+ * leave: turning back ends only fullscreen that a turn began.
  */
-export function useTurnFullscreen({
-  watching,
-  follows,
-}: TurnFullscreenPicture): void {
-  const picture = useRef({ watching, follows });
+export function useTurnFullscreen(watching: boolean): void {
+  const watchingRef = useRef(watching);
   const turns = useRef({
     /** The phone is on its side. */
     onSide: false,
@@ -41,13 +22,8 @@ export function useTurnFullscreen({
   });
 
   useEffect(() => {
-    picture.current = { watching, follows };
-    // Turned upright while the picture could not follow, the turn's
-    // fullscreen stayed. It ends now that the picture can.
-    if (follows) {
-      leaveTurnFullscreen(turns.current);
-    }
-  }, [watching, follows]);
+    watchingRef.current = watching;
+  }, [watching]);
 
   useEffect(() => {
     const orientation =
@@ -65,12 +41,10 @@ export function useTurnFullscreen({
       }
       state.onSide = next;
       if (!next) {
-        if (picture.current.follows) {
-          leaveTurnFullscreen(state);
-        }
+        leaveTurnFullscreen(state);
         return;
       }
-      if (!isHandheld() || !picture.current.watching || documentIsFullscreen()) {
+      if (!isHandheld() || !watchingRef.current || documentIsFullscreen()) {
         return;
       }
       const button = playerFullscreenButton();

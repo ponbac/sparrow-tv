@@ -21,14 +21,14 @@ export default defineConfig({
     },
   },
   test: {
-    environment: "jsdom",
+    environment: "node",
+    environmentMatchGlobs: [["**/*.test.tsx", "jsdom"]],
     setupFiles: ["./src/test/setup.ts"],
   },
   resolve: {
     alias: {
-      // The published UMD bundle bakes in legacy polyfill assignments that
-      // conflict with Tauri's `freezePrototype` hardening. Bundle the audited,
-      // repository-patched source entry so modern built-ins are left intact.
+      // Bundle the audited, repository-patched source entry (including the
+      // AC-3 parser fix) instead of the prebuilt UMD bundle.
       "mpegts.js": path.resolve(
         __dirname,
         "./node_modules/mpegts.js/src/mpegts.js",

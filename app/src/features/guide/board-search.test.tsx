@@ -1,13 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clientSchemas,
@@ -20,7 +14,7 @@ import {
 } from "../../client/contracts";
 import { channelFixture } from "../../test/channel-fixture";
 import { BoardSearch } from "./board-search";
-import type { SearchOnNow } from "./search-on-now";
+import { BoardSearchDesk } from "./board-search-desk";
 
 afterEach(cleanup);
 
@@ -153,24 +147,7 @@ describe("BoardSearch", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
-  it("does not offer results from a different catalog generation", async () => {
-    const client = searchClient(async () => success(REPLACEMENT_RESULTS));
-    renderSearch(client, CHANNEL_RESULTS.generation);
-
-    await userEvent.setup().type(
-      screen.getByRole("combobox", {
-        name: "Search channels and programmes",
-      }),
-      "news",
-    );
-
-    expect(
-      await screen.findByText("The channels changed while you searched."),
-    ).toBeVisible();
-    expect(screen.queryByText("World News")).not.toBeInTheDocument();
-  });
-
-  it("delegates a generation mismatch to catalog reconciliation", async () => {
+  it("rejects mismatched generation results and delegates retry to catalog reconciliation", async () => {
     const search = vi.fn(async () => success(REPLACEMENT_RESULTS));
     const onGenerationMismatch = vi.fn();
     renderSearch(
@@ -187,8 +164,13 @@ describe("BoardSearch", () => {
       }),
       "news",
     );
-    await user.click(await screen.findByRole("option", { name: /Search again/ }));
 
+    expect(
+      await screen.findByText("The channels changed while you searched."),
+    ).toBeVisible();
+    expect(screen.queryByText("World News")).not.toBeInTheDocument();
+
+    await user.click(await screen.findByRole("option", { name: /Search again/ }));
     expect(onGenerationMismatch).toHaveBeenCalledTimes(1);
     expect(search).toHaveBeenCalledTimes(1);
   });
@@ -204,12 +186,9 @@ describe("BoardSearch", () => {
       "news",
     );
     const result = await screen.findByRole("option", { name: /World News/ });
-    // The TV dims the Guide under open results by this root attribute.
-    expect(document.documentElement).toHaveAttribute("data-search-expanded");
     await user.click(result);
 
     expect(onTune).toHaveBeenCalledWith(CHANNEL);
-    expect(document.documentElement).not.toHaveAttribute("data-search-expanded");
   });
 
   it("shows a Quality Variant hit by Channel Number, base name and quality", async () => {
@@ -251,133 +230,123 @@ describe("BoardSearch", () => {
     ).toHaveTextContent(/^101SVT1FHDSweden$/u);
   });
 
-  it("folds a guide row's Quality Variants into one TV result that tunes the best", async () => {
-    const svt = (quality: "sd" | "hd" | "fhd") =>
-      channelFixture({
-        id: `svt1-${quality}`,
-        name: `SVT1 ${quality.toUpperCase()}`,
-        group: "Sweden",
-        number: 101,
-        variant: { quality, baseName: "SVT1" },
-        icon: "http://logos.example/svt1.png",
-      });
-    const page = {
-      generation: CHANNEL_RESULTS.generation,
-      items: [svt("hd"), svt("sd"), svt("fhd")],
-      next: null,
-    };
-    const onTune = vi.fn();
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+  it("preserves the highlighted suggestion during IME composition and resumes after compositionEnd", async () => {
+    const client = searchClient(async () => success(MIXED_CHANNEL_RESULTS));
+    renderSearch(client, MIXED_CHANNEL_RESULTS.generation);
+    const input = screen.getByRole("combobox", {
+      name: "Search channels and programmes",
     });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <BoardSearch
-          television
-          client={searchClient(
-            async () =>
-              success(
-                clientSchemas.searchResults.parse({
-                  generation: 7,
-                  channels: page,
-                  programmes: { generation: 7, items: [], next: null },
-                }),
-              ),
-            async () => success(page),
-          )}
-          generation={CHANNEL_RESULTS.generation}
-          excludedGroups={new Set()}
-          onGenerationMismatch={() => undefined}
-          onPreparePlayback={() => undefined}
-          onTune={onTune}
-        />
-      </QueryClientProvider>,
-    );
-    const user = userEvent.setup();
 
-    await user.type(
-      screen.getByRole("combobox", { name: "Search channels and programmes" }),
-      "svt",
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "news" } });
+    await screen.findByText("World News");
+    await waitFor(() =>
+      expect(input.getAttribute("aria-activedescendant")).toBeTruthy(),
     );
-    const results = await screen.findAllByRole("option", { name: /SVT1/ });
+    const firstActive = input.getAttribute("aria-activedescendant");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    const trackedActive = input.getAttribute("aria-activedescendant");
+    expect(trackedActive).not.toBe(firstActive);
 
-    expect(results).toHaveLength(1);
-    expect(results[0]).toHaveTextContent(/^101101SVT1SDHDFHDSweden$/u);
-    await user.click(results[0] as HTMLElement);
-    expect(onTune).toHaveBeenCalledWith(svt("fhd"));
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: "ArrowDown", isComposing: true });
+    expect(input.getAttribute("aria-activedescendant")).toBe(trackedActive);
+
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    await waitFor(() =>
+      expect(input.getAttribute("aria-activedescendant")).not.toBe(trackedActive),
+    );
   });
 
-  it("says under a TV desk hit what is on now, from the guide rows already read", async () => {
-    const svt = (quality: "hd" | "fhd") =>
-      channelFixture({
-        id: `svt1-${quality}`,
-        name: `SVT1 ${quality.toUpperCase()}`,
-        group: "Sweden",
-        number: 1,
-        variant: { quality, baseName: "SVT1" },
-      });
-    const unread = channelFixture({ id: "svt24", name: "SVT24", group: "News", number: 36 });
-    const page = {
-      generation: CHANNEL_RESULTS.generation,
-      items: [svt("hd"), svt("fhd"), unread],
-      next: null,
-    };
-    const onNow: SearchOnNow = {
-      // Only the HD variant's row has been read; the hit tunes FHD.
-      programmes: new Map([
-        [
-          svt("hd").id,
-          [
-            {
-              title: "Matresan: Norrland",
-              startsAt: clientSchemas.isoInstant.parse("2026-11-22T07:15:00Z"),
-              endsAt: clientSchemas.isoInstant.parse("2026-11-22T08:45:00Z"),
-            },
-          ],
-        ],
-      ]),
-      now: new Date("2026-11-22T08:04:00Z"),
+  it("offers Search again on stale-cursor and returns focus to the trigger when dismissed", async () => {
+    const onGenerationMismatch = vi.fn();
+    let resolvePage2:
+      | ((result: ClientResult<Page<typeof CHANNEL>>) => void)
+      | undefined;
+    let calls = 0;
+    const client: Pick<SparrowClient, "searchChannels"> = {
+      searchChannels: vi.fn((input: SearchPageInput) => {
+        void input;
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve(
+            success(
+              clientSchemas.searchChannelsPageFor({ limit: 1 }).parse({
+                generation: 7,
+                items: [CHANNEL],
+                next: "cursor-2",
+              }),
+            ),
+          );
+        }
+        return new Promise<ClientResult<Page<typeof CHANNEL>>>((resolve) => {
+          resolvePage2 = resolve;
+        });
+      }),
     };
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    const user = userEvent.setup();
+    function DeskHost() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button type="button" id="search-trigger">
+            Trigger
+          </button>
+          <BoardSearchDesk
+            client={client}
+            generation={CHANNEL_RESULTS.generation}
+            term="news"
+            excludedGroups={new Set()}
+            open={open}
+            onOpenChange={setOpen}
+            onTermChange={() => undefined}
+            onGenerationMismatch={onGenerationMismatch}
+            onPreparePlayback={() => undefined}
+            onTune={() => undefined}
+            returnFocusElement={() => document.getElementById("search-trigger")}
+          />
+        </>
+      );
+    }
+
     render(
       <QueryClientProvider client={queryClient}>
-        <BoardSearch
-          television
-          client={searchClient(
-            async () =>
-              success(
-                clientSchemas.searchResults.parse({
-                  generation: 7,
-                  channels: page,
-                  programmes: { generation: 7, items: [], next: null },
-                }),
-              ),
-            async () => success(page),
-          )}
-          generation={CHANNEL_RESULTS.generation}
-          excludedGroups={new Set()}
-          onNow={onNow}
-          onGenerationMismatch={() => undefined}
-          onPreparePlayback={() => undefined}
-          onTune={() => undefined}
-        />
+        <DeskHost />
       </QueryClientProvider>,
     );
-    const user = userEvent.setup();
-
-    await user.type(
-      screen.getByRole("combobox", { name: "Search channels and programmes" }),
-      "svt",
-    );
-    await user.keyboard("{Enter}");
-
     expect(
-      await screen.findByRole("button", { name: "Tune SVT1 FHD" }),
-    ).toHaveTextContent(/Matresan: Norrland41 min left/u);
-    expect(screen.getByRole("button", { name: "Tune SVT24" })).toHaveTextContent(
-      /^3636SVT24News$/u,
+      await screen.findByRole("button", { name: "Tune World News" }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "More channels" }));
+    const nextGeneration = clientSchemas.groupsPage.parse({
+      generation: 8,
+      items: [],
+      next: null,
+    }).generation;
+    await act(async () => {
+      resolvePage2?.({
+        ok: false,
+        error: {
+          _tag: "stale-cursor",
+          current: nextGeneration,
+        },
+      });
+    });
+    const searchAgain = await screen.findByRole("button", {
+      name: "Search again",
+    });
+    expect(searchAgain).toBeVisible();
+    await user.click(searchAgain);
+    expect(onGenerationMismatch).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(searchAgain, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Trigger" })).toHaveFocus(),
     );
   });
 

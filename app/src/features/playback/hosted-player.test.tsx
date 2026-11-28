@@ -29,10 +29,14 @@ describe("HostedPlayer", () => {
         client={createHttpSparrowClient()} engine={engine.value} onStop={() => undefined} />,
     );
     await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText("On air")).toBeVisible();
     act(() => engine.fail("stream-interrupted"));
 
     expect(engine.events).toEqual(["start", "stop"]);
     expect(screen.getByText("Reconnecting")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /Reconnect signal/ }),
+    ).toBeVisible();
     await act(async () => { await vi.advanceTimersByTimeAsync(999); });
     expect(engine.events).toEqual(["start", "stop"]);
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
@@ -46,6 +50,7 @@ describe("HostedPlayer", () => {
     render(<HostedPlayer channel={channel("channel-one", "World News")}
       client={createHttpSparrowClient()} engine={engine.value} onStop={() => undefined} />);
     await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText("On air")).toBeVisible();
     act(() => engine.fail("stream-interrupted"));
     fireEvent.click(screen.getByRole("button", { name: "Reconnect signal" }));
     await act(async () => { await Promise.resolve(); });
@@ -334,8 +339,6 @@ describe("HostedPlayer", () => {
 
   it("turns exhausted engine recovery into actionable safe copy", async () => {
     vi.useFakeTimers();
-    const privateDiagnostic =
-      "https://viewer:secret@provider.invalid/live?token=private";
     const engine: HostedPlaybackEngine = {
       start: ({ onFailure }) => {
         onFailure("source-timeout");
@@ -357,35 +360,6 @@ describe("HostedPlayer", () => {
       screen.getByText("The signal took too long to answer"),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: /Try signal again/ })).toBeVisible();
-    expect(document.body.textContent).not.toContain(privateDiagnostic);
-    expect(document.body.textContent).not.toContain("viewer:secret");
-  });
-
-  it("leaves the on-air state when a live response ends", async () => {
-    let interrupt: (() => void) | undefined;
-    const engine: HostedPlaybackEngine = {
-      start: ({ onFailure, video }) => {
-        interrupt = () => onFailure("stream-interrupted");
-        video.dispatchEvent(new Event("playing"));
-        return { stop: () => undefined };
-      },
-    };
-    render(
-      <HostedPlayer
-        channel={channel("channel-one", "World News")}
-        client={createHttpSparrowClient()}
-        engine={engine}
-        onStop={vi.fn()}
-      />,
-    );
-    expect(await screen.findByText("On air")).toBeVisible();
-
-    act(() => interrupt?.());
-
-    expect(await screen.findByText("Reconnecting")).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: /Reconnect signal/ }),
-    ).toBeVisible();
   });
 
   it("does not offer a futile retry for unsupported media", async () => {

@@ -1,13 +1,11 @@
 import { QueryClient } from "@tanstack/react-query";
-import type { SparrowRuntime } from "./runtime";
 
-/** Local IPC remains usable offline; hosted requests follow network availability. */
-export function createSparrowQueryClient(runtime: SparrowRuntime["_tag"]): QueryClient {
-  const networkMode = runtime === "installed" ? "always" : "online";
+/** Hosted requests follow browser network availability without blind retries. */
+export function createSparrowQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
-      queries: { retry: false, refetchOnWindowFocus: false, networkMode },
-      mutations: { networkMode },
+      queries: { retry: false, refetchOnWindowFocus: false, networkMode: "online" },
+      mutations: { networkMode: "online" },
     },
   });
 }

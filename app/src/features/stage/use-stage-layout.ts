@@ -1,8 +1,4 @@
-import { fullscreenElement, subscribeToFullscreen } from "./playback-fullscreen";
-import { skipToken, useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import type { SparrowClient } from "../../client/contracts";
-import { successfulQueryResult } from "../../client/query-result";
 
 /** A window this large has room to lay the chrome over the picture. */
 const THEATER_VIEWPORT = "(min-width: 1051px) and (min-height: 601px)";
@@ -15,47 +11,25 @@ const SHORT_LANDSCAPE =
  */
 export type StageLayout = "theater" | "pocket";
 
-/** Splits a sideways phone into two panes. A television keeps watch and guide modes. */
-export function useSplitPocket(television: boolean): boolean {
-  return useSyncExternalStore(subscribeToShortLandscape, hasShortLandscape) && !television;
+/** Splits a sideways phone into two panes. */
+export function useSplitPocket(): boolean {
+  return useSyncExternalStore(subscribeToShortLandscape, hasShortLandscape);
 }
 
 /**
- * Reads whether page content may be drawn over the picture. Hosted always
- * may and reads nothing. Installed asks its shell once; until that answers,
- * and when it fails, nothing may cover the picture.
+ * Chooses the layout for the current window. Theater needs a roomy viewport,
+ * including in root fullscreen. Player-only fullscreen stays pocket so its
+ * controls cannot be portalled outside it. A platform without media queries
+ * is pocket.
  */
-export function usePictureOverlay(
-  runtime: "hosted" | "installed",
-  client: Pick<SparrowClient, "capabilities">,
-): boolean {
-  const capabilities = useQuery({
-    queryKey: ["capabilities"],
-    queryFn:
-      runtime === "installed"
-        ? ({ signal }) => successfulQueryResult(client.capabilities({ signal }))
-        : skipToken,
-    retry: false,
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-  return (
-    runtime === "hosted" || (capabilities.data?.value.pictureOverlay ?? false)
-  );
-}
-
-/**
- * Chooses the layout for the current window. Theater always needs the overlay
- * capability and a roomy viewport, including in root fullscreen. Player-only
- * fullscreen stays pocket so its controls cannot be portalled outside it.
- * A platform without media queries is pocket.
- */
-export function useStageLayout(pictureOverlay: boolean): StageLayout {
+export function useStageLayout(): StageLayout {
   const roomy = useSyncExternalStore(subscribeToViewport, hasTheaterViewport);
   return useSyncExternalStore(subscribeToFullscreen, () => {
-    if (!pictureOverlay || !roomy) return "pocket";
-    const fullscreen = fullscreenElement();
+    if (!roomy) return "pocket";
+    const fullscreen = document.fullscreenElement ?? null;
     return fullscreen === null || fullscreen === document.documentElement
-      ? "theater" : "pocket";
+      ? "theater"
+      : "pocket";
   });
 }
 
@@ -68,10 +42,15 @@ export function useStageFullscreenTarget(
   layout: StageLayout,
 ): HTMLElement | null {
   return useSyncExternalStore(subscribeToFullscreen, () =>
-    layout === "theater" || fullscreenElement() === document.documentElement
+    layout === "theater" || document.fullscreenElement === document.documentElement
       ? document.documentElement
       : null,
   );
+}
+
+function subscribeToFullscreen(onChange: () => void): () => void {
+  document.addEventListener("fullscreenchange", onChange);
+  return () => document.removeEventListener("fullscreenchange", onChange);
 }
 
 function subscribeToViewport(onChange: () => void): () => void {
