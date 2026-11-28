@@ -15,7 +15,7 @@ use sparrow_source_http::HttpPlaybackAccess;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
-    time::{sleep, timeout},
+    time::timeout,
 };
 
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -33,26 +33,26 @@ async fn plays_an_opaque_source_retains_its_picture_on_pause_and_clears_it_on_st
         .finish_open()
         .await
         .unwrap();
-    catalog
+    let status = catalog
         .replace_configuration(
             SourceConfigurationUpdate::parse(format!("{origin}/catalog.m3u"), None).unwrap(),
         )
         .await
         .unwrap();
+    assert!(
+        status.generation().is_some(),
+        "fixture catalog should be ready"
+    );
     let core = catalog.core().clone();
-    let channel = timeout(DEADLINE, async {
-        loop {
-            let query = ChannelQuery::all(PageRequest::first(PageLimit::new(1).unwrap()));
-            if let Ok(page) = core.list_channels(query)
-                && let Some(channel) = page.items().first()
-            {
-                break channel.id().clone();
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("fixture catalog should be ready");
+    let query = ChannelQuery::all(PageRequest::first(PageLimit::new(1).unwrap()));
+    let channel = core
+        .list_channels(query)
+        .expect("fixture catalog should be ready")
+        .items()
+        .first()
+        .expect("fixture catalog has a channel")
+        .id()
+        .clone();
 
     let manager = Arc::new(PlaybackManager::new(
         core.clone(),

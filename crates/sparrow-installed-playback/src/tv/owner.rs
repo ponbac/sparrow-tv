@@ -8,8 +8,7 @@ use tokio::{
 };
 
 use crate::{
-    AudioTrackId, NativeStreamHandle, PlaybackManagerError, PlaybackRestartIntent,
-    PlaybackSessionId,
+    AudioTrackId, NativeStreamHandle, PlaybackManagerError, PlaybackSessionId,
     android::{
         AndroidPlaybackControls, AndroidPlaybackError, AndroidPlaybackIdentity,
         AndroidPlaybackPhase, AndroidPlaybackViewport, AndroidPresentationGate,
@@ -453,7 +452,7 @@ impl Owner {
         };
         let audio = self.audio_request.take().zip(session.last_handle.clone());
         let request = if let Some((track, handle)) = audio {
-            Open::Restart(handle, PlaybackRestartIntent::SelectAudio(track))
+            Open::Restart(handle, track)
         } else if session.opens == 0 {
             Open::Start(session.target.channel.clone())
         } else {

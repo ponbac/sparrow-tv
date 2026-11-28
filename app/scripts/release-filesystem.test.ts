@@ -166,6 +166,9 @@ describe("release filesystem trust boundary", () => {
       expect(await readFile(join(output, "verdict.json"), "utf8")).toBe(
         "trusted",
       );
+      expect(await readFile(join(output, "receipt.txt"), "utf8")).toBe(
+        "complete",
+      );
       expect((await readdir(root)).sort()).toEqual(["sealed"]);
       expect(parentSyncs).toBe(1);
     } finally {

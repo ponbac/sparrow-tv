@@ -1137,15 +1137,24 @@ fn status_text(status: SearchStatus, view: SearchView) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use chrono::DateTime;
     use gpui::{px, size};
+    use sparrow_installed_catalog::{InstalledCatalog, SourceConfigurationUpdate};
     use sparrow_tv_guide::search::{SearchState, SearchView};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        time::timeout,
+    };
 
     use crate::guide_view::playback::{FullscreenFrame, picture_rect};
 
     use super::{
         BAND_TOP, INLINE_POPUP_Y, InlineGeometry, InlineRow, Layout, RowScroll, SearchFocus,
-        SearchHit, SearchPanel, SearchViewport, desk_x, inline_slice, search_editor_rect,
-        search_hit,
+        SearchFrame, SearchHit, SearchPanel, SearchViewport, desk_x, inline_slice,
+        search_editor_rect, search_hit,
     };
     use crate::guide_view::{POCKET_GUTTER, PocketClass, Pointer, Profile};
 
@@ -1273,32 +1282,102 @@ mod tests {
 
     #[test]
     fn inline_icon_requests_stay_inside_the_rendered_clip() {
-        let rows = [
-            InlineRow::Desk,
-            InlineRow::Retry,
-            InlineRow::Notice("Three"),
-            InlineRow::Notice("Four"),
-        ];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = runtime
+            .block_on(async {
+                timeout(Duration::from_secs(5), async {
+                    let playlist = concat!(
+                        "#EXTM3U\n",
+                        "#EXTINF:-1 tvg-logo=\"https://icons.fixture.invalid/1.png\" group-title=\"News\",Signal One\n",
+                        "https://media.fixture.invalid/1.ts\n",
+                        "#EXTINF:-1 tvg-logo=\"https://icons.fixture.invalid/2.png\" group-title=\"News\",Signal Two\n",
+                        "https://media.fixture.invalid/2.ts\n",
+                        "#EXTINF:-1 tvg-logo=\"https://icons.fixture.invalid/3.png\" group-title=\"News\",Signal Three\n",
+                        "https://media.fixture.invalid/3.ts\n",
+                        "#EXTINF:-1 tvg-logo=\"https://icons.fixture.invalid/4.png\" group-title=\"News\",Signal Four\n",
+                        "https://media.fixture.invalid/4.ts\n",
+                    );
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let address = listener.local_addr().unwrap();
+                    let server = tokio::spawn(async move {
+                        let (mut socket, _) = listener.accept().await.unwrap();
+                        let mut buffer = [0_u8; 1024];
+                        let _ = socket.read(&mut buffer).await.unwrap();
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{playlist}",
+                            playlist.len()
+                        );
+                        socket.write_all(response.as_bytes()).await.unwrap();
+                    });
+                    let root = tempfile::tempdir().unwrap();
+                    let catalog = InstalledCatalog::prepare(root.path())
+                        .unwrap()
+                        .finish_open()
+                        .await
+                        .unwrap();
+                    let status = catalog
+                        .replace_configuration(
+                            SourceConfigurationUpdate::parse(
+                                format!("http://{address}/channels.m3u"),
+                                None,
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    server.await.unwrap();
+
+                    let mut state = SearchState::new(status.generation());
+                    let _ = state.set_view(SearchView::Inline);
+                    let ticket = state.set_term("Signal").unwrap();
+                    let read = state.finish_debounce(ticket).unwrap();
+                    let _ = state.complete(read.run(catalog.core()));
+                    state
+                })
+                .await
+            })
+            .expect("fixture search setup should finish within deadline");
+
+        let panel = || SearchPanel {
+            marker: None,
+            state: &state,
+            display_term: "Signal",
+            focus: SearchFocus::Channel(2),
+            editing: false,
+            has_exclusions: false,
+            docked: false,
+            families: &[],
+            now: DateTime::UNIX_EPOCH,
+        };
         let short = Layout {
             unit: 1.,
             height: INLINE_POPUP_Y + 124.,
             ..Layout::new(Profile::Tv, size(px(1920.), px(1080.)))
         };
-        let slice = inline_slice(short, Some(SearchFocus::Retry), &rows, RowScroll::default());
-        assert_eq!(slice.visible, 1..3);
-        assert_eq!(slice.rendered, 1..3);
+        let mut viewport = SearchViewport::default();
+        let frame = SearchFrame::new(short, panel(), &mut viewport);
+        let visible_urls: Vec<&str> = frame
+            .visible_icons()
+            .into_iter()
+            .map(|icon| icon.as_str())
+            .collect();
+        assert_eq!(
+            visible_urls,
+            vec![
+                "https://icons.fixture.invalid/2.png",
+                "https://icons.fixture.invalid/3.png",
+            ]
+        );
 
         let clipped = Layout {
             height: INLINE_POPUP_Y,
             ..short
         };
-        let slice = inline_slice(
-            clipped,
-            Some(SearchFocus::Retry),
-            &rows,
-            RowScroll::default(),
-        );
-        assert!(slice.visible.is_empty());
-        assert_eq!(slice.rendered, 1..3);
+        let mut clipped_viewport = SearchViewport::default();
+        let clipped_frame = SearchFrame::new(clipped, panel(), &mut clipped_viewport);
+        assert!(clipped_frame.visible_icons().is_empty());
     }
 }

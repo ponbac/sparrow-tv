@@ -15,9 +15,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  rust:
+    name: rust-${{ matrix.part }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - lint
+          - test
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Check out exact revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,6 +40,27 @@ jobs:
           version: 2026.8.12
           sha256: f2092b1e67f0abc8803d3be120dd2bc5b656dd99680ba3159f710e149da10d05
           cache: false
+          install_args: just
+
+      - name: Install pinned host Rust toolchain
+        env:
+          RUST_PART: ${{ matrix.part }}
+        run: |
+          channel="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
+          test -n "$channel"
+          components=()
+          if [[ "$RUST_PART" == "lint" ]]; then
+            components=(--component rustfmt --component clippy)
+          fi
+          rustup toolchain install "$channel" --profile minimal "${components[@]}" --no-self-update
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$channel" >> "$GITHUB_ENV"
+
+      - name: Restore Cargo dependency cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ubuntu-22.04-${{ matrix.part }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install Linux compile dependencies
         run: |
@@ -43,8 +74,28 @@ jobs:
             lld \
             pkg-config
 
-      - name: Run provider-free deterministic checks
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        run: just ci
+      - name: Run Rust ${{ matrix.part }} checks
+        run: just check-rust-${{ matrix.part }}
 
+  app:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned repository tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          version: 2026.8.12
+          sha256: f2092b1e67f0abc8803d3be120dd2bc5b656dd99680ba3159f710e149da10d05
+          cache: false
+          install_args: bun just shellcheck
+
+      - name: Run app, release contract, and shell checks
+        run: |
+          just check-app
+          just release-contract-check
+          just hosted-shell-check

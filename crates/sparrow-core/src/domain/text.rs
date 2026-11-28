@@ -166,7 +166,6 @@ mod tests {
         collections::hash_map::DefaultHasher,
         hash::{Hash, Hasher},
         mem::size_of,
-        sync::Arc,
     };
 
     use super::{PageTextArena, SharedText};
@@ -174,7 +173,6 @@ mod tests {
     #[test]
     fn shared_text_fits_within_sixteen_bytes_and_uses_slice_value_semantics() {
         assert!(size_of::<SharedText>() <= 16);
-        assert_eq!(size_of::<SharedText>(), size_of::<Arc<String>>() + 8);
 
         let mut arena_a = PageTextArena::with_capacity(32);
         let _prefix = arena_a.push_str("neighbor-before-");

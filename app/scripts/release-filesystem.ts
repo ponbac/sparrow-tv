@@ -58,7 +58,6 @@ export interface ReleaseFilesystemTestHooks {
   beforeDirectoryPublish?(): void | Promise<void>;
   afterTemporaryFileOpen?(): void | Promise<void>;
   beforeFilePublish?(): void | Promise<void>;
-  beforeParentSync?(): void | Promise<void>;
 }
 
 /** A safe filesystem rejection suitable for translation at a release CLI boundary. */
@@ -255,7 +254,6 @@ export async function writeReleasePrivateFile(
     } finally {
       await published.close();
     }
-    await options.testHooks?.beforeParentSync?.();
     await target.syncParent();
   } finally {
     await handle?.close();
@@ -342,7 +340,6 @@ export async function writeReleasePrivateDirectory(
     } finally {
       await published.close();
     }
-    await options.testHooks?.beforeParentSync?.();
     await target.syncParent();
   } finally {
     await directory?.close();

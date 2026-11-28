@@ -152,7 +152,13 @@ describe("hosted hard-cutover domain", () => {
         observation: {
           ...raw,
           steps: [
-            { ...raw.steps[0], endpoint: replacementEndpoint("candidate", REHEARSED_AT) },
+            {
+              ...raw.steps[0],
+              endpoint: {
+                ...replacementEndpoint("candidate", REHEARSED_AT),
+                role: "baseline",
+              },
+            },
             raw.steps[1],
             raw.steps[2],
           ],

@@ -121,11 +121,12 @@ mod tests {
     };
 
     use super::{
-        HEALTH_REQUEST, Invocation, MAX_HEALTH_RESPONSE_BYTES, ProbeTarget, is_healthy_response,
-        probe_health,
+        Invocation, MAX_HEALTH_RESPONSE_BYTES, ProbeTarget, is_healthy_response, probe_health,
     };
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(1);
+    const EXPECTED_REQUEST: &[u8] =
+        b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:33733\r\nConnection: close\r\n\r\n";
 
     #[test]
     fn command_line_selects_only_the_exact_healthcheck_mode() {
@@ -148,10 +149,12 @@ mod tests {
         ));
 
         for response in [
+            b"HTTP/1.1 500 Internal Server Error\r\n\r\n{\"status\":\"ok\"}".as_slice(),
             b"HTTP/1.1 503 Service Unavailable\r\n\r\n{\"status\":\"ok\"}".as_slice(),
             b"HTTP/1.0 200 OK\r\n\r\n{\"status\":\"ok\"}".as_slice(),
             b"HTTP/1.1 200 OK\r\n\r\n{\"status\":\"stale\"}".as_slice(),
             b"HTTP/1.1 200 OK\r\n\r\n{\"status\":\"ok\"}\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\n\r\n{\"status\":\"ok\"}private".as_slice(),
             b"HTTP/1.1 200 OK\r\ncontent-length: 15\r\n{\"status\":\"ok\"}".as_slice(),
             b"not-http\r\n\r\n{\"status\":\"ok\"}".as_slice(),
         ] {
@@ -167,29 +170,35 @@ mod tests {
         );
 
         assert!(probe_health(target));
-        assert_eq!(server.join().expect("fixture server exits"), HEALTH_REQUEST);
+        assert_eq!(
+            server.join().expect("fixture server exits"),
+            EXPECTED_REQUEST
+        );
     }
 
     #[test]
-    fn probe_rejects_failure_status_and_extra_body_bytes() {
-        for response in [
-            b"HTTP/1.1 500 Internal Server Error\r\n\r\n{\"status\":\"ok\"}".to_vec(),
-            b"HTTP/1.1 200 OK\r\n\r\n{\"status\":\"ok\"}private".to_vec(),
-        ] {
-            let (target, server) = response_server(response);
-            assert!(!probe_health(target));
-            server.join().expect("fixture server exits");
-        }
-    }
+    fn probe_accepts_below_and_rejects_at_the_four_kibibyte_cap() {
+        let build_padded = |total_bytes: usize| {
+            let prefix = b"HTTP/1.1 200 OK\r\nx-pad: ";
+            let suffix = b"\r\n\r\n{\"status\":\"ok\"}";
+            let pad_len = total_bytes - prefix.len() - suffix.len();
+            let mut response = Vec::with_capacity(total_bytes);
+            response.extend_from_slice(prefix);
+            response.resize(prefix.len() + pad_len, b'a');
+            response.extend_from_slice(suffix);
+            assert_eq!(response.len(), total_bytes);
+            response
+        };
 
-    #[test]
-    fn probe_rejects_a_response_that_reaches_the_four_kibibyte_cap() {
-        let mut response = b"HTTP/1.1 200 OK\r\n\r\n{\"status\":\"ok\"}".to_vec();
-        response.resize(MAX_HEALTH_RESPONSE_BYTES, b' ');
-        let (target, server) = response_server(response);
+        let (below_target, below_server) =
+            response_server(build_padded(MAX_HEALTH_RESPONSE_BYTES - 1));
+        assert!(probe_health(below_target));
+        below_server.join().expect("fixture server exits");
 
-        assert!(!probe_health(target));
-        server.join().expect("fixture server exits");
+        let (at_cap_target, at_cap_server) =
+            response_server(build_padded(MAX_HEALTH_RESPONSE_BYTES));
+        assert!(!probe_health(at_cap_target));
+        at_cap_server.join().expect("fixture server exits");
     }
 
     #[test]
@@ -216,7 +225,10 @@ mod tests {
 
         assert!(!probe_health(target));
         release_sender.send(()).expect("fixture server is released");
-        assert_eq!(server.join().expect("fixture server exits"), HEALTH_REQUEST);
+        assert_eq!(
+            server.join().expect("fixture server exits"),
+            EXPECTED_REQUEST
+        );
     }
 
     #[test]
@@ -247,7 +259,7 @@ mod tests {
     }
 
     fn read_health_request(stream: &mut impl Read) -> Vec<u8> {
-        let mut request = vec![0; HEALTH_REQUEST.len()];
+        let mut request = vec![0; EXPECTED_REQUEST.len()];
         stream
             .read_exact(&mut request)
             .expect("fixture request is readable");

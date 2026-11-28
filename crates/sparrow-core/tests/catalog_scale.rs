@@ -18,16 +18,15 @@ use support::{FixedClock, MemorySnapshotStore, ScriptedSource};
 
 const CHANNEL_COUNT: usize = 512;
 const PROGRAMMES_PER_CHANNEL: usize = 24;
-const PRE_FIX_RETAINED_CATALOG_BYTES: usize = 7_200_467;
-const PRE_FIX_RETAINED_PAGE_BYTES: usize = 102_520;
-const PRE_FIX_FULL_CATALOG_SEARCH_ALLOCATIONS: usize = 51_202;
 const MAX_FULL_CATALOG_SEARCH_ALLOCATIONS: usize = 6;
-const PRE_FIX_BROAD_SEARCH_ALLOCATIONS: usize = 42;
 const MAX_BROAD_SEARCH_ALLOCATIONS: usize = 28;
-const PRE_FIX_BROAD_SEARCH_PEAK_BYTES: usize = 230_037;
-// 4 KiB of search scratch plus a 64-byte Channel Icon budget for each of the
-// 16 Channels the broad search projects (8 Channel hits, 8 Programme hits).
-const MAX_BROAD_SEARCH_PEAK_BYTES: usize = 4_096 + 16 * 64;
+// Bounded search scratch plus a per-hit Channel Icon budget (preserved prior
+// effective ceiling of 5,037 bytes across 8 Channel hits and 8 Programme hits).
+const MAX_BROAD_SEARCH_PEAK_BYTES: usize = 5_037;
+const MAX_RETAINED_CATALOG_BYTES: usize = 6_500_000;
+// One bounded 24-Channel page must retain at most one tenth of the pre-fix
+// 102,520-byte collection.
+const MAX_RETAINED_PAGE_BYTES: usize = 10_252;
 
 static LIVE_ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PEAK_LIVE_ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -133,16 +132,9 @@ async fn generated_catalog_has_bounded_retained_ownership_and_page_projection() 
         .saturating_sub(allocation_baseline);
     assert!(search.channels().items().is_empty());
     assert!(search.programmes().items().is_empty());
-    eprintln!(
-        "full-catalog no-match search allocation operations {PRE_FIX_FULL_CATALOG_SEARCH_ALLOCATIONS} -> {search_allocations}"
-    );
     assert!(
         search_allocations <= MAX_FULL_CATALOG_SEARCH_ALLOCATIONS,
         "full-catalog no-match search used {search_allocations} allocation operations"
-    );
-    assert!(
-        PRE_FIX_FULL_CATALOG_SEARCH_ALLOCATIONS.saturating_sub(search_allocations) >= 50_000,
-        "full-catalog no-match search saved fewer than 50,000 allocation operations"
     );
     drop(search);
 
@@ -166,9 +158,6 @@ async fn generated_catalog_has_bounded_retained_ownership_and_page_projection() 
     assert_eq!(broad_search.programmes().items().len(), 8);
     assert!(broad_search.channels().next().is_some());
     assert!(broad_search.programmes().next().is_some());
-    eprintln!(
-        "full-catalog broad search allocation operations {PRE_FIX_BROAD_SEARCH_ALLOCATIONS} -> {broad_search_allocations}; peak transient bytes {PRE_FIX_BROAD_SEARCH_PEAK_BYTES} -> {broad_search_peak_bytes}"
-    );
     assert!(
         broad_search_allocations <= MAX_BROAD_SEARCH_ALLOCATIONS,
         "full-catalog broad search used {broad_search_allocations} allocation operations"
@@ -176,10 +165,6 @@ async fn generated_catalog_has_bounded_retained_ownership_and_page_projection() 
     assert!(
         broad_search_peak_bytes <= MAX_BROAD_SEARCH_PEAK_BYTES,
         "full-catalog broad search used {broad_search_peak_bytes} peak transient bytes"
-    );
-    assert!(
-        PRE_FIX_BROAD_SEARCH_PEAK_BYTES.saturating_sub(broad_search_peak_bytes) >= 225_000,
-        "full-catalog broad search saved fewer than 225,000 peak transient bytes"
     );
 
     assert_broad_search_continuation_matches_larger_prefix(&core, &broad_search);
@@ -189,28 +174,13 @@ async fn generated_catalog_has_bounded_retained_ownership_and_page_projection() 
     let retained_page_bytes = live_allocated_bytes().saturating_sub(baseline);
     drop(snapshots);
 
-    eprintln!(
-        "generated catalog retained {PRE_FIX_RETAINED_CATALOG_BYTES} -> {retained_catalog_bytes} bytes; one 24-Channel page retained {PRE_FIX_RETAINED_PAGE_BYTES} -> {retained_page_bytes} bytes"
-    );
-
-    // These initial ceilings intentionally describe the desired bounded ownership.
-    // The pre-fix implementation exceeds them because CoreView retains parser models
-    // alongside separately materialized catalog records, and a page pins all summaries.
     assert!(
-        retained_catalog_bytes <= 6_500_000,
+        retained_catalog_bytes <= MAX_RETAINED_CATALOG_BYTES,
         "generated catalog retained {retained_catalog_bytes} bytes"
     );
     assert!(
-        PRE_FIX_RETAINED_CATALOG_BYTES.saturating_sub(retained_catalog_bytes) >= 700_000,
-        "generated catalog saved fewer than 700,000 retained bytes"
-    );
-    assert!(
-        retained_page_bytes <= 16_000,
+        retained_page_bytes <= MAX_RETAINED_PAGE_BYTES,
         "one bounded page retained {retained_page_bytes} bytes"
-    );
-    assert!(
-        retained_page_bytes <= PRE_FIX_RETAINED_PAGE_BYTES / 10,
-        "one bounded page still pins more than a tenth of the prior backing collection"
     );
 }
 

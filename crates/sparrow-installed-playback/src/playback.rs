@@ -252,17 +252,10 @@ impl PlaybackManagerError {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PlaybackRestartIntent {
-    Retry,
-    Resume,
-    SelectAudio(AudioTrackId),
-}
-
 pub(crate) enum NativePlaybackOpen {
     Start(ChannelId),
     Reopen,
-    Restart(NativeStreamHandle, PlaybackRestartIntent),
+    Restart(NativeStreamHandle, AudioTrackId),
 }
 
 /// Owns the only native provider connection and serializes all stream lifecycle
@@ -407,11 +400,11 @@ impl PlaybackManager {
                 reply,
             },
             NativePlaybackOpen::Reopen => ControlCommand::Reopen { session_id, reply },
-            NativePlaybackOpen::Restart(expected_stream_handle, intent) => {
+            NativePlaybackOpen::Restart(expected_stream_handle, track_id) => {
                 ControlCommand::Restart {
                     session_id,
                     expected_stream_handle,
-                    intent,
+                    track_id,
                     reply,
                 }
             }
@@ -564,11 +557,11 @@ impl PlaybackManager {
         &self,
         session_id: PlaybackSessionId,
         expected_stream_handle: NativeStreamHandle,
-        intent: PlaybackRestartIntent,
+        track_id: AudioTrackId,
     ) -> Result<StartedPlayback, PlaybackManagerError> {
         self.admit_native_open(
             session_id,
-            NativePlaybackOpen::Restart(expected_stream_handle, intent),
+            NativePlaybackOpen::Restart(expected_stream_handle, track_id),
         )
         .await?
         .await
@@ -679,7 +672,7 @@ enum ControlCommand {
     Restart {
         session_id: PlaybackSessionId,
         expected_stream_handle: NativeStreamHandle,
-        intent: PlaybackRestartIntent,
+        track_id: AudioTrackId,
         reply: DescriptorReply,
     },
     Stop {
@@ -999,7 +992,7 @@ impl PlaybackActor {
             ControlCommand::Restart {
                 session_id,
                 expected_stream_handle,
-                intent,
+                track_id,
                 reply,
             } if session_id == opening.session.id
                 && opening.session.last_stream_handle.as_ref() == Some(&expected_stream_handle) =>
@@ -1010,7 +1003,7 @@ impl PlaybackActor {
                     .take()
                     .expect("opening reply exists")
                     .send(Err(PlaybackManagerError::Cancelled));
-                self.begin_restart(opening.session, intent, reply)
+                self.begin_restart(opening.session, track_id, reply)
             }
             ControlCommand::Restart { reply, .. } => {
                 let _ = reply.send(Err(PlaybackManagerError::Cancelled));
@@ -1179,13 +1172,13 @@ impl PlaybackActor {
             ControlCommand::Restart {
                 session_id,
                 expected_stream_handle,
-                intent,
+                track_id,
                 reply,
             } if session_id == streaming.session.id
                 && expected_stream_handle == streaming.stream.handle =>
             {
                 drop(streaming.stream);
-                self.begin_restart(streaming.session, intent, reply)
+                self.begin_restart(streaming.session, track_id, reply)
             }
             ControlCommand::Restart { reply, .. } => {
                 let _ = reply.send(Err(PlaybackManagerError::Cancelled));
@@ -1343,14 +1336,14 @@ impl PlaybackActor {
             ControlCommand::Restart {
                 session_id,
                 expected_stream_handle,
-                intent,
+                track_id,
                 reply,
             } if session_id == reading.session.id
                 && reading.session.last_stream_handle.as_ref() == Some(&expected_stream_handle) =>
             {
                 drop(reading.pending);
                 let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
-                self.begin_restart(reading.session, intent, reply)
+                self.begin_restart(reading.session, track_id, reply)
             }
             ControlCommand::Restart { reply, .. } => {
                 let _ = reply.send(Err(PlaybackManagerError::Cancelled));
@@ -1485,12 +1478,12 @@ impl PlaybackActor {
             ControlCommand::Restart {
                 session_id,
                 expected_stream_handle,
-                intent,
+                track_id,
                 reply,
             } if session_id == session.id
                 && session.last_stream_handle.as_ref() == Some(&expected_stream_handle) =>
             {
-                self.begin_restart(session, intent, reply)
+                self.begin_restart(session, track_id, reply)
             }
             ControlCommand::Restart { reply, .. } => {
                 let _ = reply.send(Err(PlaybackManagerError::Cancelled));
@@ -1608,7 +1601,7 @@ impl PlaybackActor {
     fn begin_restart(
         &mut self,
         mut session: Session,
-        intent: PlaybackRestartIntent,
+        track_id: AudioTrackId,
         reply: DescriptorReply,
     ) -> ActorState {
         if !self.foreground {
@@ -1619,18 +1612,7 @@ impl PlaybackActor {
                 DormantReason::Suspended,
             );
         }
-        let request = match intent {
-            PlaybackRestartIntent::Retry | PlaybackRestartIntent::Resume => {
-                SelectionRequest::Continue {
-                    current: session.current_track.clone(),
-                    saved: self
-                        .dependencies
-                        .preferences
-                        .preference(&session.channel_id),
-                }
-            }
-            PlaybackRestartIntent::SelectAudio(track_id) => SelectionRequest::Requested(track_id),
-        };
+        let request = SelectionRequest::Requested(track_id);
         let activity = session
             .resume_activity
             .take()

@@ -373,6 +373,8 @@ impl SnapshotStore for CountingSnapshotStore {
 struct SnapshotState {
     next_token: u64,
     staged: HashMap<u64, Vec<u8>>,
+    discard_epg_bytes: bool,
+    epg_appended_bytes: usize,
     retained: HashMap<SnapshotSource, Vec<StoredSnapshot>>,
     scan_diagnostics: HashMap<SourceKind, Vec<SnapshotRecoveryReason>>,
     open_failures: HashSet<u64>,
@@ -392,6 +394,22 @@ struct StoredSnapshot {
 }
 
 impl MemorySnapshotStore {
+    pub fn discard_epg_bytes() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(SnapshotState {
+                discard_epg_bytes: true,
+                ..SnapshotState::default()
+            })),
+        }
+    }
+
+    pub fn epg_appended_bytes(&self) -> usize {
+        self.state
+            .lock()
+            .expect("snapshot state poisoned")
+            .epg_appended_bytes
+    }
+
     pub fn failing_activation(reason: StoreError) -> Self {
         Self {
             state: Arc::new(Mutex::new(SnapshotState {
@@ -662,9 +680,16 @@ impl SnapshotStore for MemorySnapshotStore {
     }
 
     async fn append(&self, stage: &SnapshotStage, chunk: Bytes) -> Result<(), StoreError> {
-        self.state
-            .lock()
-            .expect("snapshot state poisoned")
+        let mut state = self.state.lock().expect("snapshot state poisoned");
+        let discard_epg = state.discard_epg_bytes && stage.source().kind() == SourceKind::Epg;
+        if discard_epg {
+            if !state.staged.contains_key(&stage.token()) {
+                return Err(StoreError::Unavailable);
+            }
+            state.epg_appended_bytes += chunk.len();
+            return Ok(());
+        }
+        state
             .staged
             .get_mut(&stage.token())
             .ok_or(StoreError::Unavailable)?

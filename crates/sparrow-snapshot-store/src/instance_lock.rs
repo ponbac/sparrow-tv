@@ -66,33 +66,24 @@ mod tests {
     #[test]
     fn excludes_a_second_instance_and_releases_on_drop() {
         let directory = TempDir::new().expect("temporary directory");
-        let root = directory.path().join("private");
+        let canary = "private-instance-canary";
+        let root = directory.path().join(canary);
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
 
         let first = InstanceLock::acquire(&root).expect("first lock succeeds");
-        assert_eq!(
-            InstanceLock::acquire(&root).expect_err("second lock is excluded"),
-            InstanceLockError::AlreadyRunning
-        );
+        assert!(!format!("{first:?}").contains(canary));
+        let error = InstanceLock::acquire(&root).expect_err("second lock is excluded");
+        assert_eq!(error, InstanceLockError::AlreadyRunning);
+        assert!(!format!("{error:?} {error}").contains(canary));
         drop(first);
         InstanceLock::acquire(&root).expect("lock is released with its owner");
     }
 
     #[test]
-    fn diagnostics_do_not_expose_the_lock_path() {
-        let private_canary = "private-instance-canary";
-        for error in [
-            InstanceLockError::AlreadyRunning,
-            InstanceLockError::Unavailable,
-        ] {
-            assert!(!format!("{error:?} {error}").contains(private_canary));
-        }
-    }
-
-    #[test]
     fn refuses_a_symlinked_lock_without_changing_its_target() {
         let directory = TempDir::new().expect("temporary directory");
-        let root = directory.path().join("private");
+        let canary = "private-instance-canary";
+        let root = directory.path().join(canary);
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         let outside = directory.path().join("outside");
         fs::write(&outside, b"outside").expect("outside fixture writes");
@@ -100,10 +91,9 @@ mod tests {
             .expect("outside fixture permissions set");
         symlink(&outside, root.join(LOCK_FILE)).expect("lock symlink creates");
 
-        assert_eq!(
-            InstanceLock::acquire(&root).expect_err("lock symlink is rejected"),
-            InstanceLockError::Unavailable
-        );
+        let error = InstanceLock::acquire(&root).expect_err("lock symlink is rejected");
+        assert_eq!(error, InstanceLockError::Unavailable);
+        assert!(!format!("{error:?} {error}").contains(canary));
         assert_eq!(
             fs::metadata(outside)
                 .expect("outside metadata remains")
