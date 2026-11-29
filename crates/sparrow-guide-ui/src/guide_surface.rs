@@ -43,6 +43,7 @@ use source_flow::SourceFlow;
 
 const PREVIEW_DWELL: Duration = Duration::from_millis(300);
 const FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
+const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_millis(2500);
 
 #[derive(Clone, Copy)]
 pub struct GuideDiagnostics {
@@ -127,7 +128,7 @@ pub struct GuideSurface {
     tint_dwell: Option<Task<()>>,
     backdrop_motion: guide_view::BackdropMotion,
     editor_generation: u64,
-    active_editor: Option<(u64, TextTarget)>,
+    active_editor: Option<ActiveEditor>,
     search: SearchFlow,
     search_viewport: guide_view::SearchViewport,
     search_dwell: Option<Task<()>>,
@@ -158,6 +159,10 @@ pub struct GuideSurface {
     playback: PlaybackUi,
     pocket: pocket_ui::PocketState,
     pointer: PointerState,
+    update: crate::UpdateSnapshot,
+    startup_update_checked: bool,
+    last_prompt_eligible: Option<bool>,
+    _startup_update_check: Option<Task<()>>,
     _playback_updates: Option<Task<()>>,
     _variant_updates: Task<()>,
 }
@@ -173,6 +178,13 @@ enum PreviewFrame {
 enum TextTarget {
     GroupFilter,
     Search,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct ActiveEditor {
+    generation: u64,
+    target: TextTarget,
+    rect: [i32; 4],
 }
 
 #[derive(PartialEq, Eq)]
@@ -219,6 +231,7 @@ impl GuideSurface {
         }
         let host_id = host.id();
         let insets = host.initial_insets();
+        let update = host.initial_update();
         let now = Local::now().fixed_offset();
         let mut screen = GuideScreen::new(now.to_utc(), *now.offset(), HashSet::new());
         let viewport = window.viewport_size();
@@ -227,10 +240,11 @@ impl GuideSurface {
             (f32::from(viewport.width), f32::from(viewport.height)),
             None,
         );
-        screen.set_board_metrics(
-            guide_view::Layout::placed(profile, viewport, insets, Default::default())
-                .m
-                .board,
+        let initial_layout =
+            guide_view::Layout::placed(profile, viewport, insets, Default::default());
+        screen.set_board_metrics(initial_layout.m.board);
+        screen.set_update_toolbar_visible(
+            update.shows_indicator() && guide_view::band::fits_update_pill(initial_layout, false),
         );
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -375,6 +389,10 @@ impl GuideSurface {
             playback,
             pocket: Default::default(),
             pointer: PointerState::new(window.is_window_hovered(), window.is_window_active()),
+            update,
+            startup_update_checked: false,
+            last_prompt_eligible: None,
+            _startup_update_check: None,
             _playback_updates: None,
             _variant_updates: variant_updates,
         }
@@ -402,6 +420,13 @@ impl GuideSurface {
             self.retire_query_editor();
             self.icons.hide();
             self.source_visibility_changed(cx);
+            if activation.is_none() {
+                self._startup_update_check = None;
+                if self.last_prompt_eligible != Some(false) {
+                    self.last_prompt_eligible = Some(false);
+                    self.host.set_update_prompt_eligible(false);
+                }
+            }
         }
 
         if phase == Phase::StartupFailed {
@@ -415,6 +440,19 @@ impl GuideSurface {
         if resumed {
             self.observe_playback(cx);
             self.set_clock(Local::now().fixed_offset());
+            if !self.startup_update_checked && self.update.enabled() {
+                self._startup_update_check = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor()
+                        .timer(STARTUP_UPDATE_CHECK_DELAY)
+                        .await;
+                    let _ = view.update(cx, |view, _| {
+                        if view.activation == Some(activation) && view.update.enabled() {
+                            view.startup_update_checked = true;
+                            view.host.check_for_update(false);
+                        }
+                    });
+                }));
+            }
             let mut clock = self.now;
             self.clock = Some(cx.spawn(async move |view, cx| {
                 loop {
@@ -639,6 +677,24 @@ impl GuideSurface {
             HostEvent::LivePicture(image) => {
                 self.playback.set_live_picture(image, window, cx);
             }
+            HostEvent::Update(snapshot) => {
+                if snapshot.revision > 0 && snapshot.revision < self.update.revision {
+                    return;
+                }
+                self.update = snapshot;
+                if self.sources_sheet_open() && !self.update.enabled() {
+                    self.retire_disabled_update_focus();
+                }
+                let layout = self.layout(window);
+                self.sync_update_state(window, layout);
+                cx.notify();
+            }
+            HostEvent::RefreshUpdateEligibility => {
+                self.last_prompt_eligible = None;
+                let layout = self.layout(window);
+                self.sync_update_state(window, layout);
+                cx.notify();
+            }
             HostEvent::Back if self.activation.is_none() => self.host.finish(window),
             _ if self.activation.is_none() => {}
             HostEvent::Back if self.setup.is_some() => {
@@ -696,10 +752,11 @@ impl GuideSurface {
         edit: Edit,
         cx: &mut Context<Self>,
     ) -> Option<TextTarget> {
-        let (current, target) = self.active_editor?;
-        if current != generation {
+        let editor = self.active_editor?;
+        if editor.generation != generation {
             return None;
         }
+        let target = editor.target;
         self.minute_tick = None;
         self.icons.note_navigation();
         if !matches!(edit, Edit::Changed(_)) {
@@ -762,6 +819,13 @@ impl GuideSurface {
             let timer = self.search.open_inline();
             self.schedule_search(timer, cx);
             self.search_effect(SearchEffect::Edit, Some((window, repeat)), cx);
+            return;
+        }
+        if key == ScreenKey::Activate
+            && self.screen.group_chooser().is_none()
+            && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Update)
+        {
+            self.open_sources_on_update(cx);
             return;
         }
         if key == ScreenKey::Activate
@@ -841,7 +905,11 @@ impl GuideSurface {
         let generation = self.editor_generation;
         // Keep the first generation until its terminal event, even before the
         // posted request reaches Android's main thread.
-        self.active_editor = Some((generation, target));
+        self.active_editor = Some(ActiveEditor {
+            generation,
+            target,
+            rect,
+        });
         if self.host.open_query(generation, rect, text) {
             true
         } else {
@@ -851,8 +919,8 @@ impl GuideSurface {
     }
 
     fn retire_query_editor(&mut self) {
-        if let Some((generation, _)) = self.active_editor.take() {
-            self.host.close_editor(generation);
+        if let Some(editor) = self.active_editor.take() {
+            self.host.close_editor(editor.generation);
         }
     }
 
@@ -1158,6 +1226,7 @@ fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDi
     let (focus, family, group_index, chip_index, programme_index) = match screen.focus() {
         ScreenFocus::None => ("None", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None, None),
         ScreenFocus::GroupLane(LaneFocus::Phase) => ("Phase", None, None, None, None),
         ScreenFocus::GroupLane(LaneFocus::All) => ("All", None, None, None, None),
@@ -1204,8 +1273,62 @@ fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDi
 }
 
 impl GuideSurface {
+    pub(super) fn band_update_pill_visible(&self, layout: guide_view::Layout) -> bool {
+        self.update.shows_indicator()
+            && guide_view::band::fits_update_pill(layout, self.playback.docked())
+    }
+
+    pub(super) fn band_update_pill(&self, layout: guide_view::Layout) -> Option<String> {
+        self.band_update_pill_visible(layout)
+            .then(|| self.update.toolbar_pill_label())
+            .flatten()
+    }
+
+    pub(super) fn band_update_badge(&self, layout: guide_view::Layout) -> bool {
+        self.update.shows_indicator() && !self.band_update_pill_visible(layout)
+    }
+
+    fn sync_update_state(&mut self, window: &Window, layout: guide_view::Layout) {
+        let pill_visible = self.band_update_pill_visible(layout);
+        self.screen.set_update_toolbar_visible(pill_visible);
+        if let Some(editor) = self.active_editor.as_mut()
+            && editor.target == TextTarget::Search
+            && self.search.state().view() == SearchView::Inline
+        {
+            let sheet = layout.region(layout.m.sheet);
+            let rect = sheet.to_window(
+                guide_view::search_editor_rect(
+                    sheet,
+                    window.scale_factor(),
+                    self.search.state(),
+                    self.search.has_exclusions(),
+                    self.playback.docked(),
+                    pill_visible,
+                ),
+                window.scale_factor(),
+            );
+            if editor.rect != rect {
+                editor.rect = rect;
+                self.host.reposition_editor(editor.generation, rect);
+            }
+        }
+        let watch = layout
+            .pocket()
+            .is_some_and(|pocket| pocket.mode == guide_view::PocketMode::Watch);
+        let eligible = self.activation.is_some()
+            && !self.playback.fullscreen()
+            && !self.playback.picture_in_picture()
+            && !watch
+            && self.setup.is_none();
+        if self.last_prompt_eligible != Some(eligible) {
+            self.last_prompt_eligible = Some(eligible);
+            self.host.set_update_prompt_eligible(eligible);
+        }
+    }
+
     fn search_panel_inputs<'a>(
         &'a self,
+        update_pill: bool,
         marker: Option<&'a guide_view::playing_marker::PlayingMarker>,
     ) -> guide_view::SearchPanel<'a> {
         Self::search_panel_inputs_from(
@@ -1214,6 +1337,7 @@ impl GuideSurface {
             &self.playback,
             self.active_editor,
             self.now,
+            update_pill,
             marker,
         )
     }
@@ -1222,8 +1346,9 @@ impl GuideSurface {
         search: &'a SearchFlow,
         screen: &'a GuideScreen,
         playback: &PlaybackUi,
-        active_editor: Option<(u64, TextTarget)>,
+        active_editor: Option<ActiveEditor>,
         now: DateTime<FixedOffset>,
+        update_pill: bool,
         marker: Option<&'a guide_view::playing_marker::PlayingMarker>,
     ) -> guide_view::SearchPanel<'a> {
         guide_view::SearchPanel {
@@ -1231,9 +1356,10 @@ impl GuideSurface {
             state: search.state(),
             display_term: search.term(),
             focus: search.focus(),
-            editing: active_editor.is_some_and(|(_, target)| target == TextTarget::Search),
+            editing: active_editor.is_some_and(|editor| editor.target == TextTarget::Search),
             has_exclusions: search.has_exclusions(),
             docked: playback.docked(),
+            update_pill,
             families: screen.families(),
             now: now.to_utc(),
         }
@@ -1301,6 +1427,7 @@ impl GuideSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let layout = self.sheet_layout(window);
+        let update_pill = self.band_update_pill_visible(self.layout(window));
         let search = guide_view::SearchFrame::new(
             layout,
             Self::search_panel_inputs_from(
@@ -1309,6 +1436,7 @@ impl GuideSurface {
                 &self.playback,
                 self.active_editor,
                 self.now,
+                update_pill,
                 marker,
             ),
             &mut self.search_viewport,
@@ -1383,6 +1511,7 @@ impl Render for GuideSurface {
             }
         }
         let layout = self.layout(window);
+        self.sync_update_state(window, layout);
         if pocket_ui::fit_time_chips(
             &mut self.screen,
             &mut self.pocket,
@@ -1546,6 +1675,8 @@ impl Render for GuideSurface {
             !self.screen.families().is_empty(),
         );
         let time_chips = self.time_chips_shown(window);
+        let update_pill = self.band_update_pill(layout);
+        let update_badge = self.band_update_badge(layout);
         let guide = (!watch).then(|| {
             self.sections.guide(
                 &self.screen,
@@ -1553,6 +1684,7 @@ impl Render for GuideSurface {
                 self.description.as_ref(),
                 &self.icons,
                 marker,
+                update_pill,
                 sections::GuideFrame {
                     viewport,
                     layout: guide_view::Layout {
@@ -1575,6 +1707,7 @@ impl Render for GuideSurface {
                     },
                     time_chips,
                     hours_open: time_chips && self.pocket.hours_open,
+                    update_badge,
                 },
                 minute,
             )
@@ -1609,7 +1742,7 @@ impl Render for GuideSurface {
                             &self.screen,
                             &mut self.group_viewport,
                             self.active_editor
-                                .is_some_and(|(_, target)| target == TextTarget::GroupFilter),
+                                .is_some_and(|editor| editor.target == TextTarget::GroupFilter),
                         )
                         .map(|sheet| in_area(sheet_area, sheet)),
                     )
@@ -1639,5 +1772,300 @@ impl Render for GuideSurface {
                     }),
             )
             .children(editor)
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use std::cell::{Cell, RefCell};
+
+    use gpui::{
+        App, MouseButton, MouseDownEvent, PlatformInput, TestAppContext, Window, point, px, size,
+    };
+    use sparrow_installed_catalog::SavedSourceLocations;
+    use sparrow_tv_guide::setup::SetupField;
+
+    use super::*;
+    use crate::{ClipboardTarget, TextEditorHost, UpdatePhase, UpdateSnapshot};
+
+    struct UpdateTestHost {
+        form_factor: FormFactor,
+        initial: UpdateSnapshot,
+        opened_rects: RefCell<Vec<(u64, [i32; 4])>>,
+        repositioned: RefCell<Vec<(u64, [i32; 4])>>,
+        start_calls: Cell<usize>,
+        prompt_eligible: RefCell<Vec<bool>>,
+    }
+
+    impl UpdateTestHost {
+        fn new(form_factor: FormFactor, initial: UpdateSnapshot) -> Rc<Self> {
+            Rc::new(Self {
+                form_factor,
+                initial,
+                opened_rects: RefCell::new(Vec::new()),
+                repositioned: RefCell::new(Vec::new()),
+                start_calls: Cell::new(0),
+                prompt_eligible: RefCell::new(Vec::new()),
+            })
+        }
+    }
+
+    impl TextEditorHost for UpdateTestHost {
+        fn open_query(&self, generation: u64, rect: [i32; 4], _: &str) -> bool {
+            self.opened_rects.borrow_mut().push((generation, rect));
+            true
+        }
+        fn close_editor(&self, _: u64) {}
+        fn reposition_editor(&self, generation: u64, rect: [i32; 4]) {
+            self.repositioned.borrow_mut().push((generation, rect));
+        }
+        fn begin_draft(&self, _: u64, _: Option<SavedSourceLocations>) -> bool {
+            true
+        }
+        fn close_draft(&self, _: u64) {}
+        fn edit_field(&self, _: u64, _: u64, _: SetupField, _: [i32; 4]) -> bool {
+            false
+        }
+        fn clear_field(&self, _: u64, _: u64, _: SetupField) -> bool {
+            false
+        }
+        fn submit_draft(&self, _: u64, _: u64) -> bool {
+            false
+        }
+        fn finish_save(&self, _: u64, _: u64, _: bool) {}
+        fn cancel_editor(&self) {}
+    }
+
+    impl GuideHost for UpdateTestHost {
+        fn id(&self) -> u64 {
+            1
+        }
+        fn form_factor(&self) -> FormFactor {
+            self.form_factor
+        }
+        fn finish(&self, _: &mut Window) {}
+        fn copy_diagnostics(&self, _: ClipboardTarget, _: &str, _: &mut App) -> bool {
+            false
+        }
+        fn initial_update(&self) -> UpdateSnapshot {
+            self.initial.clone()
+        }
+        fn start_update(&self) {
+            self.start_calls.set(self.start_calls.get() + 1);
+        }
+        fn set_update_prompt_eligible(&self, eligible: bool) {
+            self.prompt_eligible.borrow_mut().push(eligible);
+        }
+    }
+
+    #[gpui::test]
+    fn async_update_discovery_repositions_live_search_editor_and_routes_pill_click_to_sources(
+        cx: &mut TestAppContext,
+    ) {
+        let initial = UpdateSnapshot {
+            revision: 0,
+            current_version: Some("0.11.4".to_owned()),
+            phase: UpdatePhase::Idle,
+        };
+        let host = UpdateTestHost::new(FormFactor::Desktop, initial);
+        let catalog = Arc::new(Catalog::new(None));
+        let host_trait: Rc<dyn GuideHost> = host.clone();
+        let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
+        cx.run_until_parked();
+
+        // Activate and open inline Search with a long query while editing.
+        window
+            .update(cx, |view, window, cx| {
+                view.activation = Some(1);
+                assert!(
+                    view.screen
+                        .set_focus(ScreenFocus::Toolbar(ToolbarFocus::Search))
+                );
+                view.press(ScreenKey::Activate, false, window, cx);
+                let timer = view
+                    .search
+                    .edit("Eurosport 1 Full HD Sweden Live".to_owned());
+                view.schedule_search(timer, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let (editor_gen, initial_rect) = *host.opened_rects.borrow().last().expect("editor opened");
+        assert!(host.repositioned.borrow().is_empty());
+
+        // Async discovery arrives while inline Search is still being edited.
+        window
+            .update(cx, |view, window, cx| {
+                view.host_event(
+                    HostEvent::Update(UpdateSnapshot {
+                        revision: 1,
+                        current_version: Some("0.11.4".to_owned()),
+                        phase: UpdatePhase::Available {
+                            version: "0.12.0".to_owned(),
+                        },
+                    }),
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        // Search remains active and focused, and the live editor was repositioned narrower.
+        let (repositioned_gen, new_rect) = *host
+            .repositioned
+            .borrow()
+            .last()
+            .expect("editor repositioned");
+        assert_eq!(repositioned_gen, editor_gen);
+        assert!(
+            new_rect[2] < initial_rect[2],
+            "expected narrower search editor rect after update pill appeared: {new_rect:?} vs {initial_rect:?}"
+        );
+
+        let pill_click_pos = window
+            .update(cx, |view, window, _| {
+                assert_eq!(view.search.state().view(), SearchView::Inline);
+                assert_eq!(
+                    view.screen.focus(),
+                    ScreenFocus::Toolbar(ToolbarFocus::Search)
+                );
+                let layout = view.layout(window);
+                let guide = layout.region(layout.m.guide);
+                // Probe across the toolbar row (BAND_TOP = 27, height = 58) for the Update pill.
+                let y = 51.;
+                let mut found = None;
+                for step in 0..200 {
+                    let x = guide.width * (step as f32 / 200.);
+                    if guide_view::band::toolbar_hit(guide, window, false, true, [x, y])
+                        == Some(ToolbarFocus::Update)
+                    {
+                        found = Some(point(px(x * layout.unit), px(y * layout.unit)));
+                        break;
+                    }
+                }
+                found.expect("update pill hit position")
+            })
+            .unwrap();
+
+        // Clicking the visible Update pill closes Search and opens Sources focused on Update.
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: pill_click_pos,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        window
+            .update(cx, |view, window, cx| {
+                assert_eq!(view.search.state().view(), SearchView::Closed);
+                assert!(view.sources_sheet_open());
+                assert_eq!(view.source_focus(), Some(guide_view::SourceFocus::Update));
+                view.press(ScreenKey::Activate, false, window, cx);
+            })
+            .unwrap();
+        assert_eq!(host.start_calls.get(), 1);
+    }
+
+    #[gpui::test]
+    fn resizing_to_compact_pocket_drops_update_toolbar_focus_to_sources(cx: &mut TestAppContext) {
+        let initial = UpdateSnapshot {
+            revision: 0,
+            current_version: Some("0.11.4".to_owned()),
+            phase: UpdatePhase::Available {
+                version: "0.12.0".to_owned(),
+            },
+        };
+        let host = UpdateTestHost::new(FormFactor::Desktop, initial);
+        let catalog = Arc::new(Catalog::new(None));
+        let host_trait: Rc<dyn GuideHost> = host.clone();
+        let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
+        cx.run_until_parked();
+
+        window
+            .update(cx, |view, _, _| {
+                assert!(
+                    view.screen
+                        .set_focus(ScreenFocus::Toolbar(ToolbarFocus::Update))
+                );
+            })
+            .unwrap();
+
+        // Resize below the compact Pocket threshold (900x520).
+        cx.simulate_window_resize(window.into(), size(px(800.), px(480.)));
+        cx.run_until_parked();
+
+        window
+            .update(cx, |view, window, _| {
+                assert!(!view.band_update_pill_visible(view.layout(window)));
+                assert!(view.band_update_badge(view.layout(window)));
+                assert_eq!(
+                    view.screen.focus(),
+                    ScreenFocus::Toolbar(ToolbarFocus::Sources)
+                );
+                assert!(
+                    !view
+                        .screen
+                        .set_focus(ScreenFocus::Toolbar(ToolbarFocus::Update))
+                );
+            })
+            .unwrap();
+        assert_eq!(host.prompt_eligible.borrow().last().copied(), Some(false));
+    }
+
+    #[gpui::test]
+    fn narrow_portrait_tablet_docked_geometry_falls_back_from_pill_and_keeps_search_usable(
+        cx: &mut TestAppContext,
+    ) {
+        let initial = UpdateSnapshot {
+            revision: 0,
+            current_version: Some("0.11.4".to_owned()),
+            phase: UpdatePhase::Available {
+                version: "0.12.0".to_owned(),
+            },
+        };
+        let host = UpdateTestHost::new(FormFactor::Handheld, initial);
+        let catalog = Arc::new(Catalog::new(None));
+        let host_trait: Rc<dyn GuideHost> = host.clone();
+        let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
+        cx.simulate_window_resize(window.into(), size(px(600.), px(900.)));
+        cx.run_until_parked();
+
+        window
+            .update(cx, |view, window, cx| {
+                view.activation = Some(1);
+                assert!(
+                    view.screen
+                        .set_focus(ScreenFocus::Toolbar(ToolbarFocus::Search))
+                );
+                view.press(ScreenKey::Activate, false, window, cx);
+                assert_eq!(view.search.state().view(), SearchView::Inline);
+
+                let layout = view.layout(window);
+                let sheet = view.sheet_layout(window);
+                // Docked playback narrows the toolbar on a 600x900 portrait tablet.
+                assert!(!guide_view::band::fits_update_pill(layout, true));
+                let rect = guide_view::search_editor_rect(
+                    sheet,
+                    window.scale_factor(),
+                    view.search.state(),
+                    false,
+                    true,
+                    guide_view::band::fits_update_pill(layout, true),
+                );
+                assert!(
+                    rect[2] > 0,
+                    "inline search editor must remain usable on 600x900 portrait tablet: {rect:?}"
+                );
+            })
+            .unwrap();
     }
 }

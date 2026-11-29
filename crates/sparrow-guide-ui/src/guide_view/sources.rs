@@ -12,7 +12,11 @@ const CONTENT_Y: f32 = 116.;
 const BUTTON_HEIGHT: f32 = 48.;
 const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
-const STATUS_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 16.;
+const UPDATE_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
+const UPDATE_ROW_Y: f32 = UPDATE_HEADING_Y + 38.;
+const UPDATE_DETAIL_Y: f32 = UPDATE_ROW_Y + BUTTON_HEIGHT + 6.;
+const UPDATE_DETAIL_HEIGHT: f32 = 46.;
+const STATUS_Y: f32 = UPDATE_DETAIL_Y + UPDATE_DETAIL_HEIGHT + 14.;
 const CARD_Y: f32 = STATUS_Y + BUTTON_HEIGHT + 12.;
 const CARD_HEIGHT: f32 = 112.;
 const GUIDE_CARD_Y: f32 = CARD_Y + CARD_HEIGHT + 4.;
@@ -42,6 +46,7 @@ pub(in super::super) enum SourceFocus {
     Epg,
     Save,
     Ambient,
+    Update,
 }
 
 #[derive(Clone, Copy)]
@@ -80,13 +85,15 @@ impl SourcePositions {
 
     fn scroll(self, content_height: f32, focus: SourceFocus, editing: bool) -> f32 {
         let (top, height) = match focus {
-            SourceFocus::Close | SourceFocus::Backdrop | SourceFocus::Refresh => return 0.,
+            SourceFocus::Close | SourceFocus::Backdrop => return 0.,
+            SourceFocus::Refresh => (STATUS_Y, BUTTON_HEIGHT),
             SourceFocus::Diagnostics => (DIAGNOSTICS_Y, SUMMARY_HEIGHT),
             SourceFocus::DiagnosticText => (DIAGNOSTICS_TEXT_Y, self.diagnostics_height),
             SourceFocus::CopyDiagnostics => (self.copy, BUTTON_HEIGHT),
             SourceFocus::M3u => (self.m3u, FIELD_HEIGHT),
             SourceFocus::Epg => (self.epg, FIELD_HEIGHT),
             SourceFocus::Ambient => (AMBIENT_Y, BUTTON_HEIGHT),
+            SourceFocus::Update => (UPDATE_ROW_Y, BUTTON_HEIGHT + UPDATE_DETAIL_HEIGHT + 6.),
             SourceFocus::Save => (self.save, BUTTON_HEIGHT),
         };
         // Keep the label and editor at the top of the content so the TV
@@ -134,6 +141,7 @@ pub(in super::super) fn scroll_source_sheet(
 pub(in super::super) struct SourcePanel<'a> {
     pub(in super::super) backdrop: sparrow_installed_catalog::GuideBackdrop,
     pub(in super::super) ambient: bool,
+    pub(in super::super) update: &'a crate::UpdateSnapshot,
     pub(in super::super) status: Option<&'a CatalogStatus>,
     pub(in super::super) focus: SourceFocus,
     pub(in super::super) editing: bool,
@@ -183,6 +191,7 @@ fn content_width(layout: Layout) -> f32 {
 pub(in super::super) fn source_sheet_hit(
     layout: Layout,
     diagnostics: Option<&str>,
+    update_enabled: bool,
     (focus, editing): (SourceFocus, bool),
     pointer: Option<f32>,
     [x, y]: [f32; 2],
@@ -204,6 +213,10 @@ pub(in super::super) fn source_sheet_hit(
     [
         (row(BACKDROP_Y, BUTTON_HEIGHT), SourceFocus::Backdrop),
         (row(AMBIENT_Y, BUTTON_HEIGHT), SourceFocus::Ambient),
+        (
+            update_enabled && row(UPDATE_ROW_Y, BUTTON_HEIGHT),
+            SourceFocus::Update,
+        ),
         (
             row(STATUS_Y, BUTTON_HEIGHT) && x > content_width(layout) / 2.,
             SourceFocus::Refresh,
@@ -294,6 +307,64 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
             } else {
                 "‹  Off  ›"
             })),
+        )
+        .child(
+            layout
+                .rect(0., UPDATE_HEADING_Y, content_width(layout), 34.)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    layout
+                        .text(SAIRA_NOTICE, 28., 34., 700.)
+                        .child("App update"),
+                )
+                .when_some(panel.update.current_version.as_ref(), |row, version| {
+                    row.child(
+                        layout
+                            .text(SAIRA, 19., 26., 500.)
+                            .text_color(rgba(DIM))
+                            .child(format!("Sparrow {version}")),
+                    )
+                }),
+        )
+        .child(
+            action_frame(
+                layout,
+                layout.rect(0., UPDATE_ROW_Y, content_width(layout), BUTTON_HEIGHT),
+                panel.focus == SourceFocus::Update,
+            )
+            .justify_between()
+            .when(!panel.update.enabled(), |row| row.opacity(0.55))
+            .child(layout.text(SAIRA, 22., 30., 600.).child("Updates"))
+            .child(
+                layout.text(SAIRA, 21., 30., 500.).child(
+                    panel
+                        .update
+                        .action_label()
+                        .unwrap_or_else(|| "Unavailable".to_owned()),
+                ),
+            ),
+        )
+        .child(
+            layout
+                .rect(
+                    0.,
+                    UPDATE_DETAIL_Y,
+                    content_width(layout),
+                    UPDATE_DETAIL_HEIGHT,
+                )
+                .overflow_hidden()
+                .child(
+                    layout
+                        .text(SAIRA, 18., 22., 400.)
+                        .text_color(match &panel.update.phase {
+                            crate::UpdatePhase::Failed { .. } => rgb(ERROR),
+                            _ if panel.update.shows_indicator() => rgb(ICE),
+                            _ => rgba(DIM),
+                        })
+                        .child(panel.update.status_summary()),
+                ),
         )
         .child(
             layout

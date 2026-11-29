@@ -7,7 +7,9 @@ use std::{
 
 use gpui::{App, Window};
 use sparrow_core::ChannelDirection;
-use sparrow_guide_ui::{ClipboardTarget, FormFactor, GuideHost, HostKey, Insets, TextEditorHost};
+use sparrow_guide_ui::{
+    ClipboardTarget, FormFactor, GuideHost, HostKey, Insets, TextEditorHost, UpdateSnapshot,
+};
 use sparrow_installed_catalog::SavedSourceLocations;
 use sparrow_tv_guide::{now_focus::Direction, setup::SetupField};
 
@@ -17,6 +19,8 @@ use jni::{
 };
 
 static JVM: OnceLock<JavaVM> = OnceLock::new();
+static APP_CONTEXT: OnceLock<Global<JObject<'static>>> = OnceLock::new();
+static APP_UPDATER_CLASS: OnceLock<Global<JClass<'static>>> = OnceLock::new();
 type ActivityRef = Arc<Global<JObject<'static>>>;
 static ACTIVITIES: LazyLock<Mutex<HashMap<u64, RegisteredActivity>>> =
     LazyLock::new(Mutex::default);
@@ -110,6 +114,30 @@ impl GuideHost for ShieldActivity {
             }
         }
     }
+
+    fn initial_update(&self) -> UpdateSnapshot {
+        crate::updater::snapshot()
+    }
+
+    fn check_for_update(&self, manual: bool) {
+        crate::updater::check_for_update(manual);
+    }
+
+    fn start_update(&self) {
+        crate::updater::start_update();
+    }
+
+    fn finish_update(&self) {
+        crate::updater::finish_update(self.id);
+    }
+
+    fn cancel_update(&self) {
+        crate::updater::cancel_update();
+    }
+
+    fn set_update_prompt_eligible(&self, eligible: bool) {
+        crate::updater::set_prompt_eligible(self.id, eligible);
+    }
 }
 
 impl TextEditorHost for ShieldActivity {
@@ -119,6 +147,10 @@ impl TextEditorHost for ShieldActivity {
 
     fn close_editor(&self, generation: u64) {
         close_text_editor(self.id, generation);
+    }
+
+    fn reposition_editor(&self, generation: u64, rect: [i32; 4]) {
+        reposition_text_editor(self.id, generation, rect);
     }
 
     fn cancel_editor(&self) {
@@ -516,6 +548,164 @@ fn finish_source_save(id: u64, session: u64, attempt: u64, saved: bool) {
                 JValue::Bool(saved),
             ],
         )?;
+        Ok(())
+    });
+}
+
+fn reposition_text_editor(id: u64, generation: u64, [x, y, width, height]: [i32; 4]) {
+    call(id, |env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("repositionTextEditor"),
+            jni_sig!("(JJIIII)V"),
+            &[
+                JValue::Long(id as i64),
+                JValue::Long(generation as i64),
+                JValue::Int(x),
+                JValue::Int(y),
+                JValue::Int(width),
+                JValue::Int(height),
+            ],
+        )?;
+        Ok(())
+    });
+}
+
+pub(super) fn register_app_context(env: &mut Env<'_>, app_context: &JObject<'_>) {
+    if let Ok(vm) = env.get_java_vm() {
+        let _ = JVM.set(vm);
+    }
+    if APP_CONTEXT.get().is_none()
+        && let Ok(global) = env.new_global_ref(app_context)
+    {
+        let _ = APP_CONTEXT.set(global);
+    }
+    if APP_UPDATER_CLASS.get().is_none()
+        && let Ok(cls) = env.find_class(jni_str!("xyz/ponbac/sparrow/shield/AppUpdater"))
+        && let Ok(global) = env.new_global_ref(cls)
+    {
+        let _ = APP_UPDATER_CLASS.set(global);
+    }
+}
+
+pub(super) fn can_request_package_installs(id: u64) -> bool {
+    let mut allowed = false;
+    call(id, |env, activity| {
+        allowed = env
+            .call_method(
+                activity,
+                jni_str!("canRequestPackageInstalls"),
+                jni_sig!("()Z"),
+                &[],
+            )?
+            .z()?;
+        Ok(())
+    }) && allowed
+}
+
+pub(super) fn can_open_unknown_sources_settings(id: u64) -> bool {
+    let mut available = false;
+    call(id, |env, activity| {
+        available = env
+            .call_method(
+                activity,
+                jni_str!("canOpenUnknownSourcesSettings"),
+                jni_sig!("()Z"),
+                &[],
+            )?
+            .z()?;
+        Ok(())
+    }) && available
+}
+
+pub(super) fn open_unknown_sources_settings(id: u64) -> bool {
+    let mut opened = false;
+    call(id, |env, activity| {
+        opened = env
+            .call_method(
+                activity,
+                jni_str!("openUnknownSourcesSettings"),
+                jni_sig!("(J)Z"),
+                &[JValue::Long(id as i64)],
+            )?
+            .z()?;
+        Ok(())
+    }) && opened
+}
+
+pub(super) fn stage_and_commit_update(id: u64, apk_path: &str, target_version_code: i64) -> i32 {
+    let mut session_id = -1;
+    let ok = call(id, |env, activity| {
+        let path = JString::from_str(env, apk_path)?;
+        session_id = env
+            .call_method(
+                activity,
+                jni_str!("stageAndCommitUpdate"),
+                jni_sig!("(JLjava/lang/String;J)I"),
+                &[
+                    JValue::Long(id as i64),
+                    JValue::Object(path.as_ref()),
+                    JValue::Long(target_version_code),
+                ],
+            )?
+            .i()?;
+        Ok(())
+    });
+    if ok { session_id } else { -1 }
+}
+
+pub(super) fn launch_pending_update_confirmation(id: u64, session_id: i32) -> bool {
+    let mut launched = false;
+    call(id, |env, activity| {
+        launched = env
+            .call_method(
+                activity,
+                jni_str!("launchPendingUpdateConfirmation"),
+                jni_sig!("(JI)Z"),
+                &[JValue::Long(id as i64), JValue::Int(session_id)],
+            )?
+            .z()?;
+        Ok(())
+    }) && launched
+}
+
+pub(super) fn await_startup_reconciliation() {
+    let (Some(vm), Some(updater_class)) = (JVM.get(), APP_UPDATER_CLASS.get()) else {
+        return;
+    };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let res = env.call_static_method(
+            updater_class,
+            jni_str!("awaitStartupReconciliation"),
+            jni_sig!("()V"),
+            &[],
+        );
+        if res.is_err() && env.exception_check() {
+            env.exception_clear();
+        }
+        Ok(())
+    });
+}
+
+pub(super) fn abandon_update_session(session_id: i32) {
+    let (Some(vm), Some(app_context), Some(updater_class)) =
+        (JVM.get(), APP_CONTEXT.get(), APP_UPDATER_CLASS.get())
+    else {
+        return;
+    };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let res = env.call_static_method(
+            updater_class,
+            jni_str!("abandonSession"),
+            jni_sig!("(Landroid/content/Context;I)V"),
+            &[
+                JValue::Object(app_context.as_obj()),
+                JValue::Int(session_id),
+            ],
+        );
+        if res.is_err() && env.exception_check() {
+            env.exception_clear();
+        }
         Ok(())
     });
 }

@@ -6009,6 +6009,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "libc",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -6019,6 +6020,7 @@ dependencies = [
  "sparrow-mpv-player",
  "sparrow-source-http",
  "sparrow-tv-guide",
+ "sparrow-updater",
  "tempfile",
  "tokio",
  "wayland-backend",
@@ -6148,6 +6150,7 @@ dependencies = [
  "sparrow-installed-playback",
  "sparrow-source-http",
  "sparrow-tv-guide",
+ "sparrow-updater",
  "tokio",
 ]
 
@@ -6198,6 +6201,20 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-normalization",
+]
+
+[[package]]
+name = "sparrow-updater"
+version = "0.0.0"
+dependencies = [
+ "reqwest",
+ "rustls",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "url",
+ "webpki-roots",
 ]
 
 [[package]]

@@ -31,7 +31,7 @@ const RESULT_TITLE: &str = "Sparrow Guide 84";
 const DESK_TITLE: &str = "Sparrow Guide 76";
 
 // The toolbar's Sources control, tabular clock, and gaps.
-const INLINE_TRAILING_WIDTH: f32 = 259.4;
+pub(super) const INLINE_TRAILING_WIDTH: f32 = 259.4;
 const INLINE_TEXT_LEFT: f32 = 54.;
 const INLINE_CLEAR_INSET: f32 = 50.;
 const INLINE_POPUP_Y: f32 = BAND_TOP + TOOLBAR_HEIGHT + 14.;
@@ -61,6 +61,7 @@ pub(in super::super) struct SearchPanel<'a> {
     pub(in super::super) editing: bool,
     pub(in super::super) has_exclusions: bool,
     pub(in super::super) docked: bool,
+    pub(in super::super) update_pill: bool,
     pub(in super::super) families: &'a [GuideFamily],
     pub(in super::super) now: DateTime<Utc>,
 }
@@ -115,7 +116,7 @@ pub(in super::super) fn search_hit(
     let focus = match panel.state.view() {
         SearchView::Closed => None,
         SearchView::Inline => {
-            let geometry = InlineGeometry::new(layout, panel.docked);
+            let geometry = InlineGeometry::new(layout, panel.docked, panel.update_pill);
             if super::contains(
                 [geometry.x, BAND_TOP, geometry.width, geometry.field_height],
                 [x, y],
@@ -313,7 +314,7 @@ struct InlineGeometry {
 }
 
 impl InlineGeometry {
-    fn new(layout: Layout, docked: bool) -> Self {
+    fn new(layout: Layout, docked: bool, update_pill: bool) -> Self {
         // The compact Pocket toolbar keeps its buttons right of the field.
         let compact = layout.compact_pocket();
         let (x, toolbar_width, trailing) = if compact {
@@ -324,7 +325,12 @@ impl InlineGeometry {
             )
         } else {
             let (x, width) = panel_bounds(layout, docked);
-            (x, width, INLINE_TRAILING_WIDTH)
+            let pill = if update_pill {
+                super::band::UPDATE_PILL_RESERVED
+            } else {
+                0.
+            };
+            (x, width, INLINE_TRAILING_WIDTH + pill)
         };
         let width = (toolbar_width - trailing).max(0.);
         Self {
@@ -360,11 +366,12 @@ pub(in super::super) fn search_editor_rect(
     state: &SearchState,
     has_exclusions: bool,
     docked: bool,
+    update_pill: bool,
 ) -> [i32; 4] {
     let scale = layout.unit * pixel_scale;
     match state.view() {
         SearchView::Closed => [0; 4],
-        SearchView::Inline => InlineGeometry::new(layout, docked).editor_rect(scale),
+        SearchView::Inline => InlineGeometry::new(layout, docked, update_pill).editor_rect(scale),
         SearchView::Desk => [
             desk_x(layout) + DESK_PADDING + 55.,
             DESK_FILTER_Y,
@@ -383,7 +390,7 @@ fn inline(
     icons: &ChannelIcons,
 ) -> Div {
     let mut overlay = div().absolute().inset_0();
-    let geometry = InlineGeometry::new(layout, panel.docked);
+    let geometry = InlineGeometry::new(layout, panel.docked, panel.update_pill);
     if let Some(slice) = slice {
         overlay = overlay
             .bg(rgba(0x060a12b8))
@@ -1180,13 +1187,18 @@ mod tests {
             ),
         ] {
             let layout = Layout::new(Profile::Tv, viewport);
-            let idle = InlineGeometry::new(layout, false);
-            let docked = InlineGeometry::new(layout, true);
+            let idle = InlineGeometry::new(layout, false, false);
+            let docked = InlineGeometry::new(layout, true, false);
+            let idle_with_update = InlineGeometry::new(layout, false, true);
             let [picture_x, _, picture_width, _] =
                 picture_rect(layout, pixel_scale, FullscreenFrame::default());
             assert_eq!(idle.x, 420.);
             assert_eq!(docked.x, 724.);
             assert_eq!(idle.x + idle.width, docked.x + docked.width);
+            assert_eq!(
+                idle.width - idle_with_update.width,
+                super::super::band::UPDATE_PILL_RESERVED
+            );
             assert!(docked.x * layout.unit * pixel_scale > (picture_x + picture_width) as f32);
             assert_eq!(
                 !inline_slice(layout, Some(SearchFocus::Desk), &rows, RowScroll::default())
@@ -1195,13 +1207,16 @@ mod tests {
                 has_results,
             );
             assert_eq!(
-                search_editor_rect(layout, pixel_scale, &state, false, false),
+                search_editor_rect(layout, pixel_scale, &state, false, false, false),
                 idle_editor
             );
             assert_eq!(
-                search_editor_rect(layout, pixel_scale, &state, false, true),
+                search_editor_rect(layout, pixel_scale, &state, false, true, false),
                 docked_editor
             );
+            let with_pill_editor =
+                search_editor_rect(layout, pixel_scale, &state, false, false, true);
+            assert!(with_pill_editor[2] < idle_editor[2]);
         }
     }
 
@@ -1225,12 +1240,13 @@ mod tests {
             editing: true,
             has_exclusions: false,
             docked: false,
+            update_pill: false,
             families: &[],
             now: chrono::DateTime::UNIX_EPOCH,
         };
         let viewport = SearchViewport::default();
         let hit = |x| search_hit(layout, &panel, &viewport, [x, INLINE_POPUP_Y + 20.]);
-        let field = InlineGeometry::new(layout, false);
+        let field = InlineGeometry::new(layout, false, false);
         let right = layout.width - POCKET_GUTTER;
         // The toolbar buttons squeeze the field, not the results under it.
         assert!(field.x + field.width < right - 100.);
@@ -1266,6 +1282,7 @@ mod tests {
             editing: true,
             has_exclusions: false,
             docked: false,
+            update_pill: false,
             families: &[],
             now: chrono::DateTime::UNIX_EPOCH,
         };
@@ -1349,6 +1366,7 @@ mod tests {
             editing: false,
             has_exclusions: false,
             docked: false,
+            update_pill: false,
             families: &[],
             now: DateTime::UNIX_EPOCH,
         };

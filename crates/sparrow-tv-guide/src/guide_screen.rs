@@ -35,6 +35,7 @@ const CACHED_GROUPS: usize = 8;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ToolbarFocus {
     Search,
+    Update,
     Sources,
 }
 
@@ -265,6 +266,7 @@ pub struct GuideScreen {
     metrics: BoardMetrics,
     /// Arrow keys reveal focus; pointer scrolling owns the offset until the next one.
     follow_focus: bool,
+    update_toolbar_visible: bool,
     reads: Vec<GuideRead>,
 }
 
@@ -297,7 +299,15 @@ impl GuideScreen {
             viewport: VerticalViewport::default(),
             metrics: BoardMetrics::tv(0.),
             follow_focus: true,
+            update_toolbar_visible: false,
             reads: Vec::new(),
+        }
+    }
+
+    pub fn set_update_toolbar_visible(&mut self, visible: bool) {
+        self.update_toolbar_visible = visible;
+        if !visible && self.focus() == ScreenFocus::Toolbar(ToolbarFocus::Update) {
+            self.move_focus(ScreenFocus::Toolbar(ToolbarFocus::Sources));
         }
     }
 
@@ -927,15 +937,29 @@ impl GuideScreen {
                 }
                 let focus = match (toolbar, direction) {
                     (ToolbarFocus::Search, Direction::Right) => {
+                        if self.update_toolbar_visible {
+                            ScreenFocus::Toolbar(ToolbarFocus::Update)
+                        } else {
+                            ScreenFocus::Toolbar(ToolbarFocus::Sources)
+                        }
+                    }
+                    (ToolbarFocus::Update, Direction::Left) => {
+                        ScreenFocus::Toolbar(ToolbarFocus::Search)
+                    }
+                    (ToolbarFocus::Update, Direction::Right) => {
                         ScreenFocus::Toolbar(ToolbarFocus::Sources)
                     }
                     (ToolbarFocus::Sources, Direction::Left) => {
-                        ScreenFocus::Toolbar(ToolbarFocus::Search)
+                        if self.update_toolbar_visible {
+                            ScreenFocus::Toolbar(ToolbarFocus::Update)
+                        } else {
+                            ScreenFocus::Toolbar(ToolbarFocus::Search)
+                        }
                     }
                     (ToolbarFocus::Search, Direction::Down) => {
                         ScreenFocus::GroupLane(self.selected_lane())
                     }
-                    (ToolbarFocus::Sources, Direction::Down) => {
+                    (ToolbarFocus::Update | ToolbarFocus::Sources, Direction::Down) => {
                         ScreenFocus::GroupLane(LaneFocus::ChooseGroups)
                     }
                     _ => return,
@@ -1839,6 +1863,7 @@ impl GuideScreen {
         let families = self.families().len();
         let available = match focus {
             ScreenFocus::None => false,
+            ScreenFocus::Toolbar(ToolbarFocus::Update) => self.update_toolbar_visible,
             ScreenFocus::Toolbar(_) => true,
             ScreenFocus::GroupLane(LaneFocus::Group(index)) => index < self.visible_groups.len(),
             ScreenFocus::GroupLane(_) => true,

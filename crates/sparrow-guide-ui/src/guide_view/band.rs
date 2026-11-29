@@ -16,8 +16,13 @@ use super::{
 
 pub(super) use super::BAND_TOP;
 pub(super) const TOOLBAR_HEIGHT: f32 = 58.;
+const TOOLBAR_GAP: f32 = 20.;
+pub(super) const UPDATE_PILL_WIDTH: f32 = 184.;
+pub(super) const UPDATE_PILL_RESERVED: f32 = UPDATE_PILL_WIDTH + TOOLBAR_GAP;
+const MIN_SEARCH_WIDTH_WITH_PILL: f32 = 220.;
 const PREVIEW_TOP: f32 = 101.;
 const NO_GUIDE_DATA: &str = "No guide data. The channel still plays.";
+const UPDATE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>"#;
 
 pub(crate) fn render(
     layout: Layout,
@@ -33,7 +38,8 @@ pub(crate) fn render(
         description,
         docked,
         inline_search,
-        ..
+        update_pill,
+        update_badge,
     } = band;
     div()
         .when(!docked, |band| {
@@ -47,7 +53,16 @@ pub(crate) fn render(
         })
         .child(wave.enter(
             layout,
-            toolbar(layout, focus, hover, minute, docked, inline_search),
+            toolbar(
+                layout,
+                focus,
+                hover,
+                minute,
+                docked,
+                inline_search,
+                update_pill,
+                update_badge,
+            ),
             42.,
             0.,
             -30.,
@@ -78,11 +93,26 @@ pub(super) fn panel_bounds(layout: Layout, docked: bool) -> (f32, f32) {
     (left, layout.width - GUTTER - left)
 }
 
+/// Returns true when the full-band toolbar has enough horizontal space to display the
+/// Update pill without shrinking the Search field below a usable width.
+pub(crate) fn fits_update_pill(layout: Layout, docked: bool) -> bool {
+    if layout.compact_pocket() {
+        return false;
+    }
+    let guide = layout.region(layout.m.guide);
+    let (_, width) = panel_bounds(guide, docked);
+    width
+        >= super::search_panel::INLINE_TRAILING_WIDTH
+            + UPDATE_PILL_RESERVED
+            + MIN_SEARCH_WIDTH_WITH_PILL
+}
+
 /// The toolbar control under a point in layout units, mirroring `toolbar`.
 pub(crate) fn toolbar_hit(
     layout: Layout,
     window: &gpui::Window,
     docked: bool,
+    update_pill_visible: bool,
     [x, y]: [f32; 2],
 ) -> Option<ToolbarFocus> {
     let (left, width) = panel_bounds(layout, docked);
@@ -94,14 +124,24 @@ pub(crate) fn toolbar_hit(
     };
     let clock = measure(super::SAIRA_CLOCK, "00:00", 30., 600.) + 6.;
     let sources = 63. + measure(SAIRA, "Sources", 20., 500.);
-    let sources_left = left + width - clock - 20. - sources;
-    if x < sources_left - 20. {
-        Some(ToolbarFocus::Search)
-    } else {
-        (x < sources_left + sources).then_some(ToolbarFocus::Sources)
+    let sources_left = left + width - clock - TOOLBAR_GAP - sources;
+    if update_pill_visible {
+        let update_left = sources_left - TOOLBAR_GAP - UPDATE_PILL_WIDTH;
+        if x < update_left - TOOLBAR_GAP {
+            return Some(ToolbarFocus::Search);
+        }
+        if (update_left..update_left + UPDATE_PILL_WIDTH).contains(&x) {
+            return Some(ToolbarFocus::Update);
+        }
+    } else if x < sources_left - TOOLBAR_GAP {
+        return Some(ToolbarFocus::Search);
     }
+    (sources_left..sources_left + sources)
+        .contains(&x)
+        .then_some(ToolbarFocus::Sources)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toolbar(
     layout: Layout,
     focus: ScreenFocus,
@@ -109,9 +149,12 @@ fn toolbar(
     minute: super::MinuteFrame<'_>,
     docked: bool,
     inline_search: bool,
+    update_pill: Option<&str>,
+    update_badge: bool,
 ) -> Div {
     let (left, width) = panel_bounds(layout, docked);
     let search_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Search);
+    let update_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Update);
     let sources_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Sources);
     let search =
         div()
@@ -147,6 +190,34 @@ fn toolbar(
                             .child("Search channels and programmes"),
                     )
             });
+    let update = update_pill.map(|label| {
+        let ink = if update_focus { rgb(ON_ICE) } else { rgb(ICE) };
+        layout
+            .text(SAIRA, 19., 26., 600.)
+            .text_color(ink)
+            .w(layout.px(UPDATE_PILL_WIDTH))
+            .h(layout.px(48.))
+            .px(layout.px(14.))
+            .rounded_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(layout.px(8.))
+            .bg(if update_focus {
+                rgb(ICE)
+            } else if hover == Some(ToolbarFocus::Update) {
+                super::layout_hover_fill()
+            } else {
+                layout.surface(CELL)
+            })
+            .when(!update_focus, |pill| {
+                pill.border(layout.px(1.))
+                    .border_color(rgba(super::HOVER_EDGE))
+            })
+            .child(layout.icon(UPDATE_ICON, 18., ink))
+            .child(div().min_w_0().truncate().child(label.to_owned()))
+    });
     let sources_ink = if sources_focus {
         rgb(ON_ICE)
     } else {
@@ -155,6 +226,7 @@ fn toolbar(
     let sources = layout
         .text(SAIRA, 20., 28., 500.)
         .text_color(sources_ink)
+        .relative()
         .h(layout.px(48.))
         .px(layout.px(16.))
         .rounded_full()
@@ -172,13 +244,26 @@ fn toolbar(
             22.,
             sources_ink,
         ))
-        .child("Sources");
+        .child("Sources")
+        .when(update_badge, |sources| {
+            sources.child(
+                div()
+                    .absolute()
+                    .top(layout.px(6.))
+                    .right(layout.px(8.))
+                    .w(layout.px(9.))
+                    .h(layout.px(9.))
+                    .rounded_full()
+                    .bg(if sources_focus { rgb(ON_ICE) } else { rgb(ICE) }),
+            )
+        });
     layout
         .rect(left, BAND_TOP, width, TOOLBAR_HEIGHT)
         .flex()
         .items_center()
-        .gap(layout.px(20.))
+        .gap(layout.px(TOOLBAR_GAP))
         .child(search)
+        .when_some(update, |bar, pill| bar.child(pill))
         .child(sources)
         .child(minute.clock(layout, 30.).ml(layout.px(6.)))
 }

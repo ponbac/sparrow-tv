@@ -153,6 +153,18 @@ final class TvTextEditor {
         return true;
     }
 
+    void reposition(long targetGeneration, int x, int y, int width, int height) {
+        if (input == null || generation != targetGeneration || width <= 0 || height <= 0) {
+            return;
+        }
+        FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(width, height,
+                Gravity.TOP | Gravity.LEFT);
+        bounds.leftMargin = x;
+        bounds.topMargin = y;
+        input.setLayoutParams(bounds);
+        input.fitTextToField(height);
+    }
+
     void close(long closingGeneration) {
         if (closingGeneration >= generation) {
             generation = closingGeneration;

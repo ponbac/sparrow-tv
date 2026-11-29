@@ -63,6 +63,7 @@ pub(crate) fn toolbar(
     hover: Option<ToolbarFocus>,
     minute: super::MinuteFrame<'_>,
     inline_search: bool,
+    update_badge: bool,
 ) -> Div {
     let [left, top, width, height] = bounds(layout);
     let search_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Search);
@@ -115,6 +116,7 @@ pub(crate) fn toolbar(
             }
         };
         div()
+            .relative()
             .size(layout.px(BUTTON))
             .flex_none()
             .rounded_full()
@@ -131,6 +133,17 @@ pub(crate) fn toolbar(
                 |button| button.child(super::hover_rim(layout, BUTTON / 2.)),
             )
             .child(layout.icon(icon, 26., ink))
+            .when(update_badge && tool == PocketTool::Sources, |button| {
+                button.child(
+                    div()
+                        .absolute()
+                        .top(layout.px(6.))
+                        .right(layout.px(6.))
+                        .size(layout.px(10.))
+                        .rounded_full()
+                        .bg(if focused { rgb(ON_ICE) } else { rgb(ICE) }),
+                )
+            })
     };
     layout
         .rect(left, top, width, height)

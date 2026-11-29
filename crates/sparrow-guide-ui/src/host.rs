@@ -23,6 +23,9 @@ pub trait TextEditorHost {
     /// Drops the open editor as Cancelled, as a press outside it does.
     fn cancel_editor(&self);
 
+    /// Repositions the active query editor in place without disturbing text, caret, or IME state.
+    fn reposition_editor(&self, _generation: u64, _rect: [i32; 4]) {}
+
     fn editor_key(&self, _event: &KeyDownEvent, _cx: &mut App) -> EditorKey {
         EditorKey::Ignored
     }
@@ -66,6 +69,150 @@ pub trait GuideHost: TextEditorHost {
     fn hide_cursor(&self) {}
     fn finish(&self, window: &mut Window);
     fn copy_diagnostics(&self, target: ClipboardTarget, text: &str, cx: &mut App) -> bool;
+
+    fn initial_update(&self) -> UpdateSnapshot {
+        UpdateSnapshot::default()
+    }
+    fn check_for_update(&self, _manual: bool) {}
+    fn start_update(&self) {}
+    fn finish_update(&self) {}
+    fn cancel_update(&self) {}
+    /// Whether the active window is in a non-playback Guide state eligible to launch an OS install dialog.
+    fn set_update_prompt_eligible(&self, _eligible: bool) {}
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum UpdatePhase {
+    #[default]
+    Disabled,
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+    },
+    Downloading {
+        version: String,
+        percent: Option<u8>,
+    },
+    ReadyToRestart {
+        version: String,
+    },
+    ReadyToInstall {
+        version: String,
+    },
+    PermissionRequired {
+        version: String,
+        can_open_settings: bool,
+    },
+    Installing {
+        version: String,
+    },
+    Failed {
+        version: Option<String>,
+        message: &'static str,
+    },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UpdateSnapshot {
+    pub revision: u64,
+    pub current_version: Option<String>,
+    pub phase: UpdatePhase,
+}
+
+impl UpdateSnapshot {
+    pub fn enabled(&self) -> bool {
+        !matches!(self.phase, UpdatePhase::Disabled)
+    }
+
+    pub fn shows_indicator(&self) -> bool {
+        matches!(
+            self.phase,
+            UpdatePhase::Available { .. }
+                | UpdatePhase::Downloading { .. }
+                | UpdatePhase::ReadyToRestart { .. }
+                | UpdatePhase::ReadyToInstall { .. }
+                | UpdatePhase::PermissionRequired { .. }
+                | UpdatePhase::Installing { .. }
+        )
+    }
+
+    pub fn toolbar_pill_label(&self) -> Option<String> {
+        match &self.phase {
+            UpdatePhase::Available { version } => Some(format!("Update {version}")),
+            UpdatePhase::Downloading {
+                percent: Some(pct), ..
+            } => Some(format!("Updating {pct}%")),
+            UpdatePhase::Downloading { version, .. } => Some(format!("Updating {version}")),
+            UpdatePhase::ReadyToRestart { version } => Some(format!("Restart {version}")),
+            UpdatePhase::ReadyToInstall { version }
+            | UpdatePhase::PermissionRequired { version, .. } => Some(format!("Install {version}")),
+            UpdatePhase::Installing { .. } => Some("Installing…".to_owned()),
+            _ => None,
+        }
+    }
+
+    pub fn action_label(&self) -> Option<String> {
+        match &self.phase {
+            UpdatePhase::Disabled => None,
+            UpdatePhase::Idle
+            | UpdatePhase::UpToDate
+            | UpdatePhase::Failed { version: None, .. } => Some("Check for updates".to_owned()),
+            UpdatePhase::Checking => Some("Checking…".to_owned()),
+            UpdatePhase::Available { version }
+            | UpdatePhase::Failed {
+                version: Some(version),
+                ..
+            } => Some(format!("Update to {version}")),
+            UpdatePhase::Downloading { .. } => Some("Cancel download".to_owned()),
+            UpdatePhase::ReadyToRestart { .. } => Some("Restart to update".to_owned()),
+            UpdatePhase::ReadyToInstall { version } => Some(format!("Install {version}")),
+            UpdatePhase::PermissionRequired {
+                can_open_settings: true,
+                ..
+            } => Some("Allow installs".to_owned()),
+            UpdatePhase::PermissionRequired {
+                can_open_settings: false,
+                ..
+            } => Some("Check permission".to_owned()),
+            UpdatePhase::Installing { .. } => Some("Installing…".to_owned()),
+        }
+    }
+
+    pub fn status_summary(&self) -> String {
+        match &self.phase {
+            UpdatePhase::Disabled => "Updates are unavailable in this build.".to_owned(),
+            UpdatePhase::Idle => "Check GitHub Releases for newer versions.".to_owned(),
+            UpdatePhase::Checking => "Checking GitHub Releases…".to_owned(),
+            UpdatePhase::UpToDate => "Up to date.".to_owned(),
+            UpdatePhase::Available { version } => format!("Version {version} is available."),
+            UpdatePhase::Downloading {
+                version,
+                percent: Some(pct),
+            } => format!("Downloading {version} ({pct}%)…"),
+            UpdatePhase::Downloading { version, .. } => format!("Downloading {version}…"),
+            UpdatePhase::ReadyToRestart { version } => {
+                format!("Version {version} is installed. Restart to finish.")
+            }
+            UpdatePhase::ReadyToInstall { version } => {
+                format!("Version {version} is verified and ready to install.")
+            }
+            UpdatePhase::PermissionRequired {
+                can_open_settings: true,
+                ..
+            } => "Allow Sparrow to install apps, then return here.".to_owned(),
+            UpdatePhase::PermissionRequired {
+                can_open_settings: false,
+                ..
+            } => "Enable Unknown sources for Sparrow in Settings → Apps → Security & restrictions."
+                .to_owned(),
+            UpdatePhase::Installing { version } => {
+                format!("Installing {version}…")
+            }
+            UpdatePhase::Failed { message, .. } => (*message).to_owned(),
+        }
+    }
 }
 
 /// Safe-area edges and the IME's bottom occlusion, in logical pixels.
@@ -136,6 +283,9 @@ pub enum HostEvent {
     /// Latest decoded picture for an embedded host. Clear it when the session
     /// changes or video is unavailable.
     LivePicture(Option<Arc<RenderImage>>),
+    Update(UpdateSnapshot),
+    /// Sent when an Activity resumes so the surface re-publishes its current prompt eligibility.
+    RefreshUpdateEligibility,
 }
 
 #[derive(Clone, Copy)]

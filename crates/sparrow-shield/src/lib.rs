@@ -4,6 +4,7 @@
 mod activity;
 mod android_player;
 mod playback;
+mod updater;
 
 use std::{
     collections::HashMap,
@@ -25,6 +26,7 @@ use ndk::native_window::NativeWindow;
 use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult, Clock};
 use sparrow_guide_ui::{
     Catalog, DraftStatus, Edit, FieldEdit, GuideSurface, HostEvent, Insets, SourceEvent,
+    UpdateSnapshot,
 };
 use tokio::sync::mpsc;
 
@@ -40,6 +42,19 @@ static START_RENDERER: OnceLock<mpsc::UnboundedSender<host::HostId>> = OnceLock:
 enum ActivityUpdate {
     AnimatorScale(f32),
     Window(host::HostId, HostEvent),
+    Update(UpdateSnapshot),
+}
+
+pub(crate) fn broadcast_update(snapshot: UpdateSnapshot) {
+    if let Some(sender) = ACTIVITY_EVENTS.get() {
+        let _ = sender.send(ActivityUpdate::Update(snapshot));
+    }
+}
+
+pub(crate) fn send_window_event(id: u64, event: HostEvent) {
+    if let Some(sender) = ACTIVITY_EVENTS.get() {
+        let _ = sender.send(ActivityUpdate::Window(id, event));
+    }
 }
 
 static ACTIVITY_EVENTS: OnceLock<mpsc::UnboundedSender<ActivityUpdate>> = OnceLock::new();
@@ -182,6 +197,23 @@ fn start_renderer() {
                                 });
                             }
                         }),
+                        ActivityUpdate::Update(snapshot) => cx.update(|cx| {
+                            let windows: Vec<_> = cx
+                                .global::<ActivityWindows>()
+                                .0
+                                .values()
+                                .filter_map(AnyWindowHandle::downcast::<GuideSurface>)
+                                .collect();
+                            for window in windows {
+                                let _ = window.update(cx, |view, window, cx| {
+                                    view.host_event(
+                                        HostEvent::Update(snapshot.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                        }),
                     }
                 }
             })
@@ -197,30 +229,116 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart
     activity: JObject<'local>,
     application_context: JObject<'local>,
     data_dir: JString<'local>,
+    cache_dir: JString<'local>,
+    version_name: JString<'local>,
+    release_build: jboolean,
 ) {
     init_logging();
-    let data_root = env
+    let start_info = env
         .with_env_no_catch(|env| -> Result<_, Error> {
             let result = (|| {
                 mobile_jni::set_host_activity(env, &activity).ok()?;
                 activity::register_scheduler_context(env, &application_context).ok()?;
+                activity::register_app_context(env, &application_context);
                 rustls_platform_verifier::android::init_with_env(env, application_context).ok()?;
                 let data_root = PathBuf::from(data_dir.try_to_string(env).ok()?);
+                let cache_root = cache_dir
+                    .try_to_string(env)
+                    .ok()
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute());
+                let version = version_name.try_to_string(env).unwrap_or_default();
+                updater::init_once(cache_root, &version, release_build);
                 data_root.is_absolute().then_some(data_root)
             })();
-            if result.is_none() && env.exception_check() {
+            if env.exception_check() {
                 env.exception_clear();
             }
             Ok(result)
         })
         .resolve::<LogErrorAndDefault>();
     CATALOG.set_schedule_changed_listener(Arc::new(activity::reconcile_background_schedule));
-    if let Some(data_root) = data_root {
+    if let Some(data_root) = start_info {
         CATALOG.start(data_root);
     } else {
         CATALOG.set_start_failed();
     }
     start_renderer();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeUpdateActivityResumed(
+    _: EnvUnowned,
+    _: JObject,
+    id: i64,
+    can_install: jboolean,
+) {
+    updater::on_activity_resumed(id as u64, can_install);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeUpdateActivityPaused(
+    _: EnvUnowned,
+    _: JObject,
+    id: i64,
+) {
+    updater::on_activity_paused(id as u64);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeRegisterInstallSession(
+    _: EnvUnowned,
+    _: JObject,
+    session_id: i32,
+) -> jboolean {
+    updater::register_install_session(session_id)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeInstallStatus(
+    _: EnvUnowned,
+    _: JObject,
+    session_id: i32,
+    outcome: i32,
+    has_confirm_intent: jboolean,
+) {
+    updater::on_install_status(session_id, outcome, has_confirm_intent);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeClaimPendingConfirmation(
+    _: EnvUnowned,
+    _: JObject,
+    host_id: i64,
+    session_id: i32,
+) -> jboolean {
+    updater::claim_pending_confirmation(host_id as u64, session_id)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeConfirmLaunched(
+    _: EnvUnowned,
+    _: JObject,
+    session_id: i32,
+) {
+    updater::on_confirm_launched(session_id);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeConfirmLaunchFailed(
+    _: EnvUnowned,
+    _: JObject,
+    session_id: i32,
+) {
+    updater::on_confirm_launch_failed(session_id);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSettingsLaunchFailed(
+    _: EnvUnowned,
+    _: JObject,
+) {
+    updater::on_settings_launch_failed();
 }
 
 #[unsafe(no_mangle)]

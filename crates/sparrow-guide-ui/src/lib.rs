@@ -14,5 +14,5 @@ pub use guide_surface::{GuideDiagnostics, GuideSurface, WorkflowDiagnostics};
 pub use guide_view::FormFactor;
 pub use host::{
     ClipboardTarget, DraftStatus, Edit, EditorKey, FieldEdit, GuideHost, HostEvent, HostKey,
-    Insets, PlaybackHost, SourceEvent, TextEditorHost,
+    Insets, PlaybackHost, SourceEvent, TextEditorHost, UpdatePhase, UpdateSnapshot,
 };
