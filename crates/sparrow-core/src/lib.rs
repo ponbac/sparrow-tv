@@ -6,7 +6,21 @@ mod m3u;
 mod ports;
 mod xmltv;
 
-pub use core::{CatalogAccess, CoreEventStream, PlaybackActivityLease, SparrowCore};
+pub(crate) enum ParseFailure {
+    Failed(SafeFailure),
+    Cancelled,
+}
+
+impl From<SafeFailure> for ParseFailure {
+    fn from(failure: SafeFailure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+pub use core::{
+    BackgroundRefreshCancel, BackgroundRefreshResult, BootstrapDiagnostics, CacheFlushOutcome,
+    CatalogAccess, CoreEventStream, CoreScheduleIntent, PlaybackActivityLease, SparrowCore,
+};
 pub use domain::{
     CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
     ChannelGroupFilter, ChannelGroupView, ChannelIcon, ChannelId, ChannelQuality, ChannelQuery,
@@ -20,8 +34,9 @@ pub use domain::{
     SourceReadError, SourceState, StoreError,
 };
 pub use ports::{
-    CatalogCacheMapping, Clock, CoreAdapters, PrivateSourceValidators, PrivateValidatorError,
-    SnapshotCandidate, SnapshotCandidates, SnapshotMetadata, SnapshotRevalidation, SnapshotScan,
-    SnapshotSource, SnapshotStage, SnapshotStageRequest, SnapshotStore, SourceAccess,
-    SourceByteStream, SourceKey, SourceRequest, SourceResponse, SystemClock, ValidatedStage,
+    CatalogCacheMapping, Clock, CoreAdapters, PrepareActivationOutcome, PrivateSourceValidators,
+    PrivateValidatorError, RetryPolicyStore, SnapshotCandidate, SnapshotCandidates,
+    SnapshotMetadata, SnapshotRevalidation, SnapshotScan, SnapshotSource, SnapshotStage,
+    SnapshotStageRequest, SnapshotStore, SourceAccess, SourceByteStream, SourceKey, SourceRequest,
+    SourceResponse, SourceRetryState, SystemClock, ValidatedStage,
 };

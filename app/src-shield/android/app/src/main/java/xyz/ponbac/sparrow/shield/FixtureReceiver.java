@@ -7,7 +7,7 @@ import android.content.Intent;
 
 public final class FixtureReceiver extends BroadcastReceiver {
     static {
-        System.loadLibrary("sparrow_shield");
+        ShieldNative.ensureLoaded();
     }
 
     @Override

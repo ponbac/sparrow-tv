@@ -296,13 +296,22 @@ impl FlatCatalog {
         key: &[u8; 32],
         candidates: &[&SnapshotCandidate],
         expected_generation: CatalogGeneration,
+        is_cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> Option<Self> {
         let mut validated: Option<(CatalogLayout, usize)> = None;
-        let mapping = store.open_mapped_catalog_cache(key, candidates, &mut |bytes| {
-            validated =
-                validate_flat_bytes(bytes, expected_generation).map(|layout| (layout, bytes.len()));
-            validated.is_some()
-        })?;
+        let mapping = store.open_mapped_catalog_cache_cancellable(
+            key,
+            candidates,
+            is_cancelled,
+            &mut |bytes| {
+                if is_cancelled() {
+                    return false;
+                }
+                validated = validate_flat_bytes(bytes, expected_generation)
+                    .map(|layout| (layout, bytes.len()));
+                validated.is_some()
+            },
+        )?;
         let (layout, expected_len) = validated?;
         if mapping.as_bytes().len() != expected_len {
             return None;

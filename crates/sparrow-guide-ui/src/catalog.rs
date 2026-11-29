@@ -5,14 +5,16 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
+use chrono::{DateTime, Utc};
 use sparrow_bounded_blocking::BoundedBlocking;
 use sparrow_channel_icons::disk::DiskCache;
 use sparrow_core::{
-    CatalogAccess, CatalogStatus, CoreError, CoreEvent, InputField, LifecycleSignal,
+    BackgroundRefreshCancel, BackgroundRefreshResult, BootstrapDiagnostics, CatalogAccess,
+    CatalogStatus, CoreError, CoreEvent, CoreScheduleIntent, InputField, LifecycleSignal,
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
 };
 use sparrow_installed_catalog::{
@@ -73,9 +75,43 @@ pub struct Snapshot {
     pub seed: FixtureSeed,
 }
 
+/// Live scheduling intent for an OS background job scheduler.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScheduleIntent {
+    Starting,
+    Unconfigured {
+        epoch: u64,
+    },
+    Scheduled {
+        epoch: u64,
+        next_attempt_at: DateTime<Utc>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OpenOutcome {
+    Pending,
+    Ready,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Default)]
+enum OpenState {
+    #[default]
+    Uninitialized,
+    Opening {
+        foreground_requested: bool,
+        cancel: BackgroundRefreshCancel,
+        done: watch::Sender<OpenOutcome>,
+    },
+    Ready,
+}
+
 pub struct Catalog {
     state: Arc<State>,
     worker: OnceLock<Option<Worker>>,
+    foreground_attached: AtomicBool,
     pub(crate) guide: Mutex<GuideDiagnostics>,
     pub(crate) workflows: Mutex<WorkflowDiagnostics>,
     pub(crate) icon_cache: OnceLock<Arc<DiskCache>>,
@@ -83,6 +119,7 @@ pub struct Catalog {
 
 struct State {
     catalog: OnceLock<Arc<InstalledCatalog>>,
+    open_state: Mutex<OpenState>,
     playback: Option<Arc<dyn PlaybackHost>>,
     runner: OnceLock<TvPlaybackRunner>,
     publication: watch::Sender<Publication>,
@@ -92,6 +129,11 @@ struct State {
     variant_preferences: watch::Sender<Arc<VariantPreferences>>,
     playback_queries: BoundedBlocking,
     playback_subject_queries: BoundedBlocking,
+    schedule_changed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    foreground_attach_count: AtomicU64,
+    #[cfg(test)]
+    headless_open_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 enum PreferenceWrite {
@@ -165,6 +207,12 @@ impl Publication {
 struct Worker {
     commands: mpsc::UnboundedSender<Command>,
     preference_changes: mpsc::Sender<PreferenceWrite>,
+    pending_receivers: Mutex<
+        Option<(
+            mpsc::UnboundedReceiver<Command>,
+            mpsc::Receiver<PreferenceWrite>,
+        )>,
+    >,
     runtime: Runtime,
 }
 
@@ -193,6 +241,7 @@ impl Catalog {
         Self {
             state: Arc::new(State {
                 catalog: OnceLock::new(),
+                open_state: Mutex::new(OpenState::Uninitialized),
                 playback,
                 runner: OnceLock::new(),
                 group_revision: watch::channel(0).0,
@@ -216,8 +265,14 @@ impl Catalog {
                     status_revision: 0,
                 })
                 .0,
+                schedule_changed: OnceLock::new(),
+                #[cfg(test)]
+                foreground_attach_count: AtomicU64::new(0),
+                #[cfg(test)]
+                headless_open_hook: Mutex::new(None),
             }),
             worker: OnceLock::new(),
+            foreground_attached: AtomicBool::new(false),
             guide: Mutex::new(GuideDiagnostics::default()),
             workflows: Mutex::new(WorkflowDiagnostics::default()),
             icon_cache: OnceLock::new(),
@@ -240,34 +295,151 @@ impl Catalog {
         (*self.guide.lock().unwrap(), *self.workflows.lock().unwrap())
     }
 
-    pub fn start(&self, data_dir: PathBuf) {
-        self.worker.get_or_init(|| {
-            let runtime = match Builder::new_multi_thread()
-                .enable_all()
-                .worker_threads(2)
-                .max_blocking_threads(4)
-                .thread_name("sparrow-catalog")
-                .build()
-            {
-                Ok(runtime) => runtime,
-                Err(_) => {
-                    self.state.startup_failed();
-                    return None;
-                }
-            };
-            self.state
-                .modify_snapshot(|state| state.phase = Phase::Starting);
-            self.icon_cache
-                .get_or_init(|| Arc::new(DiskCache::new(&data_dir.join("cache"))));
-            let (commands, pending) = mpsc::unbounded_channel();
-            let (preference_changes, preference_updates) = mpsc::channel(64);
-            runtime.spawn(Arc::clone(&self.state).run(data_dir, pending, preference_updates));
-            Some(Worker {
-                commands,
-                preference_changes,
-                runtime,
+    fn ensure_worker(&self) -> Option<&Worker> {
+        self.worker
+            .get_or_init(|| {
+                let runtime = Builder::new_multi_thread()
+                    .enable_all()
+                    .worker_threads(2)
+                    .max_blocking_threads(4)
+                    .thread_name("sparrow-catalog")
+                    .build()
+                    .ok()?;
+                let (commands, pending) = mpsc::unbounded_channel();
+                let (preference_changes, preference_updates) = mpsc::channel(64);
+                Some(Worker {
+                    commands,
+                    preference_changes,
+                    pending_receivers: Mutex::new(Some((pending, preference_updates))),
+                    runtime,
+                })
             })
-        });
+            .as_ref()
+    }
+
+    pub fn start(&self, data_dir: PathBuf) {
+        let Some(worker) = self.ensure_worker() else {
+            self.state.startup_failed();
+            return;
+        };
+        self.icon_cache
+            .get_or_init(|| Arc::new(DiskCache::new(&data_dir.join("cache"))));
+        if !self.foreground_attached.swap(true, Ordering::AcqRel) {
+            if self.state.catalog.get().is_none() {
+                self.state
+                    .modify_snapshot(|state| state.phase = Phase::Starting);
+            }
+            if let Some((pending, preference_updates)) =
+                worker.pending_receivers.lock().unwrap().take()
+            {
+                worker.runtime.spawn(Arc::clone(&self.state).run_foreground(
+                    data_dir,
+                    pending,
+                    preference_updates,
+                ));
+            }
+        }
+    }
+
+    /// Runs a headless background catalog refresh without activating foreground
+    /// schedulers, playback runners, or UI loops. Blocks the caller's background
+    /// worker thread until completion or cooperative cancellation.
+    pub fn run_background_refresh(
+        &self,
+        data_dir: PathBuf,
+        cancel: BackgroundRefreshCancel,
+    ) -> BackgroundRefreshResult {
+        if cancel.is_cancelled() {
+            return BackgroundRefreshResult::Cancelled;
+        }
+        let Some(worker) = self.ensure_worker() else {
+            return BackgroundRefreshResult::Cancelled;
+        };
+        let state = Arc::clone(&self.state);
+        worker.runtime.block_on(async move {
+            let Some(catalog) = state.open_catalog_headless(data_dir, &cancel).await else {
+                return BackgroundRefreshResult::Cancelled;
+            };
+            catalog.core().refresh_background(cancel).await
+        })
+    }
+
+    /// Non-blocking snapshot of the current configuration epoch and earliest
+    /// automatic refresh deadline for OS job scheduling.
+    pub fn schedule_intent(&self) -> ScheduleIntent {
+        let Some(catalog) = self.state.catalog.get() else {
+            return ScheduleIntent::Starting;
+        };
+        match catalog.core().schedule_intent() {
+            (epoch, CoreScheduleIntent::Scheduled(next_attempt_at)) => ScheduleIntent::Scheduled {
+                epoch,
+                next_attempt_at,
+            },
+            (_, CoreScheduleIntent::Transitioning) => ScheduleIntent::Starting,
+            (epoch, CoreScheduleIntent::Unconfigured) => ScheduleIntent::Unconfigured { epoch },
+        }
+    }
+
+    /// Non-blocking `(config_epoch, delay_millis)` encoding for native job
+    /// schedulers: `-2` while starting, `-1` when unconfigured, `>= 0` delay to
+    /// the earliest due refresh across configured Sources.
+    pub fn schedule_intent_delay_millis(&self) -> (u64, i64) {
+        match self.schedule_intent() {
+            ScheduleIntent::Starting => (0, -2),
+            ScheduleIntent::Unconfigured { epoch } => (epoch, -1),
+            ScheduleIntent::Scheduled {
+                epoch,
+                next_attempt_at,
+            } => {
+                let delay = next_attempt_at
+                    .signed_duration_since(Utc::now())
+                    .num_milliseconds()
+                    .max(0);
+                (epoch, delay)
+            }
+        }
+    }
+
+    /// Registers a process-wide callback invoked on a blocking thread whenever
+    /// an admitted Source Configuration save finishes updating the catalog.
+    pub fn set_schedule_changed_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.state.schedule_changed.set(listener);
+    }
+
+    /// Cold-bootstrap cache hit signal and cumulative raw parse counts.
+    pub fn bootstrap_diagnostics(&self) -> BootstrapDiagnostics {
+        self.state
+            .catalog
+            .get()
+            .map(|catalog| catalog.core().bootstrap_diagnostics())
+            .unwrap_or_default()
+    }
+
+    /// Fixture-only verification helper returning the first Channel name and its
+    /// first Programme title from the live catalog without touching the network.
+    #[cfg(feature = "fixture")]
+    pub fn fixture_proof_summary(&self) -> Option<(String, Option<String>)> {
+        use sparrow_core::{ChannelQuery, PageLimit, PageRequest, ScheduleQuery};
+        let catalog = self.state.catalog.get()?;
+        let core = catalog.core();
+        let page = core
+            .list_channels(ChannelQuery::all(PageRequest::first(
+                PageLimit::new(1).ok()?,
+            )))
+            .ok()?;
+        let channel = page.items().first()?;
+        let name = channel.name().to_owned();
+        let schedule = core
+            .schedule(ScheduleQuery::new(
+                channel.id().clone(),
+                PageRequest::first(PageLimit::new(1).ok()?),
+            ))
+            .ok();
+        let programme = schedule
+            .as_ref()
+            .and_then(|page| page.items().first())
+            .map(|programme| programme.title().to_owned());
+        Some((name, programme))
     }
 
     #[cfg(feature = "fixture")]
@@ -305,8 +477,8 @@ impl Catalog {
     }
 
     pub fn set_start_failed(&self) {
-        // A later host cannot replace the running catalog.
-        if self.worker.get().is_none() {
+        // A later host cannot replace a running foreground catalog.
+        if !self.foreground_attached.load(Ordering::Acquire) {
             self.state.startup_failed();
         }
     }
@@ -372,6 +544,7 @@ impl Catalog {
                 .replace_configuration(update)
                 .await
                 .map_err(|_| SourceSaveFailure::Unavailable)?;
+            state.notify_schedule_changed().await;
             let _ = commands.send(Command::ReconcileStatus);
             Ok(status)
         }))
@@ -571,22 +744,214 @@ pub(super) fn refresh_summary(report: &RefreshReport) -> &'static str {
 }
 
 impl State {
-    async fn run(
+    async fn notify_schedule_changed(&self) {
+        if let Some(listener) = self.schedule_changed.get().cloned() {
+            let _ = tokio::task::spawn_blocking(move || listener()).await;
+        }
+    }
+
+    async fn open_catalog_headless(
+        self: &Arc<Self>,
+        data_dir: PathBuf,
+        job_cancel: &BackgroundRefreshCancel,
+    ) -> Option<Arc<InstalledCatalog>> {
+        loop {
+            if job_cancel.is_cancelled() {
+                return None;
+            }
+            let wait_rx = {
+                let mut state = self.open_state.lock().unwrap();
+                match &*state {
+                    OpenState::Ready => return self.catalog.get().cloned(),
+                    OpenState::Opening { done, .. } => done.subscribe(),
+                    OpenState::Uninitialized => {
+                        let open_cancel = BackgroundRefreshCancel::new();
+                        let (done_tx, done_rx) = watch::channel(OpenOutcome::Pending);
+                        *state = OpenState::Opening {
+                            foreground_requested: false,
+                            cancel: open_cancel.clone(),
+                            done: done_tx.clone(),
+                        };
+                        self.spawn_open_task(data_dir.clone(), open_cancel, done_tx);
+                        done_rx
+                    }
+                }
+            };
+            let mut rx = wait_rx;
+            let outcome = loop {
+                let current = *rx.borrow();
+                if current != OpenOutcome::Pending {
+                    break Some(current);
+                }
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_err() {
+                            break Some(OpenOutcome::Failed);
+                        }
+                    }
+                    _ = job_cancel.notified() => {
+                        break None;
+                    }
+                }
+            };
+            match outcome {
+                Some(OpenOutcome::Ready) => return self.catalog.get().cloned(),
+                Some(OpenOutcome::Cancelled) if !job_cancel.is_cancelled() => continue,
+                Some(OpenOutcome::Cancelled | OpenOutcome::Failed) => return None,
+                Some(OpenOutcome::Pending) => unreachable!(),
+                None => {
+                    // Cancel the in-flight open only if foreground has not taken ownership.
+                    let should_wait_drain = {
+                        let state = self.open_state.lock().unwrap();
+                        match &*state {
+                            OpenState::Opening {
+                                foreground_requested: false,
+                                cancel,
+                                ..
+                            } => {
+                                cancel.cancel();
+                                true
+                            }
+                            _ => false,
+                        }
+                    };
+                    if should_wait_drain {
+                        while *rx.borrow() == OpenOutcome::Pending {
+                            if rx.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+    }
+
+    async fn open_catalog_foreground(
+        self: &Arc<Self>,
+        data_dir: PathBuf,
+    ) -> Option<Arc<InstalledCatalog>> {
+        loop {
+            let wait_rx = {
+                let mut state = self.open_state.lock().unwrap();
+                match &mut *state {
+                    OpenState::Ready => return self.catalog.get().cloned(),
+                    OpenState::Opening {
+                        foreground_requested,
+                        done,
+                        ..
+                    } => {
+                        *foreground_requested = true;
+                        done.subscribe()
+                    }
+                    OpenState::Uninitialized => {
+                        let open_cancel = BackgroundRefreshCancel::new();
+                        let (done_tx, done_rx) = watch::channel(OpenOutcome::Pending);
+                        *state = OpenState::Opening {
+                            foreground_requested: true,
+                            cancel: open_cancel.clone(),
+                            done: done_tx.clone(),
+                        };
+                        self.spawn_open_task(data_dir.clone(), open_cancel, done_tx);
+                        done_rx
+                    }
+                }
+            };
+            let mut rx = wait_rx;
+            let outcome = loop {
+                let current = *rx.borrow();
+                if current != OpenOutcome::Pending {
+                    break current;
+                }
+                if rx.changed().await.is_err() {
+                    break OpenOutcome::Failed;
+                }
+            };
+            match outcome {
+                OpenOutcome::Ready => return self.catalog.get().cloned(),
+                OpenOutcome::Cancelled => {
+                    // Cancellation had already won inside the blocking open before
+                    // foreground arrived. Loop and retry non-cancellably.
+                    continue;
+                }
+                OpenOutcome::Failed => return None,
+                OpenOutcome::Pending => unreachable!(),
+            }
+        }
+    }
+
+    fn spawn_open_task(
+        self: &Arc<Self>,
+        data_dir: PathBuf,
+        open_cancel: BackgroundRefreshCancel,
+        done_tx: watch::Sender<OpenOutcome>,
+    ) {
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            #[cfg(test)]
+            {
+                let hook = state.headless_open_hook.lock().unwrap().take();
+                if let Some(hook) = hook {
+                    let _ = tokio::task::spawn_blocking(move || hook()).await;
+                }
+            }
+            if open_cancel.is_cancelled() {
+                let mut guard = state.open_state.lock().unwrap();
+                *guard = OpenState::Uninitialized;
+                drop(guard);
+                done_tx.send_replace(OpenOutcome::Cancelled);
+                return;
+            }
+            let prepared =
+                tokio::task::spawn_blocking(move || InstalledCatalog::prepare(&data_dir)).await;
+            let Ok(Ok(prepared)) = prepared else {
+                // Reset to Uninitialized before notifying waiters so transient
+                // failures do not permanently wedge subsequent retries or launches.
+                let mut guard = state.open_state.lock().unwrap();
+                *guard = OpenState::Uninitialized;
+                drop(guard);
+                done_tx.send_replace(OpenOutcome::Failed);
+                return;
+            };
+            match prepared.finish_open_cancellable(&open_cancel).await {
+                Ok(Some(catalog)) => {
+                    let _ = state.catalog.set(catalog);
+                    let mut guard = state.open_state.lock().unwrap();
+                    *guard = OpenState::Ready;
+                    drop(guard);
+                    done_tx.send_replace(OpenOutcome::Ready);
+                }
+                Ok(None) => {
+                    // Cancelled cleanly: instance lock is dropped, reset to Uninitialized
+                    // so a subsequent job or foreground Activity opens cleanly.
+                    let mut guard = state.open_state.lock().unwrap();
+                    *guard = OpenState::Uninitialized;
+                    drop(guard);
+                    done_tx.send_replace(OpenOutcome::Cancelled);
+                }
+                Err(_) => {
+                    let mut guard = state.open_state.lock().unwrap();
+                    *guard = OpenState::Uninitialized;
+                    drop(guard);
+                    done_tx.send_replace(OpenOutcome::Failed);
+                }
+            }
+        });
+    }
+
+    async fn run_foreground(
         self: Arc<Self>,
         data_dir: PathBuf,
         mut commands: mpsc::UnboundedReceiver<Command>,
         preference_updates: mpsc::Receiver<PreferenceWrite>,
     ) {
-        let Ok(Ok(prepared)) =
-            tokio::task::spawn_blocking(move || InstalledCatalog::prepare(&data_dir)).await
-        else {
+        let Some(catalog) = self.open_catalog_foreground(data_dir).await else {
             self.startup_failed();
             return;
         };
-        let Ok(catalog) = prepared.finish_open().await else {
-            self.startup_failed();
-            return;
-        };
+        #[cfg(test)]
+        self.foreground_attach_count.fetch_add(1, Ordering::SeqCst);
         let _ = catalog.load_guide_preferences().await;
         self.publish_variant_preferences(&catalog);
         if let Some(host) = self.playback.as_deref()
@@ -595,7 +960,6 @@ impl State {
             let _ = self.runner.set(runner);
         }
         tokio::spawn(Arc::clone(&self).write_preferences(Arc::clone(&catalog), preference_updates));
-        let _ = self.catalog.set(Arc::clone(&catalog));
         let core = catalog.core();
         let mut events = core.subscribe();
         self.publish_status(catalog.status(), false);
@@ -753,10 +1117,13 @@ impl State {
         tokio::spawn(async move {
             let update = SourceConfigurationUpdate::parse(m3u, Some(epg));
             let ready = match update {
-                Ok(update) => catalog
-                    .replace_configuration(update)
-                    .await
-                    .is_ok_and(|status| fixture_ready(&status)),
+                Ok(update) => match catalog.replace_configuration(update).await {
+                    Ok(status) => {
+                        state.notify_schedule_changed().await;
+                        fixture_ready(&status)
+                    }
+                    Err(_) => false,
+                },
                 Err(_) => false,
             };
             state.modify_snapshot(|state| {
@@ -819,4 +1186,236 @@ fn fixture_ready(status: &CatalogStatus) -> bool {
                     }
             )
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{Arc, Condvar, Mutex, atomic::Ordering},
+        time::Duration,
+    };
+
+    use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult};
+    use tempfile::TempDir;
+
+    use super::{Catalog, Phase, ScheduleIntent};
+
+    #[test]
+    fn headless_open_does_not_activate_foreground_automation_until_foreground_start() {
+        let dir = TempDir::new().unwrap();
+        let catalog = Catalog::new(None);
+        let result = catalog
+            .run_background_refresh(dir.path().to_path_buf(), BackgroundRefreshCancel::new());
+        assert_eq!(result, BackgroundRefreshResult::NotConfigured);
+        assert_eq!(
+            catalog.state.foreground_attach_count.load(Ordering::SeqCst),
+            0,
+            "headless background refresh must not run foreground attachment"
+        );
+        assert!(matches!(
+            catalog.schedule_intent(),
+            ScheduleIntent::Unconfigured { .. }
+        ));
+
+        // Now foreground Activity attaches and runs foreground attachment once.
+        catalog.start(dir.path().to_path_buf());
+        catalog.start(dir.path().to_path_buf());
+        catalog.set_active(1, true);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !catalog.diagnostics().0.active {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "foreground attachment timed out"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            catalog.state.foreground_attach_count.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(catalog.diagnostics().0.phase, Phase::Unconfigured);
+    }
+
+    #[test]
+    fn foreground_start_after_headless_open_cancellation_retries_attaches_once_and_processes_command()
+     {
+        let dir = TempDir::new().unwrap();
+        let catalog = Arc::new(Catalog::new(None));
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        {
+            let gate = Arc::clone(&gate);
+            *catalog.state.headless_open_hook.lock().unwrap() = Some(Arc::new(move || {
+                let (lock, cvar) = &*gate;
+                let mut guard = lock.lock().unwrap();
+                guard.0 = true;
+                cvar.notify_all();
+                while !guard.1 {
+                    guard = cvar.wait(guard).unwrap();
+                }
+            }));
+        }
+
+        let cancel = BackgroundRefreshCancel::new();
+        let bg_catalog = Arc::clone(&catalog);
+        let bg_dir = dir.path().to_path_buf();
+        let bg_cancel = cancel.clone();
+        let bg_thread =
+            std::thread::spawn(move || bg_catalog.run_background_refresh(bg_dir, bg_cancel));
+
+        // Wait until headless open is stalled on the blocking pool.
+        {
+            let (lock, cvar) = &*gate;
+            let mut guard = lock.lock().unwrap();
+            while !guard.0 {
+                guard = cvar.wait(guard).unwrap();
+            }
+        }
+
+        // Cancel wins FIRST while headless open is stalled, then foreground attaches!
+        cancel.cancel();
+        std::thread::sleep(Duration::from_millis(20));
+        catalog.start(dir.path().to_path_buf());
+        // Queue a real foreground command immediately.
+        catalog.set_active(42, true);
+
+        // Release stalled headless open so it exits cancelled; foreground must retry cleanly.
+        {
+            let (lock, cvar) = &*gate;
+            let mut guard = lock.lock().unwrap();
+            guard.1 = true;
+            cvar.notify_all();
+        }
+
+        assert_eq!(
+            bg_thread.join().unwrap(),
+            BackgroundRefreshResult::Cancelled
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !catalog.diagnostics().0.active {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "foreground retry after headless open cancellation timed out; diag={:?}",
+                catalog.diagnostics()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            catalog.state.foreground_attach_count.load(Ordering::SeqCst),
+            1,
+            "foreground attachment must run exactly once"
+        );
+    }
+
+    #[test]
+    fn transient_headless_open_failure_allows_later_retry_and_start_failed_reporting() {
+        let dir = TempDir::new().unwrap();
+        // Hold the instance lock so headless open fails transiently with AlreadyRunning.
+        let lock_holder = super::InstalledCatalog::prepare(dir.path()).unwrap();
+        let catalog = Catalog::new(None);
+        let result = catalog
+            .run_background_refresh(dir.path().to_path_buf(), BackgroundRefreshCancel::new());
+        assert_eq!(result, BackgroundRefreshResult::Cancelled);
+        drop(lock_holder);
+
+        // Even though `worker` was initialized by the headless run, a foreground
+        // startup failure before foreground attachment must still report StartupFailed.
+        catalog.set_start_failed();
+        assert_eq!(catalog.diagnostics().0.phase, Phase::StartupFailed);
+
+        // And because OpenState reset to Uninitialized on transient failure, a
+        // subsequent background run succeeds cleanly once the lock is released!
+        let retry = catalog
+            .run_background_refresh(dir.path().to_path_buf(), BackgroundRefreshCancel::new());
+        assert_eq!(retry, BackgroundRefreshResult::NotConfigured);
+    }
+
+    #[test]
+    fn source_save_notifies_schedule_listener_after_host_destroyed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicU64;
+
+        let dir = TempDir::new().unwrap();
+        let catalog = Catalog::new(None);
+        let notified = Arc::new(AtomicU64::new(0));
+        let notified_hook = Arc::clone(&notified);
+        catalog.set_schedule_changed_listener(Arc::new(move || {
+            notified_hook.fetch_add(1, Ordering::SeqCst);
+        }));
+        catalog.start(dir.path().to_path_buf());
+
+        // Wait until the initially unconfigured catalog is open.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !matches!(
+            catalog.schedule_intent(),
+            ScheduleIntent::Unconfigured { .. }
+        ) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Serve a minimal loopback playlist gated so host_destroyed runs while
+        // the first-time save is in flight.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let server_gate = Arc::clone(&gate);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let (lock, cvar) = &*server_gate;
+            let mut guard = lock.lock().unwrap();
+            guard.0 = true;
+            cvar.notify_all();
+            while !guard.1 {
+                guard = cvar.wait(guard).unwrap();
+            }
+            drop(guard);
+            let body = b"#EXTM3U\n#EXTINF:-1 tvg-id=\"c1\",Alpha\nhttp://127.0.0.1/live.ts\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(body);
+        });
+
+        let save_handle = catalog
+            .save_sources(format!("http://{addr}/catalog.m3u"), None)
+            .expect("save_sources accepted");
+
+        // Wait until the save's HTTP refresh is in flight, then finish the host Activity.
+        {
+            let (lock, cvar) = &*gate;
+            let mut guard = lock.lock().unwrap();
+            while !guard.0 {
+                guard = cvar.wait(guard).unwrap();
+            }
+        }
+        catalog.host_destroyed(1, true);
+
+        // Release HTTP response and wait for the admitted save to complete.
+        {
+            let (lock, cvar) = &*gate;
+            let mut guard = lock.lock().unwrap();
+            guard.1 = true;
+            cvar.notify_all();
+        }
+        let runtime = catalog.runtime().expect("worker runtime running");
+        let saved = runtime.block_on(save_handle).unwrap();
+        assert!(saved.is_ok(), "save must succeed even after host_destroyed");
+        server.join().unwrap();
+
+        assert_eq!(
+            notified.load(Ordering::SeqCst),
+            1,
+            "schedule_changed listener must fire independently of Activity lifecycle"
+        );
+        assert!(
+            matches!(catalog.schedule_intent(), ScheduleIntent::Scheduled { .. }),
+            "catalog must be Scheduled after first-time save completes"
+        );
+    }
 }

@@ -39,6 +39,7 @@ pub(crate) enum DiskError {
     Corrupt,
     UnsafeLayout,
     Busy,
+    Cancelled,
 }
 
 #[derive(Clone)]
@@ -280,6 +281,18 @@ impl DiskStore {
     }
 
     pub(crate) fn prepare(&self, token: u64, metadata: &DiskMetadata) -> Result<(), DiskError> {
+        self.prepare_cancellable(token, metadata, &|| false)
+    }
+
+    pub(crate) fn prepare_cancellable(
+        &self,
+        token: u64,
+        metadata: &DiskMetadata,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), DiskError> {
+        if is_cancelled() {
+            return Err(DiskError::Cancelled);
+        }
         self.flush_and_close_stage_writer(token)?;
         {
             let mut registry = self.registry();
@@ -290,7 +303,7 @@ impl DiskStore {
             record.phase = StagePhase::Preparing;
         }
 
-        let result = self.prepare_inner(token, metadata);
+        let result = self.prepare_inner(token, metadata, is_cancelled);
         let outcome = match result {
             Ok(slot) => {
                 let mut registry = self.registry();
@@ -331,10 +344,23 @@ impl DiskStore {
         outcome
     }
 
-    fn prepare_inner(&self, token: u64, metadata: &DiskMetadata) -> Result<Slot, DiskError> {
+    fn prepare_inner(
+        &self,
+        token: u64,
+        metadata: &DiskMetadata,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Slot, DiskError> {
         let kind = metadata.source.kind;
         let stage_path = self.layout.stage(kind, token);
-        validate_payload(&stage_path, metadata.decoded_bytes, &metadata.checksum)?;
+        validate_payload_cancellable(
+            &stage_path,
+            metadata.decoded_bytes,
+            &metadata.checksum,
+            is_cancelled,
+        )?;
+        if is_cancelled() {
+            return Err(DiskError::Cancelled);
+        }
 
         self.faults
             .check(FileOperation::SyncPayload)
@@ -342,8 +368,14 @@ impl DiskStore {
         open_private_regular(&stage_path)?
             .sync_all()
             .map_err(map_io)?;
+        if is_cancelled() {
+            return Err(DiskError::Cancelled);
+        }
 
-        let target = self.target_for_prepare(token, metadata.source)?;
+        let target = self.target_for_prepare(token, metadata.source, is_cancelled)?;
+        if is_cancelled() {
+            return Err(DiskError::Cancelled);
+        }
 
         let manifest_bytes = encode_manifest(metadata).map_err(map_manifest)?;
         if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES {
@@ -665,18 +697,25 @@ impl DiskStore {
         &self,
         source: DiskSource,
         protected: &DiskCandidate,
+        is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Slot, DiskError> {
         self.verify_protected_structure(source, protected)?;
         let payload = self.layout.payload(source.kind, protected.slot);
-        validate_payload(
+        validate_payload_cancellable(
             &payload,
             protected.metadata.decoded_bytes,
             &protected.metadata.checksum,
+            is_cancelled,
         )?;
         Ok(protected.slot.other())
     }
 
-    fn target_for_prepare(&self, token: u64, source: DiskSource) -> Result<Slot, DiskError> {
+    fn target_for_prepare(
+        &self,
+        token: u64,
+        source: DiskSource,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Slot, DiskError> {
         let protected = {
             let registry = self.registry();
             let record = registry.get(&token).ok_or(DiskError::Corrupt)?;
@@ -687,7 +726,7 @@ impl DiskStore {
         };
         protected.map_or_else(
             || self.inactive_slot_for_prepare(source),
-            |candidate| self.target_opposite_protected(source, &candidate),
+            |candidate| self.target_opposite_protected(source, &candidate, is_cancelled),
         )
     }
 
@@ -1344,21 +1383,39 @@ fn validate_payload(
     expected_bytes: u64,
     expected_checksum: &[u8; 32],
 ) -> Result<(), DiskError> {
+    validate_payload_cancellable(path, expected_bytes, expected_checksum, &|| false)
+}
+
+fn validate_payload_cancellable(
+    path: &Path,
+    expected_bytes: u64,
+    expected_checksum: &[u8; 32],
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<(), DiskError> {
+    if is_cancelled() {
+        return Err(DiskError::Cancelled);
+    }
     let metadata = fs::metadata(path).map_err(map_io)?;
     if !metadata.is_file() || metadata.len() != expected_bytes {
         return Err(DiskError::Corrupt);
     }
-    if &checksum_file(path)? != expected_checksum {
+    if &checksum_file_cancellable(path, is_cancelled)? != expected_checksum {
         return Err(DiskError::Corrupt);
     }
     Ok(())
 }
 
-fn checksum_file(path: &Path) -> Result<[u8; 32], DiskError> {
+fn checksum_file_cancellable(
+    path: &Path,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<[u8; 32], DiskError> {
     let mut file = open_private_regular(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0_u8; HASH_BUFFER_BYTES];
     loop {
+        if is_cancelled() {
+            return Err(DiskError::Cancelled);
+        }
         let read = file.read(&mut buffer).map_err(map_io)?;
         if read == 0 {
             break;

@@ -6045,6 +6045,8 @@ dependencies = [
 name = "sparrow-installed-catalog"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "chrono",
  "libc",
  "serde",
  "serde_json",
