@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset};
 use gpui::{
-    Animation, AnimationExt, Div, ElementId, FontWeight, IntoElement, TextRun, Window, div,
-    ease_out_quint, font, linear_color_stop, linear_gradient, prelude::*, rgb, rgba,
+    Animation, AnimationExt, Div, ElementId, IntoElement, SharedString, Window, div,
+    ease_out_quint, linear_color_stop, linear_gradient, prelude::*, rgb, rgba,
 };
 use sparrow_tv_guide::setup::{
     DraftView, FailureReason, FoundSummary, Setup, SetupControl, SetupMessage, SetupStep,
@@ -16,6 +16,7 @@ use super::{
     SAIRA, SAIRA_CLOCK, SAIRA_NUMBER, SAIRA_PREVIEW, SAIRA_TITLE, TEXT,
     band::{BAND_TOP, TOOLBAR_HEIGHT},
     clock_time,
+    lane::measure_in,
 };
 
 const CONTENT_MAX_WIDTH: f32 = 1600.;
@@ -43,6 +44,21 @@ const FAILED_COPY_Y: f32 = 300.;
 const FAILED_ACTIONS_Y: f32 = 420.;
 const FAILED_MESSAGE_Y: f32 = 510.;
 const FOUND_COUNT_Y: f32 = 170.;
+const FOUND_COUNT_SIZE: f32 = 300.;
+/// The count a short layout lifts the Found rows up to. It bounds the lift;
+/// a narrow column can still set the count smaller.
+const FOUND_LIFT_COUNT_SIZE: f32 = 72.;
+/// How far down a line box as tall as its type the count's baseline sits.
+const FOUND_COUNT_BASELINE: f32 = 0.848;
+const FOUND_LINE_Y: f32 = 500.;
+const FOUND_LINE_HEIGHT: f32 = 70.;
+const FOUND_LINE_SIZE: f32 = 56.;
+const FOUND_NAMES_Y: f32 = 590.;
+const FOUND_NAMES_HEIGHT: f32 = 40.;
+/// The gap between a Found count lifted beside the clock and the clock.
+const FOUND_CLOCK_GAP: f32 = 34.;
+/// Aligns the rows under the count with its first digit's stroke.
+const FOUND_INSET: f32 = 10.;
 const FOUND_ACTIONS_Y: f32 = 700.;
 /// Room the action row keeps above the bottom edge.
 const BOTTOM_MARGIN: f32 = 24.;
@@ -115,7 +131,15 @@ impl Page {
         }
     }
 
-    /// The top of the page's first row and the bottom of its last one.
+    /// Whether a row ends above the action row. A layout too short for both
+    /// keeps the actions.
+    fn shows_row(self, layout: Layout, top: f32, height: f32) -> bool {
+        self.actions_top(layout)
+            .is_none_or(|actions| top + height <= actions)
+    }
+
+    /// The row top the lift keeps below the clock band's top, and the bottom
+    /// of the page's last row.
     fn extent(self) -> (f32, f32) {
         match self {
             Self::Question { .. } => (PROGRESS_Y - 12., self.copy_y() + 130. + BUTTON_HEIGHT),
@@ -123,7 +147,7 @@ impl Page {
             Self::Loading => (LOADING_HEADLINE_Y, LOADING_COPY_Y + COPY_HEIGHT),
             Self::Found { counted } => (
                 if counted {
-                    FOUND_COUNT_Y
+                    found_count_top(FOUND_LIFT_COUNT_SIZE)
                 } else {
                     LOADING_HEADLINE_Y
                 },
@@ -149,6 +173,41 @@ impl Page {
 
 fn content_width(layout: Layout) -> f32 {
     layout.width - 2. * left(layout)
+}
+
+/// The top of the Found count's line box, which keeps the shipped baseline
+/// above the rule at every size.
+fn found_count_top(size: f32) -> f32 {
+    FOUND_COUNT_Y + (FOUND_COUNT_SIZE - size) * FOUND_COUNT_BASELINE
+}
+
+/// The Found count's size: the shipped one, or smaller so the count keeps to
+/// one line in the column. On a page lifted up a short layout it also stays
+/// under the clock band's top and beside the clock.
+fn found_count_size(layout: Layout, window: &Window, channels: u64) -> f32 {
+    let top = FOUND_COUNT_Y - Page::Found { counted: true }.lift(layout);
+    let room = if top < BAND_TOP + TOOLBAR_HEIGHT {
+        let clock = layout.width - GUTTER - clock_width(layout, window);
+        content_width(layout).min(clock - FOUND_CLOCK_GAP - left(layout))
+    } else {
+        content_width(layout)
+    };
+    let tallest = FOUND_COUNT_SIZE - (BAND_TOP - top).max(0.) / FOUND_COUNT_BASELINE;
+    let width = measure_in(
+        layout,
+        window,
+        SAIRA_NUMBER,
+        &channels.to_string().into(),
+        FOUND_COUNT_SIZE,
+        250.,
+    );
+    (FOUND_COUNT_SIZE * room / width).min(tallest)
+}
+
+/// The size that keeps the line under the Found count to one line.
+fn found_line_size(layout: Layout, window: &Window, line: &SharedString) -> f32 {
+    let width = measure_in(layout, window, SAIRA_TITLE, line, FOUND_LINE_SIZE, 650.);
+    (FOUND_LINE_SIZE * (content_width(layout) - FOUND_INSET) / width).min(FOUND_LINE_SIZE)
 }
 
 fn field_width(layout: Layout, filled: bool) -> f32 {
@@ -185,25 +244,13 @@ pub(in super::super) fn setup_hit(
         return None;
     }
     let mut left = if panel.setup.step() == SetupStep::Found {
-        10.
+        FOUND_INSET
     } else {
         0.
     };
     for &control in actions {
-        let label: gpui::SharedString = action_label(control, panel.setup.guide_ready()).into();
-        let mut run_font = font(SAIRA);
-        run_font.weight = FontWeight(600.);
-        let text = window.text_system().shape_line(
-            label.clone(),
-            layout.px(24.),
-            &[TextRun {
-                font: run_font,
-                len: label.len(),
-                ..TextRun::default()
-            }],
-            None,
-        );
-        let width = f32::from(text.width()) / layout.unit + 60.;
+        let label = action_label(control, panel.setup.guide_ready());
+        let width = measure_in(layout, window, SAIRA, &label.into(), 24., 600.) + 60.;
         if (left..left + width).contains(&x) {
             return Some(control);
         }
@@ -234,7 +281,7 @@ pub(in super::super) fn setup_editor_rect(
     ])
 }
 
-pub(in super::super) fn render(layout: Layout, panel: SetupPanel<'_>) -> Div {
+pub(in super::super) fn render(layout: Layout, window: &Window, panel: SetupPanel<'_>) -> Div {
     let page = Page::of(panel.setup);
     let lift = page.lift(layout);
     // The page's rows, in shipped positions, lifted to end above the bottom edge.
@@ -280,7 +327,7 @@ pub(in super::super) fn render(layout: Layout, panel: SetupPanel<'_>) -> Div {
             ),
         SetupStep::Found => match panel.setup.summary() {
             None => rows.children(loading(layout)),
-            Some(summary) => rows.children(found(layout, summary, &panel)),
+            Some(summary) => rows.children(found(layout, window, summary, &panel)),
         },
     };
     div()
@@ -292,6 +339,10 @@ pub(in super::super) fn render(layout: Layout, panel: SetupPanel<'_>) -> Div {
         .font_family(SAIRA)
         .child(clock(layout, panel.now))
         .child(rows)
+}
+
+fn clock_width(layout: Layout, window: &Window) -> f32 {
+    measure_in(layout, window, SAIRA_CLOCK, &"00:00".into(), 30., 600.)
 }
 
 fn clock(layout: Layout, now: DateTime<FixedOffset>) -> Div {
@@ -550,13 +601,18 @@ fn loading(layout: Layout) -> Vec<gpui::AnyElement> {
     ]
 }
 
-fn found(layout: Layout, summary: &FoundSummary, panel: &SetupPanel<'_>) -> Vec<gpui::AnyElement> {
+fn found(
+    layout: Layout,
+    window: &Window,
+    summary: &FoundSummary,
+    panel: &SetupPanel<'_>,
+) -> Vec<gpui::AnyElement> {
     let page = Page::Found {
         counted: matches!(summary, FoundSummary::Counted { .. }),
     };
     let action = page
         .actions_top(layout)
-        .map(|top| buttons(layout, top, panel).ml(layout.px(10.)));
+        .map(|top| buttons(layout, top, panel).ml(layout.px(FOUND_INSET)));
     let rule = layout
         .rect(0., SWEEP_Y, layout.width, 2.)
         .bg(linear_gradient(
@@ -579,6 +635,8 @@ fn found(layout: Layout, summary: &FoundSummary, panel: &SetupPanel<'_>) -> Vec<
         .collect();
     };
     let total = *channels;
+    // The figures are tabular, so every number of the roll-up fits too.
+    let size = found_count_size(layout, window, total);
     // Rolls up once per counted generation. The id keeps the finished state
     // across later frames.
     let generation = panel
@@ -586,7 +644,13 @@ fn found(layout: Layout, summary: &FoundSummary, panel: &SetupPanel<'_>) -> Vec<
         .summary_generation()
         .map_or(0, |generation| generation.get());
     let count = layout
-        .rect(left(layout), FOUND_COUNT_Y, content_width(layout), 300.)
+        .rect(
+            left(layout),
+            found_count_top(size),
+            content_width(layout),
+            size,
+        )
+        .whitespace_nowrap()
         .with_animation(
             ElementId::Name(format!("setup-found-count-{generation}").into()),
             Animation::new(Duration::from_millis(1200)).with_easing(ease_out_quint()),
@@ -594,17 +658,26 @@ fn found(layout: Layout, summary: &FoundSummary, panel: &SetupPanel<'_>) -> Vec<
                 let shown = (total as f64 * f64::from(delta)).round() as u64;
                 count.child(
                     layout
-                        .text(SAIRA_NUMBER, 300., 300., 250.)
+                        .text(SAIRA_NUMBER, size, size, 250.)
                         .child(shown.to_string()),
                 )
             },
         );
     let more = groups.saturating_sub(first.len());
-    // A narrow column shows the names that fit on the one line.
+    let line = found_line(total, *groups);
+    let line_size = found_line_size(layout, window, &line);
+    // A narrow column shows the names that fit on the one line. The rest wrap
+    // out of the row, so the column's edge never cuts an entry.
     let names = layout
-        .rect(left(layout) + 10., 590., content_width(layout) - 10., 40.)
+        .rect(
+            left(layout) + FOUND_INSET,
+            FOUND_NAMES_Y,
+            content_width(layout) - FOUND_INSET,
+            FOUND_NAMES_HEIGHT,
+        )
         .overflow_hidden()
         .flex()
+        .flex_wrap()
         .gap(layout.px(34.))
         .text_size(layout.px(26.))
         .line_height(layout.px(36.))
@@ -637,33 +710,38 @@ fn found(layout: Layout, summary: &FoundSummary, panel: &SetupPanel<'_>) -> Vec<
                     .child(format!("and {more} more")),
             )
         });
-    vec![
-        rule.into_any_element(),
-        count.into_any_element(),
-        layout
-            .rect(left(layout) + 10., 500., content_width(layout), 70.)
-            .child(
-                layout
-                    .text(SAIRA_TITLE, 56., 68., 650.)
-                    .child(found_line(total, *groups)),
-            )
-            .into_any_element(),
-        names.into_any_element(),
+    let subtitle = layout
+        .rect(
+            left(layout) + FOUND_INSET,
+            FOUND_LINE_Y,
+            content_width(layout) - FOUND_INSET,
+            FOUND_LINE_HEIGHT,
+        )
+        .whitespace_nowrap()
+        .child(layout.text(SAIRA_TITLE, line_size, 68., 650.).child(line));
+    let shown = [
+        (FOUND_LINE_Y, FOUND_LINE_HEIGHT, subtitle),
+        (FOUND_NAMES_Y, FOUND_NAMES_HEIGHT, names),
     ]
     .into_iter()
-    .chain(action.map(IntoElement::into_any_element))
-    .collect()
+    .filter(|&(top, height, _)| page.shows_row(layout, top, height))
+    .map(|(_, _, row)| row.into_any_element());
+    vec![rule.into_any_element(), count.into_any_element()]
+        .into_iter()
+        .chain(shown)
+        .chain(action.map(IntoElement::into_any_element))
+        .collect()
 }
 
 /// The line under the big count, which supplies the number of channels.
-fn found_line(channel_count: u64, group_count: usize) -> String {
+fn found_line(channel_count: u64, group_count: usize) -> SharedString {
     let channels = if channel_count == 1 {
         "channel"
     } else {
         "channels"
     };
     let groups = if group_count == 1 { "group" } else { "groups" };
-    format!("{channels} in {group_count} {groups}")
+    format!("{channels} in {group_count} {groups}").into()
 }
 
 const fn failure_copy(reason: FailureReason) -> &'static str {
@@ -731,6 +809,10 @@ mod tests {
                 ..Insets::default()
             }
         };
+        phone_inset(width, height, insets)
+    }
+
+    fn phone_inset(width: f32, height: f32, insets: Insets) -> Layout {
         let profile = Profile::select(FormFactor::Handheld, (width, height), None);
         let layout = Layout::placed(
             profile,
@@ -788,6 +870,132 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Android's smallest resizable window, under a status bar.
+    fn split_screen(bottom: f32) -> Layout {
+        let insets = Insets {
+            top: 24.,
+            bottom,
+            ..Insets::default()
+        };
+        phone_inset(640., 220., insets)
+    }
+
+    #[test]
+    fn found_drops_only_the_rows_its_actions_would_reach() {
+        for (layout, line, names) in [
+            (phone(412., 915.), true, true),
+            (phone(800., 360.), true, true),
+            (phone(640., 320.), true, true),
+            (split_screen(0.), true, false),
+            (split_screen(24.), false, false),
+        ] {
+            let page = Page::Found { counted: true };
+            let shows = |top, height| page.shows_row(layout, top, height);
+            assert_eq!(shows(FOUND_LINE_Y, FOUND_LINE_HEIGHT), line);
+            assert_eq!(shows(FOUND_NAMES_Y, FOUND_NAMES_HEIGHT), names);
+        }
+    }
+
+    /// Runs a check against the shipped fonts' own metrics.
+    #[cfg(target_os = "linux")]
+    fn with_shipped_fonts(check: impl FnOnce(&Window)) {
+        let fonts = gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Sparrow Guide 92");
+        let mut cx = gpui::TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            std::sync::Arc::new(fonts),
+        );
+        cx.update(|cx| crate::guide_fonts::register(cx));
+        cx.add_empty_window().update(|window, _| check(window));
+        cx.quit();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop(width: f32, height: f32, previous: Option<Profile>) -> Layout {
+        let profile = Profile::select(FormFactor::Desktop, (width, height), previous);
+        Layout::new(profile, size(px(width), px(height)))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn found_rows_fit_every_layout_and_count() {
+        let resized = desktop(900., 520., None).profile;
+        with_shipped_fonts(|window| {
+            for (layout, name) in [
+                (phone(412., 915.), "portrait"),
+                (phone(360., 800.), "narrow portrait"),
+                (phone(320., 640.), "narrowest portrait"),
+                (phone(915., 412.), "landscape"),
+                (phone(800., 360.), "short landscape"),
+                (phone(640., 320.), "shortest landscape"),
+                (split_screen(0.), "split screen"),
+                (split_screen(24.), "split screen between bars"),
+                (phone(800., 1280.), "tablet"),
+                (desktop(480., 900., None), "desktop Pocket"),
+                // Short of the class edge, so still Desktop while resizing.
+                (desktop(876., 496., Some(resized)), "smallest desktop"),
+                (desktop(1280., 720., None), "desktop"),
+                (Layout::new(Profile::Tv, size(px(960.), px(540.))), "TV"),
+            ] {
+                let page = Page::Found { counted: true };
+                let width = content_width(layout);
+                let clock = clock_width(layout, window);
+                for channels in [1, 97, 999, 6_579, 12_345, 100_000, 1_234_567] {
+                    let count = found_count_size(layout, window, channels);
+                    let shown = channels.to_string().into();
+                    let drawn = measure_in(layout, window, SAIRA_NUMBER, &shown, count, 250.);
+                    assert!(drawn <= width + 0.1, "{name} {channels}: {drawn} > {width}");
+                    let top = found_count_top(count);
+                    let on_screen = top - page.lift(layout);
+                    assert!(on_screen >= BAND_TOP - 0.01, "{name} {channels}");
+                    if on_screen < BAND_TOP + TOOLBAR_HEIGHT {
+                        let right = left(layout) + drawn;
+                        assert!(
+                            right <= layout.width - GUTTER - clock,
+                            "{name} {channels}: meets the clock"
+                        );
+                    }
+                    assert!(top + count <= SWEEP_Y, "{name} {channels}");
+                }
+                for groups in [1, 97, 999, 12_345] {
+                    let line = found_line(6_579, groups);
+                    let line_size = found_line_size(layout, window, &line);
+                    let drawn = measure_in(layout, window, SAIRA_TITLE, &line, line_size, 650.);
+                    assert!(drawn <= width - FOUND_INSET + 0.1, "{name} {groups} groups");
+                }
+                let actions = page.actions_top(layout).unwrap();
+                assert!(actions >= SWEEP_Y, "{name}");
+                let bottom = actions + BUTTON_HEIGHT - page.lift(layout);
+                assert!(bottom <= layout.height, "{name}");
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn found_keeps_the_shipped_type_where_it_fits() {
+        with_shipped_fonts(|window| {
+            for (layout, channels, name) in [
+                (phone(412., 915.), 999, "portrait"),
+                (phone(915., 412.), 100_000, "landscape"),
+                (desktop(900., 520., None), 100_000, "compact desktop"),
+                (desktop(1280., 720., None), 100_000, "desktop"),
+                (
+                    Layout::new(Profile::Tv, size(px(1920.), px(1080.))),
+                    1_234_567,
+                    "TV",
+                ),
+            ] {
+                let count = found_count_size(layout, window, channels);
+                assert_eq!(count, FOUND_COUNT_SIZE, "{name}");
+                assert_eq!(found_count_top(count), FOUND_COUNT_Y, "{name}");
+                let line = found_line(channels, 97);
+                let line_size = found_line_size(layout, window, &line);
+                assert_eq!(line_size, FOUND_LINE_SIZE, "{name}");
+            }
+        });
     }
 
     #[test]

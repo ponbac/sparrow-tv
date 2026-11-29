@@ -25,3 +25,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 gpui = { package = "gpui-pre", version = "=0.3.8", default-features = false, features = ["test-support"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net"] }
+
+# Shapes the shipped fonts in layout tests.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.8", default-features = false }
