@@ -157,6 +157,7 @@ impl GuideSurface {
         let setup = self.setup.as_ref()?;
         Some(guide_view::setup_screen(
             self.setup_layout(window),
+            window,
             guide_view::SetupPanel {
                 setup,
                 draft: self.setup_draft(),
