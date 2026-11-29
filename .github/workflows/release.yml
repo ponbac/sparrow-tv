@@ -210,10 +210,21 @@ jobs:
 
       - name: Install pinned Android packages
         run: |
+          android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$android_home" >> "$GITHUB_ENV"
+          export ANDROID_HOME="$android_home"
+          sdkmanager_bin="$(command -v sdkmanager || true)"
+          if [[ -z "$sdkmanager_bin" && -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [[ -z "$sdkmanager_bin" ]]; then
+            sdkmanager_bin="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1)"
+          fi
+          : "${sdkmanager_bin:?sdkmanager not found under ANDROID_HOME}"
           set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
+          yes | "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
           set -o pipefail
-          sdkmanager \
+          "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" \
             "cmdline-tools;19.0" \
             "platforms;android-36" \
             "build-tools;35.0.0" \
@@ -303,10 +314,21 @@ jobs:
 
       - name: Install pinned Android verification tools
         run: |
+          android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$android_home" >> "$GITHUB_ENV"
+          export ANDROID_HOME="$android_home"
+          sdkmanager_bin="$(command -v sdkmanager || true)"
+          if [[ -z "$sdkmanager_bin" && -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [[ -z "$sdkmanager_bin" ]]; then
+            sdkmanager_bin="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1)"
+          fi
+          : "${sdkmanager_bin:?sdkmanager not found under ANDROID_HOME}"
           set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
+          yes | "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
           set -o pipefail
-          sdkmanager \
+          "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" \
             "cmdline-tools;19.0" \
             "platforms;android-36" \
             "build-tools;35.0.0" \
