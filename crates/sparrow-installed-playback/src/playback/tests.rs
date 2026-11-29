@@ -456,36 +456,6 @@ async fn suspend_before_start_is_bounded_and_late_start_pins_without_opening() {
 }
 
 #[tokio::test]
-async fn matching_generation_suspend_cancels_a_pending_read_and_releases_the_body() {
-    let fixture = CoreFixture::one(PRIVATE_PLAYBACK_CANARY).await;
-    let access = FakeAccess::new([OpenPlan::Stream(vec![StreamStep::Pending])]);
-    let manager = PlaybackManager::with_access(Arc::clone(&fixture.core), access.clone());
-    let started = manager
-        .start(session(70), fixture.channel.clone())
-        .await
-        .expect("playback starts");
-    let mut pending_read = Box::pin(read(&manager, &started));
-
-    tokio::select! {
-        result = &mut pending_read => panic!("pending read completed unexpectedly: {result:?}"),
-        () = wait_until(|| access.tracker.read_polls() > 0) => {}
-    }
-    manager
-        .suspend_generation(
-            started.session_id().clone(),
-            started.stream_handle().clone(),
-        )
-        .await
-        .expect("generation suspend cancels the read");
-
-    assert!(matches!(
-        pending_read.await,
-        Err(PlaybackManagerError::Cancelled)
-    ));
-    assert_eq!(access.tracker.active(), 0);
-}
-
-#[tokio::test]
 async fn active_generation_validation_tracks_only_the_live_exact_transport() {
     let fixture = CoreFixture::one(PRIVATE_PLAYBACK_CANARY).await;
     let access = FakeAccess::new([
@@ -538,6 +508,7 @@ async fn active_generation_validation_tracks_only_the_live_exact_transport() {
         pending_read.await,
         Err(PlaybackManagerError::Cancelled)
     ));
+    assert_eq!(access.tracker.active(), 0);
     assert!(matches!(
         manager
             .validate_active_generation(
@@ -1209,7 +1180,7 @@ async fn audio_restart_is_handle_safe_serialized_and_persists_visible_fallback()
             .restart(
                 started.session_id().clone(),
                 stale_handle,
-                PlaybackRestartIntent::SelectAudio(second_track.clone()),
+                second_track.clone(),
             )
             .await,
         Err(PlaybackManagerError::Cancelled)
@@ -1230,7 +1201,7 @@ async fn audio_restart_is_handle_safe_serialized_and_persists_visible_fallback()
         .restart(
             started.session_id().clone(),
             started.stream_handle().clone(),
-            PlaybackRestartIntent::SelectAudio(second_track.clone()),
+            second_track.clone(),
         )
         .await
         .expect("matching generation selects a track");

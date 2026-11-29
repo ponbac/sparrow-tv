@@ -288,6 +288,7 @@ async function staticCheck(): Promise<void> {
   }
   const hostedAcceptanceRunner = await readFile(join(REPOSITORY_ROOT, "scripts/accept-hosted-candidate.sh"), "utf8");
   if (!hostedAcceptanceRunner.includes("docker_cmd network create --internal") ||
+    /^\s*docker\s/mu.test(hostedAcceptanceRunner) ||
     hostedAcceptanceRunner.includes("host.docker.internal") || hostedAcceptanceRunner.includes(".env.local") ||
     hostedAcceptanceRunner.includes("--publish") || !hostedAcceptanceRunner.includes("SPARROW_HOSTED_RESOLVE_IP") ||
     !hostedAcceptanceRunner.includes('docker_cmd() { /usr/bin/docker --host "$docker_endpoint" "$@"; }') ||
@@ -308,7 +309,7 @@ async function staticCheck(): Promise<void> {
   if (![hostedAcceptanceRunner, cutoverRunner].every((runner) => runner.includes('bun_path="$(mise which bun)"')) ||
     !endpointVerifier.includes('bun_path="${SPARROW_PINNED_BUN:-}"') || !endpointVerifier.includes('bun_path="$(mise which bun)"') ||
     !hostedAcceptanceRunner.includes('SPARROW_PINNED_BUN="$bun_path"') || !cutoverRunner.includes('SPARROW_PINNED_BUN="$bun_path"') ||
-    !cutoverRunner.includes("docker_cmd network create --internal") || cutoverRunner.includes("host.docker.internal") ||
+    !cutoverRunner.includes("docker_cmd network create --internal") || /^\s*docker\s/mu.test(cutoverRunner) || cutoverRunner.includes("host.docker.internal") ||
     !cutoverRunner.includes('docker_cmd() { /usr/bin/docker --host "$context_host" "$@"; }') ||
     !cutoverRunner.includes('with index .NetworkSettings.Networks \\"$network_name\\"') ||
     cutoverRunner.includes("--publish") || !cutoverRunner.includes("SPARROW_HOSTED_RESOLVE_IP") || !endpointVerifier.includes("--resolve") ||

@@ -167,8 +167,10 @@ proptest! {
         mutations in prop::collection::vec((0_usize..20_000, any::<u8>()), 1..8),
         truncate_by in 0_usize..32,
     ) {
-        let built = rich_catalog(generation(1));
-        let mut bytes = built.as_bytes().to_vec();
+        static SEED_BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let mut bytes = SEED_BYTES
+            .get_or_init(|| rich_catalog(generation(1)).as_bytes().to_vec())
+            .clone();
         let len = bytes.len();
         for (index, value) in mutations {
             bytes[index % len] ^= value.max(1);
@@ -949,7 +951,7 @@ fn compiled_search_matcher_clears_token_scratch_between_fields() {
 }
 
 #[test]
-fn ranked_selection_keeps_only_the_requested_prefix_and_counts_every_match() {
+fn ranked_search_orders_name_matches_ahead_of_group_matches_across_pages() {
     let cat = catalog(
         vec![
             parsed_channel("News", "Other"),
@@ -965,25 +967,20 @@ fn ranked_selection_keeps_only_the_requested_prefix_and_counts_every_match() {
         generation(1),
     );
     let term = SearchTerm::parse("news").expect("fixture term is valid");
-    let mut matcher = super::SearchMatcher::new(&term);
+    let limit = PageLimit::new(5).unwrap();
 
-    let selection =
-        super::ranked_channel_selection(&cat.flat, &mut matcher, 5, &super::never_cancelled)
-            .expect("an uncancelled ranking succeeds");
-
-    assert_eq!(selection.available_len(), 9);
-    // Notice channels are clustered by first-seen group ("Other", "News", "Newsroom",
+    // Channels are clustered by first-seen group ("Other", "News", "Newsroom",
     // "Daily News", "Goodnews"), so check ranked order via channel names & groups.
-    let first_five = cat
-        .search_channels(&term, &PageRequest::first(PageLimit::new(5).unwrap()))
+    let first_page = cat
+        .search_channels(&term, &PageRequest::first(limit))
         .unwrap();
-    let pairs: Vec<(&str, &str)> = first_five
+    let first_pairs: Vec<(&str, &str)> = first_page
         .items()
         .iter()
         .map(|c| (c.name(), c.group()))
         .collect();
     assert_eq!(
-        pairs,
+        first_pairs,
         vec![
             ("News", "Other"),
             ("News", "Other"),
@@ -992,6 +989,29 @@ fn ranked_selection_keeps_only_the_requested_prefix_and_counts_every_match() {
             ("Other", "Newsroom"),
         ]
     );
+    let cursor = first_page
+        .next()
+        .expect("four lower-ranked matches remain on the next page")
+        .clone();
+
+    let second_page = cat
+        .search_channels(&term, &PageRequest::after(cursor, limit))
+        .unwrap();
+    let second_pairs: Vec<(&str, &str)> = second_page
+        .items()
+        .iter()
+        .map(|c| (c.name(), c.group()))
+        .collect();
+    assert_eq!(
+        second_pairs,
+        vec![
+            ("Daily News", "Other"),
+            ("Other", "Daily News"),
+            ("Goodnews", "Other"),
+            ("Other", "Goodnews"),
+        ]
+    );
+    assert!(second_page.next().is_none());
 }
 
 #[test]

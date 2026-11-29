@@ -868,7 +868,7 @@ async fn streamed_epg_cannot_bypass_its_decoded_size_limit() {
         .map(|_| Ok(one_mebibyte.clone()))
         .collect::<Vec<_>>();
     let source = ScriptedSource::from_bytes(CHANNELS).with_epg_chunks(chunks, None);
-    let snapshots = MemorySnapshotStore::default();
+    let snapshots = MemorySnapshotStore::discard_epg_bytes();
 
     let core = SparrowCore::bootstrap(
         Some(configured_with_epg()),
@@ -889,6 +889,7 @@ async fn streamed_epg_cannot_bypass_its_decoded_size_limit() {
             ..
         })
     ));
+    assert!(snapshots.epg_appended_bytes() > 0 && snapshots.epg_appended_bytes() <= 67_108_864);
     assert_eq!(snapshots.activation_count(), 1);
     assert_eq!(snapshots.discard_count(), 1);
 }

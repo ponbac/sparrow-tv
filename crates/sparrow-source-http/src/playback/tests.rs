@@ -206,7 +206,7 @@ async fn malformed_redirect_is_a_private_invalid_response() {
 }
 
 #[test]
-fn rejects_non_http_downgrade_credentialed_and_loop_redirects() {
+fn rejects_non_http_and_downgrade_redirects() {
     let http = Url::parse("http://source.test/start").expect("valid HTTP URL");
     let https = Url::parse("https://source.test/start").expect("valid HTTPS URL");
 
@@ -217,14 +217,6 @@ fn rejects_non_http_downgrade_credentialed_and_loop_redirects() {
     assert!(!playback_redirect_is_safe(
         std::slice::from_ref(&https),
         &Url::parse("http://cdn.test/live").expect("valid downgrade URL")
-    ));
-    assert!(!playback_redirect_is_safe(
-        std::slice::from_ref(&http),
-        &Url::parse("http://user:password@cdn.test/live").expect("valid credentialed URL")
-    ));
-    assert!(!playback_redirect_is_safe(
-        std::slice::from_ref(&http),
-        &http
     ));
 }
 

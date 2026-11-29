@@ -55,107 +55,6 @@ async fn cancelled_presentation_wait_keeps_the_gate_until_acknowledged() {
 }
 
 #[tokio::test]
-async fn android_transport_and_presentation_stop_before_a_generation_is_replaced() {
-    let gate = AndroidPresentationGate::default();
-    let order = Arc::new(StdMutex::new(Vec::new()));
-    let transport_stop_order = Arc::clone(&order);
-    let stop_order = Arc::clone(&order);
-    let replace_order = Arc::clone(&order);
-    let replaced = gate
-        .stop_before_transport_replace(
-            || async move {
-                transport_stop_order
-                    .lock()
-                    .expect("ordering fixture is readable")
-                    .push("transport-stop");
-                Ok(())
-            },
-            || async move {
-                stop_order
-                    .lock()
-                    .expect("ordering fixture is readable")
-                    .push("presentation-stop");
-                Ok(())
-            },
-            || async move {
-                replace_order
-                    .lock()
-                    .expect("ordering fixture is readable")
-                    .push("transport-replace");
-                Ok::<_, PlaybackManagerError>(7)
-            },
-        )
-        .await
-        .expect("replacement follows presentation stop");
-
-    assert_eq!(replaced, 7);
-    assert_eq!(
-        *order.lock().expect("ordering fixture is readable"),
-        ["transport-stop", "presentation-stop", "transport-replace"]
-    );
-
-    let presentation_called = Arc::new(AtomicBool::new(false));
-    let presentation_flag = Arc::clone(&presentation_called);
-    let replacement_polled = Arc::new(AtomicBool::new(false));
-    let replacement_flag = Arc::clone(&replacement_polled);
-    let transport_failed = gate
-        .stop_before_transport_replace(
-            || async { Err(PlaybackManagerError::Cancelled) },
-            || async move {
-                presentation_flag.store(true, Ordering::SeqCst);
-                Ok(())
-            },
-            || async move {
-                replacement_flag.store(true, Ordering::SeqCst);
-                Ok::<_, PlaybackManagerError>(())
-            },
-        )
-        .await;
-    assert!(matches!(
-        transport_failed,
-        Err(PlaybackManagerError::Cancelled)
-    ));
-    assert!(presentation_called.load(Ordering::SeqCst));
-    assert!(!replacement_polled.load(Ordering::SeqCst));
-
-    let presentation_called = Arc::new(AtomicBool::new(false));
-    let presentation_flag = Arc::clone(&presentation_called);
-    let replacement_polled = Arc::new(AtomicBool::new(false));
-    let replacement_flag = Arc::clone(&replacement_polled);
-    let both_failed = gate
-        .stop_before_transport_replace(
-            || async { Err(PlaybackManagerError::Cancelled) },
-            || async move {
-                presentation_flag.store(true, Ordering::SeqCst);
-                Err(AndroidPlaybackError)
-            },
-            || async move {
-                replacement_flag.store(true, Ordering::SeqCst);
-                Ok::<_, PlaybackManagerError>(())
-            },
-        )
-        .await;
-    assert!(matches!(both_failed, Err(PlaybackManagerError::Cancelled)));
-    assert!(presentation_called.load(Ordering::SeqCst));
-    assert!(!replacement_polled.load(Ordering::SeqCst));
-
-    let replacement_polled = Arc::new(AtomicBool::new(false));
-    let replacement_flag = Arc::clone(&replacement_polled);
-    let failed = gate
-        .stop_before_transport_replace(
-            || async { Ok(()) },
-            || async { Err(AndroidPlaybackError) },
-            || async move {
-                replacement_flag.store(true, Ordering::SeqCst);
-                Ok::<_, PlaybackManagerError>(())
-            },
-        )
-        .await;
-    assert!(matches!(failed, Err(PlaybackManagerError::Unavailable)));
-    assert!(!replacement_polled.load(Ordering::SeqCst));
-}
-
-#[tokio::test]
 async fn cleanup_attempts_android_release_after_transport_failure() {
     let gate = AndroidPresentationGate::default();
     let order = Arc::new(StdMutex::new(Vec::new()));
@@ -185,6 +84,21 @@ async fn cleanup_attempts_android_release_after_transport_failure() {
         *order.lock().expect("cleanup order is readable"),
         ["transport", "presentation"]
     );
+
+    let presentation_called = Arc::new(AtomicBool::new(false));
+    let presentation_flag = Arc::clone(&presentation_called);
+    let both_failed = gate
+        .stop_after_transport(
+            || async { Err(PlaybackManagerError::Cancelled) },
+            || async move {
+                presentation_flag.store(true, Ordering::SeqCst);
+                Err(AndroidPlaybackError)
+            },
+        )
+        .await;
+    assert!(matches!(both_failed, Err(PlaybackManagerError::Cancelled)));
+    assert!(presentation_called.load(Ordering::SeqCst));
+
     assert!(matches!(
         gate.stop_after_transport(|| async { Ok(()) }, || async { Err(AndroidPlaybackError) })
             .await,
@@ -258,60 +172,6 @@ async fn aborted_stop_still_finishes_presentation_cleanup_before_the_gate_reopen
         .expect("gate reopens after detached cleanup");
     assert!(presentation_stopped.load(Ordering::SeqCst));
     assert!(following_call_started.load(Ordering::SeqCst));
-}
-
-#[tokio::test]
-async fn aborted_restart_finishes_cleanup_without_polling_the_replacement() {
-    let gate = Arc::new(AndroidPresentationGate::default());
-    let presentation_stopped = Arc::new(AtomicBool::new(false));
-    let replacement_polled = Arc::new(AtomicBool::new(false));
-    let (transport_entered, transport_entered_rx) = oneshot::channel();
-    let (release_transport, release_transport_rx) = oneshot::channel();
-    let (presentation_done, presentation_done_rx) = oneshot::channel();
-
-    let restart_gate = Arc::clone(&gate);
-    let presentation_flag = Arc::clone(&presentation_stopped);
-    let replacement_flag = Arc::clone(&replacement_polled);
-    let restart = tokio::spawn(async move {
-        restart_gate
-            .stop_before_transport_replace(
-                || async move {
-                    let _ = transport_entered.send(());
-                    let _ = release_transport_rx.await;
-                    Ok(())
-                },
-                || async move {
-                    presentation_flag.store(true, Ordering::SeqCst);
-                    let _ = presentation_done.send(());
-                    Ok(())
-                },
-                || async move {
-                    replacement_flag.store(true, Ordering::SeqCst);
-                    Ok::<_, PlaybackManagerError>(())
-                },
-            )
-            .await
-    });
-    transport_entered_rx
-        .await
-        .expect("restart begins transport stop");
-    restart.abort();
-    assert!(
-        restart
-            .await
-            .expect_err("requesting restart task is aborted")
-            .is_cancelled()
-    );
-
-    let _ = release_transport.send(());
-    presentation_done_rx
-        .await
-        .expect("restart presentation cleanup survives cancellation");
-    gate.presentation_call(|| async { Ok(()) })
-        .await
-        .expect("gate reopens after restart cleanup");
-    assert!(presentation_stopped.load(Ordering::SeqCst));
-    assert!(!replacement_polled.load(Ordering::SeqCst));
 }
 
 #[tokio::test]

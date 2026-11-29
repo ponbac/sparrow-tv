@@ -556,12 +556,6 @@ impl PageRequest {
 pub struct ChannelId(SharedText);
 
 impl ChannelId {
-    #[cfg(test)]
-    pub(crate) fn generated(value: String) -> Self {
-        debug_assert!(is_canonical_channel_id(&value));
-        Self(SharedText::from_owned(value))
-    }
-
     pub(crate) fn from_shared(value: SharedText) -> Self {
         debug_assert!(is_canonical_channel_id(value.as_str()));
         Self(value)
@@ -1166,11 +1160,6 @@ impl SelectionPrefix {
             indices,
             available_len,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn available_len(&self) -> usize {
-        self.available_len
     }
 }
 

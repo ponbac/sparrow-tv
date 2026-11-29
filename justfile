@@ -2,10 +2,13 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 check: check-rust check-app
 
-check-rust:
+check-rust: check-rust-lint check-rust-test
+
+check-rust-lint:
     cargo fmt --all --check
-    cargo check --workspace --all-targets --locked
     cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::debug_assert_with_mut_call
+
+check-rust-test:
     cargo test --workspace --all-targets --locked
 
 check-app:

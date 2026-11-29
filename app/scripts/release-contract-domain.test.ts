@@ -43,7 +43,6 @@ describe("release contract", () => {
       value:
         "repos/ponbac/sparrow-tv/actions/runs/33311303581/artifacts?per_page=100",
     });
-    if (endpoint.ok) expect(endpoint.value).not.toContain("/attempts/");
     expect(
       formatWorkflowRunArtifactsEndpoint("invalid", "33311303581").ok,
     ).toBe(false);
@@ -420,7 +419,7 @@ describe("release contract", () => {
     expect(
       verifyGradleDependencyLocking({
         ...valid,
-        appBuild: `${activation}\nlockAllConfigurations()`,
+        appBuild: `${valid.appBuild}\nlockAllConfigurations()`,
       }).ok,
     ).toBe(false);
   });
@@ -437,7 +436,18 @@ describe("release contract", () => {
     });
     expect(
       verifyRemoteReleaseRefs(
-        stableRefs.replace(COMMIT, "f".repeat(40)),
+        stableRefs.replace(`${COMMIT}\trefs/heads/master`, `${"f".repeat(40)}\trefs/heads/master`),
+        "v1.2.3",
+        COMMIT,
+      ),
+    ).toEqual({
+      ok: false,
+      reason:
+        "the remote release tag or master moved after candidate verification",
+    });
+    expect(
+      verifyRemoteReleaseRefs(
+        stableRefs.replace(`${COMMIT}\trefs/tags/v1.2.3^{}`, `${"f".repeat(40)}\trefs/tags/v1.2.3^{}`),
         "v1.2.3",
         COMMIT,
       ),

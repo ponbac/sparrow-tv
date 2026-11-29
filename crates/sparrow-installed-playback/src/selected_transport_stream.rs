@@ -8,7 +8,6 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
-use serde::Serialize;
 use sparrow_source_http::{PlaybackByteStream, PlaybackReadError};
 
 const TS_PACKET_BYTES: usize = 188;
@@ -29,8 +28,7 @@ const AUDIO_TRACK_ID_BYTES: usize = AUDIO_TRACK_ID_PREFIX.len() + AUDIO_TRACK_ID
 const AUDIO_TRACK_ID_DOMAIN: &[u8] = b"sparrow-tv/audio-track/v1\0";
 
 /// A restart-stable opaque identity for one elementary audio stream.
-#[derive(Clone, Eq, Hash, PartialEq, Serialize)]
-#[serde(transparent)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub struct AudioTrackId(String);
 
 impl AudioTrackId {
@@ -73,28 +71,20 @@ impl Debug for AudioTrackId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AudioCodec {
-    #[serde(rename = "mpeg-1-audio")]
     Mpeg1Audio,
-    #[serde(rename = "mpeg-2-audio")]
     Mpeg2Audio,
     AacAdts,
     AacLatm,
-    #[serde(rename = "ac-3")]
     Ac3,
-    #[serde(rename = "e-ac-3")]
     Eac3,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioTrack {
     id: AudioTrackId,
-    #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
     codec: AudioCodec,
     selected: bool,
@@ -144,17 +134,14 @@ impl AudioTrack {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "_tag", rename_all = "kebab-case")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AudioSelection {
     None,
     Selected {
-        #[serde(rename = "trackId")]
         track_id: AudioTrackId,
         reason: AudioSelectionReason,
     },
     Fallback {
-        #[serde(rename = "trackId", skip_serializing_if = "Option::is_none")]
         track_id: Option<AudioTrackId>,
         missing: MissingAudioSelection,
     },
@@ -170,8 +157,7 @@ impl AudioSelection {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioSelectionReason {
     Requested,
     SavedPreference,
@@ -179,8 +165,7 @@ pub enum AudioSelectionReason {
     FirstAvailable,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MissingAudioSelection {
     Requested,
     SavedPreference,
@@ -198,8 +183,7 @@ pub(crate) enum SelectionRequest {
     Requested(AudioTrackId),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PreferenceStatus {
     Saved,
     NotSaved,
@@ -1421,20 +1405,6 @@ fn mpeg_crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn audio_codecs_serialize_to_the_client_contract() {
-        for (codec, wire_name) in [
-            (super::AudioCodec::Mpeg1Audio, "mpeg-1-audio"),
-            (super::AudioCodec::Mpeg2Audio, "mpeg-2-audio"),
-            (super::AudioCodec::AacAdts, "aac-adts"),
-            (super::AudioCodec::AacLatm, "aac-latm"),
-            (super::AudioCodec::Ac3, "ac-3"),
-            (super::AudioCodec::Eac3, "e-ac-3"),
-        ] {
-            assert_eq!(serde_json::to_value(codec).unwrap(), wire_name);
-        }
-    }
-
     use super::*;
 
     use futures_util::stream;
@@ -1484,40 +1454,6 @@ mod tests {
         assert_eq!(tracks[1].codec(), AudioCodec::Mpeg2Audio);
         assert_eq!(tracks[2].codec(), AudioCodec::Ac3);
         assert!(tracks[0].selected);
-    }
-
-    #[test]
-    fn explicit_selection_rewrites_psi_and_drops_every_other_audio_pid() {
-        let programme = fixture_programme();
-        let selected = AudioTrackId::generated(1, 0x103, 0x04);
-        let (_, pid, tracks) = programme.select_audio(&SelectionRequest::Requested(selected));
-        assert_eq!(pid, Some(0x103));
-        assert!(tracks[1].selected);
-
-        let mut selector = PacketSelector::new(&programme, pid).expect("fixture programme filters");
-        let packets = vec![
-            fixture_packet(0, true, 0, &[0]),
-            fixture_packet(0x100, true, 0, &[0]),
-            fixture_packet(0x101, false, 0, &[1]),
-            fixture_packet(0x102, false, 0, &[2]),
-            fixture_packet(0x103, false, 0, &[3]),
-            fixture_packet(0x104, false, 0, &[4]),
-        ];
-        let output = selector.filter(&packets);
-        let pids = output
-            .as_chunks::<TS_PACKET_BYTES>()
-            .0
-            .iter()
-            .map(|packet| (u16::from(packet[1] & 0x1f) << 8) | u16::from(packet[2]))
-            .collect::<Vec<_>>();
-        assert_eq!(pids, vec![0, 0x100, 0x101, 0x103]);
-
-        let pmt = pmt_section(&output);
-        assert_eq!(mpeg_crc32(pmt), 0);
-        let rewritten = parse_pmt(pmt, 0x100).expect("rewritten PMT remains valid");
-        assert_eq!(rewritten.streams.len(), 2);
-        assert!(rewritten.streams.iter().any(|stream| stream.pid == 0x101));
-        assert!(rewritten.streams.iter().any(|stream| stream.pid == 0x103));
     }
 
     #[test]
@@ -1639,7 +1575,7 @@ mod tests {
             Bytes::from(fixture_transport(&programme)),
         )]));
 
-        let opened =
+        let mut opened =
             SelectedTransportStream::open(body, SelectionRequest::Requested(selected.clone()))
                 .await
                 .expect("requested track opens");
@@ -1651,16 +1587,21 @@ mod tests {
                 reason: AudioSelectionReason::Requested,
             } if track_id == selected
         ));
-        assert_eq!(
-            packet_pids(
-                opened
-                    .stream
-                    .ready
-                    .front()
-                    .expect("selected output is ready")
-            ),
-            vec![0, 0x100, 0x101, 0x103]
-        );
+        assert!(opened.tracks[1].selected());
+        let output = opened
+            .stream
+            .next()
+            .await
+            .expect("selected output is ready")
+            .expect("selected output reads cleanly");
+        assert_eq!(packet_pids(&output), vec![0, 0x100, 0x101, 0x103]);
+
+        let pmt = pmt_section(&output);
+        assert_eq!(mpeg_crc32(pmt), 0);
+        let rewritten = parse_pmt(pmt, 0x100).expect("rewritten PMT remains valid");
+        assert_eq!(rewritten.streams.len(), 2);
+        assert!(rewritten.streams.iter().any(|stream| stream.pid == 0x101));
+        assert!(rewritten.streams.iter().any(|stream| stream.pid == 0x103));
     }
 
     #[tokio::test]

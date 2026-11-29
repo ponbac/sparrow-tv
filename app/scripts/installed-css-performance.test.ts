@@ -520,19 +520,26 @@ describe("installed app repaint contract", () => {
   });
 });
 
-async function installedStylesheets(): Promise<
+let cachedStylesheets:
+  | Promise<readonly (readonly [string, postcss.Root])[]>
+  | undefined;
+
+function installedStylesheets(): Promise<
   readonly (readonly [string, postcss.Root])[]
 > {
-  const entries = await readdir(installedStylesRoot, { recursive: true });
-  return Promise.all(
-    entries
-      .filter((path) => path.endsWith(".css"))
-      .sort()
-      .map(async (path) => [
-        path,
-        postcss.parse(await readFile(join(installedStylesRoot, path), "utf8")),
-      ] as const),
+  cachedStylesheets ??= readdir(installedStylesRoot, { recursive: true }).then(
+    (entries) =>
+      Promise.all(
+        entries
+          .filter((path) => path.endsWith(".css"))
+          .sort()
+          .map(async (path) => [
+            path,
+            postcss.parse(await readFile(join(installedStylesRoot, path), "utf8")),
+          ] as const),
+      ),
   );
+  return cachedStylesheets;
 }
 
 function requireStylesheet(

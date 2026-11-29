@@ -260,16 +260,24 @@ https://other.fixture.invalid/news-b?token=changed-b
 
     let first = channel_ids_by_name(
         "https://source-user:source-secret@provider.fixture.invalid/a.m3u",
+        None,
         first_feed,
     )
     .await;
     let refreshed = channel_ids_by_name(
         "https://source-user:source-secret@provider.fixture.invalid/a.m3u",
+        None,
         reordered_with_new_locations,
     )
     .await;
     let another_configuration =
-        channel_ids_by_name("https://provider.fixture.invalid/b.m3u", first_feed).await;
+        channel_ids_by_name("https://provider.fixture.invalid/b.m3u", None, first_feed).await;
+    let changed_epg_configuration = channel_ids_by_name(
+        "https://source-user:source-secret@provider.fixture.invalid/a.m3u",
+        Some("https://provider.fixture.invalid/guide.xml"),
+        first_feed,
+    )
+    .await;
 
     assert_eq!(first["culture one"], refreshed["culture one"]);
     assert_eq!(first["news one"].len(), 2);
@@ -282,7 +290,13 @@ https://other.fixture.invalid/news-b?token=changed-b
     assert_eq!(first_news, refreshed_news);
 
     assert_ne!(first["culture one"], another_configuration["culture one"]);
+    assert_ne!(
+        first["culture one"],
+        changed_epg_configuration["culture one"]
+    );
+    assert_ne!(first["news one"], changed_epg_configuration["news one"]);
     for id in first.values().flatten() {
+        assert_eq!(id.len(), 68);
         assert!(id.starts_with("ch1_"));
         for forbidden in [
             "news.one",
@@ -520,12 +534,16 @@ fn cancelling_activation_preparation_never_commits_the_candidate() {
     assert_eq!(snapshots.discard_count(), 1);
 }
 
-async fn channel_ids_by_name(source_location: &str, m3u: &[u8]) -> BTreeMap<String, Vec<String>> {
+async fn channel_ids_by_name(
+    source_location: &str,
+    epg_location: Option<&str>,
+    m3u: &[u8],
+) -> BTreeMap<String, Vec<String>> {
     let source = ScriptedSource::from_bytes(m3u.to_vec());
     let snapshots = MemorySnapshotStore::default();
     let configuration = SparrowCore::parse_source_configuration(SourceConfigurationInput::new(
         source_location,
-        None::<String>,
+        epg_location.map(str::to_owned),
     ))
     .expect("the fixture configuration is valid");
     let core = SparrowCore::bootstrap(Some(configuration), adapters(source, snapshots))

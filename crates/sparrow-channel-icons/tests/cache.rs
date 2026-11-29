@@ -178,28 +178,6 @@ fn successful_refresh_replaces_the_stale_image() {
 }
 
 #[test]
-fn desktop_limits_retain_a_full_viewport_of_fresh_disk_hits() {
-    let now = Instant::now();
-    let mut cache = IconCache::with_limits(CacheLimits {
-        max_bytes: 128 << 20,
-        max_entries: 512,
-        max_desired: 128,
-    });
-    let locations: Vec<_> = (0..128).map(|index| format!("icon-{index}")).collect();
-    cache.reconcile(locations.iter().map(String::as_str), now);
-    for (index, location) in locations.iter().enumerate() {
-        assert_eq!(
-            cache.insert_cached(location, (index, 512 << 10), false, now),
-            (true, vec![])
-        );
-    }
-    for (index, location) in locations.iter().enumerate() {
-        assert_eq!(cache.get(location), Some(&index));
-    }
-    assert!(cache.admit(now).is_empty());
-}
-
-#[test]
 fn disk_hydration_returns_offscreen_evictions_for_cleanup() {
     let now = Instant::now();
     let mut cache = IconCache::with_limits(CacheLimits {

@@ -62,12 +62,20 @@ describe("personal release acceptance", () => {
         "embedded-playback-cleanup",
       ],
     );
-    expect(templates.android.gates.map((gate) => gate.id)).toEqual(
-      ANDROID_ACCEPTANCE_GATES,
-    );
-    expect(templates.android.gates.map((gate) => gate.id)).toContain(
+    expect(templates.android.gates.map((gate) => gate.id)).toEqual([
+      "package-identity-install",
+      "catalog-cold-start-bounds",
+      "catalog-offline-restart",
+      "catalog-refresh-stale-status",
+      "browse-search-guide",
+      "primary-picture-audio",
+      "primary-controls-channel-changes",
       "audio-track-selection-preference-fallback",
-    );
+      "rotation-session-preservation",
+      "background-foreground-release-resume",
+      "manual-lock-wake-state",
+      "bounded-recovery-resource-release",
+    ]);
     expect(
       verifyReleaseAcceptance(
         {

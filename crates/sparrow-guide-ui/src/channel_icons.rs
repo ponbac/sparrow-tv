@@ -502,10 +502,16 @@ mod tests {
 
     use super::*;
 
-    async fn seed_icons(root: &std::path::Path, locations: &[&str]) -> Arc<DiskCache> {
+    async fn seed_icons_with_size(
+        root: &std::path::Path,
+        locations: &[&str],
+        width: u32,
+        height: u32,
+    ) -> Arc<DiskCache> {
         let mut png = Vec::new();
+        let pixels = vec![255; (width * height * 4) as usize];
         PngEncoder::new(&mut png)
-            .write_image(&[255; 8], 2, 1, ExtendedColorType::Rgba8)
+            .write_image(&pixels, width, height, ExtendedColorType::Rgba8)
             .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let location = format!("http://{}/icon", listener.local_addr().unwrap());
@@ -524,6 +530,10 @@ mod tests {
             disk.store(location, &image).unwrap();
         }
         disk
+    }
+
+    async fn seed_icons(root: &std::path::Path, locations: &[&str]) -> Arc<DiskCache> {
+        seed_icons_with_size(root, locations, 2, 1).await
     }
 
     #[gpui::test]
@@ -580,5 +590,29 @@ mod tests {
                 .all(|location| icons.cache.get(location).is_some())
         );
         assert!(network.completions.is_empty());
+    }
+
+    #[gpui::test]
+    fn desktop_limits_retain_a_full_viewport_of_fresh_disk_hits(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let owned_locations: Vec<_> = (0..128).map(|index| format!("icon-{index}")).collect();
+        let locations: Vec<&str> = owned_locations.iter().map(String::as_str).collect();
+        // 128 x (512 x 256 x 4) = 64 MiB decoded, proving Desktop's real byte,
+        // entry, and desired-set budgets all retain the full viewport.
+        let disk = runtime.block_on(seed_icons_with_size(root.path(), &locations, 512, 256));
+
+        let (mut icons, _network, _disk_updates) =
+            ChannelIcons::new(Some(disk), FormFactor::Desktop);
+        icons.disk_budget = (Duration::from_secs(5), Duration::from_secs(5));
+        cx.update(|cx| icons.reconcile(locations.iter().copied(), None, cx));
+
+        assert!(icons.requests.is_empty());
+        for location in &locations {
+            assert_eq!(
+                icons.cache.get(location).map(IconImage::source_dimensions),
+                Some((512, 256)),
+            );
+        }
     }
 }
