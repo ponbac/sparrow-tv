@@ -13,13 +13,21 @@ use sparrow_tv_guide::{now_focus::Direction, setup::SetupField};
 
 use jni::{
     Env, JavaVM, jni_sig, jni_str,
-    objects::{Global, JObject, JString, JValue},
+    objects::{Global, JClass, JObject, JString, JValue},
 };
 
 static JVM: OnceLock<JavaVM> = OnceLock::new();
 type ActivityRef = Arc<Global<JObject<'static>>>;
 static ACTIVITIES: LazyLock<Mutex<HashMap<u64, RegisteredActivity>>> =
     LazyLock::new(Mutex::default);
+
+struct SchedulerHook {
+    vm: JavaVM,
+    scheduler_class: Global<JClass<'static>>,
+    app_context: Global<JObject<'static>>,
+}
+
+static SCHEDULER_HOOK: OnceLock<SchedulerHook> = OnceLock::new();
 
 struct RegisteredActivity {
     activity: ActivityRef,
@@ -180,6 +188,45 @@ pub(super) const fn host_key(code: i32) -> HostKey {
         127 => HostKey::Pause,
         _ => HostKey::Other,
     }
+}
+
+pub(super) fn register_scheduler_context(
+    env: &mut Env<'_>,
+    application_context: &JObject<'_>,
+) -> jni::errors::Result<()> {
+    if SCHEDULER_HOOK.get().is_some() {
+        return Ok(());
+    }
+    let vm = env.get_java_vm()?;
+    let class = env.find_class(jni_str!(
+        "xyz/ponbac/sparrow/shield/CatalogRefreshScheduler"
+    ))?;
+    let scheduler_class = env.new_global_ref(&class)?;
+    let app_context = env.new_global_ref(application_context)?;
+    let _ = SCHEDULER_HOOK.set(SchedulerHook {
+        vm,
+        scheduler_class,
+        app_context,
+    });
+    Ok(())
+}
+
+pub(super) fn reconcile_background_schedule() {
+    let Some(hook) = SCHEDULER_HOOK.get() else {
+        return;
+    };
+    let _ = hook.vm.attach_current_thread(|env| {
+        let result = env.call_static_method(
+            &hook.scheduler_class,
+            jni_str!("reconcileSchedule"),
+            jni_sig!("(Landroid/content/Context;)Z"),
+            &[JValue::Object(hook.app_context.as_ref())],
+        );
+        if result.is_err() && env.exception_check() {
+            env.exception_clear();
+        }
+        result.map(|_| ())
+    });
 }
 
 pub(super) fn register(

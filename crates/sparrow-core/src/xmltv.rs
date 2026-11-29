@@ -10,6 +10,7 @@ use quick_xml::{
 };
 
 use crate::{
+    ParseFailure,
     domain::{EpgFailureKind, SafeFailure, SnapshotOperation, SourceKind, StoreError},
     m3u::normalize_presentation,
 };
@@ -32,14 +33,22 @@ pub(crate) struct ParsedProgramme {
     pub(crate) ends_at: DateTime<Utc>,
 }
 
-pub(crate) fn parse(reader: &mut dyn BufRead) -> Result<ParsedGuide, SafeFailure> {
+pub(crate) fn parse_cancellable(
+    reader: &mut dyn BufRead,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<ParsedGuide, ParseFailure> {
     let mut parser = GuideParser::default();
     let mut xml = Reader::from_reader(reader);
     xml.config_mut().check_comments = true;
     xml.config_mut().expand_empty_elements = true;
     let mut buffer = Vec::new();
+    let mut events_read = 0_u64;
 
     loop {
+        if events_read & 511 == 0 && is_cancelled() {
+            return Err(ParseFailure::Cancelled);
+        }
+        events_read = events_read.wrapping_add(1);
         let event = xml.read_event_into(&mut buffer).map_err(map_xml_error)?;
         match event {
             Event::Start(element) => parser.start(&element)?,
@@ -56,7 +65,7 @@ pub(crate) fn parse(reader: &mut dyn BufRead) -> Result<ParsedGuide, SafeFailure
         buffer.clear();
     }
 
-    parser.finish()
+    Ok(parser.finish()?)
 }
 
 #[derive(Default)]

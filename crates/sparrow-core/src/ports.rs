@@ -52,11 +52,55 @@ impl Clock for SystemClock {
     }
 }
 
+/// Persisted automatic retry state for a single Source identity.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SourceRetryState {
+    pub consecutive_failures: usize,
+    pub next_attempt_at: Option<DateTime<Utc>>,
+    pub explicit_retry_after: bool,
+}
+
+/// Optional durable store for per-source retry deadlines across process death.
+#[async_trait]
+pub trait RetryPolicyStore: Send + Sync {
+    async fn load(&self, source: SnapshotSource) -> Result<Option<SourceRetryState>, StoreError>;
+    async fn save(
+        &self,
+        source: SnapshotSource,
+        state: Option<SourceRetryState>,
+    ) -> Result<(), StoreError>;
+}
+
+struct NoopRetryPolicyStore;
+
+#[async_trait]
+impl RetryPolicyStore for NoopRetryPolicyStore {
+    async fn load(&self, _source: SnapshotSource) -> Result<Option<SourceRetryState>, StoreError> {
+        Ok(None)
+    }
+
+    async fn save(
+        &self,
+        _source: SnapshotSource,
+        _state: Option<SourceRetryState>,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// Result of a cooperatively cancellable [`SnapshotStore::prepare_activation_cancellable`] call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrepareActivationOutcome {
+    Prepared,
+    Cancelled,
+}
+
 #[derive(Clone)]
 pub struct CoreAdapters {
     source_access: Arc<dyn SourceAccess>,
     snapshot_store: Arc<dyn SnapshotStore>,
     clock: Arc<dyn Clock>,
+    retry_policy_store: Arc<dyn RetryPolicyStore>,
 }
 
 impl CoreAdapters {
@@ -69,7 +113,13 @@ impl CoreAdapters {
             source_access,
             snapshot_store,
             clock,
+            retry_policy_store: Arc::new(NoopRetryPolicyStore),
         }
+    }
+
+    pub fn with_retry_policy_store(mut self, store: Arc<dyn RetryPolicyStore>) -> Self {
+        self.retry_policy_store = store;
+        self
     }
 
     pub(crate) fn source_access(&self) -> &dyn SourceAccess {
@@ -90,6 +140,10 @@ impl CoreAdapters {
 
     pub(crate) fn clock_arc(&self) -> Arc<dyn Clock> {
         Arc::clone(&self.clock)
+    }
+
+    pub(crate) fn retry_policy_store(&self) -> &dyn RetryPolicyStore {
+        self.retry_policy_store.as_ref()
     }
 }
 
@@ -745,6 +799,22 @@ pub trait SnapshotStore: Send + Sync {
         None
     }
 
+    /// Cooperatively cancellable variant of [`Self::open_mapped_catalog_cache`]
+    /// so ambiguous-cache raw payload verification can abort promptly when a
+    /// background job stops.
+    fn open_mapped_catalog_cache_cancellable(
+        &self,
+        key: &[u8; 32],
+        candidates: &[&SnapshotCandidate],
+        is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+        validate: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Option<CatalogCacheMapping> {
+        if is_cancelled() {
+            return None;
+        }
+        self.open_mapped_catalog_cache(key, candidates, validate)
+    }
+
     /// Atomically persists a derived catalog payload bound to `candidates` and,
     /// when available, returns a zero-copy serving mapping backed by the exact
     /// bytes written. Implementations may abort early and return `None` when
@@ -812,6 +882,20 @@ pub trait SnapshotStore: Send + Sync {
     ) -> Result<Box<dyn BufRead + Send>, StoreError>;
     /// Flushes and prepares a validated stage without changing the active slot.
     async fn prepare_activation(&self, validated: &ValidatedStage) -> Result<(), StoreError>;
+    /// Cooperatively cancellable variant of [`Self::prepare_activation`] used
+    /// by background jobs before crossing the activation commit point.
+    async fn prepare_activation_cancellable(
+        &self,
+        validated: &ValidatedStage,
+        is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<PrepareActivationOutcome, StoreError> {
+        if is_cancelled() {
+            return Ok(PrepareActivationOutcome::Cancelled);
+        }
+        self.prepare_activation(validated)
+            .await
+            .map(|()| PrepareActivationOutcome::Prepared)
+    }
     /// Atomically makes a prepared stage active without crossing an await point.
     /// The returned active candidate must contain exactly the validated stage
     /// metadata and must not require adoption.

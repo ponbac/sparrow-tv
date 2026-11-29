@@ -59,20 +59,23 @@ def generate_media():
             temp.replace(path)
 
 
-def catalog():
+def catalog(version="v1"):
+    suffix = "" if version == "v1" else f" {version}"
     lines = ["#EXTM3U"]
     for i, (group, name) in enumerate(CHANNELS):
+        display_name = f"{name}{suffix}"
         lines.extend([f'#EXTINF:-1 tvg-id="c{i}" tvg-logo="{BASE}/{i}.png" '
-                      f'group-title="{group}",{name}', f"{BASE}/{i}.ts"])
+                      f'group-title="{group}",{display_name}', f"{BASE}/{i}.ts"])
     return "\n".join(lines) + "\n"
 
 
-def guide():
+def guide(version="v1"):
+    suffix = "" if version == "v1" else f" {version}"
     tv = ET.Element("tv")
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     for i, (_, name) in enumerate(CHANNELS):
         channel = ET.SubElement(tv, "channel", id=f"c{i}")
-        ET.SubElement(channel, "display-name").text = name
+        ET.SubElement(channel, "display-name").text = f"{name}{suffix}"
     for i, (_, name) in enumerate(CHANNELS):
         start = now - timedelta(minutes=30)
         stop = now + timedelta(minutes=2 + i)
@@ -80,17 +83,35 @@ def guide():
             programme = ET.SubElement(tv, "programme", channel=f"c{i}",
                                       start=start.strftime("%Y%m%d%H%M%S +0000"),
                                       stop=stop.strftime("%Y%m%d%H%M%S +0000"))
-            ET.SubElement(programme, "title").text = f"{name} · {title}"
+            ET.SubElement(programme, "title").text = f"{name}{suffix} · {title}{suffix}"
             start, stop = stop, stop + timedelta(minutes=30)
     return ET.tostring(tv, encoding="utf-8")
 
 
 class Handler(BaseHTTPRequestHandler):
+    version_file = None
+    request_log = None
+
+    def current_version(self):
+        if self.version_file and self.version_file.is_file():
+            value = self.version_file.read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        return "v1"
+
+    def record_request(self, path, version):
+        if self.request_log:
+            with self.request_log.open("a", encoding="utf-8") as handle:
+                handle.write(f"{datetime.now(timezone.utc).isoformat()} {version} {path}\n")
+
     def do_GET(self):
+        version = self.current_version()
         if self.path == "/catalog.m3u":
-            data, mime = catalog().encode(), "audio/x-mpegurl"
+            self.record_request(self.path, version)
+            data, mime = catalog(version).encode(), "audio/x-mpegurl"
         elif self.path == "/guide.xml":
-            data, mime = guide(), "application/xml"
+            self.record_request(self.path, version)
+            data, mime = guide(version), "application/xml"
         else:
             for i in range(len(CHANNELS)):
                 if self.path == f"/{i}.ts":
@@ -127,8 +148,12 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=18108, help="host listen port (device uses 18108)")
-    port = parser.parse_args().port
-    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+    parser.add_argument("--version-file", type=Path, help="file whose trimmed text selects fixture version (default: v1)")
+    parser.add_argument("--request-log", type=Path, help="append catalog/guide HTTP requests to this file")
+    args = parser.parse_args()
+    Handler.version_file = args.version_file
+    Handler.request_log = args.request_log
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         generate_media()
-        print(f"Shield fixture ready on loopback port {port}", flush=True)
+        print(f"Shield fixture ready on loopback port {args.port}", flush=True)
         server.serve_forever()

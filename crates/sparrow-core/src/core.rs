@@ -14,6 +14,7 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast, oneshot, watch};
 
 use crate::{
+    ParseFailure,
     catalog::ChannelCatalog,
     domain::{
         CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
@@ -26,9 +27,9 @@ use crate::{
     },
     m3u,
     ports::{
-        CoreAdapters, PrivateSourceValidators, SnapshotCandidate, SnapshotMetadata,
-        SnapshotRevalidation, SnapshotSource, SnapshotStage, SnapshotStageRequest, SourceRequest,
-        SourceResponseInner, ValidatedStage,
+        CoreAdapters, PrepareActivationOutcome, PrivateSourceValidators, SnapshotCandidate,
+        SnapshotMetadata, SnapshotRevalidation, SnapshotSource, SnapshotStage,
+        SnapshotStageRequest, SourceRequest, SourceResponseInner, SourceRetryState, ValidatedStage,
     },
     xmltv,
 };
@@ -39,8 +40,109 @@ const BLOCKING_OFFLOAD_BYTES: u64 = 32 * 1024;
 const BLOCKING_OFFLOAD_CHANNELS: usize = 64;
 const STAGE_APPEND_BATCH_BYTES: usize = 256 * 1024;
 const FRESHNESS: chrono::Duration = chrono::Duration::hours(6);
+const PLAYBACK_RECHECK_DELAY: chrono::Duration = chrono::Duration::minutes(15);
 const EVENT_CAPACITY: usize = 32;
 const BACKOFF_MINUTES: [i64; 4] = [1, 5, 15, 60];
+
+struct CancelInner {
+    cancelled: AtomicBool,
+    signal: watch::Sender<bool>,
+}
+
+impl Default for CancelInner {
+    fn default() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            signal: watch::channel(false).0,
+        }
+    }
+}
+
+/// Cooperative cancellation signal owned by a headless background refresh job.
+#[derive(Clone, Default)]
+pub struct BackgroundRefreshCancel {
+    inner: Arc<CancelInner>,
+}
+
+impl BackgroundRefreshCancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        if !self.inner.cancelled.swap(true, Ordering::AcqRel) {
+            self.inner.signal.send_replace(true);
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::Acquire)
+    }
+
+    pub async fn notified(&self) {
+        let mut rx = self.inner.signal.subscribe();
+        if *rx.borrow() || self.is_cancelled() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() || self.is_cancelled() {
+                return;
+            }
+        }
+    }
+
+    fn as_flag_fn(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let inner = Arc::clone(&self.inner);
+        Arc::new(move || inner.cancelled.load(Ordering::Acquire))
+    }
+}
+
+/// Result of flushing the warm processed catalog cache for a published generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CacheFlushOutcome {
+    Verified,
+    Unavailable,
+    Cancelled,
+}
+
+/// Live background refresh scheduling intent from [`SparrowCore`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoreScheduleIntent {
+    Unconfigured,
+    /// A Source Configuration is installed and recovering/transitioning.
+    Transitioning,
+    Scheduled(chrono::DateTime<chrono::Utc>),
+}
+
+/// Outcome of a headless background catalog refresh run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BackgroundRefreshResult {
+    NotConfigured,
+    Completed {
+        config_epoch: u64,
+        next_attempt_at: chrono::DateTime<chrono::Utc>,
+        playback_recheck_at: Option<chrono::DateTime<chrono::Utc>>,
+        cache_flush: CacheFlushOutcome,
+    },
+    SkippedFresh {
+        config_epoch: u64,
+        next_attempt_at: chrono::DateTime<chrono::Utc>,
+        cache_flush: CacheFlushOutcome,
+    },
+    SkippedPlayback {
+        config_epoch: u64,
+        next_attempt_at: chrono::DateTime<chrono::Utc>,
+    },
+    Cancelled,
+}
+
+/// Immutable cold-bootstrap cache hit signal and cumulative raw parse counters.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BootstrapDiagnostics {
+    pub cache_hit: Option<bool>,
+    pub raw_m3u_parses: u64,
+    pub raw_epg_parses: u64,
+}
 
 /// Owns the Source Configuration of a Sparrow catalog.
 #[derive(Clone)]
@@ -153,7 +255,12 @@ impl SparrowCore {
         configuration: Option<SourceConfiguration>,
         adapters: CoreAdapters,
     ) -> Result<Self, CoreError> {
-        Self::bootstrap_snapshots(configuration, adapters, false).await
+        let cancel = BackgroundRefreshCancel::new();
+        Ok(
+            Self::bootstrap_snapshots(configuration, adapters, false, &cancel)
+                .await?
+                .expect("uncancellable bootstrap cannot cancel"),
+        )
     }
 
     /// Opens a processed catalog when possible. On a miss, makes Channels usable
@@ -162,21 +269,41 @@ impl SparrowCore {
         configuration: Option<SourceConfiguration>,
         adapters: CoreAdapters,
     ) -> Result<Self, CoreError> {
-        Self::bootstrap_snapshots(configuration, adapters, true).await
+        let cancel = BackgroundRefreshCancel::new();
+        Ok(
+            Self::bootstrap_snapshots(configuration, adapters, true, &cancel)
+                .await?
+                .expect("uncancellable bootstrap cannot cancel"),
+        )
+    }
+
+    /// Cooperatively cancellable variant of [`Self::bootstrap_installed`] for
+    /// headless background jobs. Returns `Ok(None)` when `cancel` aborts cold
+    /// recovery before a core is constructed.
+    pub async fn bootstrap_installed_cancellable(
+        configuration: Option<SourceConfiguration>,
+        adapters: CoreAdapters,
+        cancel: &BackgroundRefreshCancel,
+    ) -> Result<Option<Self>, CoreError> {
+        Self::bootstrap_snapshots(configuration, adapters, true, cancel).await
     }
 
     async fn bootstrap_snapshots(
         configuration: Option<SourceConfiguration>,
         adapters: CoreAdapters,
         progressive: bool,
-    ) -> Result<Self, CoreError> {
+        cancel: &BackgroundRefreshCancel,
+    ) -> Result<Option<Self>, CoreError> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let Some(configuration) = configuration else {
-            return Ok(Self::from_runtime(CoreRuntime::new(
+            return Ok(Some(Self::from_runtime(CoreRuntime::new(
                 None,
                 adapters,
                 CoreView::not_configured(),
                 BootstrapFailures::default(),
-            )));
+            ))));
         };
 
         let configuration = Arc::new(configuration);
@@ -185,21 +312,34 @@ impl SparrowCore {
         } else {
             RecoveredFreshness::PendingRevalidation
         };
-        let cached = recover_catalog_cache(&configuration, &adapters, freshness).await;
+        let cached = recover_catalog_cache(&configuration, &adapters, freshness, cancel).await;
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let cache_hit = cached.is_some();
         let defer_epg = cached.is_none() && progressive && configuration.has_epg();
         let mut recovered = match cached {
-            Some(view) => RecoveredConfiguration { view },
-            None => {
-                recover_configuration_parts(
-                    Arc::clone(&configuration),
-                    &adapters,
-                    freshness,
-                    !defer_epg,
-                )
-                .await
-            }
+            Some(view) => RecoveredConfiguration {
+                view,
+                raw_m3u_parses: 0,
+                raw_epg_parses: 0,
+            },
+            None => match recover_configuration_parts(
+                Arc::clone(&configuration),
+                &adapters,
+                freshness,
+                !defer_epg,
+                cancel,
+            )
+            .await
+            {
+                Ok(recovered) => recovered,
+                Err(RecoveryCancelled) => return Ok(None),
+            },
         };
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         if defer_epg {
             recovered.view.status.set_source_state(
                 SourceKind::Epg,
@@ -209,19 +349,40 @@ impl SparrowCore {
                 },
             );
         }
-        let core = Self::from_runtime(CoreRuntime::new_shared(
+        let m3u_retry =
+            load_persisted_retry(&adapters, SnapshotSource::m3u(configuration.as_ref())).await;
+        let epg_retry = match SnapshotSource::epg(configuration.as_ref()) {
+            Some(source) => load_persisted_retry(&adapters, source).await,
+            None => None,
+        };
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let verified_generation = if cache_hit {
+            recovered.view.status.generation()
+        } else {
+            None
+        };
+        let core = Self::from_runtime(CoreRuntime::new_shared_with_diagnostics(
             Some(configuration),
             adapters,
             recovered.view,
             BootstrapFailures::default(),
+            Some(cache_hit),
+            recovered.raw_m3u_parses,
+            recovered.raw_epg_parses,
+            verified_generation,
+            m3u_retry,
+            epg_retry,
         ));
         if defer_epg {
-            *core
-                .runtime
-                .deferred_epg_restore
-                .lock()
-                .expect("recovery state poisoned") =
-                core.runtime.ready_configuration(SourceKind::Epg);
+            if let Some(ctx) = core.runtime.ready_configuration(SourceKind::Epg) {
+                *core
+                    .runtime
+                    .deferred_epg_restore
+                    .lock()
+                    .expect("recovery state poisoned") = DeferredEpgState::Pending(ctx);
+            }
         } else if !cache_hit {
             if progressive {
                 core.runtime.cache_on_start.store(true, Ordering::Release);
@@ -229,7 +390,7 @@ impl SparrowCore {
                 core.runtime.queue_catalog_cache(false);
             }
         }
-        Ok(core)
+        Ok(Some(core))
     }
 
     /// Replaces the private Source Configuration through one serialized transition.
@@ -404,6 +565,38 @@ impl CatalogAccess {
         self.runtime.refresh(trigger).await
     }
 
+    /// Runs a cooperatively cancellable headless background refresh for all
+    /// configured Sources without activating foreground schedulers.
+    pub async fn refresh_background(
+        &self,
+        cancel: BackgroundRefreshCancel,
+    ) -> BackgroundRefreshResult {
+        self.runtime.refresh_background(cancel).await
+    }
+
+    /// Returns the immutable cold-bootstrap cache hit signal and cumulative raw
+    /// parse counts for this core instance.
+    pub fn bootstrap_diagnostics(&self) -> BootstrapDiagnostics {
+        BootstrapDiagnostics {
+            cache_hit: self.runtime.bootstrap_cache_hit,
+            raw_m3u_parses: self.runtime.raw_m3u_parses.load(Ordering::Relaxed),
+            raw_epg_parses: self.runtime.raw_epg_parses.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Returns the earliest automatic refresh deadline across configured
+    /// Sources, or `None` when unconfigured. Never caps an explicit later
+    /// `Retry-After` deadline.
+    pub fn next_background_refresh_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.runtime.next_background_refresh_at()
+    }
+
+    /// Atomically reads the current configuration epoch and live background
+    /// refresh scheduling intent across configured Sources.
+    pub fn schedule_intent(&self) -> (u64, CoreScheduleIntent) {
+        self.runtime.schedule_intent()
+    }
+
     /// Reports lifecycle facts without moving refresh policy into a shell.
     pub fn report_lifecycle(&self, signal: LifecycleSignal) {
         let trigger = match signal {
@@ -536,16 +729,42 @@ struct CoreRuntime {
     shutdown: watch::Sender<bool>,
     events: broadcast::Sender<CoreEvent>,
     automation_started: AtomicBool,
-    deferred_epg_restore: Mutex<Option<ConfigurationContext>>,
+    deferred_epg_restore: Mutex<DeferredEpgState>,
     cache_on_start: AtomicBool,
     cache_worker: Mutex<CacheWorkerState>,
+    cache_completed: watch::Sender<u64>,
     cache_revision: Arc<AtomicU64>,
+    bootstrap_cache_hit: Option<bool>,
+    raw_m3u_parses: AtomicU64,
+    raw_epg_parses: AtomicU64,
 }
 
 #[derive(Default)]
 struct CacheWorkerState {
     dirty: bool,
     running: bool,
+    last_verified_generation: Option<CatalogGeneration>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DeferredEpgOutcome {
+    Pending,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Default)]
+enum DeferredEpgState {
+    #[default]
+    Idle,
+    Pending(ConfigurationContext),
+    Running {
+        epoch: u64,
+        foreground_requested: bool,
+        cancel: BackgroundRefreshCancel,
+        done: watch::Sender<DeferredEpgOutcome>,
+    },
+    Completed(u64),
 }
 
 struct ConfigurationState {
@@ -612,20 +831,35 @@ impl Default for SourceRefreshControl {
 struct RefreshPolicy {
     consecutive_failures: usize,
     next_attempt_at: Option<chrono::DateTime<chrono::Utc>>,
+    explicit_retry_after: bool,
+    restored_from_disk: bool,
 }
 
 struct RefreshFlight {
     context: ConfigurationContext,
     manual: AtomicBool,
-    decision: Mutex<FlightDecision>,
+    foreground_startup: AtomicBool,
+    state: Mutex<FlightState>,
     promoted: watch::Sender<bool>,
+    cancel: BackgroundRefreshCancel,
     result: watch::Sender<Option<RefreshFlightResult>>,
 }
 
 #[derive(Clone)]
 enum RefreshFlightResult {
     Completed(RefreshOutcome),
+    PlaybackSkipped {
+        next_attempt_at: chrono::DateTime<chrono::Utc>,
+    },
+    JobCancelled,
     Panicked,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FlightOwnership {
+    JobOnly,
+    ForegroundOwned,
+    JobCancelling,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -633,6 +867,12 @@ enum FlightDecision {
     Pending,
     Admitted,
     Skipped,
+    PlaybackSkipped,
+}
+
+struct FlightState {
+    decision: FlightDecision,
+    ownership: FlightOwnership,
 }
 
 #[derive(Default)]
@@ -664,51 +904,163 @@ impl Drop for AutomaticRefreshAdmission<'_> {
 }
 
 impl RefreshFlight {
+    #[cfg(test)]
     fn new(context: ConfigurationContext, manual: bool) -> Self {
+        Self::with_ownership(context, manual, false, FlightOwnership::ForegroundOwned)
+    }
+
+    fn new_foreground(context: ConfigurationContext, trigger: RefreshTrigger) -> Self {
+        Self::with_ownership(
+            context,
+            trigger.is_manual(),
+            trigger == RefreshTrigger::Startup,
+            FlightOwnership::ForegroundOwned,
+        )
+    }
+
+    fn new_background(context: ConfigurationContext) -> Self {
+        Self::with_ownership(context, false, false, FlightOwnership::JobOnly)
+    }
+
+    fn with_ownership(
+        context: ConfigurationContext,
+        manual: bool,
+        foreground_startup: bool,
+        ownership: FlightOwnership,
+    ) -> Self {
         Self {
             context,
             manual: AtomicBool::new(manual),
-            decision: Mutex::new(FlightDecision::Pending),
-            promoted: watch::channel(manual).0,
+            foreground_startup: AtomicBool::new(foreground_startup),
+            state: Mutex::new(FlightState {
+                decision: FlightDecision::Pending,
+                ownership,
+            }),
+            promoted: watch::channel(manual || ownership == FlightOwnership::ForegroundOwned).0,
+            cancel: BackgroundRefreshCancel::new(),
             result: watch::channel(None).0,
         }
     }
 
-    fn try_promote(&self) -> bool {
-        let decision = self.decision.lock().expect("refresh decision poisoned");
-        if *decision == FlightDecision::Skipped {
+    /// Attempts to join this flight as a foreground (`Startup`/`Scheduled`/`Manual`)
+    /// caller, atomically taking ownership if it was job-only. Returns `false`
+    /// when the flight is already cancelling, playback-skipped, or (for manual
+    /// or cold-empty startup backoff bypass) committed-skipped so the caller
+    /// waits for cleanup and starts a fresh flight.
+    fn try_join_foreground(&self, manual: bool, foreground_startup_bypass: bool) -> bool {
+        let mut state = self.state.lock().expect("refresh decision poisoned");
+        if state.ownership == FlightOwnership::JobCancelling
+            || state.decision == FlightDecision::PlaybackSkipped
+        {
             return false;
         }
-        if !self.manual.swap(true, Ordering::AcqRel) {
+        if (manual || foreground_startup_bypass) && state.decision == FlightDecision::Skipped {
+            return false;
+        }
+        let promoted_owner = state.ownership == FlightOwnership::JobOnly;
+        if promoted_owner {
+            state.ownership = FlightOwnership::ForegroundOwned;
+        }
+        let promoted_manual = manual && !self.manual.swap(true, Ordering::AcqRel);
+        if foreground_startup_bypass {
+            self.foreground_startup.store(true, Ordering::Release);
+        }
+        if promoted_owner || promoted_manual {
             self.promoted.send_replace(true);
         }
         true
     }
 
-    fn try_commit_skip(&self) -> bool {
-        let mut decision = self.decision.lock().expect("refresh decision poisoned");
-        if self.manual.load(Ordering::Acquire) {
+    /// Cancels this flight if it is still owned exclusively by a background job.
+    /// Returns `true` when the job owns cancellation (caller should wait for
+    /// drain), or `false` when a foreground caller already took ownership.
+    fn try_cancel_job(&self) -> bool {
+        let mut state = self.state.lock().expect("refresh decision poisoned");
+        match state.ownership {
+            FlightOwnership::JobOnly => {
+                state.ownership = FlightOwnership::JobCancelling;
+                self.cancel.cancel();
+                true
+            }
+            FlightOwnership::JobCancelling => true,
+            FlightOwnership::ForegroundOwned => false,
+        }
+    }
+
+    fn is_job_cancelled(&self) -> bool {
+        let state = self.state.lock().expect("refresh decision poisoned");
+        state.ownership == FlightOwnership::JobCancelling
+            || (state.ownership == FlightOwnership::JobOnly && self.cancel.is_cancelled())
+    }
+
+    fn ownership(&self) -> FlightOwnership {
+        self.state
+            .lock()
+            .expect("refresh decision poisoned")
+            .ownership
+    }
+
+    fn decision(&self) -> FlightDecision {
+        self.state
+            .lock()
+            .expect("refresh decision poisoned")
+            .decision
+    }
+
+    fn is_foreground_owned(&self) -> bool {
+        self.ownership() == FlightOwnership::ForegroundOwned
+    }
+
+    fn try_commit_skip(&self, startup_bypass_eligible: bool) -> bool {
+        let mut state = self.state.lock().expect("refresh decision poisoned");
+        if self.manual.load(Ordering::Acquire)
+            || (startup_bypass_eligible && self.foreground_startup.load(Ordering::Acquire))
+            || state.ownership == FlightOwnership::JobCancelling
+            || state.decision != FlightDecision::Pending
+        {
             return false;
         }
-        *decision = FlightDecision::Skipped;
+        state.decision = FlightDecision::Skipped;
         true
     }
 
-    fn admit(&self) {
-        let mut decision = self.decision.lock().expect("refresh decision poisoned");
-        if *decision == FlightDecision::Pending {
-            *decision = FlightDecision::Admitted;
+    fn try_commit_playback_skip(&self) -> bool {
+        let mut state = self.state.lock().expect("refresh decision poisoned");
+        if self.manual.load(Ordering::Acquire) || state.ownership != FlightOwnership::JobOnly {
+            return false;
         }
+        state.decision = FlightDecision::PlaybackSkipped;
+        true
+    }
+
+    fn admit(&self) -> bool {
+        let mut state = self.state.lock().expect("refresh decision poisoned");
+        if state.ownership == FlightOwnership::JobCancelling {
+            return false;
+        }
+        if state.decision == FlightDecision::Pending {
+            state.decision = FlightDecision::Admitted;
+        }
+        true
     }
 
     async fn wait(&self) -> RefreshOutcome {
+        match self.wait_raw().await {
+            RefreshFlightResult::Completed(outcome) => outcome,
+            RefreshFlightResult::PlaybackSkipped { .. } | RefreshFlightResult::JobCancelled => {
+                unreachable!(
+                    "foreground callers never join job-cancelled or playback-skipped flights"
+                )
+            }
+            RefreshFlightResult::Panicked => panic!("the shared refresh task panicked"),
+        }
+    }
+
+    async fn wait_raw(&self) -> RefreshFlightResult {
         let mut result = self.result.subscribe();
         loop {
             if let Some(result) = result.borrow().clone() {
-                return match result {
-                    RefreshFlightResult::Completed(outcome) => outcome,
-                    RefreshFlightResult::Panicked => panic!("the shared refresh task panicked"),
-                };
+                return result;
             }
             result
                 .changed()
@@ -729,9 +1081,8 @@ impl RefreshFlight {
         }
     }
 
-    fn complete(&self, result: RefreshOutcome) {
-        self.result
-            .send_replace(Some(RefreshFlightResult::Completed(result)));
+    fn complete_raw(&self, result: RefreshFlightResult) {
+        self.result.send_replace(Some(result));
     }
 
     fn fail_panicked(&self) {
@@ -747,19 +1098,32 @@ impl CoreRuntime {
         view: CoreView,
         bootstrap_failures: BootstrapFailures,
     ) -> Self {
-        Self::new_shared(
+        Self::new_shared_with_diagnostics(
             configuration.map(Arc::new),
             adapters,
             view,
             bootstrap_failures,
+            None,
+            0,
+            0,
+            None,
+            None,
+            None,
         )
     }
 
-    fn new_shared(
+    #[allow(clippy::too_many_arguments)]
+    fn new_shared_with_diagnostics(
         configuration: Option<Arc<SourceConfiguration>>,
         adapters: CoreAdapters,
         view: CoreView,
         bootstrap_failures: BootstrapFailures,
+        bootstrap_cache_hit: Option<bool>,
+        raw_m3u_parses: u64,
+        raw_epg_parses: u64,
+        verified_generation: Option<CatalogGeneration>,
+        m3u_retry: Option<SourceRetryState>,
+        epg_retry: Option<SourceRetryState>,
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let runtime = Self {
@@ -782,13 +1146,42 @@ impl CoreRuntime {
             shutdown: watch::channel(false).0,
             events,
             automation_started: AtomicBool::new(false),
-            deferred_epg_restore: Mutex::new(None),
+            deferred_epg_restore: Mutex::new(DeferredEpgState::Idle),
             cache_on_start: AtomicBool::new(false),
-            cache_worker: Mutex::new(CacheWorkerState::default()),
+            cache_worker: Mutex::new(CacheWorkerState {
+                dirty: false,
+                running: false,
+                last_verified_generation: verified_generation,
+            }),
+            cache_completed: watch::channel(0).0,
             cache_revision: Arc::new(AtomicU64::new(0)),
+            bootstrap_cache_hit,
+            raw_m3u_parses: AtomicU64::new(raw_m3u_parses),
+            raw_epg_parses: AtomicU64::new(raw_epg_parses),
         };
+        runtime.seed_persisted_retry(SourceKind::M3u, m3u_retry);
+        runtime.seed_persisted_retry(SourceKind::Epg, epg_retry);
         runtime.seed_bootstrap_failures(0, bootstrap_failures);
         runtime
+    }
+
+    fn seed_persisted_retry(&self, kind: SourceKind, retry: Option<SourceRetryState>) {
+        let Some(retry) = retry else {
+            return;
+        };
+        // Preserve BOTH consecutive_failures AND next_attempt_at verbatim
+        // (even if expired) until a subsequent refresh succeeds, so an already-
+        // due retry after a failed manual refresh on an otherwise fresh
+        // snapshot is not postponed until freshness expires.
+        let mut policy = self
+            .control(kind)
+            .policy
+            .lock()
+            .expect("refresh policy poisoned");
+        policy.consecutive_failures = retry.consecutive_failures;
+        policy.next_attempt_at = retry.next_attempt_at;
+        policy.explicit_retry_after = retry.explicit_retry_after;
+        policy.restored_from_disk = true;
     }
 
     fn seed_bootstrap_failures(&self, epoch: u64, failures: BootstrapFailures) {
@@ -841,9 +1234,25 @@ impl CoreRuntime {
             RecoveredFreshness::AgeBased,
         )
         .await;
+        if recovered.raw_m3u_parses > 0 {
+            self.raw_m3u_parses
+                .fetch_add(recovered.raw_m3u_parses, Ordering::Relaxed);
+        }
+        if recovered.raw_epg_parses > 0 {
+            self.raw_epg_parses
+                .fetch_add(recovered.raw_epg_parses, Ordering::Relaxed);
+        }
+        let m3u_retry =
+            load_persisted_retry(&self.adapters, SnapshotSource::m3u(configuration.as_ref())).await;
+        let epg_retry = match SnapshotSource::epg(configuration.as_ref()) {
+            Some(source) => load_persisted_retry(&self.adapters, source).await,
+            None => None,
+        };
         if !self.publish_recovered_configuration(epoch, recovered) {
             return self.view.load().status.clone();
         }
+        self.seed_persisted_retry(SourceKind::M3u, m3u_retry);
+        self.seed_persisted_retry(SourceKind::Epg, epg_retry);
         let Some(context) = self.mark_configuration_ready(epoch) else {
             return self.view.load().status.clone();
         };
@@ -877,6 +1286,20 @@ impl CoreRuntime {
             state.epoch
         };
         self.cache_revision.fetch_add(1, Ordering::AcqRel);
+        {
+            let mut deferred = self
+                .deferred_epg_restore
+                .lock()
+                .expect("recovery state poisoned");
+            if let DeferredEpgState::Running { cancel, .. } = &*deferred {
+                cancel.cancel();
+            }
+            *deferred = DeferredEpgState::Idle;
+        }
+        {
+            let mut cache = self.cache_worker.lock().expect("cache queue poisoned");
+            cache.last_verified_generation = None;
+        }
         for kind in [SourceKind::M3u, SourceKind::Epg] {
             let control = self.control(kind);
             *control.policy.lock().expect("refresh policy poisoned") = RefreshPolicy::default();
@@ -1004,6 +1427,14 @@ impl CoreRuntime {
             .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
+    fn has_active_playback(&self) -> bool {
+        self.activity
+            .lock()
+            .expect("activity admission poisoned")
+            .playback_leases
+            != 0
+    }
+
     fn try_admit_automatic(&self) -> Option<AutomaticRefreshAdmission<'_>> {
         let mut activity = self.activity.lock().expect("activity admission poisoned");
         if activity.playback_leases != 0 {
@@ -1071,35 +1502,217 @@ impl CoreRuntime {
         if self.cache_on_start.swap(false, Ordering::AcqRel) {
             self.queue_catalog_cache(false);
         }
-        let pending = self
-            .deferred_epg_restore
-            .lock()
-            .expect("recovery state poisoned")
-            .clone();
+        let pending = {
+            let state = self
+                .deferred_epg_restore
+                .lock()
+                .expect("recovery state poisoned");
+            match &*state {
+                DeferredEpgState::Pending(context) => Some(context.clone()),
+                DeferredEpgState::Running { epoch, .. } => self
+                    .ready_configuration(SourceKind::Epg)
+                    .filter(|context| context.epoch == *epoch),
+                DeferredEpgState::Idle | DeferredEpgState::Completed(_) => None,
+            }
+        };
         if let Some(context) = pending {
             // M3U can refresh independently of the deferred EPG snapshot.
             self.spawn_refresh(RefreshTrigger::Startup);
             let weak = Arc::downgrade(self);
-            let adapters = self.adapters.clone();
-            // Run deferred EPG recovery on an async task (never holding a
-            // blocking worker while awaiting `catalog_build`) so a bounded
-            // blocking pool cannot deadlock against a concurrent M3U build.
             tokio::spawn(async move {
-                let source =
-                    SnapshotSource::epg(&context.configuration).expect("pending recovery has EPG");
-                let recovered =
-                    recover_source(&adapters, source, EPG_DECODED_LIMIT, xmltv::parse, true).await;
                 if let Some(runtime) = weak.upgrade() {
-                    runtime.restore_epg_snapshot(&context, recovered).await;
-                    *runtime
-                        .deferred_epg_restore
-                        .lock()
-                        .expect("recovery state poisoned") = None;
+                    let _ = runtime.ensure_deferred_epg_restored(&context, None).await;
                     runtime.launch_automation();
                 }
             });
         } else {
             self.launch_automation();
+        }
+    }
+
+    /// Runs or joins the shared per-epoch deferred EPG snapshot recovery.
+    /// Foreground callers (`job_cancel.is_none()`) promote any active job-only
+    /// recovery and retry if cancellation had already won before attachment.
+    /// Returns `true` when deferred EPG restore is complete (or unneeded), or
+    /// `false` when cancelled for a headless background job.
+    async fn ensure_deferred_epg_restored(
+        self: &Arc<Self>,
+        context: &ConfigurationContext,
+        job_cancel: Option<&BackgroundRefreshCancel>,
+    ) -> bool {
+        loop {
+            if job_cancel.is_some_and(BackgroundRefreshCancel::is_cancelled) {
+                return false;
+            }
+            let wait_target = {
+                let mut state = self
+                    .deferred_epg_restore
+                    .lock()
+                    .expect("recovery state poisoned");
+                match &mut *state {
+                    DeferredEpgState::Idle => return true,
+                    DeferredEpgState::Completed(epoch) if *epoch == context.epoch => return true,
+                    DeferredEpgState::Pending(pending) if pending.epoch == context.epoch => {
+                        let ctx = pending.clone();
+                        let run_cancel = BackgroundRefreshCancel::new();
+                        let (done_tx, done_rx) = watch::channel(DeferredEpgOutcome::Pending);
+                        *state = DeferredEpgState::Running {
+                            epoch: ctx.epoch,
+                            foreground_requested: job_cancel.is_none(),
+                            cancel: run_cancel.clone(),
+                            done: done_tx.clone(),
+                        };
+                        let weak = Arc::downgrade(self);
+                        let adapters = self.adapters.clone();
+                        let task_cancel = run_cancel.clone();
+                        let task_ctx = ctx.clone();
+                        tokio::spawn(async move {
+                            let Some(source) = SnapshotSource::epg(&task_ctx.configuration) else {
+                                if let Some(runtime) = weak.upgrade() {
+                                    let mut state = runtime
+                                        .deferred_epg_restore
+                                        .lock()
+                                        .expect("recovery state poisoned");
+                                    if matches!(&*state, DeferredEpgState::Running { epoch, .. } if *epoch == task_ctx.epoch)
+                                    {
+                                        *state = DeferredEpgState::Completed(task_ctx.epoch);
+                                    }
+                                }
+                                done_tx.send_replace(DeferredEpgOutcome::Completed);
+                                return;
+                            };
+                            let recovered = recover_source_cancellable(
+                                &adapters,
+                                source,
+                                EPG_DECODED_LIMIT,
+                                xmltv::parse_cancellable,
+                                true,
+                                &task_cancel,
+                            )
+                            .await;
+                            match recovered {
+                                Err(RecoveryCancelled) => {
+                                    if let Some(runtime) = weak.upgrade() {
+                                        let mut state = runtime
+                                            .deferred_epg_restore
+                                            .lock()
+                                            .expect("recovery state poisoned");
+                                        if matches!(&*state, DeferredEpgState::Running { epoch, .. } if *epoch == task_ctx.epoch)
+                                        {
+                                            *state = DeferredEpgState::Pending(task_ctx);
+                                        }
+                                    }
+                                    done_tx.send_replace(DeferredEpgOutcome::Cancelled);
+                                }
+                                Ok((recovered, parsed_count)) => {
+                                    if let Some(runtime) = weak.upgrade() {
+                                        if parsed_count > 0 {
+                                            runtime
+                                                .raw_epg_parses
+                                                .fetch_add(parsed_count, Ordering::Relaxed);
+                                        }
+                                        runtime.restore_epg_snapshot(&task_ctx, recovered).await;
+                                        let mut state = runtime
+                                            .deferred_epg_restore
+                                            .lock()
+                                            .expect("recovery state poisoned");
+                                        if matches!(&*state, DeferredEpgState::Running { epoch, .. } if *epoch == task_ctx.epoch)
+                                        {
+                                            *state = DeferredEpgState::Completed(task_ctx.epoch);
+                                        }
+                                    }
+                                    done_tx.send_replace(DeferredEpgOutcome::Completed);
+                                }
+                            }
+                        });
+                        done_rx
+                    }
+                    DeferredEpgState::Running {
+                        epoch,
+                        foreground_requested,
+                        done,
+                        ..
+                    } if *epoch == context.epoch => {
+                        if job_cancel.is_none() {
+                            *foreground_requested = true;
+                        }
+                        done.subscribe()
+                    }
+                    _ => return true,
+                }
+            };
+
+            let mut rx = wait_target;
+            if let Some(job_cancel) = job_cancel {
+                let outcome = loop {
+                    let current = *rx.borrow();
+                    if current != DeferredEpgOutcome::Pending {
+                        break Some(current);
+                    }
+                    tokio::select! {
+                        changed = rx.changed() => {
+                            if changed.is_err() {
+                                break Some(DeferredEpgOutcome::Completed);
+                            }
+                        }
+                        _ = job_cancel.notified() => {
+                            break None;
+                        }
+                    }
+                };
+                match outcome {
+                    Some(DeferredEpgOutcome::Completed) => return true,
+                    Some(DeferredEpgOutcome::Cancelled) if !job_cancel.is_cancelled() => continue,
+                    Some(DeferredEpgOutcome::Cancelled) => return false,
+                    Some(DeferredEpgOutcome::Pending) => unreachable!(),
+                    None => {
+                        // Job cancelled while deferred EPG restore is running.
+                        // Cancel only if foreground has not promoted ownership.
+                        let should_wait_drain = {
+                            let state = self
+                                .deferred_epg_restore
+                                .lock()
+                                .expect("recovery state poisoned");
+                            match &*state {
+                                DeferredEpgState::Running {
+                                    epoch,
+                                    foreground_requested,
+                                    cancel,
+                                    ..
+                                } if *epoch == context.epoch && !*foreground_requested => {
+                                    cancel.cancel();
+                                    true
+                                }
+                                _ => false,
+                            }
+                        };
+                        if should_wait_drain {
+                            while *rx.borrow() == DeferredEpgOutcome::Pending {
+                                if rx.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+            } else {
+                // Foreground caller: wait for completion; if a prior job
+                // cancellation had already won inside the blocking reader,
+                // loop and restart non-cancellably.
+                let outcome = loop {
+                    let current = *rx.borrow();
+                    if current != DeferredEpgOutcome::Pending {
+                        break current;
+                    }
+                    if rx.changed().await.is_err() {
+                        break DeferredEpgOutcome::Completed;
+                    }
+                };
+                if outcome == DeferredEpgOutcome::Completed {
+                    return true;
+                }
+            }
         }
     }
 
@@ -1255,6 +1868,9 @@ impl CoreRuntime {
                     let mut state = runtime.cache_worker.lock().expect("cache queue poisoned");
                     if !state.dirty {
                         state.running = false;
+                        runtime
+                            .cache_completed
+                            .send_modify(|revision| *revision = revision.wrapping_add(1));
                         break;
                     }
                     state.dirty = false;
@@ -1290,6 +1906,7 @@ impl CoreRuntime {
                 else {
                     continue;
                 };
+                let submitted_generation = submitted_catalog.generation();
                 let is_cancelled = || {
                     *shutdown.borrow()
                         || cache_revision.load(Ordering::Acquire) != submitted_revision
@@ -1317,27 +1934,106 @@ impl CoreRuntime {
                 let Some(mapped_catalog) = submitted_catalog.promote_to_mapping(mapping) else {
                     continue;
                 };
-                let _publication = runtime
-                    .publication
-                    .lock()
-                    .expect("publication lock poisoned");
-                if !runtime.epoch_is_current_ready(epoch) {
-                    continue;
-                }
-                let current = runtime.view.load_full();
-                if current
-                    .catalog
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &submitted_catalog))
-                {
-                    runtime.view.store(Arc::new(CoreView {
-                        status: current.status.clone(),
-                        catalog: Some(Arc::new(mapped_catalog)),
-                        sources: current.sources.clone(),
-                    }));
+                let promoted = {
+                    let _publication = runtime
+                        .publication
+                        .lock()
+                        .expect("publication lock poisoned");
+                    if !runtime.epoch_is_current_ready(epoch) {
+                        false
+                    } else {
+                        let current = runtime.view.load_full();
+                        if current
+                            .catalog
+                            .as_ref()
+                            .is_some_and(|active| Arc::ptr_eq(active, &submitted_catalog))
+                        {
+                            runtime.view.store(Arc::new(CoreView {
+                                status: current.status.clone(),
+                                catalog: Some(Arc::new(mapped_catalog)),
+                                sources: current.sources.clone(),
+                            }));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if promoted {
+                    let mut state = runtime.cache_worker.lock().expect("cache queue poisoned");
+                    state.last_verified_generation = Some(submitted_generation);
+                    drop(state);
+                    runtime
+                        .cache_completed
+                        .send_modify(|revision| *revision = revision.wrapping_add(1));
                 }
             }
         });
+    }
+
+    async fn flush_catalog_cache(
+        self: &Arc<Self>,
+        expected_generation: CatalogGeneration,
+        cancel: &BackgroundRefreshCancel,
+    ) -> CacheFlushOutcome {
+        if cancel.is_cancelled() {
+            return CacheFlushOutcome::Cancelled;
+        }
+        if !self.adapters.snapshot_store().catalog_cache_enabled() {
+            return CacheFlushOutcome::Unavailable;
+        }
+        if self.is_generation_cache_verified(expected_generation) {
+            return CacheFlushOutcome::Verified;
+        }
+        self.queue_catalog_cache(false);
+        let mut completed = self.cache_completed.subscribe();
+        loop {
+            if self.is_generation_cache_verified(expected_generation) {
+                return CacheFlushOutcome::Verified;
+            }
+            if cancel.is_cancelled() {
+                return CacheFlushOutcome::Cancelled;
+            }
+            let idle = {
+                let state = self.cache_worker.lock().expect("cache queue poisoned");
+                !state.running && !state.dirty
+            };
+            if idle {
+                return if self.is_generation_cache_verified(expected_generation) {
+                    CacheFlushOutcome::Verified
+                } else {
+                    CacheFlushOutcome::Unavailable
+                };
+            }
+            tokio::select! {
+                changed = completed.changed() => {
+                    if changed.is_err() {
+                        return if self.is_generation_cache_verified(expected_generation) {
+                            CacheFlushOutcome::Verified
+                        } else {
+                            CacheFlushOutcome::Unavailable
+                        };
+                    }
+                }
+                _ = cancel.notified() => {
+                    return CacheFlushOutcome::Cancelled;
+                }
+            }
+        }
+    }
+
+    fn is_generation_cache_verified(&self, expected_generation: CatalogGeneration) -> bool {
+        let view = self.view.load();
+        if view.catalog.as_ref().is_some_and(|catalog| {
+            catalog.is_mapped() && catalog.generation() == expected_generation
+        }) {
+            return true;
+        }
+        self.cache_worker
+            .lock()
+            .expect("cache queue poisoned")
+            .last_verified_generation
+            == Some(expected_generation)
     }
 
     fn spawn_refresh(self: &Arc<Self>, trigger: RefreshTrigger) {
@@ -1348,11 +2044,13 @@ impl CoreRuntime {
         handle.spawn(async move {
             // Deferred recovery owns the first EPG refresh so its saved
             // freshness and validators are available. M3U work can proceed.
-            let restoring_epg = runtime
-                .deferred_epg_restore
-                .lock()
-                .expect("recovery state poisoned")
-                .is_some();
+            let restoring_epg = matches!(
+                *runtime
+                    .deferred_epg_restore
+                    .lock()
+                    .expect("recovery state poisoned"),
+                DeferredEpgState::Pending(_) | DeferredEpgState::Running { .. }
+            );
             if restoring_epg {
                 let _ = runtime.refresh_source(SourceKind::M3u, trigger).await;
             } else {
@@ -1411,6 +2109,353 @@ impl CoreRuntime {
                             break;
                         }
                     }
+                }
+            }
+        });
+    }
+
+    async fn await_ready_configuration_cancellable(
+        &self,
+        kind: SourceKind,
+        cancel: &BackgroundRefreshCancel,
+    ) -> Result<Option<ConfigurationContext>, ()> {
+        loop {
+            if cancel.is_cancelled() {
+                return Err(());
+            }
+            let mut changed = self.configuration_changed.subscribe();
+            let snapshot = {
+                let state = self
+                    .configuration
+                    .read()
+                    .expect("Source Configuration state poisoned");
+                (state.ready, state.epoch, state.configuration.clone())
+            };
+            if snapshot.0 {
+                let Some(configuration) = snapshot.2 else {
+                    return Ok(None);
+                };
+                return Ok(
+                    (kind == SourceKind::M3u || configuration.has_epg()).then_some(
+                        ConfigurationContext {
+                            epoch: snapshot.1,
+                            configuration,
+                        },
+                    ),
+                );
+            }
+            tokio::select! {
+                res = changed.changed() => {
+                    if res.is_err() {
+                        return Ok(None);
+                    }
+                }
+                _ = cancel.notified() => {
+                    return Err(());
+                }
+            }
+        }
+    }
+
+    fn next_background_refresh_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        match self.schedule_intent().1 {
+            CoreScheduleIntent::Scheduled(due) => Some(due),
+            CoreScheduleIntent::Unconfigured | CoreScheduleIntent::Transitioning => None,
+        }
+    }
+
+    fn schedule_intent(&self) -> (u64, CoreScheduleIntent) {
+        loop {
+            let (epoch, has_epg) = {
+                let state = self
+                    .configuration
+                    .read()
+                    .expect("Source Configuration state poisoned");
+                match state.configuration.as_ref() {
+                    Some(config) if state.ready => (state.epoch, config.has_epg()),
+                    Some(_) => return (state.epoch, CoreScheduleIntent::Transitioning),
+                    None => return (state.epoch, CoreScheduleIntent::Unconfigured),
+                }
+            };
+            let m3u_due = self.next_automatic_attempt(SourceKind::M3u).0;
+            let due = if has_epg {
+                m3u_due.min(self.next_automatic_attempt(SourceKind::Epg).0)
+            } else {
+                m3u_due
+            };
+            // Revalidate epoch and readiness so a concurrent configuration
+            // replacement can never pair an old epoch with the new policies.
+            let state = self
+                .configuration
+                .read()
+                .expect("Source Configuration state poisoned");
+            if state.epoch == epoch && state.ready {
+                return (epoch, CoreScheduleIntent::Scheduled(due));
+            }
+        }
+    }
+
+    async fn refresh_background(
+        self: &Arc<Self>,
+        cancel: BackgroundRefreshCancel,
+    ) -> BackgroundRefreshResult {
+        let context = match self
+            .await_ready_configuration_cancellable(SourceKind::M3u, &cancel)
+            .await
+        {
+            Ok(Some(context)) => context,
+            Ok(None) => return BackgroundRefreshResult::NotConfigured,
+            Err(()) => return BackgroundRefreshResult::Cancelled,
+        };
+        if context.configuration.has_epg()
+            && !self
+                .ensure_deferred_epg_restored(&context, Some(&cancel))
+                .await
+        {
+            return BackgroundRefreshResult::Cancelled;
+        }
+        let m3u_fut = self.refresh_source_background(SourceKind::M3u, context.clone(), &cancel);
+        let (m3u, epg) = if context.configuration.has_epg() {
+            let epg_fut = self.refresh_source_background(SourceKind::Epg, context.clone(), &cancel);
+            let (m3u, epg) = futures_util::future::join(m3u_fut, epg_fut).await;
+            (m3u, Some(epg))
+        } else {
+            (m3u_fut.await, None)
+        };
+
+        if matches!(m3u, BackgroundSourceOutcome::Cancelled)
+            || matches!(epg, Some(BackgroundSourceOutcome::Cancelled))
+            || cancel.is_cancelled()
+        {
+            return BackgroundRefreshResult::Cancelled;
+        }
+        if matches!(m3u, BackgroundSourceOutcome::NotConfigured) {
+            let has_configuration = self
+                .configuration
+                .read()
+                .expect("Source Configuration state poisoned")
+                .configuration
+                .is_some();
+            if has_configuration {
+                // A replacement configuration is installed (either transitioning
+                // or already ready on a newer epoch); do not report Unconfigured.
+                return BackgroundRefreshResult::Cancelled;
+            }
+            return BackgroundRefreshResult::NotConfigured;
+        }
+
+        let now = self.adapters.clock().now();
+        let recheck_floor = now + PLAYBACK_RECHECK_DELAY;
+        let m3u_due = match m3u {
+            BackgroundSourceOutcome::SkippedPlayback { next_attempt_at } => self
+                .next_automatic_attempt(SourceKind::M3u)
+                .0
+                .max(next_attempt_at)
+                .max(recheck_floor),
+            _ => self.next_automatic_attempt(SourceKind::M3u).0,
+        };
+        let next_attempt_at = match epg {
+            Some(BackgroundSourceOutcome::SkippedPlayback { next_attempt_at }) => {
+                let epg_due = self
+                    .next_automatic_attempt(SourceKind::Epg)
+                    .0
+                    .max(next_attempt_at)
+                    .max(recheck_floor);
+                m3u_due.min(epg_due)
+            }
+            Some(_) => m3u_due.min(self.next_automatic_attempt(SourceKind::Epg).0),
+            None => m3u_due,
+        };
+
+        let any_playback_skipped = matches!(m3u, BackgroundSourceOutcome::SkippedPlayback { .. })
+            || matches!(epg, Some(BackgroundSourceOutcome::SkippedPlayback { .. }));
+        let any_network_done = matches!(
+            m3u,
+            BackgroundSourceOutcome::Updated
+                | BackgroundSourceOutcome::NotModified
+                | BackgroundSourceOutcome::Failed
+        ) || matches!(
+            epg,
+            Some(
+                BackgroundSourceOutcome::Updated
+                    | BackgroundSourceOutcome::NotModified
+                    | BackgroundSourceOutcome::Failed
+            )
+        );
+        if any_playback_skipped && !any_network_done {
+            return BackgroundRefreshResult::SkippedPlayback {
+                config_epoch: context.epoch,
+                next_attempt_at,
+            };
+        }
+
+        let current_generation = self.view.load().status.generation();
+        let cache_flush = match current_generation {
+            Some(generation) => self.flush_catalog_cache(generation, &cancel).await,
+            None => CacheFlushOutcome::Unavailable,
+        };
+        if cache_flush == CacheFlushOutcome::Cancelled {
+            return BackgroundRefreshResult::Cancelled;
+        }
+
+        let all_fresh = matches!(m3u, BackgroundSourceOutcome::SkippedFresh)
+            && epg.is_none_or(|outcome| matches!(outcome, BackgroundSourceOutcome::SkippedFresh));
+        if all_fresh {
+            BackgroundRefreshResult::SkippedFresh {
+                config_epoch: context.epoch,
+                next_attempt_at,
+                cache_flush,
+            }
+        } else {
+            BackgroundRefreshResult::Completed {
+                config_epoch: context.epoch,
+                next_attempt_at,
+                playback_recheck_at: any_playback_skipped.then_some(next_attempt_at),
+                cache_flush,
+            }
+        }
+    }
+
+    async fn refresh_source_background(
+        self: &Arc<Self>,
+        kind: SourceKind,
+        context: ConfigurationContext,
+        cancel: &BackgroundRefreshCancel,
+    ) -> BackgroundSourceOutcome {
+        if cancel.is_cancelled() {
+            return BackgroundSourceOutcome::Cancelled;
+        }
+        if !self.context_is_current(&context) {
+            return BackgroundSourceOutcome::NotConfigured;
+        }
+
+        let control = self.control(kind);
+        let (flight, leader) = loop {
+            if cancel.is_cancelled() {
+                return BackgroundSourceOutcome::Cancelled;
+            }
+            let wait_stale = {
+                let _admission = self
+                    .configuration_admission
+                    .lock()
+                    .expect("Source Configuration admission poisoned");
+                if !self.context_is_current(&context) {
+                    return BackgroundSourceOutcome::NotConfigured;
+                }
+                let mut current = control.flight.lock().expect("refresh flight poisoned");
+                if let Some(existing) = current.as_ref() {
+                    let existing = Arc::clone(existing);
+                    if existing.context.epoch != context.epoch
+                        || existing.ownership() == FlightOwnership::JobCancelling
+                    {
+                        Some(existing)
+                    } else {
+                        break (existing, false);
+                    }
+                } else {
+                    let flight = Arc::new(RefreshFlight::new_background(context.clone()));
+                    *current = Some(Arc::clone(&flight));
+                    break (flight, true);
+                }
+            };
+            let stale = wait_stale.expect("stale or cancelling flight is awaited");
+            tokio::select! {
+                _ = stale.wait_until_finished() => {}
+                _ = cancel.notified() => return BackgroundSourceOutcome::Cancelled,
+            }
+        };
+
+        if leader {
+            self.spawn_flight_task(kind, Arc::clone(&flight));
+        }
+
+        // Wait for the flight while observing job cancellation, ownership/manual
+        // promotion, and (when joining an automatic foreground flight still
+        // pending playback) allowing the background job to detach with
+        // SkippedPlayback without disturbing the foreground flight.
+        let mut activity_changed = self.activity_changed.subscribe();
+        let mut promoted = flight.promoted.subscribe();
+        let mut result_rx = flight.result.subscribe();
+        loop {
+            if let Some(raw) = result_rx.borrow().clone() {
+                return map_flight_result_to_background(raw);
+            }
+            let can_detach_for_playback = flight.ownership() == FlightOwnership::ForegroundOwned
+                && !flight.manual.load(Ordering::Acquire)
+                && flight.decision() == FlightDecision::Pending;
+            if can_detach_for_playback && self.has_active_playback() {
+                return BackgroundSourceOutcome::SkippedPlayback {
+                    next_attempt_at: self.adapters.clock().now() + PLAYBACK_RECHECK_DELAY,
+                };
+            }
+            if cancel.is_cancelled() {
+                if flight.try_cancel_job() {
+                    flight.wait_until_finished().await;
+                }
+                return BackgroundSourceOutcome::Cancelled;
+            }
+            tokio::select! {
+                res = result_rx.changed() => {
+                    if res.is_err() {
+                        return BackgroundSourceOutcome::Cancelled;
+                    }
+                }
+                _ = cancel.notified() => {
+                    if flight.try_cancel_job() {
+                        flight.wait_until_finished().await;
+                    }
+                    return BackgroundSourceOutcome::Cancelled;
+                }
+                res = promoted.changed() => {
+                    if res.is_err() {
+                        continue;
+                    }
+                }
+                res = activity_changed.changed(), if can_detach_for_playback => {
+                    if res.is_ok()
+                        && self.has_active_playback()
+                        && flight.ownership() == FlightOwnership::ForegroundOwned
+                        && !flight.manual.load(Ordering::Acquire)
+                        && flight.decision() == FlightDecision::Pending
+                    {
+                        return BackgroundSourceOutcome::SkippedPlayback {
+                            next_attempt_at: self.adapters.clock().now() + PLAYBACK_RECHECK_DELAY,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    fn spawn_flight_task(self: &Arc<Self>, kind: SourceKind, task_flight: Arc<RefreshFlight>) {
+        let runtime = Arc::clone(self);
+        tokio::spawn(async move {
+            let result = AssertUnwindSafe(runtime.run_source_refresh(kind, &task_flight))
+                .catch_unwind()
+                .await;
+            let control = runtime.control(kind);
+            let mut current = control.flight.lock().expect("refresh flight poisoned");
+            if let Ok(RefreshFlightResult::Completed(outcome)) = &result {
+                runtime.publish_refresh_completed(
+                    &current,
+                    task_flight.context.epoch,
+                    kind,
+                    outcome,
+                );
+            }
+            if current
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &task_flight))
+            {
+                *current = None;
+            }
+            drop(current);
+            control.reschedule.notify_one();
+            match result {
+                Ok(raw) => task_flight.complete_raw(raw),
+                Err(payload) => {
+                    task_flight.fail_panicked();
+                    resume_unwind(payload);
                 }
             }
         });
@@ -1479,15 +2524,21 @@ impl CoreRuntime {
                 let mut current = control.flight.lock().expect("refresh flight poisoned");
                 if let Some(flight) = current.as_ref() {
                     let flight = Arc::clone(flight);
+                    let startup_bypass = trigger == RefreshTrigger::Startup
+                        && self.current_validated_at(kind).is_none()
+                        && {
+                            let policy = control.policy.lock().expect("refresh policy poisoned");
+                            policy.restored_from_disk && !policy.explicit_retry_after
+                        };
                     if flight.context.epoch != context.epoch
-                        || (trigger.is_manual() && !flight.try_promote())
+                        || !flight.try_join_foreground(trigger.is_manual(), startup_bypass)
                     {
                         Some(flight)
                     } else {
                         break (flight, false);
                     }
                 } else {
-                    let flight = Arc::new(RefreshFlight::new(context.clone(), trigger.is_manual()));
+                    let flight = Arc::new(RefreshFlight::new_foreground(context.clone(), trigger));
                     *current = Some(Arc::clone(&flight));
                     break (flight, true);
                 }
@@ -1502,38 +2553,7 @@ impl CoreRuntime {
         };
 
         if leader {
-            let runtime = Arc::clone(self);
-            let task_flight = Arc::clone(&flight);
-            tokio::spawn(async move {
-                let result = AssertUnwindSafe(runtime.run_source_refresh(kind, &task_flight))
-                    .catch_unwind()
-                    .await;
-                let control = runtime.control(kind);
-                let mut current = control.flight.lock().expect("refresh flight poisoned");
-                if let Ok(outcome) = &result {
-                    runtime.publish_refresh_completed(
-                        &current,
-                        task_flight.context.epoch,
-                        kind,
-                        outcome,
-                    );
-                }
-                if current
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &task_flight))
-                {
-                    *current = None;
-                }
-                drop(current);
-                control.reschedule.notify_one();
-                match result {
-                    Ok(outcome) => task_flight.complete(outcome),
-                    Err(payload) => {
-                        task_flight.fail_panicked();
-                        resume_unwind(payload);
-                    }
-                }
-            });
+            self.spawn_flight_task(kind, Arc::clone(&flight));
         }
 
         flight.wait().await
@@ -1543,30 +2563,47 @@ impl CoreRuntime {
         self: &Arc<Self>,
         kind: SourceKind,
         flight: &RefreshFlight,
-    ) -> RefreshOutcome {
+    ) -> RefreshFlightResult {
         if !self.context_is_current(&flight.context) {
-            return RefreshOutcome::NotConfigured;
+            return RefreshFlightResult::Completed(RefreshOutcome::NotConfigured);
         }
         let mut automatic_admission = None;
         if !flight.manual.load(Ordering::Acquire) {
-            let (next_attempt_at, reason) = self.next_automatic_attempt(kind);
-            if self.adapters.clock().now() < next_attempt_at {
-                let skipped = RefreshOutcome::Skipped {
-                    reason,
-                    next_attempt_at,
-                };
-                if flight.try_commit_skip() {
-                    return skipped;
+            let startup_bypass_eligible = self.current_validated_at(kind).is_none() && {
+                let policy = self
+                    .control(kind)
+                    .policy
+                    .lock()
+                    .expect("refresh policy poisoned");
+                policy.restored_from_disk && !policy.explicit_retry_after
+            };
+            if !(startup_bypass_eligible && flight.foreground_startup.load(Ordering::Acquire)) {
+                let (next_attempt_at, reason) = self.next_automatic_attempt(kind);
+                if self.adapters.clock().now() < next_attempt_at {
+                    let skipped = RefreshOutcome::Skipped {
+                        reason,
+                        next_attempt_at,
+                    };
+                    if flight.try_commit_skip(startup_bypass_eligible) {
+                        return RefreshFlightResult::Completed(skipped);
+                    }
                 }
             }
 
             let mut reported_deferred = false;
+            let mut previous_state_before_defer = None;
             loop {
                 let mut activity_changed = self.activity_changed.subscribe();
                 let mut promoted = flight.promoted.subscribe();
                 let mut configuration_changed = self.configuration_changed.subscribe();
                 if !self.context_is_current(&flight.context) {
-                    return RefreshOutcome::NotConfigured;
+                    return RefreshFlightResult::Completed(RefreshOutcome::NotConfigured);
+                }
+                if flight.is_job_cancelled() {
+                    if let Some(previous) = previous_state_before_defer {
+                        self.reconcile_cancelled_source_state(flight.context.epoch, kind, previous);
+                    }
+                    return RefreshFlightResult::JobCancelled;
                 }
                 if flight.manual.load(Ordering::Acquire) {
                     break;
@@ -1575,17 +2612,29 @@ impl CoreRuntime {
                     automatic_admission = Some(admission);
                     break;
                 }
+                if !flight.is_foreground_owned() && flight.try_commit_playback_skip() {
+                    return RefreshFlightResult::PlaybackSkipped {
+                        next_attempt_at: self.adapters.clock().now() + PLAYBACK_RECHECK_DELAY,
+                    };
+                }
+                if flight.is_job_cancelled() {
+                    if let Some(previous) = previous_state_before_defer {
+                        self.reconcile_cancelled_source_state(flight.context.epoch, kind, previous);
+                    }
+                    return RefreshFlightResult::JobCancelled;
+                }
                 if !reported_deferred {
-                    if !self.set_source_state(
+                    let Some(previous) = self.set_source_state(
                         flight.context.epoch,
                         kind,
                         SourceState::Deferred {
                             validated_at: self.current_validated_at(kind),
                             deferred_at: self.adapters.clock().now(),
                         },
-                    ) {
-                        return RefreshOutcome::NotConfigured;
-                    }
+                    ) else {
+                        return RefreshFlightResult::Completed(RefreshOutcome::NotConfigured);
+                    };
+                    previous_state_before_defer = Some(previous);
                     reported_deferred = true;
                 }
                 tokio::select! {
@@ -1595,50 +2644,82 @@ impl CoreRuntime {
                     result = promoted.changed() => {
                         result.expect("refresh flight exists while it is pending");
                     }
+                    _ = flight.cancel.notified(), if !flight.is_foreground_owned() => {
+                        if flight.is_job_cancelled() {
+                            if let Some(previous) = previous_state_before_defer {
+                                self.reconcile_cancelled_source_state(
+                                    flight.context.epoch,
+                                    kind,
+                                    previous,
+                                );
+                            }
+                            return RefreshFlightResult::JobCancelled;
+                        }
+                    }
                     result = configuration_changed.changed() => {
                         if result.is_err() || !self.context_is_current(&flight.context) {
-                            return RefreshOutcome::NotConfigured;
+                            return RefreshFlightResult::Completed(RefreshOutcome::NotConfigured);
                         }
                     }
                 }
             }
         }
-        flight.admit();
+        if !flight.admit() {
+            return RefreshFlightResult::JobCancelled;
+        }
 
-        if !self.set_source_state(
+        let Some(previous_state) = self.set_source_state(
             flight.context.epoch,
             kind,
             SourceState::Refreshing {
                 validated_at: self.current_validated_at(kind),
                 started_at: self.adapters.clock().now(),
             },
-        ) {
-            return RefreshOutcome::NotConfigured;
-        }
+        ) else {
+            return RefreshFlightResult::Completed(RefreshOutcome::NotConfigured);
+        };
 
         let result = match kind {
-            SourceKind::M3u => self.refresh_m3u(&flight.context).await,
-            SourceKind::Epg => self.refresh_epg(&flight.context).await,
+            SourceKind::M3u => self.refresh_m3u(&flight.context, &flight.cancel).await,
+            SourceKind::Epg => self.refresh_epg(&flight.context, &flight.cancel).await,
         };
         drop(automatic_admission);
         match result {
             Ok(outcome) => {
-                if self.reset_policy(flight.context.epoch, kind) {
-                    outcome
+                if let Some((snapshot_source, cleared_retry)) =
+                    self.reset_policy(flight.context.epoch, kind)
+                {
+                    if cleared_retry {
+                        let _ = self
+                            .adapters
+                            .retry_policy_store()
+                            .save(snapshot_source, None)
+                            .await;
+                    }
+                    RefreshFlightResult::Completed(outcome)
                 } else {
-                    RefreshOutcome::NotConfigured
+                    RefreshFlightResult::Completed(RefreshOutcome::NotConfigured)
                 }
             }
-            Err(failure) => {
-                if let Some(next_attempt_at) =
+            Err(FetchError::Cancelled) => {
+                self.reconcile_cancelled_source_state(flight.context.epoch, kind, previous_state);
+                RefreshFlightResult::JobCancelled
+            }
+            Err(FetchError::Failed(failure)) => {
+                if let Some((next_attempt_at, snapshot_source, retry_state)) =
                     self.record_failure(flight.context.epoch, kind, &failure)
                 {
-                    RefreshOutcome::Failed {
+                    let _ = self
+                        .adapters
+                        .retry_policy_store()
+                        .save(snapshot_source, Some(retry_state))
+                        .await;
+                    RefreshFlightResult::Completed(RefreshOutcome::Failed {
                         failure,
                         next_attempt_at,
-                    }
+                    })
                 } else {
-                    RefreshOutcome::NotConfigured
+                    RefreshFlightResult::Completed(RefreshOutcome::NotConfigured)
                 }
             }
         }
@@ -1647,7 +2728,8 @@ impl CoreRuntime {
     async fn refresh_m3u(
         self: &Arc<Self>,
         context: &ConfigurationContext,
-    ) -> Result<RefreshOutcome, SafeFailure> {
+        cancel: &BackgroundRefreshCancel,
+    ) -> Result<RefreshOutcome, FetchError> {
         let configuration = context.configuration.as_ref();
         let current = self.view.load().sources.m3u.clone();
         let validators = current
@@ -1661,7 +2743,9 @@ impl CoreRuntime {
             SnapshotSource::m3u(configuration),
             protected,
             M3U_DECODED_LIMIT,
-            m3u::parse,
+            m3u::parse_cancellable,
+            cancel,
+            Some(&self.raw_m3u_parses),
         )
         .await?;
         match fetched {
@@ -1694,7 +2778,8 @@ impl CoreRuntime {
     async fn refresh_epg(
         self: &Arc<Self>,
         context: &ConfigurationContext,
-    ) -> Result<RefreshOutcome, SafeFailure> {
+        cancel: &BackgroundRefreshCancel,
+    ) -> Result<RefreshOutcome, FetchError> {
         let configuration = context.configuration.as_ref();
         let current = self.view.load().sources.epg.clone();
         let validators = current
@@ -1712,7 +2797,9 @@ impl CoreRuntime {
             snapshot,
             protected,
             EPG_DECODED_LIMIT,
-            xmltv::parse,
+            xmltv::parse_cancellable,
+            cancel,
+            Some(&self.raw_epg_parses),
         )
         .await?;
         match fetched {
@@ -1996,12 +3083,25 @@ impl CoreRuntime {
         true
     }
 
-    fn set_source_state(&self, epoch: u64, kind: SourceKind, state: SourceState) -> bool {
+    fn set_source_state(
+        &self,
+        epoch: u64,
+        kind: SourceKind,
+        state: SourceState,
+    ) -> Option<SourceState> {
         let _publication = self.publication.lock().expect("publication lock poisoned");
         if !self.epoch_is_current_ready(epoch) {
-            return false;
+            return None;
         }
         let current = self.view.load_full();
+        let previous = match kind {
+            SourceKind::M3u => current.status.m3u().clone(),
+            SourceKind::Epg => current
+                .status
+                .epg()
+                .cloned()
+                .unwrap_or(SourceState::Unavailable { failure: None }),
+        };
         let mut status = current.status.clone();
         status.set_source_state(kind, state);
         self.view.store(Arc::new(CoreView {
@@ -2013,7 +3113,53 @@ impl CoreRuntime {
             occurred_at: self.adapters.clock().now(),
             status,
         });
-        true
+        Some(previous)
+    }
+
+    fn reconcile_cancelled_source_state(
+        &self,
+        epoch: u64,
+        kind: SourceKind,
+        previous_state: SourceState,
+    ) {
+        let _publication = self.publication.lock().expect("publication lock poisoned");
+        if !self.epoch_is_current_ready(epoch) {
+            return;
+        }
+        let now = self.adapters.clock().now();
+        let current = self.view.load_full();
+        let restored = match previous_state {
+            SourceState::Failed { .. } => previous_state,
+            _ => {
+                let validated_at = match kind {
+                    SourceKind::M3u => current
+                        .sources
+                        .m3u
+                        .as_ref()
+                        .map(|candidate| candidate.metadata().validated_at()),
+                    SourceKind::Epg => current
+                        .sources
+                        .epg
+                        .as_ref()
+                        .map(|candidate| candidate.metadata().validated_at()),
+                };
+                match validated_at {
+                    Some(validated_at) => source_state(validated_at, now),
+                    None => SourceState::Unavailable { failure: None },
+                }
+            }
+        };
+        let mut status = current.status.clone();
+        status.set_source_state(kind, restored);
+        self.view.store(Arc::new(CoreView {
+            status: status.clone(),
+            catalog: current.catalog.clone(),
+            sources: current.sources.clone(),
+        }));
+        let _ = self.events.send(CoreEvent::CatalogStatusChanged {
+            occurred_at: now,
+            status,
+        });
     }
 
     /// Publishes while the caller still excludes the completed source flight.
@@ -2096,16 +3242,33 @@ impl CoreRuntime {
         }
     }
 
+    fn snapshot_source_for_epoch(&self, epoch: u64, kind: SourceKind) -> Option<SnapshotSource> {
+        let state = self
+            .configuration
+            .read()
+            .expect("Source Configuration state poisoned");
+        if !state.ready || state.epoch != epoch {
+            return None;
+        }
+        let configuration = state.configuration.as_deref()?;
+        match kind {
+            SourceKind::M3u => Some(SnapshotSource::m3u(configuration)),
+            SourceKind::Epg => SnapshotSource::epg(configuration),
+        }
+    }
+
     fn record_failure(
         &self,
         epoch: u64,
         kind: SourceKind,
         failure: &SafeFailure,
-    ) -> Option<chrono::DateTime<chrono::Utc>> {
+    ) -> Option<(
+        chrono::DateTime<chrono::Utc>,
+        SnapshotSource,
+        SourceRetryState,
+    )> {
         let _publication = self.publication.lock().expect("publication lock poisoned");
-        if !self.epoch_is_current_ready(epoch) {
-            return None;
-        }
+        let snapshot_source = self.snapshot_source_for_epoch(epoch, kind)?;
         let control = self.control(kind);
         let mut policy = control.policy.lock().expect("refresh policy poisoned");
         let index = policy
@@ -2124,6 +3287,13 @@ impl CoreRuntime {
             .and_then(|delay| now.checked_add_signed(delay))
             .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
         policy.next_attempt_at = Some(next_attempt_at);
+        policy.explicit_retry_after = retry_after.is_some();
+        policy.restored_from_disk = false;
+        let retry_state = SourceRetryState {
+            consecutive_failures: policy.consecutive_failures,
+            next_attempt_at: policy.next_attempt_at,
+            explicit_retry_after: policy.explicit_retry_after,
+        };
         drop(policy);
         let current = self.view.load_full();
         let mut status = current.status.clone();
@@ -2156,21 +3326,25 @@ impl CoreRuntime {
             status,
         });
         control.reschedule.notify_one();
-        Some(next_attempt_at)
+        Some((next_attempt_at, snapshot_source, retry_state))
     }
 
-    fn reset_policy(&self, epoch: u64, kind: SourceKind) -> bool {
+    fn reset_policy(&self, epoch: u64, kind: SourceKind) -> Option<(SnapshotSource, bool)> {
         let _publication = self.publication.lock().expect("publication lock poisoned");
-        if !self.epoch_is_current_ready(epoch) {
-            return false;
-        }
+        let snapshot_source = self.snapshot_source_for_epoch(epoch, kind)?;
         let control = self.control(kind);
         let mut policy = control.policy.lock().expect("refresh policy poisoned");
+        let had_retry_state = policy.consecutive_failures > 0
+            || policy.next_attempt_at.is_some()
+            || policy.explicit_retry_after
+            || policy.restored_from_disk;
         policy.consecutive_failures = 0;
         policy.next_attempt_at = None;
+        policy.explicit_retry_after = false;
+        policy.restored_from_disk = false;
         drop(policy);
         control.reschedule.notify_one();
-        true
+        Some((snapshot_source, had_retry_state))
     }
 
     fn epoch_is_current_ready(&self, epoch: u64) -> bool {
@@ -2188,8 +3362,90 @@ impl Drop for CoreRuntime {
     }
 }
 
+#[derive(Clone, Copy)]
+enum BackgroundSourceOutcome {
+    Updated,
+    NotModified,
+    Failed,
+    SkippedFresh,
+    SkippedBackoff,
+    SkippedPlayback {
+        next_attempt_at: chrono::DateTime<chrono::Utc>,
+    },
+    NotConfigured,
+    Cancelled,
+}
+
+fn map_flight_result_to_background(raw: RefreshFlightResult) -> BackgroundSourceOutcome {
+    match raw {
+        RefreshFlightResult::Completed(RefreshOutcome::Updated { .. }) => {
+            BackgroundSourceOutcome::Updated
+        }
+        RefreshFlightResult::Completed(RefreshOutcome::NotModified { .. }) => {
+            BackgroundSourceOutcome::NotModified
+        }
+        RefreshFlightResult::Completed(RefreshOutcome::Failed { .. }) => {
+            BackgroundSourceOutcome::Failed
+        }
+        RefreshFlightResult::Completed(RefreshOutcome::Skipped {
+            reason: crate::domain::RefreshSkipReason::Fresh,
+            ..
+        }) => BackgroundSourceOutcome::SkippedFresh,
+        RefreshFlightResult::Completed(RefreshOutcome::Skipped {
+            reason: crate::domain::RefreshSkipReason::Backoff,
+            ..
+        }) => BackgroundSourceOutcome::SkippedBackoff,
+        RefreshFlightResult::Completed(RefreshOutcome::NotConfigured) => {
+            BackgroundSourceOutcome::NotConfigured
+        }
+        RefreshFlightResult::PlaybackSkipped { next_attempt_at } => {
+            BackgroundSourceOutcome::SkippedPlayback { next_attempt_at }
+        }
+        RefreshFlightResult::JobCancelled => BackgroundSourceOutcome::Cancelled,
+        RefreshFlightResult::Panicked => panic!("the shared refresh task panicked"),
+    }
+}
+
+enum FetchError {
+    Failed(SafeFailure),
+    Cancelled,
+}
+
+impl From<SafeFailure> for FetchError {
+    fn from(failure: SafeFailure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+struct RecoveryCancelled;
+
+enum CandidateRecoveryError {
+    Failed(SafeFailure),
+    Cancelled,
+}
+
+impl From<SafeFailure> for CandidateRecoveryError {
+    fn from(failure: SafeFailure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+async fn load_persisted_retry(
+    adapters: &CoreAdapters,
+    source: SnapshotSource,
+) -> Option<SourceRetryState> {
+    adapters
+        .retry_policy_store()
+        .load(source)
+        .await
+        .ok()
+        .flatten()
+}
+
 struct RecoveredConfiguration {
     view: CoreView,
+    raw_m3u_parses: u64,
+    raw_epg_parses: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -2202,7 +3458,11 @@ async fn recover_catalog_cache(
     configuration: &SourceConfiguration,
     adapters: &CoreAdapters,
     freshness: RecoveredFreshness,
+    cancel: &BackgroundRefreshCancel,
 ) -> Option<CoreView> {
+    if cancel.is_cancelled() {
+        return None;
+    }
     let store = adapters.snapshot_store();
     if !store.catalog_cache_enabled() {
         return None;
@@ -2211,7 +3471,7 @@ async fn recover_catalog_cache(
         .scan_candidates(SnapshotSource::m3u(configuration))
         .await
         .ok()?;
-    if !m3u_scan.diagnostics().is_empty() {
+    if cancel.is_cancelled() || !m3u_scan.diagnostics().is_empty() {
         return None;
     }
     let m3u = m3u_scan
@@ -2224,7 +3484,7 @@ async fn recover_catalog_cache(
     let epg = match SnapshotSource::epg(configuration) {
         Some(source) => {
             let scan = store.scan_candidates(source).await.ok()?;
-            if !scan.diagnostics().is_empty() {
+            if cancel.is_cancelled() || !scan.diagnostics().is_empty() {
                 return None;
             }
             let candidate = scan.into_candidates().next();
@@ -2244,6 +3504,9 @@ async fn recover_catalog_cache(
         }
         None => None,
     };
+    if cancel.is_cancelled() {
+        return None;
+    }
     let generation = configuration.catalog_generation(
         m3u.metadata().checksum(),
         epg.as_ref().map(|e| e.metadata().checksum()),
@@ -2259,16 +3522,23 @@ async fn recover_catalog_cache(
     let store_arc = adapters.snapshot_store_arc();
     let m3u_for_cache = m3u.clone();
     let epg_for_cache = epg.clone();
+    let is_cancelled = cancel.as_flag_fn();
     let catalog = run_blocking(move || {
         let mut candidates = Vec::with_capacity(2);
         candidates.push(&m3u_for_cache);
         if let Some(epg) = epg_for_cache.as_ref() {
             candidates.push(epg);
         }
-        ChannelCatalog::open_from_cache(store_arc.as_ref(), &key, &candidates, generation)
+        ChannelCatalog::open_from_cache(
+            store_arc.as_ref(),
+            &key,
+            &candidates,
+            generation,
+            &*is_cancelled,
+        )
     })
     .await?;
-    if catalog.has_epg() != epg.is_some() {
+    if cancel.is_cancelled() || catalog.has_epg() != epg.is_some() {
         return None;
     }
     let now = adapters.clock().now();
@@ -2303,7 +3573,11 @@ async fn recover_configuration(
     adapters: &CoreAdapters,
     freshness: RecoveredFreshness,
 ) -> RecoveredConfiguration {
-    recover_configuration_parts(configuration, adapters, freshness, true).await
+    let cancel = BackgroundRefreshCancel::new();
+    match recover_configuration_parts(configuration, adapters, freshness, true, &cancel).await {
+        Ok(recovered) => recovered,
+        Err(RecoveryCancelled) => unreachable!("uncancellable recovery cannot cancel"),
+    }
 }
 
 async fn recover_configuration_parts(
@@ -2311,27 +3585,48 @@ async fn recover_configuration_parts(
     adapters: &CoreAdapters,
     freshness: RecoveredFreshness,
     include_epg: bool,
-) -> RecoveredConfiguration {
-    let m3u_recovery = recover_source(
+    cancel: &BackgroundRefreshCancel,
+) -> Result<RecoveredConfiguration, RecoveryCancelled> {
+    if cancel.is_cancelled() {
+        return Err(RecoveryCancelled);
+    }
+    let m3u_recovery = recover_source_cancellable(
         adapters,
         SnapshotSource::m3u(configuration.as_ref()),
         M3U_DECODED_LIMIT,
-        m3u::parse,
+        m3u::parse_cancellable,
         false,
+        cancel,
     );
     let epg_recovery = async {
         match SnapshotSource::epg(configuration.as_ref()).filter(|_| include_epg) {
             Some(source) => {
-                recover_source(adapters, source, EPG_DECODED_LIMIT, xmltv::parse, false).await
+                recover_source_cancellable(
+                    adapters,
+                    source,
+                    EPG_DECODED_LIMIT,
+                    xmltv::parse_cancellable,
+                    false,
+                    cancel,
+                )
+                .await
             }
-            None => RecoveryAttempt {
-                loaded: None,
-                diagnostic: None,
-                terminal_failure: None,
-            },
+            None => Ok((
+                RecoveryAttempt {
+                    loaded: None,
+                    diagnostic: None,
+                    terminal_failure: None,
+                },
+                0,
+            )),
         }
     };
     let (m3u_recovery, epg_recovery) = futures_util::future::join(m3u_recovery, epg_recovery).await;
+    let (m3u_recovery, raw_m3u_parses) = m3u_recovery?;
+    let (epg_recovery, raw_epg_parses) = epg_recovery?;
+    if cancel.is_cancelled() {
+        return Err(RecoveryCancelled);
+    }
     let RecoveryAttempt {
         loaded: m3u,
         diagnostic: m3u_diagnostic,
@@ -2417,22 +3712,36 @@ async fn recover_configuration_parts(
         epg: epg.map(|epg| epg.candidate),
         pending_epg,
     };
-    RecoveredConfiguration {
+    Ok(RecoveredConfiguration {
         view: CoreView {
             status,
             catalog,
             sources,
         },
-    }
+        raw_m3u_parses,
+        raw_epg_parses,
+    })
 }
 
 async fn load_catalog(
     configuration: &SourceConfiguration,
     adapters: &CoreAdapters,
 ) -> Result<LoadedCatalog, CatalogLoadFailure> {
+    let cancel = BackgroundRefreshCancel::new();
     let m3u_snapshot = SnapshotSource::m3u(configuration);
-    let m3u_recovery =
-        recover_source(adapters, m3u_snapshot, M3U_DECODED_LIMIT, m3u::parse, false).await;
+    let m3u_recovery = match recover_source_cancellable(
+        adapters,
+        m3u_snapshot,
+        M3U_DECODED_LIMIT,
+        m3u::parse_cancellable,
+        false,
+        &cancel,
+    )
+    .await
+    {
+        Ok((attempt, _)) => attempt,
+        Err(RecoveryCancelled) => unreachable!("uncancellable load cannot cancel"),
+    };
     let recovered_m3u = m3u_recovery.loaded.is_some();
     let m3u_diagnostic = m3u_recovery.diagnostic;
     let m3u = match m3u_recovery.loaded {
@@ -2442,7 +3751,7 @@ async fn load_catalog(
             SourceRequest::m3u(configuration, PrivateSourceValidators::default()),
             m3u_snapshot,
             M3U_DECODED_LIMIT,
-            m3u::parse,
+            m3u::parse_cancellable,
         )
         .await
         .map_err(|failure| CatalogLoadFailure {
@@ -2457,8 +3766,19 @@ async fn load_catalog(
         SnapshotSource::epg(configuration),
     ) {
         (Some(request), Some(snapshot)) => {
-            let recovery =
-                recover_source(adapters, snapshot, EPG_DECODED_LIMIT, xmltv::parse, false).await;
+            let recovery = match recover_source_cancellable(
+                adapters,
+                snapshot,
+                EPG_DECODED_LIMIT,
+                xmltv::parse_cancellable,
+                false,
+                &cancel,
+            )
+            .await
+            {
+                Ok((attempt, _)) => attempt,
+                Err(RecoveryCancelled) => unreachable!("uncancellable load cannot cancel"),
+            };
             let recovery_diagnostic = recovery.diagnostic;
             match recovery.loaded {
                 Some(loaded) => {
@@ -2483,8 +3803,14 @@ async fn load_catalog(
                     None,
                 ),
                 None => {
-                    match load_source(adapters, request, snapshot, EPG_DECODED_LIMIT, xmltv::parse)
-                        .await
+                    match load_source(
+                        adapters,
+                        request,
+                        snapshot,
+                        EPG_DECODED_LIMIT,
+                        xmltv::parse_cancellable,
+                    )
+                    .await
                     {
                         Ok(loaded) => (
                             Some(loaded.value),
@@ -2560,7 +3886,7 @@ struct LoadedSource<T> {
     candidate: SnapshotCandidate,
 }
 
-type SourceParser<T> = fn(&mut dyn BufRead) -> Result<T, SafeFailure>;
+type SourceParser<T> = fn(&mut dyn BufRead, &dyn Fn() -> bool) -> Result<T, ParseFailure>;
 
 struct RecoveryAttempt<T> {
     loaded: Option<LoadedSource<T>>,
@@ -2568,27 +3894,37 @@ struct RecoveryAttempt<T> {
     terminal_failure: Option<SafeFailure>,
 }
 
-async fn recover_source<T: Send + 'static>(
+async fn recover_source_cancellable<T: Send + 'static>(
     adapters: &CoreAdapters,
     source: SnapshotSource,
     decoded_limit: u64,
     parse: SourceParser<T>,
     force_blocking: bool,
-) -> RecoveryAttempt<T> {
+    cancel: &BackgroundRefreshCancel,
+) -> Result<(RecoveryAttempt<T>, u64), RecoveryCancelled> {
+    if cancel.is_cancelled() {
+        return Err(RecoveryCancelled);
+    }
     let store = adapters.snapshot_store();
     let scan = match store.scan_candidates(source).await {
         Ok(scan) => scan,
         Err(reason) => {
+            if cancel.is_cancelled() {
+                return Err(RecoveryCancelled);
+            }
             let failure = SafeFailure::Snapshot {
                 kind: source.kind(),
                 operation: SnapshotOperation::ScanCandidates,
                 reason,
             };
-            return RecoveryAttempt {
-                loaded: None,
-                diagnostic: SnapshotRecoveryDiagnostic::new(vec![failure.clone()], false),
-                terminal_failure: Some(failure),
-            };
+            return Ok((
+                RecoveryAttempt {
+                    loaded: None,
+                    diagnostic: SnapshotRecoveryDiagnostic::new(vec![failure.clone()], false),
+                    terminal_failure: Some(failure),
+                },
+                0,
+            ));
         }
     };
     let mut failures = scan
@@ -2600,20 +3936,29 @@ async fn recover_source<T: Send + 'static>(
             reason,
         })
         .collect::<Vec<_>>();
+    let mut parsed_count = 0_u64;
 
     for candidate in scan.into_candidates() {
-        match recover_candidate(
+        if cancel.is_cancelled() {
+            return Err(RecoveryCancelled);
+        }
+        match recover_candidate_cancellable(
             store,
             source,
             &candidate,
             decoded_limit,
             parse,
             force_blocking,
+            cancel,
+            &mut parsed_count,
         )
         .await
         {
             Ok(mut loaded) => {
                 let fallback_adopted = if candidate.requires_adoption() {
+                    if cancel.is_cancelled() {
+                        return Err(RecoveryCancelled);
+                    }
                     match store.adopt_candidate(&candidate).await {
                         Ok(adopted) if valid_adoption(&candidate, &adopted) => {
                             loaded.candidate = adopted;
@@ -2639,44 +3984,63 @@ async fn recover_source<T: Send + 'static>(
                 } else {
                     false
                 };
-                return RecoveryAttempt {
-                    loaded: Some(loaded),
-                    diagnostic: SnapshotRecoveryDiagnostic::new(failures, fallback_adopted),
-                    terminal_failure: None,
-                };
+                return Ok((
+                    RecoveryAttempt {
+                        loaded: Some(loaded),
+                        diagnostic: SnapshotRecoveryDiagnostic::new(failures, fallback_adopted),
+                        terminal_failure: None,
+                    },
+                    parsed_count,
+                ));
             }
-            Err(failure) => failures.push(failure),
+            Err(CandidateRecoveryError::Cancelled) => {
+                // Propagate cancellation distinctly so it NEVER triggers
+                // secondary-candidate fallback adoption.
+                return Err(RecoveryCancelled);
+            }
+            Err(CandidateRecoveryError::Failed(failure)) => failures.push(failure),
         }
     }
 
     let terminal_failure = failures.last().cloned();
-    RecoveryAttempt {
-        loaded: None,
-        diagnostic: SnapshotRecoveryDiagnostic::new(failures, false),
-        terminal_failure,
-    }
+    Ok((
+        RecoveryAttempt {
+            loaded: None,
+            diagnostic: SnapshotRecoveryDiagnostic::new(failures, false),
+            terminal_failure,
+        },
+        parsed_count,
+    ))
 }
 
-async fn recover_candidate<T: Send + 'static>(
+#[allow(clippy::too_many_arguments)]
+async fn recover_candidate_cancellable<T: Send + 'static>(
     store: &dyn crate::ports::SnapshotStore,
     expected: SnapshotSource,
     candidate: &SnapshotCandidate,
     decoded_limit: u64,
     parse: SourceParser<T>,
     force_blocking: bool,
-) -> Result<LoadedSource<T>, SafeFailure> {
+    cancel: &BackgroundRefreshCancel,
+    parsed_count: &mut u64,
+) -> Result<LoadedSource<T>, CandidateRecoveryError> {
+    if cancel.is_cancelled() {
+        return Err(CandidateRecoveryError::Cancelled);
+    }
     let metadata = candidate.metadata();
     if metadata.source() != expected {
         return Err(SafeFailure::SnapshotRecovery {
             kind: expected.kind(),
             reason: SnapshotRecoveryReason::SourceMismatch,
-        });
+        }
+        .into());
     }
     if metadata.decoded_bytes() > decoded_limit {
         return Err(SafeFailure::DecodedLimitExceeded {
             kind: expected.kind(),
             limit_bytes: decoded_limit,
-        });
+        }
+        .into());
     }
 
     let reader = store
@@ -2687,40 +4051,59 @@ async fn recover_candidate<T: Send + 'static>(
             operation: SnapshotOperation::OpenCandidate,
             reason,
         })?;
+    if cancel.is_cancelled() {
+        return Err(CandidateRecoveryError::Cancelled);
+    }
     let expected_kind = expected.kind();
     let expected_bytes = metadata.decoded_bytes();
     let expected_checksum = *metadata.checksum();
     let offload = force_blocking || expected_bytes >= BLOCKING_OFFLOAD_BYTES;
+    let is_cancelled = cancel.as_flag_fn();
+    *parsed_count = parsed_count.saturating_add(1);
     let value = run_blocking_if(offload, move || {
-        let mut reader = CandidateReader::new(reader, decoded_limit);
-        let parsed = parse(&mut reader);
+        let mut reader = CandidateReader::new(reader, decoded_limit, Arc::clone(&is_cancelled));
+        let parsed = parse(&mut reader, &*is_cancelled);
+        if reader.cancelled || matches!(parsed, Err(ParseFailure::Cancelled)) || is_cancelled() {
+            return Err(CandidateRecoveryError::Cancelled);
+        }
         let drain = io::copy(&mut reader, &mut io::sink());
+        if reader.cancelled || is_cancelled() {
+            return Err(CandidateRecoveryError::Cancelled);
+        }
         if reader.exceeded_limit {
             return Err(SafeFailure::DecodedLimitExceeded {
                 kind: expected_kind,
                 limit_bytes: decoded_limit,
-            });
+            }
+            .into());
         }
         if reader.read_failed || drain.is_err() {
             return Err(SafeFailure::Snapshot {
                 kind: expected_kind,
                 operation: SnapshotOperation::OpenCandidate,
                 reason: crate::domain::StoreError::Unavailable,
-            });
+            }
+            .into());
         }
         if reader.decoded_bytes != expected_bytes {
             return Err(SafeFailure::SnapshotRecovery {
                 kind: expected_kind,
                 reason: SnapshotRecoveryReason::LengthMismatch,
-            });
+            }
+            .into());
         }
         if reader.checksum.finalize().as_bytes() != &expected_checksum {
             return Err(SafeFailure::SnapshotRecovery {
                 kind: expected_kind,
                 reason: SnapshotRecoveryReason::ChecksumMismatch,
-            });
+            }
+            .into());
         }
-        parsed
+        match parsed {
+            Ok(value) => Ok(value),
+            Err(ParseFailure::Failed(failure)) => Err(CandidateRecoveryError::Failed(failure)),
+            Err(ParseFailure::Cancelled) => Err(CandidateRecoveryError::Cancelled),
+        }
     })
     .await?;
 
@@ -2739,10 +4122,16 @@ struct CandidateReader<R> {
     decoded_limit: u64,
     exceeded_limit: bool,
     read_failed: bool,
+    cancelled: bool,
+    is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl<R> CandidateReader<R> {
-    fn new(inner: R, decoded_limit: u64) -> Self {
+    fn new(
+        inner: R,
+        decoded_limit: u64,
+        is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
         Self {
             inner,
             checksum: blake3::Hasher::new(),
@@ -2750,6 +4139,8 @@ impl<R> CandidateReader<R> {
             decoded_limit,
             exceeded_limit: false,
             read_failed: false,
+            cancelled: false,
+            is_cancelled,
         }
     }
 
@@ -2762,10 +4153,20 @@ impl<R> CandidateReader<R> {
     fn limit_error() -> io::Error {
         io::Error::other("snapshot candidate exceeds its decoded limit")
     }
+
+    fn cancelled_error() -> io::Error {
+        // Never use `ErrorKind::Interrupted`: `BufRead::read_until` and
+        // `io::copy` silently retry `EINTR` in a tight loop.
+        io::Error::other("snapshot recovery cancelled")
+    }
 }
 
 impl<R: BufRead> Read for CandidateReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancelled || (self.is_cancelled)() {
+            self.cancelled = true;
+            return Err(Self::cancelled_error());
+        }
         if self.exceeded_limit {
             return Err(Self::limit_error());
         }
@@ -2784,6 +4185,10 @@ impl<R: BufRead> Read for CandidateReader<R> {
 
 impl<R: BufRead> BufRead for CandidateReader<R> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.cancelled || (self.is_cancelled)() {
+            self.cancelled = true;
+            return Err(Self::cancelled_error());
+        }
         if self.exceeded_limit {
             return Err(Self::limit_error());
         }
@@ -2849,13 +4254,27 @@ async fn load_source<T: Send + 'static>(
     decoded_limit: u64,
     parse: SourceParser<T>,
 ) -> Result<LoadedSource<T>, SafeFailure> {
-    match fetch_source(adapters, request, snapshot, None, decoded_limit, parse).await? {
-        FetchedSource::Modified(loaded) => Ok(loaded),
-        FetchedSource::NotModified { .. } => Err(SafeFailure::SourceAccess {
+    let cancel = BackgroundRefreshCancel::new();
+    match fetch_source(
+        adapters,
+        request,
+        snapshot,
+        None,
+        decoded_limit,
+        parse,
+        &cancel,
+        None,
+    )
+    .await
+    {
+        Ok(FetchedSource::Modified(loaded)) => Ok(loaded),
+        Ok(FetchedSource::NotModified { .. }) => Err(SafeFailure::SourceAccess {
             kind: snapshot.kind(),
             reason: SourceAccessError::InvalidResponse,
             retry_after: None,
         }),
+        Err(FetchError::Failed(failure)) => Err(failure),
+        Err(FetchError::Cancelled) => unreachable!("uncancellable load cannot cancel"),
     }
 }
 
@@ -2867,6 +4286,7 @@ enum FetchedSource<T> {
     },
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_source<T: Send + 'static>(
     adapters: &CoreAdapters,
     request: SourceRequest,
@@ -2874,18 +4294,28 @@ async fn fetch_source<T: Send + 'static>(
     protected: Option<SnapshotCandidate>,
     decoded_limit: u64,
     parse: SourceParser<T>,
-) -> Result<FetchedSource<T>, SafeFailure> {
+    cancel: &BackgroundRefreshCancel,
+    parse_counter: Option<&AtomicU64>,
+) -> Result<FetchedSource<T>, FetchError> {
+    if cancel.is_cancelled() {
+        return Err(FetchError::Cancelled);
+    }
     let source = request.kind();
     debug_assert_eq!(source, snapshot.kind());
-    let response = adapters
-        .source_access()
-        .open(request)
-        .await
-        .map_err(|failure| SafeFailure::SourceAccess {
-            kind: source,
-            reason: failure.reason(),
-            retry_after: failure.retry_after(),
-        })?;
+    let response = tokio::select! {
+        biased;
+        _ = cancel.notified() => return Err(FetchError::Cancelled),
+        res = adapters.source_access().open(request) => {
+            res.map_err(|failure| SafeFailure::SourceAccess {
+                kind: source,
+                reason: failure.reason(),
+                retry_after: failure.retry_after(),
+            })?
+        }
+    };
+    if cancel.is_cancelled() {
+        return Err(FetchError::Cancelled);
+    }
     let (declared_length, mut body, validators) = match response.into_inner() {
         SourceResponseInner::Modified {
             declared_decoded_length,
@@ -2898,8 +4328,14 @@ async fn fetch_source<T: Send + 'static>(
                     kind: source,
                     reason: SourceAccessError::InvalidResponse,
                     retry_after: None,
-                });
+                }
+                .into());
             };
+            if cancel.is_cancelled() {
+                return Err(FetchError::Cancelled);
+            }
+            // Commit point: once revalidate_snapshot begins, finish returning
+            // so the caller publishes the updated manifest into memory.
             let validators = current.metadata().validators().merged_with(&validators);
             let (candidate, validated_at) =
                 revalidate_snapshot(adapters, snapshot, &current, validators).await?;
@@ -2914,7 +4350,8 @@ async fn fetch_source<T: Send + 'static>(
         return Err(SafeFailure::DecodedLimitExceeded {
             kind: source,
             limit_bytes: decoded_limit,
-        });
+        }
+        .into());
     }
 
     let store = adapters.snapshot_store();
@@ -2930,14 +4367,29 @@ async fn fetch_source<T: Send + 'static>(
     let mut checksum = blake3::Hasher::new();
     let mut batcher = StageBatcher::new(store, staged.stage());
 
-    while let Some(next) = body.next().await {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = cancel.notified() => {
+                drop(batcher);
+                let _ = staged.discard_checked();
+                return Err(FetchError::Cancelled);
+            }
+            next = body.next() => next,
+        };
+        let Some(next) = next else {
+            break;
+        };
         let chunk = match next {
             Ok(chunk) => chunk,
             Err(reason) => {
-                return Err(staged.reject(SafeFailure::SourceRead {
-                    kind: source,
-                    reason,
-                }));
+                drop(batcher);
+                return Err(staged
+                    .reject(SafeFailure::SourceRead {
+                        kind: source,
+                        reason,
+                    })
+                    .into());
             }
         };
         if chunk.is_empty() {
@@ -2946,21 +4398,33 @@ async fn fetch_source<T: Send + 'static>(
         decoded_bytes = match decoded_bytes.checked_add(chunk.len() as u64) {
             Some(length) if length <= decoded_limit => length,
             _ => {
-                return Err(staged.reject(SafeFailure::DecodedLimitExceeded {
-                    kind: source,
-                    limit_bytes: decoded_limit,
-                }));
+                drop(batcher);
+                return Err(staged
+                    .reject(SafeFailure::DecodedLimitExceeded {
+                        kind: source,
+                        limit_bytes: decoded_limit,
+                    })
+                    .into());
             }
         };
         checksum.update(&chunk);
         if let Err(reason) = batcher.push(chunk).await {
-            return Err(staged.reject(SafeFailure::Snapshot {
-                kind: source,
-                operation: SnapshotOperation::WriteStage,
-                reason,
-            }));
+            drop(batcher);
+            return Err(staged
+                .reject(SafeFailure::Snapshot {
+                    kind: source,
+                    operation: SnapshotOperation::WriteStage,
+                    reason,
+                })
+                .into());
         }
     }
+    if cancel.is_cancelled() {
+        drop(batcher);
+        let _ = staged.discard_checked();
+        return Err(FetchError::Cancelled);
+    }
+
     let checksum = *checksum.finalize().as_bytes();
     if store.supports_revalidation()
         && let Some(current) = protected.as_ref()
@@ -2969,7 +4433,16 @@ async fn fetch_source<T: Send + 'static>(
         && current.metadata().checksum() == &checksum
     {
         drop(batcher);
+        if cancel.is_cancelled() {
+            let _ = staged.discard_checked();
+            return Err(FetchError::Cancelled);
+        }
         staged.discard_checked()?;
+        if cancel.is_cancelled() {
+            return Err(FetchError::Cancelled);
+        }
+        // Commit point: once revalidate_snapshot begins, finish returning so
+        // disk and memory stay consistent.
         let (candidate, validated_at) =
             revalidate_snapshot(adapters, snapshot, current, validators).await?;
         return Ok(FetchedSource::NotModified {
@@ -2979,62 +4452,104 @@ async fn fetch_source<T: Send + 'static>(
     }
 
     if let Err(reason) = batcher.finish().await {
-        return Err(staged.reject(SafeFailure::Snapshot {
-            kind: source,
-            operation: SnapshotOperation::WriteStage,
-            reason,
-        }));
+        return Err(staged
+            .reject(SafeFailure::Snapshot {
+                kind: source,
+                operation: SnapshotOperation::WriteStage,
+                reason,
+            })
+            .into());
+    }
+    if cancel.is_cancelled() {
+        let _ = staged.discard_checked();
+        return Err(FetchError::Cancelled);
     }
 
     let mut reader = match store.open_staged(staged.stage()).await {
         Ok(reader) => reader,
         Err(reason) => {
-            return Err(staged.reject(SafeFailure::Snapshot {
-                kind: source,
-                operation: SnapshotOperation::ReadStage,
-                reason,
-            }));
+            return Err(staged
+                .reject(SafeFailure::Snapshot {
+                    kind: source,
+                    operation: SnapshotOperation::ReadStage,
+                    reason,
+                })
+                .into());
         }
     };
+    if let Some(counter) = parse_counter {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+    let is_cancelled = cancel.as_flag_fn();
     let parsed = run_blocking_if(decoded_bytes >= BLOCKING_OFFLOAD_BYTES, move || {
-        let result = parse(reader.as_mut());
+        let result = parse(reader.as_mut(), &*is_cancelled);
         drop(reader);
         result
     })
     .await;
     let value = match parsed {
         Ok(value) => value,
-        Err(failure) => {
-            return Err(staged.reject(failure));
+        Err(ParseFailure::Cancelled) => {
+            let _ = staged.discard_checked();
+            return Err(FetchError::Cancelled);
+        }
+        Err(ParseFailure::Failed(failure)) => {
+            return Err(staged.reject(failure).into());
         }
     };
+    if cancel.is_cancelled() {
+        let _ = staged.discard_checked();
+        return Err(FetchError::Cancelled);
+    }
 
     let validated_at = adapters.clock().now();
     let validated = staged.validate(decoded_bytes, checksum, validated_at, validators);
-    if let Err(reason) = store.prepare_activation(validated.value()).await {
-        return Err(validated.reject(SafeFailure::Snapshot {
-            kind: source,
-            operation: SnapshotOperation::PrepareActivation,
-            reason,
-        }));
+    match store
+        .prepare_activation_cancellable(validated.value(), cancel.as_flag_fn())
+        .await
+    {
+        Ok(PrepareActivationOutcome::Prepared) => {}
+        Ok(PrepareActivationOutcome::Cancelled) => {
+            drop(validated);
+            return Err(FetchError::Cancelled);
+        }
+        Err(reason) => {
+            return Err(validated
+                .reject(SafeFailure::Snapshot {
+                    kind: source,
+                    operation: SnapshotOperation::PrepareActivation,
+                    reason,
+                })
+                .into());
+        }
     }
+    if cancel.is_cancelled() {
+        drop(validated);
+        return Err(FetchError::Cancelled);
+    }
+    // Commit point: once store.activate is called, finish returning the
+    // activated candidate so disk and in-memory CoreView never diverge.
     let expected_metadata = validated.value().metadata();
     let candidate = match store.activate(validated.value()) {
         Ok(candidate) => candidate,
         Err(reason) => {
-            return Err(validated.reject(SafeFailure::Snapshot {
-                kind: source,
-                operation: SnapshotOperation::Activate,
-                reason,
-            }));
+            return Err(validated
+                .reject(SafeFailure::Snapshot {
+                    kind: source,
+                    operation: SnapshotOperation::Activate,
+                    reason,
+                })
+                .into());
         }
     };
     if candidate.metadata() != &expected_metadata || candidate.requires_adoption() {
-        return Err(validated.reject(SafeFailure::Snapshot {
-            kind: source,
-            operation: SnapshotOperation::Activate,
-            reason: crate::domain::StoreError::Corrupt,
-        }));
+        return Err(validated
+            .reject(SafeFailure::Snapshot {
+                kind: source,
+                operation: SnapshotOperation::Activate,
+                reason: crate::domain::StoreError::Corrupt,
+            })
+            .into());
     }
     validated.commit();
 
@@ -3330,20 +4845,90 @@ mod refresh_concurrency_tests {
     #[test]
     fn manual_promotion_and_automatic_skip_have_one_linearized_winner() {
         let promoted_first = RefreshFlight::new(configuration_context(), false);
-        assert!(promoted_first.try_promote());
-        assert!(!promoted_first.try_commit_skip());
+        assert!(promoted_first.try_join_foreground(true, false));
+        assert!(!promoted_first.try_commit_skip(false));
         assert!(promoted_first.manual.load(Ordering::Acquire));
 
         let skipped_first = RefreshFlight::new(configuration_context(), false);
-        assert!(skipped_first.try_commit_skip());
-        assert!(!skipped_first.try_promote());
-        assert_eq!(
-            *skipped_first
-                .decision
-                .lock()
-                .expect("refresh decision remains available"),
-            FlightDecision::Skipped
+        assert!(skipped_first.try_commit_skip(false));
+        assert!(!skipped_first.try_join_foreground(true, false));
+        assert_eq!(skipped_first.decision(), FlightDecision::Skipped);
+    }
+
+    #[test]
+    fn cold_startup_promotion_and_automatic_skip_have_one_linearized_winner() {
+        // Foreground cold-empty Startup joins a pending JobOnly flight before
+        // try_commit_skip: skip must be rejected so the flight runs for both.
+        let promoted_first = RefreshFlight::new_background(configuration_context());
+        assert!(promoted_first.try_join_foreground(false, true));
+        assert!(!promoted_first.try_commit_skip(true));
+        assert!(promoted_first.foreground_startup.load(Ordering::Acquire));
+
+        // Background job commits skip first: cold-empty Startup join must be
+        // rejected so Startup waits and launches a fresh flight bypassing backoff.
+        let skipped_first = RefreshFlight::new_background(configuration_context());
+        assert!(skipped_first.try_commit_skip(true));
+        assert!(!skipped_first.try_join_foreground(false, true));
+        assert_eq!(skipped_first.decision(), FlightDecision::Skipped);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_job_flight_at_playback_admission_exits_while_playback_held() {
+        let clock = Arc::new(CompletionBlockingClock::at("2026-08-30T12:00:00Z"));
+        let adapters = CoreAdapters::new(
+            Arc::new(UnusedAdapter),
+            Arc::new(UnusedAdapter),
+            Arc::clone(&clock) as Arc<_>,
         );
+        let config = Arc::try_unwrap(configuration_context().configuration)
+            .unwrap_or_else(|_| panic!("unique test configuration"));
+        let redacted = config.redacted();
+        let core = SparrowCore::from_runtime(CoreRuntime::new(
+            Some(config),
+            adapters,
+            CoreView {
+                status: crate::CatalogStatus::unavailable(redacted, None),
+                catalog: None,
+                sources: super::PublishedSources::default(),
+            },
+            BootstrapFailures::default(),
+        ));
+
+        // Hold playback lease for the entire test until AFTER the stopped job exits.
+        let lease = core.begin_playback_activity();
+        let ctx = core
+            .runtime
+            .ready_configuration(SourceKind::M3u)
+            .expect("ready configuration");
+        let flight = Arc::new(RefreshFlight::new_background(ctx));
+        let run_runtime = Arc::clone(&core.runtime);
+        let run_flight = Arc::clone(&flight);
+        let handle = tokio::spawn(async move {
+            run_runtime
+                .run_source_refresh(SourceKind::M3u, &run_flight)
+                .await
+        });
+
+        // Wait until run_source_refresh is live and paused right before the
+        // playback admission loop, then deliver job cancellation and release.
+        let wait_clock = Arc::clone(&clock);
+        tokio::task::spawn_blocking(move || wait_clock.wait_until_blocked())
+            .await
+            .unwrap();
+        assert!(flight.try_cancel_job());
+        clock.release();
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+            .await
+            .expect("cancelled job flight must not stall on held playback lease")
+            .expect("refresh task completes without panicking");
+        assert!(matches!(result, super::RefreshFlightResult::JobCancelled));
+        assert!(
+            !matches!(core.status().m3u(), crate::SourceState::Deferred { .. }),
+            "cancelled flight must not leave Deferred state behind: {:?}",
+            core.status().m3u()
+        );
+        drop(lease);
     }
 
     #[tokio::test]

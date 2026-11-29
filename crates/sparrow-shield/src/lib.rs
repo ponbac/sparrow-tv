@@ -19,9 +19,10 @@ use jni::{
     EnvUnowned,
     errors::{Error, LogErrorAndDefault},
     objects::{JFloatArray, JIntArray, JObject, JString},
-    sys::{jboolean, jstring},
+    sys::{jboolean, jlongArray, jstring},
 };
 use ndk::native_window::NativeWindow;
+use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult, Clock};
 use sparrow_guide_ui::{
     Catalog, DraftStatus, Edit, FieldEdit, GuideSurface, HostEvent, Insets, SourceEvent,
 };
@@ -29,6 +30,9 @@ use tokio::sync::mpsc;
 
 static CATALOG: LazyLock<Arc<Catalog>> =
     LazyLock::new(|| Arc::new(Catalog::new(Some(Arc::new(playback::ShieldPlayback)))));
+
+static BACKGROUND_RUNS: LazyLock<Mutex<HashMap<u64, BackgroundRefreshCancel>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static INITIALIZE_LOGS: Once = Once::new();
 static START_RENDERER: OnceLock<mpsc::UnboundedSender<host::HostId>> = OnceLock::new();
@@ -199,6 +203,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart
         .with_env_no_catch(|env| -> Result<_, Error> {
             let result = (|| {
                 mobile_jni::set_host_activity(env, &activity).ok()?;
+                activity::register_scheduler_context(env, &application_context).ok()?;
                 rustls_platform_verifier::android::init_with_env(env, application_context).ok()?;
                 let data_root = PathBuf::from(data_dir.try_to_string(env).ok()?);
                 data_root.is_absolute().then_some(data_root)
@@ -209,6 +214,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart
             Ok(result)
         })
         .resolve::<LogErrorAndDefault>();
+    CATALOG.set_schedule_changed_listener(Arc::new(activity::reconcile_background_schedule));
     if let Some(data_root) = data_root {
         CATALOG.start(data_root);
     } else {
@@ -621,16 +627,21 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
 ) -> jstring {
     let renderer = *DIAGNOSTICS.lock().unwrap();
     let (catalog, subscriptions) = CATALOG.diagnostics();
+    let bootstrap = CATALOG.bootstrap_diagnostics();
     let (guide, workflows) = CATALOG.guide_diagnostics();
     let (playback, playback_channel, fullscreen, decoded_frames) = playback::diagnostics();
-    let snapshot = format!(
-        "sparrow-shield-v3 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} renderer={:?} graphics_failed={} software={:?} initial_window_ms={:?} gpui_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} chip_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={}",
+    #[allow(unused_mut)]
+    let mut snapshot = format!(
+        "sparrow-shield-v3 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer={:?} graphics_failed={} software={:?} initial_window_ms={:?} gpui_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} chip_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={}",
         catalog.phase,
         catalog.generation_changes,
         catalog.active,
         catalog.refreshing,
         catalog.https,
         catalog.seed,
+        bootstrap.cache_hit,
+        bootstrap.raw_m3u_parses,
+        bootstrap.raw_epg_parses,
         renderer.renderer,
         renderer.graphics_failed,
         renderer.software,
@@ -663,8 +674,155 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
         fullscreen,
         decoded_frames,
     );
+    #[cfg(feature = "fixture")]
+    {
+        use std::fmt::Write as _;
+        if let Some((channel_name, programme_title)) = CATALOG.fixture_proof_summary() {
+            let _ = write!(
+                &mut snapshot,
+                " fixture_channel={channel_name:?} fixture_programme={programme_title:?}"
+            );
+        }
+    }
     env.with_env_no_catch(|env| Ok::<_, Error>(JString::from_str(env, snapshot)?.into_raw()))
         .resolve::<LogErrorAndDefault>()
+}
+
+struct BackgroundRunGuard(u64);
+
+impl Drop for BackgroundRunGuard {
+    fn drop(&mut self) {
+        BACKGROUND_RUNS.lock().unwrap().remove(&self.0);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshJobService_nativeRegisterBackgroundRun(
+    _: EnvUnowned,
+    _: JObject,
+    run_id: i64,
+) {
+    init_logging();
+    BACKGROUND_RUNS
+        .lock()
+        .unwrap()
+        .insert(run_id as u64, BackgroundRefreshCancel::new());
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshJobService_nativeCancelBackgroundRun(
+    _: EnvUnowned,
+    _: JObject,
+    run_id: i64,
+) {
+    if let Some(cancel) = BACKGROUND_RUNS
+        .lock()
+        .unwrap()
+        .get(&(run_id as u64))
+        .cloned()
+    {
+        cancel.cancel();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshJobService_nativeUnregisterBackgroundRun(
+    _: EnvUnowned,
+    _: JObject,
+    run_id: i64,
+) {
+    BACKGROUND_RUNS.lock().unwrap().remove(&(run_id as u64));
+}
+
+/// Runs one headless background catalog refresh and returns a 2-element
+/// `long[]` `[configEpoch, playbackRecheckFloorMillis]`.
+/// When any configured Source was skipped due to active playback, the returned
+/// epoch and non-negative floor carry the 15-minute recheck deadline for that
+/// exact configuration epoch; otherwise returns `[0, -1]`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshJobService_nativeRunBackgroundRefresh<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    run_id: i64,
+    application_context: JObject<'local>,
+    data_dir: JString<'local>,
+) -> jlongArray {
+    init_logging();
+    let run_key = run_id as u64;
+    let _guard = BackgroundRunGuard(run_key);
+    let cancel = BACKGROUND_RUNS.lock().unwrap().get(&run_key).cloned();
+    let floor = match cancel {
+        Some(cancel) if !cancel.is_cancelled() => {
+            let data_root = env
+                .with_env_no_catch(|env| -> Result<_, Error> {
+                    let result = (|| {
+                        rustls_platform_verifier::android::init_with_env(env, application_context)
+                            .ok()?;
+                        let data_root = PathBuf::from(data_dir.try_to_string(env).ok()?);
+                        data_root.is_absolute().then_some(data_root)
+                    })();
+                    if result.is_none() && env.exception_check() {
+                        env.exception_clear();
+                    }
+                    Ok(result)
+                })
+                .resolve::<LogErrorAndDefault>();
+            if let Some(data_root) = data_root {
+                let result = CATALOG.run_background_refresh(data_root, cancel);
+                let floor_millis = |at| {
+                    sparrow_core::SystemClock
+                        .now()
+                        .signed_duration_since(at)
+                        .num_milliseconds()
+                        .saturating_neg()
+                        .max(0)
+                };
+                match result {
+                    BackgroundRefreshResult::SkippedPlayback {
+                        config_epoch,
+                        next_attempt_at,
+                    } => [config_epoch as i64, floor_millis(next_attempt_at)],
+                    BackgroundRefreshResult::Completed {
+                        config_epoch,
+                        playback_recheck_at: Some(recheck_at),
+                        ..
+                    } => [config_epoch as i64, floor_millis(recheck_at)],
+                    BackgroundRefreshResult::Completed { .. }
+                    | BackgroundRefreshResult::SkippedFresh { .. }
+                    | BackgroundRefreshResult::NotConfigured
+                    | BackgroundRefreshResult::Cancelled => [0_i64, -1_i64],
+                }
+            } else {
+                [0_i64, -1_i64]
+            }
+        }
+        _ => [0_i64, -1_i64],
+    };
+    env.with_env_no_catch(|env| -> Result<_, Error> {
+        let array = env.new_long_array(2)?;
+        array.set_region(env, 0, &floor)?;
+        Ok(array.into_raw())
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshScheduler_nativeCurrentScheduleIntent<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+) -> jlongArray {
+    let (epoch, delay_millis) = CATALOG.schedule_intent_delay_millis();
+    let values = [epoch as i64, delay_millis];
+    env.with_env_no_catch(|env| -> Result<_, Error> {
+        let array = env.new_long_array(2)?;
+        array.set_region(env, 0, &values)?;
+        Ok(array.into_raw())
+    })
+    .resolve::<LogErrorAndDefault>()
 }
 
 #[unsafe(no_mangle)]

@@ -18,9 +18,9 @@ use disk::{DiskCandidate, DiskError, DiskStore};
 use layout::{DiskKind, Slot};
 use manifest::{DiskMetadata, DiskSource, DiskValidators};
 use sparrow_core::{
-    CatalogCacheMapping, PrivateSourceValidators, SnapshotCandidate, SnapshotMetadata,
-    SnapshotRevalidation, SnapshotScan, SnapshotSource, SnapshotStage, SnapshotStageRequest,
-    SnapshotStore, SourceKind, StoreError, ValidatedStage,
+    CatalogCacheMapping, PrepareActivationOutcome, PrivateSourceValidators, SnapshotCandidate,
+    SnapshotMetadata, SnapshotRevalidation, SnapshotScan, SnapshotSource, SnapshotStage,
+    SnapshotStageRequest, SnapshotStore, SourceKind, StoreError, ValidatedStage,
 };
 
 #[cfg(unix)]
@@ -80,6 +80,19 @@ impl SnapshotStore for AtomicFileSnapshotStore {
         candidates: &[&SnapshotCandidate],
         validate: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Option<CatalogCacheMapping> {
+        self.open_mapped_catalog_cache_cancellable(key, candidates, &|| false, validate)
+    }
+
+    fn open_mapped_catalog_cache_cancellable(
+        &self,
+        key: &[u8; 32],
+        candidates: &[&SnapshotCandidate],
+        is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+        validate: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Option<CatalogCacheMapping> {
+        if is_cancelled() {
+            return None;
+        }
         let disk_candidates = candidates
             .iter()
             .map(|candidate| candidate_from_core(candidate).ok())
@@ -91,7 +104,7 @@ impl SnapshotStore for AtomicFileSnapshotStore {
             max_freshness,
             || {
                 self.disk
-                    .verified_candidates_payload_stamp(&disk_candidates, &|| false)
+                    .verified_candidates_payload_stamp(&disk_candidates, is_cancelled)
             },
             validate,
         )
@@ -216,6 +229,26 @@ impl SnapshotStore for AtomicFileSnapshotStore {
         run_disk_blocking(move || disk.prepare(token, &metadata))
             .await
             .map_err(store_error)
+    }
+
+    async fn prepare_activation_cancellable(
+        &self,
+        validated: &ValidatedStage,
+        is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<PrepareActivationOutcome, StoreError> {
+        if is_cancelled() {
+            return Ok(PrepareActivationOutcome::Cancelled);
+        }
+        let disk = Arc::clone(&self.disk);
+        let token = validated.stage().token();
+        let metadata = metadata_to_disk(&validated.metadata());
+        match run_disk_blocking(move || disk.prepare_cancellable(token, &metadata, &*is_cancelled))
+            .await
+        {
+            Ok(()) => Ok(PrepareActivationOutcome::Prepared),
+            Err(DiskError::Cancelled) => Ok(PrepareActivationOutcome::Cancelled),
+            Err(error) => Err(store_error(error)),
+        }
     }
 
     fn activate(&self, validated: &ValidatedStage) -> Result<SnapshotCandidate, StoreError> {
@@ -356,7 +389,7 @@ fn store_error(error: DiskError) -> StoreError {
     match error {
         DiskError::Capacity => StoreError::Capacity,
         DiskError::Corrupt | DiskError::UnsafeLayout => StoreError::Corrupt,
-        DiskError::Unavailable | DiskError::Busy => StoreError::Unavailable,
+        DiskError::Unavailable | DiskError::Busy | DiskError::Cancelled => StoreError::Unavailable,
     }
 }
 
@@ -376,7 +409,10 @@ impl From<DiskError> for SnapshotStoreOpenError {
         match error {
             DiskError::Capacity => Self::Capacity,
             DiskError::UnsafeLayout => Self::UnsafeLayout,
-            DiskError::Unavailable | DiskError::Corrupt | DiskError::Busy => Self::Unavailable,
+            DiskError::Unavailable
+            | DiskError::Corrupt
+            | DiskError::Busy
+            | DiskError::Cancelled => Self::Unavailable,
         }
     }
 }

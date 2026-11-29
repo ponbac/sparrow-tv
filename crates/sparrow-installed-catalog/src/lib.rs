@@ -2,6 +2,7 @@
 
 mod config_store;
 mod guide_preferences;
+mod retry_store;
 
 use std::{
     fs,
@@ -11,8 +12,8 @@ use std::{
 };
 
 use sparrow_core::{
-    CatalogAccess, CatalogStatus, CoreAdapters, CoreError, SourceConfiguration, SparrowCore,
-    SystemClock,
+    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError,
+    SourceConfiguration, SparrowCore, SystemClock,
 };
 use sparrow_snapshot_store::{AtomicFileSnapshotStore, InstanceLock, InstanceLockError};
 use sparrow_source_http::HttpSourceAccess;
@@ -26,6 +27,7 @@ pub use guide_preferences::{
 
 use config_store::{SourceConfigurationStore, StoredSourceConfiguration};
 use guide_preferences::GuidePreferenceStore;
+use retry_store::InstalledRetryPolicyStore;
 
 const PRIVATE_DIRECTORY: &str = "private-v1";
 const SNAPSHOT_DIRECTORY: &str = "snapshots-v1";
@@ -193,6 +195,23 @@ impl InstalledCatalog {
 
 impl PreparedInstalledCatalog {
     pub async fn finish_open(self) -> Result<Arc<InstalledCatalog>, CatalogStartupError> {
+        let cancel = BackgroundRefreshCancel::new();
+        Ok(self
+            .finish_open_cancellable(&cancel)
+            .await?
+            .expect("uncancellable catalog open cannot cancel"))
+    }
+
+    /// Cooperatively cancellable catalog open for headless background jobs.
+    /// Returns `Ok(None)` and releases the instance lock when `cancel` aborts
+    /// bootstrap before the catalog is constructed.
+    pub async fn finish_open_cancellable(
+        self,
+        cancel: &BackgroundRefreshCancel,
+    ) -> Result<Option<Arc<InstalledCatalog>>, CatalogStartupError> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let runtime = Handle::current();
         let source =
             Arc::new(HttpSourceAccess::new().map_err(|_| CatalogStartupError::SourceAdapter)?);
@@ -204,20 +223,27 @@ impl PreparedInstalledCatalog {
         .await
         .map_err(|_| CatalogStartupError::SnapshotAdapter)?
         .map_err(|_| CatalogStartupError::SnapshotAdapter)?;
-        let core = SparrowCore::bootstrap_installed(
-            self.configuration,
-            CoreAdapters::new(source, Arc::new(snapshots), Arc::new(SystemClock)),
-        )
-        .await
-        .map_err(|_| CatalogStartupError::Core)?;
-        Ok(Arc::new(InstalledCatalog {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let retry_store = Arc::new(InstalledRetryPolicyStore::new(self.private_root.clone()));
+        let adapters = CoreAdapters::new(source, Arc::new(snapshots), Arc::new(SystemClock))
+            .with_retry_policy_store(retry_store);
+        let Some(core) =
+            SparrowCore::bootstrap_installed_cancellable(self.configuration, adapters, cancel)
+                .await
+                .map_err(|_| CatalogStartupError::Core)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(InstalledCatalog {
             core,
             runtime,
             private_root: self.private_root,
             configuration_store: self.configuration_store,
             configuration_mutation: Arc::new(Mutex::new(())),
             guide_preferences: GuidePreferenceStore::new(),
-        }))
+        })))
     }
 }
 

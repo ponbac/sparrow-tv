@@ -4,9 +4,12 @@ use memchr::memchr2;
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
-use crate::domain::{
-    ChannelGroupFilter, M3uFailureKind, SafeFailure, SnapshotOperation, SourceKind, StoreError,
-    parse_channel_icon_url,
+use crate::{
+    ParseFailure,
+    domain::{
+        ChannelGroupFilter, M3uFailureKind, SafeFailure, SnapshotOperation, SourceKind, StoreError,
+        parse_channel_icon_url,
+    },
 };
 
 const MAX_FAST_URL_SUFFIX_BYTES: usize = 16 * 1024;
@@ -374,7 +377,19 @@ impl IconUrlCache {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse(reader: &mut dyn BufRead) -> Result<ParsedPlaylist, SafeFailure> {
+    match parse_cancellable(reader, &|| false) {
+        Ok(playlist) => Ok(playlist),
+        Err(ParseFailure::Failed(failure)) => Err(failure),
+        Err(ParseFailure::Cancelled) => unreachable!("uncancellable parse cannot cancel"),
+    }
+}
+
+pub(crate) fn parse_cancellable(
+    reader: &mut dyn BufRead,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<ParsedPlaylist, ParseFailure> {
     let mut playlist = PlaylistBuilder::new();
     let mut playback_urls = PlaybackUrlCache::default();
     let mut icon_urls = IconUrlCache::default();
@@ -385,8 +400,13 @@ pub(crate) fn parse(reader: &mut dyn BufRead) -> Result<ParsedPlaylist, SafeFail
     let mut header_seen = false;
     let mut first_line = true;
     let mut line_bytes = Vec::new();
+    let mut lines_read = 0_u64;
 
     loop {
+        if lines_read & 511 == 0 && is_cancelled() {
+            return Err(ParseFailure::Cancelled);
+        }
+        lines_read = lines_read.wrapping_add(1);
         line_bytes.clear();
         let bytes_read =
             reader
@@ -419,7 +439,7 @@ pub(crate) fn parse(reader: &mut dyn BufRead) -> Result<ParsedPlaylist, SafeFail
                 continue;
             }
             if !is_header(line) {
-                return Err(invalid_format(None, M3uFailureKind::MissingHeader));
+                return Err(invalid_format(None, M3uFailureKind::MissingHeader).into());
             }
             header_seen = true;
             continue;
@@ -431,10 +451,9 @@ pub(crate) fn parse(reader: &mut dyn BufRead) -> Result<ParsedPlaylist, SafeFail
 
         if is_extinf_directive(line) {
             if let Some(pending) = pending.as_ref() {
-                return Err(invalid_format(
-                    Some(pending.number),
-                    M3uFailureKind::IncompleteEntry,
-                ));
+                return Err(
+                    invalid_format(Some(pending.number), M3uFailureKind::IncompleteEntry).into(),
+                );
             }
 
             let entry = next_entry_number(completed_entries);
@@ -516,17 +535,14 @@ pub(crate) fn parse(reader: &mut dyn BufRead) -> Result<ParsedPlaylist, SafeFail
     }
 
     if !header_seen {
-        return Err(invalid_format(None, M3uFailureKind::MissingHeader));
+        return Err(invalid_format(None, M3uFailureKind::MissingHeader).into());
     }
     if let Some(pending) = pending {
-        return Err(invalid_format(
-            Some(pending.number),
-            M3uFailureKind::IncompleteEntry,
-        ));
+        return Err(invalid_format(Some(pending.number), M3uFailureKind::IncompleteEntry).into());
     }
     let playlist = playlist.finish();
     if playlist.len() == 0 {
-        return Err(SafeFailure::NoPlayableChannels);
+        return Err(SafeFailure::NoPlayableChannels.into());
     }
 
     Ok(playlist)

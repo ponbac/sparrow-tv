@@ -88,8 +88,10 @@ impl ChannelCatalog {
         key: &[u8; 32],
         candidates: &[&SnapshotCandidate],
         generation: CatalogGeneration,
+        is_cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> Option<Self> {
-        FlatCatalog::open_with_store(store, key, candidates, generation).map(|flat| Self { flat })
+        FlatCatalog::open_with_store(store, key, candidates, generation, is_cancelled)
+            .map(|flat| Self { flat })
     }
 
     pub(crate) fn promote_to_mapping(&self, mapping: CatalogCacheMapping) -> Option<Self> {

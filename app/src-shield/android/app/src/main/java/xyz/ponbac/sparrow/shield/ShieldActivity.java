@@ -41,7 +41,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     private OpeningGuideView openingGuide;
 
     static {
-        System.loadLibrary("sparrow_shield");
+        ShieldNative.ensureLoaded();
     }
 
     @Override
@@ -81,6 +81,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         }
         nativeStart(getApplicationContext(), getDataDir().getAbsolutePath());
         nativeRegisterHost(hostId, isTelevision, playback.supportsPictureInPicture());
+        CatalogRefreshScheduler.reconcileSchedule(this);
         updateMotionPreference();
         if (isTelevision && hostId == 1) {
             openingGuide = new OpeningGuideView(this);
@@ -109,6 +110,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         editor.retirePendingRequests();
         editor.cancel();
         nativeCatalogActive(hostId, false);
+        CatalogRefreshScheduler.reconcileSchedule(this);
         super.onStop();
     }
 
