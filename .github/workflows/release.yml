@@ -91,9 +91,21 @@ jobs:
             --requested-version "$REQUESTED_VERSION" \
             --github-output "$GITHUB_OUTPUT"
 
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Restore Cargo dependency cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ubuntu-22.04-release-check
+          cache-bin: false
+
       - name: Run provider-free deterministic checks
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CARGO_INCREMENTAL: "0"
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         run: just ci
 
   appimage:
@@ -135,9 +147,21 @@ jobs:
             xauth \
             xvfb
 
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Restore Cargo dependency cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ubuntu-22.04-release-appimage
+          cache-bin: false
+
       - name: Build one x86_64 AppImage
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CARGO_INCREMENTAL: "0"
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
           XDG_CACHE_HOME: ${{ runner.temp }}/sparrow-appimage-cache
         run: just build-appimage
 
@@ -169,10 +193,84 @@ jobs:
           retention-days: 30
           compression-level: 0
 
-  apk:
+  apk-native:
+    name: apk-native-${{ matrix.abi }}
     needs: check
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        abi:
+          - arm64-v8a
+          - armeabi-v7a
+          - x86
+          - x86_64
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned repository tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          version: 2026.8.12
+          sha256: f2092b1e67f0abc8803d3be120dd2bc5b656dd99680ba3159f710e149da10d05
+          cache: false
+          install_args: bun
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Restore Cargo dependency cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ubuntu-22.04-android-${{ matrix.abi }}
+          cache-bin: false
+
+      - name: Install pinned Android NDK
+        run: |
+          android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$android_home" >> "$GITHUB_ENV"
+          export ANDROID_HOME="$android_home"
+          sdkmanager_bin="$(command -v sdkmanager || true)"
+          if [[ -z "$sdkmanager_bin" && -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [[ -z "$sdkmanager_bin" ]]; then
+            sdkmanager_bin="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1)"
+          fi
+          : "${sdkmanager_bin:?sdkmanager not found under ANDROID_HOME}"
+          set +o pipefail
+          yes | "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" "ndk;29.0.14206865"
+
+      - name: Build Sparrow native library for ${{ matrix.abi }}
+        env:
+          SPARROW_SHIELD_ABI: ${{ matrix.abi }}
+          SPARROW_SHIELD_JNI_LIBS: ${{ runner.temp }}/jni
+        run: bash scripts/debug/build-shield-host.sh native-release
+
+      - name: Upload native library for ${{ matrix.abi }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: jni-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/jni
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  apk:
+    needs: [check, apk-native]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
     environment: release-signing
     permissions:
       actions: read
@@ -232,12 +330,30 @@ jobs:
           echo "$ANDROID_HOME/cmdline-tools/19.0/bin" >> "$GITHUB_PATH"
           just release-verify-android-toolchain
 
+      - name: Download prebuilt Android native libraries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: jni-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/jni
+          merge-multiple: true
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ubuntu-22.04-gradle-${{ hashFiles('app/src-shield/android/**/*.lockfile', 'app/src-shield/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ubuntu-22.04-gradle-
+
       - name: Restore protected key and build one signed universal APK
         env:
           ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
           SPARROW_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
           SPARROW_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           SPARROW_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          SPARROW_SHIELD_PREBUILT_JNI_LIBS: ${{ runner.temp }}/jni
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           : "${ANDROID_RELEASE_KEYSTORE_BASE64:?missing release keystore}"

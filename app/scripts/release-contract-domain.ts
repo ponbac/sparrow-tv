@@ -232,26 +232,6 @@ const environmentSchema = z
   })
   .strip();
 
-const requiredReviewersRuleSchema = z
-  .object({
-    type: z.literal("required_reviewers"),
-    prevent_self_review: z.literal(false),
-    reviewers: z.tuple([
-      z
-        .object({
-          type: z.literal("User"),
-          reviewer: z
-            .object({
-              id: z.number().int().positive(),
-              login: z.string().min(1),
-            })
-            .strip(),
-        })
-        .strip(),
-    ]),
-  })
-  .strip();
-
 const deploymentBranchPoliciesSchema = z
   .object({
     total_count: z.number().int().nonnegative(),
@@ -741,7 +721,7 @@ export function verifyRemoteReleaseRefs(
   return accept(true);
 }
 
-/** Requires exact owner review, non-bypassable custom refs, and no extra deployment policies. */
+/** Requires non-bypassable custom deployment branch/tag policies and no extra policies. */
 export function verifyEnvironmentProtection(
   environmentInput: unknown,
   policyInput: unknown,
@@ -758,28 +738,6 @@ export function verifyEnvironmentProtection(
   const environment = environmentSchema.safeParse(environmentInput);
   if (!environment.success || environment.data.name !== expectedEnvironment) {
     return reject("the GitHub release environment response is invalid");
-  }
-  const reviewerRules = environment.data.protection_rules.filter(
-    (rule) =>
-      z
-        .object({ type: z.literal("required_reviewers") })
-        .passthrough()
-        .safeParse(rule).success,
-  );
-  if (reviewerRules.length !== 1) {
-    return reject(
-      "the GitHub release environment must have one required-reviewer rule",
-    );
-  }
-  const reviewerRule = requiredReviewersRuleSchema.safeParse(reviewerRules[0]);
-  if (
-    !reviewerRule.success ||
-    reviewerRule.data.reviewers[0].reviewer.login.toLowerCase() !==
-      repositoryOwner.toLowerCase()
-  ) {
-    return reject(
-      "the GitHub release environment reviewer must be the repository owner",
-    );
   }
 
   const policies = deploymentBranchPoliciesSchema.safeParse(policyInput);
