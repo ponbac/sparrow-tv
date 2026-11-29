@@ -16,10 +16,12 @@ use crate::channel_icons::{ChannelIcons, IconImage};
 use super::playing_marker::PlayingMarker;
 
 use super::{
-    CARD_GAP, CELL, CELL_ELAPSED, DIM, GUTTER, ICE, ICE_ELAPSED, INK, Layout, ON_ICE, ON_ICE_DIM,
-    PANEL, SAIRA, SAIRA_NOTICE, SAIRA_TITLE, TEXT,
+    CARD_GAP, CELL, CELL_ELAPSED, DIM, ICE, ICE_ELAPSED, INK, Layout, ON_ICE, ON_ICE_DIM, PANEL,
+    SAIRA, SAIRA_NOTICE, SAIRA_TITLE, TEXT,
     channel_icon::{Plate, family_icon, plate},
-    clock_time, programme_title,
+    clock_time,
+    layout::POCKET_ROW_INSET,
+    programme_title,
 };
 
 const SLIDE_TRAVEL: f32 = 80.;
@@ -34,6 +36,8 @@ const QUALITY_CHIP_PITCH: f32 = QUALITY_CHIP_WIDTH + QUALITY_CHIP_GAP;
 /// Where a card's or row's Quality Variant chips sit, from its top right corner.
 const QUALITY_TAGS_TOP: f32 = 10.;
 const QUALITY_TAGS_RIGHT: f32 = 18.;
+/// A Pocket row's text starts after its icon plate.
+const POCKET_CONTENT_X: f32 = POCKET_ROW_INSET + 72. + 10.;
 const NOTICE_HEIGHT: f32 = 285.;
 const ACTION_HEIGHT: f32 = 54.;
 /// Try again keeps one width so painting and hit-testing share its rectangle.
@@ -55,7 +59,7 @@ pub(crate) fn card_bounds(layout: Layout, index: usize, scroll: f32) -> [f32; 4]
     let columns = board.columns;
     let column_width = layout.column_width();
     [
-        GUTTER + (index % columns) as f32 * (column_width + CARD_GAP),
+        layout.board_gutter() + (index % columns) as f32 * (column_width + CARD_GAP),
         board.top + board.row_top + (index / columns) as f32 * board.pitch - scroll,
         column_width,
         board.row_height,
@@ -119,12 +123,13 @@ pub(super) fn retry_bounds(
 /// Whether a Now board point, relative to the Guide region, is on Try again.
 pub(crate) fn retry_hit(layout: Layout, screen: &GuideScreen, [x, y]: [f32; 2]) -> bool {
     let board = layout.m.board.now;
+    let left = layout.board_gutter();
     let size = [
-        layout.width - 2. * GUTTER,
+        layout.width - 2. * left,
         (layout.height - board.top).max(0.),
     ];
     retry_bounds(screen, size, board.row_top)
-        .is_some_and(|button| super::contains(button, [x - GUTTER, y - board.top]))
+        .is_some_and(|button| super::contains(button, [x - left, y - board.top]))
 }
 
 fn notice_retry_bounds([x, y, width, _]: [f32; 4]) -> [f32; 4] {
@@ -162,8 +167,9 @@ pub(crate) fn render(
         _ => None,
     };
     let retry_focus = focus == Some(NowFocus::Retry);
-    let width = layout.width - 2. * GUTTER;
-    let mut board = layout.rect(GUTTER, top, width, height).overflow_hidden();
+    let left = layout.board_gutter();
+    let width = layout.width - 2. * left;
+    let mut board = layout.rect(left, top, width, height).overflow_hidden();
     if let Some(notice) = screen.notice() {
         board = board.child(notice_panel(
             layout,
@@ -183,7 +189,7 @@ pub(crate) fn render(
         let (offset, opacity) = slide.item(ordinal / columns, SLIDE_TRAVEL, focus.is_some());
         let [x, y, w, h] = card_bounds(layout, index, scroll);
         let rect = layout
-            .rect(x - GUTTER + offset, y - top, w, h)
+            .rect(x - left + offset, y - top, w, h)
             .opacity(opacity);
         let family = &families[index];
         let diagonal = (index / columns).saturating_sub(first_row) + index % columns;
@@ -622,7 +628,7 @@ fn pocket_row(
         .filter(|_| viewing.is_none())
         .map(|programme| elapsed_fraction(programme, minute.meter_time()) as f32);
     let quality_count = family.quality_variants().count();
-    let text_width = width - CONTENT_X - 18.;
+    let text_width = width - POCKET_CONTENT_X - POCKET_ROW_INSET;
     let (title, title_ink) = match shown {
         Some(programme) => (programme_title(programme), layout.guide_text()),
         None if programmes.is_empty() => (
@@ -650,7 +656,7 @@ fn pocket_row(
         );
     }
     let meter = layout
-        .rect(CONTENT_X, height - 5., text_width, 3.)
+        .rect(POCKET_CONTENT_X, height - 5., text_width, 3.)
         .rounded_full();
     let meter = match elapsed {
         Some(elapsed) => meter.bg(rgba(super::FAINT)).child(
@@ -665,13 +671,13 @@ fn pocket_row(
         .child(
             plate(layout, Plate::Now, family.number(), focused, icon)
                 .absolute()
-                .left(layout.px(14.))
+                .left(layout.px(POCKET_ROW_INSET))
                 .top(layout.px((height - 54.) / 2.)),
         )
         .child(
             layout
                 .rect(
-                    CONTENT_X,
+                    POCKET_CONTENT_X,
                     12.,
                     text_width - quality_count as f32 * QUALITY_CHIP_PITCH,
                     28.,
@@ -696,7 +702,7 @@ fn pocket_row(
                 ),
         )
         .child(
-            layout.rect(CONTENT_X, 42., text_width, 36.).child(
+            layout.rect(POCKET_CONTENT_X, 42., text_width, 36.).child(
                 layout
                     .text(SAIRA_TITLE, 29., 36., 650.)
                     .text_color(title_ink)
@@ -706,7 +712,7 @@ fn pocket_row(
         )
         .child(
             layout
-                .rect(CONTENT_X, 80., text_width, 26.)
+                .rect(POCKET_CONTENT_X, 80., text_width, 26.)
                 .font_family(SAIRA)
                 .text_size(layout.px(19.))
                 .line_height(layout.px(26.))
@@ -714,7 +720,19 @@ fn pocket_row(
                 .flex()
                 .gap(layout.px(12.))
                 .when_some(next, |line, next| {
-                    line.child(div().min_w_0().truncate().child(format!("Next {next}")))
+                    line.child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(layout.px(7.))
+                            .child(layout.icon(
+                                include_bytes!("../../assets/icons/skip-forward.svg"),
+                                15.,
+                                layout.secondary(DIM),
+                            ))
+                            .child(div().min_w_0().truncate().child(next)),
+                    )
                 })
                 .when_some(shown, |line, programme| {
                     line.child(div().ml_auto().flex_none().child(remaining(
@@ -895,8 +913,8 @@ fn action(layout: Layout, rect: Div, label: &'static str, focused: bool) -> Div 
 mod tests {
     use gpui::{px, size};
 
-    use super::{super::layout::DesktopClass, card_bounds};
-    use crate::guide_view::{Layout, Profile};
+    use super::{super::layout::DesktopClass, card_bounds, card_chip_bounds};
+    use crate::guide_view::{Layout, PocketClass, Pointer, Profile};
 
     #[test]
     fn now_cards_keep_the_television_grid_and_tile_desktop_columns() {
@@ -913,5 +931,25 @@ mod tests {
         assert_eq!(first[1], last[1]);
         assert!((last[0] + last[2] - (wide.width - 40.)).abs() < 0.01);
         assert_eq!(card_bounds(wide, 4, 0.)[1], first[1] + 111.);
+    }
+
+    #[test]
+    fn compact_rows_span_the_toolbar_plus_their_inset() {
+        for (class, width, height) in [
+            (PocketClass::Portrait, 412., 915.),
+            (PocketClass::ShortLandscape, 915., 412.),
+        ] {
+            let layout = Layout::new(
+                Profile::Pocket(class, Pointer::Coarse),
+                size(px(width), px(height)),
+            );
+            let guide = layout.region(layout.m.guide);
+            let row = card_bounds(guide, 0, 0.);
+            assert_eq!(row[0], 9.);
+            assert!((row[0] + row[2] - (guide.width - 9.)).abs() < 0.01);
+            // The chips end on the toolbar's right edge.
+            let chip = card_chip_bounds(row, 3, 2);
+            assert!((chip[0] + chip[2] - (guide.width - 27.)).abs() < 0.01);
+        }
     }
 }
