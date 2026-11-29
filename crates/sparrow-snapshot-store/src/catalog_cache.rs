@@ -32,7 +32,7 @@ const HEADER_BYTES: usize = 64;
 /// Stored separately so verified stamp updates never rewrite or disturb
 /// immutable mapped inodes of `catalog-cache-v1`.
 const STAMP_BYTES: usize = 112;
-const HASH_READ_BUFFER_BYTES: usize = 64 * 1024;
+const HASH_READ_BUFFER_BYTES: usize = 256 * 1024;
 const WRITE_CHUNK_BYTES: usize = 256 * 1024;
 
 static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);

@@ -633,6 +633,10 @@ impl SnapshotStore for MemorySnapshotStore {
         ))
     }
 
+    fn supports_revalidation(&self) -> bool {
+        true
+    }
+
     async fn revalidate_candidate(
         &self,
         candidate: &SnapshotCandidate,

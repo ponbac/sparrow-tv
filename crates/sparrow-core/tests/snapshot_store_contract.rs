@@ -169,6 +169,10 @@ impl SnapshotStore for FaultySnapshotStore {
         self.inner.adopt_candidate(candidate).await
     }
 
+    fn supports_revalidation(&self) -> bool {
+        self.inner.supports_revalidation()
+    }
+
     async fn revalidate_candidate(
         &self,
         candidate: &SnapshotCandidate,

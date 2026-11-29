@@ -158,6 +158,10 @@ impl SnapshotStore for AtomicFileSnapshotStore {
         candidate_to_core(adopted, source)
     }
 
+    fn supports_revalidation(&self) -> bool {
+        true
+    }
+
     async fn revalidate_candidate(
         &self,
         candidate: &SnapshotCandidate,

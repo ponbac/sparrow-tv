@@ -157,7 +157,7 @@ async fn manual_refresh_is_authenticated_csrf_gated_and_accepts_no_inputs() {
     .await;
     assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.text);
     assert_eq!(accepted.json["trigger"], "manual");
-    assert_eq!(accepted.json["m3u"]["_tag"], "updated");
+    assert_eq!(accepted.json["m3u"]["_tag"], "not-modified");
     assert_eq!(accepted.json["epg"], Value::Null);
     assert_eq!(
         accepted.headers.get(header::CACHE_CONTROL).unwrap(),
@@ -351,7 +351,7 @@ async fn independent_epg_failure_retains_browse_guide_and_playback_resolution() 
     let refresh = send(&app.router, valid_refresh_request()).await;
 
     assert_eq!(refresh.status, StatusCode::OK, "{}", refresh.text);
-    assert_eq!(refresh.json["m3u"]["_tag"], "updated");
+    assert_eq!(refresh.json["m3u"]["_tag"], "not-modified");
     assert_eq!(refresh.json["epg"]["_tag"], "failed");
     assert_eq!(
         refresh.json["epg"]["failure"],

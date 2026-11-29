@@ -20,7 +20,7 @@ use crate::{
         normalize_search_text,
     },
     identity,
-    m3u::ParsedChannel,
+    m3u::ParsedPlaylist,
     ports::{CatalogCacheMapping, SnapshotCandidate, SnapshotStore},
     xmltv::ParsedGuide,
 };
@@ -264,7 +264,7 @@ pub(super) struct FlatCatalog {
 impl FlatCatalog {
     pub(super) fn from_parsed(
         configuration: &SourceConfiguration,
-        parsed: &[ParsedChannel],
+        parsed: &ParsedPlaylist,
         guide: Option<&ParsedGuide>,
         generation: CatalogGeneration,
     ) -> Self {
@@ -274,7 +274,7 @@ impl FlatCatalog {
 
     pub(super) fn from_parsed_with_existing_guide(
         configuration: &SourceConfiguration,
-        parsed: &[ParsedChannel],
+        parsed: &ParsedPlaylist,
         existing: &FlatCatalog,
         generation: CatalogGeneration,
     ) -> Self {
@@ -814,39 +814,50 @@ struct PendingChannel {
     id_digest: [u8; 32],
 }
 
-fn compute_channel_identities(parsed: &[ParsedChannel]) -> Vec<([u8; 32], String)> {
+fn compute_chunk_identities(
+    parsed: &ParsedPlaylist,
+    normalized_groups: &[String],
+    range: Range<usize>,
+) -> Vec<([u8; 32], String)> {
+    parsed.entries()[range]
+        .iter()
+        .map(|entry| {
+            identity::seed_and_normalized_name_with_normalized_group(
+                parsed.tvg_id(entry),
+                parsed.name(entry),
+                &normalized_groups[entry.group_index()],
+            )
+        })
+        .collect()
+}
+
+fn compute_channel_identities(parsed: &ParsedPlaylist) -> Vec<([u8; 32], String)> {
+    let normalized_groups: Vec<String> = parsed
+        .groups()
+        .iter()
+        .map(|group| identity::normalize_identity_field(group))
+        .collect();
+    let total = parsed.len();
     let worker_count = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
         .min(8);
-    if parsed.len() < PARALLEL_CHANNEL_THRESHOLD || worker_count <= 1 {
-        return parsed
-            .iter()
-            .map(|channel| {
-                identity::seed_and_normalized_name(&channel.tvg_id, &channel.name, &channel.group)
-            })
-            .collect();
+    if total < PARALLEL_CHANNEL_THRESHOLD || worker_count <= 1 {
+        return compute_chunk_identities(parsed, &normalized_groups, 0..total);
     }
-    let chunk_size = parsed.len().div_ceil(worker_count);
+    let chunk_size = total.div_ceil(worker_count);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = parsed
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|channel| {
-                            identity::seed_and_normalized_name(
-                                &channel.tvg_id,
-                                &channel.name,
-                                &channel.group,
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        let mut combined = Vec::with_capacity(parsed.len());
+        let mut handles = Vec::with_capacity(worker_count);
+        let mut start = 0;
+        while start < total {
+            let end = (start + chunk_size).min(total);
+            let groups_ref = &normalized_groups;
+            handles.push(
+                scope.spawn(move || compute_chunk_identities(parsed, groups_ref, start..end)),
+            );
+            start = end;
+        }
+        let mut combined = Vec::with_capacity(total);
         for handle in handles {
             combined.extend(
                 handle
@@ -1086,24 +1097,27 @@ fn build_epg_sections<G: GuideSource>(
 
 fn build_flat_catalog<G: GuideSource + Sync>(
     configuration: &SourceConfiguration,
-    parsed: &[ParsedChannel],
+    parsed: &ParsedPlaylist,
     guide: Option<&G>,
     generation: CatalogGeneration,
 ) -> FlatCatalog {
+    let entries = parsed.entries();
     let seeds_and_names = compute_channel_identities(parsed);
-    let mut occurrences = HashMap::<[u8; 32], u32>::with_capacity(parsed.len());
-    let mut group_first_seen = HashMap::<&str, usize>::new();
-    let mut pending = Vec::with_capacity(parsed.len());
+    let mut occurrences = HashMap::<[u8; 32], u32>::with_capacity(entries.len());
+    let mut group_first_seen = vec![usize::MAX; parsed.groups().len()];
+    let mut pending = Vec::with_capacity(entries.len());
 
-    for ((source_index, channel), (seed, name_order)) in
-        parsed.iter().enumerate().zip(seeds_and_names)
+    for ((source_index, entry), (seed, name_order)) in
+        entries.iter().enumerate().zip(seeds_and_names)
     {
         let occurrence = occurrences.entry(seed).or_default();
         let id_digest = identity::channel_id_digest(&configuration.fingerprint, &seed, *occurrence);
         *occurrence = occurrence.saturating_add(1);
-        let group_order = *group_first_seen
-            .entry(channel.group.as_ref())
-            .or_insert(source_index);
+        let slot = &mut group_first_seen[entry.group_index()];
+        if *slot == usize::MAX {
+            *slot = source_index;
+        }
+        let group_order = *slot;
         pending.push(PendingChannel {
             source_index,
             group_order,
@@ -1131,10 +1145,11 @@ fn build_flat_catalog<G: GuideSource + Sync>(
     let mut channel_group_indices = vec![0_u32; channel_count];
     let mut group_start = 0;
     while group_start < channel_count {
-        let group_name = parsed[pending[group_start].source_index].group.as_ref();
+        let group_idx = entries[pending[group_start].source_index].group_index();
+        let group_name = parsed.groups()[group_idx].as_ref();
         let mut group_end = group_start + 1;
         while group_end < channel_count
-            && parsed[pending[group_end].source_index].group.as_ref() == group_name
+            && entries[pending[group_end].source_index].group_index() == group_idx
         {
             group_end += 1;
         }
@@ -1176,8 +1191,8 @@ fn build_flat_catalog<G: GuideSource + Sync>(
 
     let build_placements = || {
         variants::placements(pending.iter().map(|channel| {
-            let source = &parsed[channel.source_index];
-            (&*source.name, &*source.group)
+            let source = &entries[channel.source_index];
+            (parsed.name(source), parsed.group(source))
         }))
     };
 
@@ -1185,7 +1200,7 @@ fn build_flat_catalog<G: GuideSource + Sync>(
         let schedule_channels: Vec<ScheduleBuildChannel<'_>> = pending
             .iter()
             .map(|ch| ScheduleBuildChannel {
-                tvg_id: parsed[ch.source_index].tvg_id.as_ref(),
+                tvg_id: parsed.tvg_id(&entries[ch.source_index]),
                 name_order: ch.name_order.as_str(),
             })
             .collect();
@@ -1224,16 +1239,17 @@ fn build_flat_catalog<G: GuideSource + Sync>(
     let mut tvg_id_strings = Vec::new();
 
     for ((idx, ch), placement) in pending.iter().enumerate().zip(&placements) {
-        let source = &parsed[ch.source_index];
-        let name_span = push_str_blob(&mut channel_names, &source.name);
-        let playback_span = push_str_blob(&mut playback_strings, &source.playback);
-        let tvg_span = if source.tvg_id.is_empty() {
+        let source = &entries[ch.source_index];
+        let name_span = push_str_blob(&mut channel_names, parsed.name(source));
+        let playback_span = push_str_blob(&mut playback_strings, parsed.playback(source));
+        let tvg_id = parsed.tvg_id(source);
+        let tvg_span = if tvg_id.is_empty() {
             Span {
                 off: U32::new(0),
                 len: U32::new(0),
             }
         } else {
-            push_str_blob(&mut tvg_id_strings, &source.tvg_id)
+            push_str_blob(&mut tvg_id_strings, tvg_id)
         };
         channels_hot.push(ChannelHot {
             id_digest: ch.id_digest,
@@ -1489,12 +1505,14 @@ fn intern_guide_id<'a>(
 /// Each takes the first icon any of them names, so a row shows one icon
 /// whichever variant a client holds.
 fn intern_row_icons(
-    parsed: &[ParsedChannel],
+    parsed: &ParsedPlaylist,
     pending: &[PendingChannel],
     placements: &[variants::Placement],
 ) -> (Vec<u32>, Vec<Span>, Vec<u8>) {
+    let entries = parsed.entries();
+    let icons = parsed.icons();
     let mut channel_icons = vec![ABSENT_U32; pending.len()];
-    let mut icon_indices = HashMap::<&str, u32>::new();
+    let mut icon_remapping = vec![ABSENT_U32; icons.len()];
     let mut icon_spans = Vec::new();
     let mut icon_strings = Vec::new();
     let mut row_start = 0;
@@ -1506,13 +1524,20 @@ fn intern_row_icons(
         }
         let row_icon = pending[row_start..row_end]
             .iter()
-            .find_map(|channel| parsed[channel.source_index].icon.as_deref());
-        if let Some(icon) = row_icon {
-            let index = *icon_indices.entry(icon).or_insert_with(|| {
+            .find_map(|channel| entries[channel.source_index].icon_index());
+        if let Some(parsed_icon_idx) = row_icon {
+            let slot = &mut icon_remapping[parsed_icon_idx];
+            let index = if *slot != ABSENT_U32 {
+                *slot
+            } else {
                 let index = u32::try_from(icon_spans.len()).expect("icons fit in u32");
-                icon_spans.push(push_str_blob(&mut icon_strings, icon));
+                icon_spans.push(push_str_blob(
+                    &mut icon_strings,
+                    icons[parsed_icon_idx].as_ref(),
+                ));
+                *slot = index;
                 index
-            });
+            };
             channel_icons[row_start..row_end].fill(index);
         }
         row_start = row_end;

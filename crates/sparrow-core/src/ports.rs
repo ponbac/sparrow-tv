@@ -781,6 +781,16 @@ pub trait SnapshotStore: Send + Sync {
         Err(StoreError::Unavailable)
     }
 
+    /// Reports whether this adapter implements [`Self::revalidate_candidate`].
+    ///
+    /// Adapters that support activation only keep the default `false`, so core
+    /// falls back to normal stage activation when a `200 OK` response returns
+    /// byte-identical content (HTTP `304 Not Modified` carries no body and
+    /// therefore always calls [`Self::revalidate_candidate`] directly).
+    fn supports_revalidation(&self) -> bool {
+        false
+    }
+
     /// Atomically touches manifest freshness without replacing payload bytes.
     /// The returned handle must identify the same candidate and preserve its
     /// source, length, checksum, and adoption state while applying exactly the

@@ -12,7 +12,7 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use futures_util::stream;
+use futures_util::{FutureExt, stream};
 use sparrow_core::{
     ChannelQuery, Clock, CoreAdapters, CoreError, CoreEvent, LifecycleSignal, PageLimit,
     PageRequest, PrivateSourceValidators, RefreshOutcome, RefreshSkipReason, RefreshTrigger,
@@ -1540,4 +1540,372 @@ fn utc(value: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(value)
         .expect("valid fixture timestamp")
         .with_timezone(&Utc)
+}
+
+#[tokio::test]
+async fn byte_identical_modified_response_revalidates_in_place_and_replaces_validators() {
+    let clock = ControlledClock::at("2026-08-29T12:00:00Z");
+    let source = RefreshSource::default();
+    let snapshots = MemorySnapshotStore::default();
+    source.push_modified_with(
+        SourceKind::M3u,
+        INITIAL_M3U,
+        validators(Some("m3u-v1"), Some("Sat, 29 Aug 2026 12:00:00 GMT")),
+        None,
+    );
+    source.push_modified_with(
+        SourceKind::Epg,
+        INITIAL_EPG,
+        validators(Some("epg-v1"), None),
+        None,
+    );
+    let core = bootstrap(&source, &snapshots, &clock, true).await;
+    let initial_generation = core.status().generation().expect("initial generation");
+    let initial_activations = snapshots.activation_count();
+    let mut events = core.subscribe();
+    let _ = events.recv().await;
+
+    // 200 OK with identical bytes and new validators (EPG omits ETag, so the old
+    // ETag must be replaced rather than merged like 304).
+    clock.set("2026-08-29T18:00:00Z");
+    source.push_modified_with(
+        SourceKind::M3u,
+        INITIAL_M3U,
+        validators(Some("m3u-v2"), None),
+        None,
+    );
+    source.push_modified_with(
+        SourceKind::Epg,
+        INITIAL_EPG,
+        PrivateSourceValidators::default(),
+        None,
+    );
+
+    let report = core.refresh(RefreshTrigger::Manual).await;
+    assert!(matches!(
+        report.m3u(),
+        RefreshOutcome::NotModified { validated_at } if *validated_at == utc("2026-08-29T18:00:00Z")
+    ));
+    assert!(matches!(
+        report.epg(),
+        Some(RefreshOutcome::NotModified { validated_at }) if *validated_at == utc("2026-08-29T18:00:00Z")
+    ));
+    assert_eq!(core.status().generation(), Some(initial_generation));
+    assert_eq!(
+        snapshots.activation_count(),
+        initial_activations,
+        "unchanged 200 OK should revalidate instead of activating a new slot"
+    );
+    while let Some(Some(event)) = events.recv().now_or_never() {
+        assert!(
+            !matches!(event, CoreEvent::CatalogPublished { .. }),
+            "unchanged 200 OK must not publish a new catalog generation"
+        );
+    }
+
+    // Verify next request sends the replaced validators from the 200 OK.
+    clock.set("2026-08-30T00:00:00Z");
+    source.push(
+        SourceKind::M3u,
+        SourceAction::NotModified(PrivateSourceValidators::default()),
+    );
+    source.push_modified(SourceKind::Epg, INITIAL_EPG);
+    let _ = core.refresh(RefreshTrigger::Manual).await;
+    assert_eq!(
+        source.request(SourceKind::M3u, 2),
+        validators(Some("m3u-v2"), None)
+    );
+    assert_eq!(
+        source.request(SourceKind::Epg, 2),
+        PrivateSourceValidators::default()
+    );
+}
+
+#[tokio::test]
+async fn activation_only_snapshot_store_succeeds_on_identical_modified_responses() {
+    use sparrow_core::{
+        SnapshotCandidate, SnapshotStage, SnapshotStageRequest, SnapshotStore, StoreError,
+        ValidatedStage,
+    };
+    use std::io::BufRead;
+
+    /// Minimal adapter implementing only staging + activation (default
+    /// `supports_revalidation() == false` and default `revalidate_candidate`).
+    struct ActivationOnlyStore {
+        inner: MemorySnapshotStore,
+    }
+
+    #[async_trait]
+    impl SnapshotStore for ActivationOnlyStore {
+        fn begin_stage(&self, request: SnapshotStageRequest) -> Result<SnapshotStage, StoreError> {
+            self.inner.begin_stage(request)
+        }
+
+        async fn append(&self, stage: &SnapshotStage, chunk: Bytes) -> Result<(), StoreError> {
+            self.inner.append(stage, chunk).await
+        }
+
+        async fn open_staged(
+            &self,
+            stage: &SnapshotStage,
+        ) -> Result<Box<dyn BufRead + Send>, StoreError> {
+            self.inner.open_staged(stage).await
+        }
+
+        async fn prepare_activation(&self, validated: &ValidatedStage) -> Result<(), StoreError> {
+            self.inner.prepare_activation(validated).await
+        }
+
+        fn activate(&self, validated: &ValidatedStage) -> Result<SnapshotCandidate, StoreError> {
+            self.inner.activate(validated)
+        }
+
+        fn discard(&self, stage: SnapshotStage) -> Result<(), StoreError> {
+            self.inner.discard(stage)
+        }
+    }
+
+    let clock = ControlledClock::at("2026-08-29T12:00:00Z");
+    let source = RefreshSource::default();
+    let store = Arc::new(ActivationOnlyStore {
+        inner: MemorySnapshotStore::default(),
+    });
+    source.push_modified(SourceKind::M3u, INITIAL_M3U);
+    let core = SparrowCore::bootstrap(
+        Some(configuration(
+            "https://provider.fixture.invalid/channels.m3u",
+            None,
+        )),
+        CoreAdapters::new(Arc::new(source.clone()), store, Arc::new(clock.clone())),
+    )
+    .await
+    .expect("bootstrap succeeds");
+
+    clock.set("2026-08-29T18:00:00Z");
+    source.push_modified(SourceKind::M3u, INITIAL_M3U);
+    let report = core.refresh(RefreshTrigger::Manual).await;
+    assert!(
+        matches!(
+            report.m3u(),
+            RefreshOutcome::Updated { validated_at } if *validated_at == utc("2026-08-29T18:00:00Z")
+        ),
+        "activation-only store must fall back to activation on identical 200 OK, got {:?}",
+        report.m3u()
+    );
+}
+
+#[tokio::test]
+async fn byte_identical_modified_response_propagates_discard_failure_without_advancing_freshness() {
+    use sparrow_core::{
+        SnapshotCandidate, SnapshotOperation, SnapshotRevalidation, SnapshotStage,
+        SnapshotStageRequest, SnapshotStore, StoreError, ValidatedStage,
+    };
+    use std::io::BufRead;
+
+    struct DiscardFailingStore {
+        inner: MemorySnapshotStore,
+        fail_discard: AtomicBool,
+    }
+
+    #[async_trait]
+    impl SnapshotStore for DiscardFailingStore {
+        fn supports_revalidation(&self) -> bool {
+            true
+        }
+
+        async fn revalidate_candidate(
+            &self,
+            candidate: &SnapshotCandidate,
+            revalidation: &SnapshotRevalidation,
+        ) -> Result<SnapshotCandidate, StoreError> {
+            self.inner
+                .revalidate_candidate(candidate, revalidation)
+                .await
+        }
+
+        fn begin_stage(&self, request: SnapshotStageRequest) -> Result<SnapshotStage, StoreError> {
+            self.inner.begin_stage(request)
+        }
+
+        async fn append(&self, stage: &SnapshotStage, chunk: Bytes) -> Result<(), StoreError> {
+            self.inner.append(stage, chunk).await
+        }
+
+        async fn open_staged(
+            &self,
+            stage: &SnapshotStage,
+        ) -> Result<Box<dyn BufRead + Send>, StoreError> {
+            self.inner.open_staged(stage).await
+        }
+
+        async fn prepare_activation(&self, validated: &ValidatedStage) -> Result<(), StoreError> {
+            self.inner.prepare_activation(validated).await
+        }
+
+        fn activate(&self, validated: &ValidatedStage) -> Result<SnapshotCandidate, StoreError> {
+            self.inner.activate(validated)
+        }
+
+        fn discard(&self, stage: SnapshotStage) -> Result<(), StoreError> {
+            if self.fail_discard.load(Ordering::Acquire) {
+                return Err(StoreError::Unavailable);
+            }
+            self.inner.discard(stage)
+        }
+    }
+
+    let clock = ControlledClock::at("2026-08-29T12:00:00Z");
+    let source = RefreshSource::default();
+    let store = Arc::new(DiscardFailingStore {
+        inner: MemorySnapshotStore::default(),
+        fail_discard: AtomicBool::new(false),
+    });
+    source.push_modified(SourceKind::M3u, INITIAL_M3U);
+    let core = SparrowCore::bootstrap(
+        Some(configuration(
+            "https://provider.fixture.invalid/channels.m3u",
+            None,
+        )),
+        CoreAdapters::new(
+            Arc::new(source.clone()),
+            Arc::clone(&store) as Arc<_>,
+            Arc::new(clock.clone()),
+        ),
+    )
+    .await
+    .expect("bootstrap succeeds");
+
+    store.fail_discard.store(true, Ordering::Release);
+    clock.set("2026-08-29T18:00:00Z");
+    source.push_modified(SourceKind::M3u, INITIAL_M3U);
+    let report = core.refresh(RefreshTrigger::Manual).await;
+    assert!(matches!(
+        report.m3u(),
+        RefreshOutcome::Failed {
+            failure: SafeFailure::Snapshot {
+                kind: SourceKind::M3u,
+                operation: SnapshotOperation::Discard,
+                reason: StoreError::Unavailable,
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        core.status().m3u(),
+        SourceState::Failed {
+            validated_at: Some(validated_at),
+            ..
+        } if *validated_at == utc("2026-08-29T12:00:00Z")
+    ));
+}
+
+#[tokio::test]
+async fn small_network_chunks_are_batched_before_snapshot_store_append() {
+    use sparrow_core::{
+        SnapshotCandidate, SnapshotStage, SnapshotStageRequest, SnapshotStore, StoreError,
+        ValidatedStage,
+    };
+    use std::{io::BufRead, sync::atomic::AtomicUsize};
+
+    struct ChunkCountingStore {
+        inner: MemorySnapshotStore,
+        appends: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl SnapshotStore for ChunkCountingStore {
+        fn begin_stage(&self, request: SnapshotStageRequest) -> Result<SnapshotStage, StoreError> {
+            self.inner.begin_stage(request)
+        }
+
+        async fn append(&self, stage: &SnapshotStage, chunk: Bytes) -> Result<(), StoreError> {
+            self.appends.fetch_add(1, Ordering::Relaxed);
+            self.inner.append(stage, chunk).await
+        }
+
+        async fn open_staged(
+            &self,
+            stage: &SnapshotStage,
+        ) -> Result<Box<dyn BufRead + Send>, StoreError> {
+            self.inner.open_staged(stage).await
+        }
+
+        async fn prepare_activation(&self, validated: &ValidatedStage) -> Result<(), StoreError> {
+            self.inner.prepare_activation(validated).await
+        }
+
+        fn activate(&self, validated: &ValidatedStage) -> Result<SnapshotCandidate, StoreError> {
+            self.inner.activate(validated)
+        }
+
+        fn discard(&self, stage: SnapshotStage) -> Result<(), StoreError> {
+            self.inner.discard(stage)
+        }
+    }
+
+    struct FragmentedSource {
+        chunks: Vec<Bytes>,
+    }
+
+    #[async_trait]
+    impl SourceAccess for FragmentedSource {
+        async fn open(
+            &self,
+            _request: SourceRequest,
+        ) -> Result<SourceResponse, SourceAccessFailure> {
+            let total: u64 = self.chunks.iter().map(|c| c.len() as u64).sum();
+            let stream: SourceByteStream =
+                Box::pin(stream::iter(self.chunks.clone().into_iter().map(Ok)));
+            Ok(SourceResponse::new(Some(total), stream))
+        }
+    }
+
+    // Build a ~600 KiB valid M3U fragmented into 1 KiB chunks + empty chunks + one 300 KiB chunk.
+    let mut raw = String::from("#EXTM3U\n");
+    for i in 0..7_000 {
+        use std::fmt::Write;
+        let _ = writeln!(
+            raw,
+            "#EXTINF:-1 group-title=\"Live\",Channel {i:05}\nhttps://media.fixture.invalid/live/{i}.ts"
+        );
+    }
+    let bytes = raw.into_bytes();
+    assert!(bytes.len() > 550 * 1024);
+    let mut chunks = Vec::new();
+    let split = 300 * 1024;
+    chunks.push(Bytes::new());
+    for piece in bytes[..split].chunks(1024) {
+        chunks.push(Bytes::copy_from_slice(piece));
+    }
+    chunks.push(Bytes::new());
+    chunks.push(Bytes::copy_from_slice(&bytes[split..]));
+    let input_chunk_count = chunks.len();
+
+    let store = Arc::new(ChunkCountingStore {
+        inner: MemorySnapshotStore::default(),
+        appends: AtomicUsize::new(0),
+    });
+    let core = SparrowCore::bootstrap(
+        Some(configuration(
+            "https://provider.fixture.invalid/batched.m3u",
+            None,
+        )),
+        CoreAdapters::new(
+            Arc::new(FragmentedSource { chunks }),
+            Arc::clone(&store) as Arc<_>,
+            Arc::new(ControlledClock::at("2026-08-29T12:00:00Z")),
+        ),
+    )
+    .await
+    .expect("bootstrap succeeds");
+
+    let appends = store.appends.load(Ordering::Relaxed);
+    assert!(
+        appends <= 4 && input_chunk_count > 300,
+        "expected small chunks ({input_chunk_count}) to batch into <= 4 appends, saw {appends}"
+    );
+    let page = core
+        .list_channels(ChannelQuery::all(PageRequest::first(limit())))
+        .expect("batched catalog is browsable");
+    assert_eq!(page.items()[0].name(), "Channel 00000");
 }

@@ -806,17 +806,19 @@ pub(crate) fn has_channel_icon_shape(value: &str) -> bool {
             .any(|character| character.is_whitespace() || character.is_control())
 }
 
-/// Accepts a trimmed `tvg-logo` value as a Channel Icon location: the shape
-/// above, parsed as an `http` or `https` URL with a host and no userinfo. The
-/// value itself is kept unchanged.
-pub(crate) fn is_channel_icon_location(value: &str) -> bool {
-    has_channel_icon_shape(value)
-        && Url::parse(value).ok().is_some_and(|url| {
-            matches!(url.scheme(), "http" | "https")
-                && url.has_host()
-                && url.username().is_empty()
-                && url.password().is_none()
-        })
+/// Parses `value` when it satisfies [`has_channel_icon_shape`] and is an `http`
+/// or `https` URL with a host and no userinfo. The caller keeps the input text
+/// unchanged.
+pub(crate) fn parse_channel_icon_url(value: &str) -> Option<Url> {
+    if !has_channel_icon_shape(value) {
+        return None;
+    }
+    Url::parse(value).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
