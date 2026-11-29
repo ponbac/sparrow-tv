@@ -1,4 +1,4 @@
-import { type QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -28,9 +28,6 @@ import {
   type GuideWindow,
   type GuideWindowChannel,
   type GuideWindowInput,
-  type InstalledPlaybackSession,
-  type InstalledPlaybackTransport,
-  type InstalledSparrowClient,
   type ListChannelsInput,
   type ListGroupsInput,
   type Page,
@@ -41,49 +38,23 @@ import {
   type SearchInput,
   type SearchPageInput,
   type SearchResults,
-  type SourceConfigurationInput,
+  type SparrowClient,
   type SparrowEvent,
   type StartPlaybackInput,
 } from "../../client/contracts";
 import { channelFixture } from "../../test/channel-fixture";
 import { stubViewport } from "../../test/theater-viewport";
-import type { InstalledPlaybackEngine } from "../playback/installed-playback-engine";
 import type { HostedPlaybackEngine } from "../playback/mpegts-engine";
 import { BOARD_GROUP_EXCLUSIONS_STORAGE_KEY } from "../guide/board-group-roster";
-import { VARIANT_PREFERENCES_STORAGE_KEY } from "../guide/use-variant-preferences";
-import { androidPortFixture } from "../../test/android-port-fixture";
-import {
-  createAndroidPlayerBridge,
-  type AndroidPlayerBridge,
-} from "../playback/android-player-bridge";
 import { CatalogBrowser } from "./catalog-browser";
-import { prefetchTelevisionGuide } from "./use-guide-catalog";
-
-// The Android shell's bridge, which a test may stand in for. Null, as in
-// every target that is not Android, unless a test sets it.
-const androidBridge = vi.hoisted(() => ({
-  current: null as AndroidPlayerBridge | null,
-}));
-vi.mock("../playback/android-player-bridge", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../playback/android-player-bridge")>();
-  return {
-    ...actual,
-    get androidPlayerBridge() {
-      return androidBridge.current;
-    },
-  };
-});
 
 afterEach(() => {
   cleanup();
-  androidBridge.current = null;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
   Reflect.deleteProperty(document, "fullscreenElement");
   Reflect.deleteProperty(document, "exitFullscreen");
-  document.documentElement.removeAttribute("data-television");
 });
 
 const HOSTED_CAPABILITIES = clientSchemas.capabilities.parse({
@@ -99,20 +70,6 @@ const FRESH_STATUS = clientSchemas.status.parse({
   configuration: { configured: true, epgConfigured: true },
   m3u: { _tag: "fresh", validatedAt: "2026-08-30T10:00:00Z" },
   epg: { _tag: "fresh", validatedAt: "2026-08-30T10:00:01Z" },
-});
-
-const NOT_CONFIGURED_STATUS = clientSchemas.status.parse({
-  generation: null,
-  configuration: { configured: false, epgConfigured: false },
-  m3u: { _tag: "unavailable", failure: null },
-  epg: null,
-});
-
-const CONFIGURED_WITHOUT_GENERATION_STATUS = clientSchemas.status.parse({
-  generation: null,
-  configuration: { configured: true, epgConfigured: false },
-  m3u: { _tag: "unavailable", failure: null },
-  epg: null,
 });
 
 const RETAINED_STATUS = clientSchemas.status.parse({
@@ -196,10 +153,6 @@ const EMPTY_SEARCH_RESULTS = clientSchemas.searchResults.parse({
 });
 
 interface FakeBehavior {
-  /** Whether the device lets the page draw over the picture. */
-  readonly pictureOverlay?: boolean;
-  /** What a Playback Session opens; the default plays in the page. */
-  readonly transport?: InstalledPlaybackTransport;
   readonly status?: (
     options: ClientRequestOptions | undefined,
   ) => Promise<ClientResult<CatalogStatus>>;
@@ -215,13 +168,9 @@ interface FakeBehavior {
   readonly search?: (
     input: SearchInput,
   ) => Promise<ClientResult<SearchResults>>;
-  readonly replaceConfiguration?: (
-    input: SourceConfigurationInput,
-  ) => Promise<ClientResult<CatalogStatus>>;
 }
 
-class FakeSparrowClient implements InstalledSparrowClient {
-  installedSessionCount = 0;
+class FakeSparrowClient implements SparrowClient {
   readonly statusInputs: (ClientRequestOptions | undefined)[] = [];
   readonly groupInputs: ListGroupsInput[] = [];
   readonly guideInputs: GuideWindowInput[] = [];
@@ -230,18 +179,12 @@ class FakeSparrowClient implements InstalledSparrowClient {
   readonly scheduleInputs: ScheduleInput[] = [];
   readonly searchInputs: SearchInput[] = [];
   readonly playbackInputs: StartPlaybackInput[] = [];
-  readonly configurationInputs: SourceConfigurationInput[] = [];
   readonly eventListeners = new Set<(event: SparrowEvent) => void>();
 
   constructor(private readonly behavior: FakeBehavior = {}) {}
 
   capabilities(): Promise<ClientResult<Capabilities>> {
-    return Promise.resolve(
-      success({
-        ...HOSTED_CAPABILITIES,
-        pictureOverlay: this.behavior.pictureOverlay ?? true,
-      }),
-    );
+    return Promise.resolve(success(HOSTED_CAPABILITIES));
   }
 
   status(options?: ClientRequestOptions): Promise<ClientResult<CatalogStatus>> {
@@ -350,67 +293,9 @@ class FakeSparrowClient implements InstalledSparrowClient {
       ),
     );
   }
-
-  replaceSourceConfiguration(
-    input: SourceConfigurationInput,
-  ): Promise<ClientResult<CatalogStatus>> {
-    this.configurationInputs.push(input);
-    return (
-      this.behavior.replaceConfiguration?.(input) ??
-      Promise.resolve(success(FRESH_STATUS))
-    );
-  }
-
-  createPlaybackSession(): InstalledPlaybackSession {
-    this.installedSessionCount += 1;
-    const transport: InstalledPlaybackTransport = this.behavior.transport ?? {
-      _tag: "tauri-native-stream",
-      streamHandle: clientSchemas.nativeStreamHandle.parse(
-        `stream1_${"b".repeat(16)}`,
-      ),
-      presentation: "webview-mse",
-      tracks: [],
-      selection: { _tag: "none" },
-    };
-    return {
-      start: async () => success(transport),
-      reopen: async () => success(transport),
-      restart: async () => success(transport),
-      read: async () => success(new ArrayBuffer(0)),
-      startAndroidPresentation: async () =>
-        failure({
-          _tag: "transport",
-          retryable: false,
-          message: "not used in this test",
-        }),
-      controlMpv: async () => success(undefined),
-      suspend: async () => success(undefined),
-      setActivity: async () => success(undefined),
-      stop: async () => success(undefined),
-    };
-  }
-
-  readPlayback(): Promise<ClientResult<ArrayBuffer>> {
-    return Promise.resolve(success(new ArrayBuffer(0)));
-  }
-
-  stopPlayback(): Promise<ClientResult<void>> {
-    return Promise.resolve(success(undefined));
-  }
 }
 
 describe("CatalogBrowser shell", () => {
-  it("opens the installed saved guide while the device is offline", async () => {
-    onlineManager.setOnline(false);
-    try {
-      renderInstalledBrowser(new FakeSparrowClient());
-      expect(await screen.findByLabelText("Programme guide")).toBeVisible();
-      expect(screen.queryByRole("heading", { name: "Opening your channels" })).not.toBeInTheDocument();
-    } finally {
-      onlineManager.setOnline(true);
-    }
-  });
-
   it("shows the one initial status loader before mounting the shell", async () => {
     const status = deferred<ClientResult<CatalogStatus>>();
     const client = new FakeSparrowClient({ status: () => status.promise });
@@ -431,52 +316,6 @@ describe("CatalogBrowser shell", () => {
     expect(
       screen.queryByRole("heading", { name: "Opening your channels" }),
     ).not.toBeInTheDocument();
-  });
-
-  it("opens the TV Guide in its final shell while the saved catalog is opening", async () => {
-    document.documentElement.setAttribute("data-television", "");
-    const status = deferred<ClientResult<CatalogStatus>>();
-    const client = new FakeSparrowClient({
-      pictureOverlay: false,
-      status: () => status.promise,
-    });
-    const queries = createSparrowQueryClient("installed");
-    const opening = prefetchTelevisionGuide(queries, client);
-    render(
-      <QueryClientProvider client={queries}>
-        <CatalogBrowser client={client} runtime="installed" />
-      </QueryClientProvider>,
-    );
-
-    const guide = screen.getByLabelText("Programme guide");
-    const board = guide.querySelector(".programme-guide__board");
-    expect(board).toHaveAttribute("aria-busy", "true");
-    expect(screen.queryByText("Add your sources")).not.toBeInTheDocument();
-
-    await act(async () => {
-      status.resolve(success(FRESH_STATUS));
-      await opening;
-    });
-
-    expect(await within(guide).findByRole("button", { name: "Tune World News" })).toBeVisible();
-    expect(client.guideInputs).toHaveLength(1);
-    expect(client.groupInputs).toHaveLength(1);
-    expect(board).toHaveAttribute("aria-busy", "false");
-  });
-
-  it("uses the completed TV startup status when the Guide mounts", async () => {
-    document.documentElement.setAttribute("data-television", "");
-    const client = new FakeSparrowClient({ pictureOverlay: false });
-    const status = vi.spyOn(client, "status");
-    const queries = createSparrowQueryClient("installed");
-    await prefetchTelevisionGuide(queries, client);
-    render(
-      <QueryClientProvider client={queries}>
-        <CatalogBrowser client={client} runtime="installed" />
-      </QueryClientProvider>,
-    );
-    expect(await screen.findByRole("button", { name: "Tune World News" })).toBeVisible();
-    expect(status).toHaveBeenCalledTimes(1);
   });
 
   it("replaces a parallel bootstrap guide from an older generation", async () => {
@@ -642,7 +481,7 @@ describe("CatalogBrowser shell", () => {
 
   it("reconciles status before retrying a missed guide generation", async () => {
     let statusGeneration = 7;
-    const publishedGeneration = 8;
+    let publishedGeneration = 8;
     const client = new FakeSparrowClient({
       status: async () =>
         success(
@@ -667,14 +506,15 @@ describe("CatalogBrowser shell", () => {
           }),
         ),
     });
-    renderInstalledBrowser(client);
+    renderHostedBrowser(client);
 
     expect(
       await screen.findByRole("button", { name: "Try again" }),
     ).toBeVisible();
     expect(client.statusInputs).toHaveLength(1);
-    expect(client.groupInputs).toHaveLength(1);
-    expect(client.guideInputs).toHaveLength(1);
+    expect(client.groupInputs).toHaveLength(2);
+    expect(client.guideInputs).toHaveLength(2);
+    publishedGeneration = 9;
     statusGeneration = publishedGeneration;
 
     await userEvent
@@ -685,8 +525,8 @@ describe("CatalogBrowser shell", () => {
       await screen.findByRole("button", { name: "Tune World News" }),
     ).toBeVisible();
     expect(client.statusInputs).toHaveLength(2);
-    expect(client.groupInputs).toHaveLength(2);
-    expect(client.guideInputs).toHaveLength(2);
+    expect(client.groupInputs).toHaveLength(3);
+    expect(client.guideInputs).toHaveLength(3);
   });
 
   it("reconciles status before repeating a mismatched board search", async () => {
@@ -732,7 +572,7 @@ describe("CatalogBrowser shell", () => {
           }),
         ),
     });
-    renderInstalledBrowser(client);
+    renderHostedBrowser(client);
     const user = userEvent.setup();
 
     await user.click(
@@ -1032,59 +872,6 @@ describe("CatalogBrowser shell", () => {
     ]);
   });
 
-  it("steps down once on a TV source timeout using the open Guide, then honors a fresh tune", async () => {
-    document.documentElement.setAttribute("data-television", "");
-    const fhd = channelFixture({
-      ...SVT1_HD, id: "svt1-fhd", name: "SVT1 FHD",
-      variant: { quality: "fhd", baseName: "SVT1" },
-    });
-    const neighbourhood = deferred<void>();
-    const client = new FakeSparrowClient({
-      pictureOverlay: false,
-      transport: {
-        _tag: "tauri-native-stream", presentation: "android-media3",
-        streamHandle: clientSchemas.nativeStreamHandle.parse(`stream1_${"b".repeat(16)}`),
-        tracks: [], selection: { _tag: "none" },
-      },
-      guide: async (input) => {
-        if (input.around) await neighbourhood.promise;
-        return success(guidePage(input, {
-          rows: [SVT1_SD, SVT1_HD, fhd, WORLD_NEWS].map(channel =>
-            guideRow(channel, input, "Rapport")),
-        }));
-      },
-    });
-    const first = client.createPlaybackSession();
-    const sessions = vi.spyOn(client, "createPlaybackSession").mockReturnValueOnce({
-      ...first,
-      start: async () => failure({ _tag: "playback-failed", reason: "timed-out", retryable: true }),
-    });
-    let stall = () => {};
-    const engine: InstalledPlaybackEngine = { start: request => {
-      stall = () => request.onFailure("stream-interrupted", true);
-      request.onPlaying();
-      return { stop: () => undefined };
-    }};
-    renderBrowser(<CatalogBrowser client={client} runtime="installed" playbackEngine={engine} />, "installed");
-    const row = await screen.findByRole("button", { name: "Tune SVT1" });
-    fireEvent.click(row);
-    await screen.findByText("FHD stalled. Switched to HD.");
-    expect(sessions).toHaveBeenNthCalledWith(1, { id: fhd.id });
-    expect(sessions).toHaveBeenNthCalledWith(2, { id: SVT1_HD.id });
-    await act(async () => stall());
-    expect(sessions).toHaveBeenCalledTimes(2);
-    fireEvent.click(row);
-    await waitFor(() => expect(sessions).toHaveBeenNthCalledWith(3, { id: fhd.id }));
-
-    // A remote zap already in progress takes precedence over a second fallback.
-    await act(async () => neighbourhood.resolve());
-    const next = await screen.findByRole("button", { name: /Next channel, .*World News/u });
-    fireEvent.click(next);
-    await act(async () => stall());
-    await waitFor(() => expect(sessions).toHaveBeenNthCalledWith(4, { id: WORLD_NEWS.id }));
-    expect(sessions).toHaveBeenCalledTimes(4);
-  });
-
   it("plays a row's best quality until the viewer picks another, and remembers the pick", async () => {
     const client = new FakeSparrowClient({ guide: variantGuide });
     const user = userEvent.setup();
@@ -1369,80 +1156,6 @@ describe("CatalogBrowser shell", () => {
     ]);
   });
 
-  it.each([
-    {
-      name: "unconfigured",
-      status: NOT_CONFIGURED_STATUS,
-      title: "Add your sources",
-      detail: "Open Sources to set up this device before browsing.",
-    },
-    {
-      name: "configured without a generation",
-      status: CONFIGURED_WITHOUT_GENERATION_STATUS,
-      title: "Waiting for the first catalog",
-      detail: "The sources have not loaded yet.",
-    },
-  ])(
-    "keeps installed browse off when $name",
-    async ({ status, title, detail }) => {
-      const client = new FakeSparrowClient({
-        status: async () => success(status),
-      });
-
-      renderInstalledBrowser(client);
-
-      expect(await screen.findByText(title)).toBeVisible();
-      expect(screen.getByText(detail)).toBeVisible();
-      expect(client.groupInputs).toHaveLength(0);
-      expect(client.guideInputs).toHaveLength(0);
-      expect(client.channelListInputs).toHaveLength(0);
-      expect(client.scheduleInputs).toHaveLength(0);
-    },
-  );
-
-  it("applies private installed configuration, clears its fields, and begins browsing", async () => {
-    const client = new FakeSparrowClient({
-      status: async () => success(NOT_CONFIGURED_STATUS),
-    });
-    const user = userEvent.setup();
-    renderInstalledBrowser(client);
-
-    await screen.findByText("Add your sources");
-    await user.click(screen.getByRole("button", { name: "Sources" }));
-    const m3u = await screen.findByLabelText("Channel source (required)");
-    const epg = screen.getByLabelText("Guide source (optional)");
-    const privateM3u = "https://viewer:secret@provider.invalid/list.m3u";
-    const privateEpg = "https://viewer:secret@provider.invalid/guide.xml";
-
-    expect(m3u).toHaveAttribute("autocomplete", "off");
-    await user.type(m3u, privateM3u);
-    await user.type(epg, privateEpg);
-    await user.click(
-      screen.getByRole("button", { name: "Save sources" }),
-    );
-
-    expect(
-      await screen.findByText(
-        "Sources saved. The source status updates as the catalog is built.",
-      ),
-    ).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Close sources" }));
-    expect(
-      await screen.findByRole("button", { name: "Tune World News" }),
-    ).toBeVisible();
-    expect(client.configurationInputs).toHaveLength(1);
-    expect(client.configurationInputs[0]).toMatchObject({
-      m3uLocation: privateM3u,
-      epgLocation: privateEpg,
-    });
-    expect(m3u).toHaveValue("");
-    expect(epg).toHaveValue("");
-    expect(document.body).not.toHaveTextContent(privateM3u);
-    expect(document.body).not.toHaveTextContent(privateEpg);
-    expect(client.groupInputs).toHaveLength(1);
-    expect(client.guideInputs).toHaveLength(1);
-  });
-
   it("keeps hosted Sources read-only and free of source-location controls", async () => {
     const client = new FakeSparrowClient();
     const user = userEvent.setup();
@@ -1460,11 +1173,10 @@ describe("CatalogBrowser shell", () => {
       within(dialog).queryByLabelText("Channel source (required)"),
     ).not.toBeInTheDocument();
     expect(
-      within(dialog).getByRole("region", {
+      await within(dialog).findByRole("region", {
         name: "Safe source diagnostics",
       }),
     ).not.toHaveTextContent("http");
-    expect(client.configurationInputs).toHaveLength(0);
   });
 
   it("marks a retained catalog without hiding its usable guide", async () => {
@@ -1519,26 +1231,26 @@ describe("CatalogBrowser shell", () => {
     const client = new FakeSparrowClient({
       groups: async () => {
         groupAttempts += 1;
-        return groupAttempts === 1
+        return groupAttempts <= 2
           ? failure({ _tag: "service-unavailable" })
           : success(GROUPS_PAGE);
       },
       guide: async (input) => {
         guideAttempts += 1;
-        return guideAttempts === 1
+        return guideAttempts <= 2
           ? failure({ _tag: "service-unavailable" })
           : success(defaultGuidePage(input));
       },
     });
     const user = userEvent.setup();
-    renderInstalledBrowser(client);
+    renderHostedBrowser(client);
 
     expect(
       await screen.findByRole("button", { name: "Try again" }),
     ).toBeVisible();
     expect(client.statusInputs).toHaveLength(1);
-    expect(client.groupInputs).toHaveLength(1);
-    expect(client.guideInputs).toHaveLength(1);
+    expect(client.groupInputs).toHaveLength(2);
+    expect(client.guideInputs).toHaveLength(2);
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
 
@@ -1546,8 +1258,8 @@ describe("CatalogBrowser shell", () => {
       await screen.findByRole("button", { name: "Tune World News" }),
     ).toBeVisible();
     expect(client.statusInputs).toHaveLength(1);
-    expect(client.groupInputs).toHaveLength(2);
-    expect(client.guideInputs).toHaveLength(2);
+    expect(client.groupInputs).toHaveLength(3);
+    expect(client.guideInputs).toHaveLength(3);
   });
 
   it("appends a guide continuation with its correlated cursor history", async () => {
@@ -1666,59 +1378,6 @@ describe("CatalogBrowser shell", () => {
     expect(await screen.findByText(GUIDE_UPDATE_FAILED)).toBeVisible();
     expect(screen.getByRole("button", { name: "More channels" })).toBeEnabled();
   });
-
-  it("Agent Control stop clears tune intent before the player commits", async () => {
-    const client = new FakeSparrowClient({ search: async () => success(clientSchemas.searchResults.parse({
-      generation: 7,
-      channels: { generation: 7, items: [WORLD_NEWS], next: null },
-      programmes: { generation: 7, items: [], next: null },
-    })) });
-    renderInstalledBrowser(client);
-    await screen.findByRole("button", { name: "Tune World News" });
-    const { dispatchAgentControl } = await import("../agent-control/agent-control-binding");
-    await act(async () => {
-      expect(await dispatchAgentControl({ _tag: "tune", term: "World News" })).toEqual({ ok: true, result: { _tag: "tuned", name: "World News" } });
-      expect(await dispatchAgentControl({ _tag: "stop" })).toEqual({ ok: true, result: { _tag: "stopped" } });
-    });
-    expect(client.installedSessionCount).toBe(0);
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Pick a channel");
-    // The tune test below pins both strings while a Channel plays.
-    expect(screen.queryByText("Loading the player…")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Stop stream" })).not.toBeInTheDocument();
-  });
-
-  it("tunes a Channel through Agent Control", async () => {
-    const client = new FakeSparrowClient({
-      search: async () =>
-        success(
-          clientSchemas.searchResults.parse({
-            generation: 7,
-            channels: {
-              generation: 7,
-              items: [WORLD_NEWS],
-              next: null,
-            },
-            programmes: { generation: 7, items: [], next: null },
-          }),
-        ),
-    });
-    renderInstalledBrowser(client);
-    await screen.findByRole("button", { name: "Tune World News" });
-
-    const { dispatchAgentControl } = await import(
-      "../agent-control/agent-control-binding"
-    );
-    await expect(
-      dispatchAgentControl({ _tag: "tune", term: "World News" }),
-    ).resolves.toEqual({
-      ok: true,
-      result: { _tag: "tuned", name: "World News" },
-    });
-    expect(
-      await screen.findByRole("heading", { level: 2, name: "World News" }),
-    ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Stop stream" })).toBeVisible();
-  });
 });
 
 describe("CatalogBrowser Theater layout", () => {
@@ -1808,13 +1467,10 @@ describe("CatalogBrowser Theater layout", () => {
     ).toBeInTheDocument();
   });
 
-  it.each([
-    ["hosted", renderHostedBrowser],
-    ["installed Linux", renderInstalledBrowser],
-  ] as const)("keeps %s desktop root fullscreen across guide, Stop and Channel changes", async (_runtime, renderShell) => {
+  it("keeps desktop root fullscreen across guide, Stop and Channel changes", async () => {
     stubViewport(true);
     const user = userEvent.setup();
-    renderShell(new FakeSparrowClient());
+    renderHostedBrowser(new FakeSparrowClient());
     await user.click(
       await screen.findByRole("button", { name: "Tune World News" }),
     );
@@ -1845,15 +1501,11 @@ describe("CatalogBrowser Theater layout", () => {
     }
   });
 
-  it.each([
-    ["hosted", renderHostedBrowser, true],
-    ["installed Linux", renderInstalledBrowser, true],
-    ["installed without picture overlay", renderInstalledBrowser, false],
-  ] as const)("takes only the %s player fullscreen on a phone, including after growing", async (_runtime, renderShell, pictureOverlay) => {
+  it("takes only the player fullscreen on a phone, including after growing", async () => {
     const viewport = stubViewport(false);
-    const client = new FakeSparrowClient({ pictureOverlay });
+    const client = new FakeSparrowClient();
     const user = userEvent.setup();
-    renderShell(client);
+    renderHostedBrowser(client);
     await user.click(
       await screen.findByRole("button", { name: "Tune World News" }),
     );
@@ -1895,14 +1547,11 @@ describe("CatalogBrowser Theater layout", () => {
         screen.getByRole("button", { name: "Exit fullscreen" }),
       );
       expect(screen.getByLabelText("World News live video")).toBe(video);
-      expect(client.playbackInputs.length + client.installedSessionCount).toBe(1);
+      expect(client.playbackInputs).toHaveLength(1);
 
       await user.click(screen.getByRole("button", { name: "Exit fullscreen" }));
       expect(document.fullscreenElement).toBeNull();
-      expect(requireShell()).toHaveAttribute(
-        "data-layout",
-        pictureOverlay ? "theater" : "pocket",
-      );
+      expect(requireShell()).toHaveAttribute("data-layout", "theater");
     } finally {
       root.restore();
       section.restore();
@@ -1986,107 +1635,6 @@ describe("CatalogBrowser Theater layout", () => {
     expect(requireMasthead()).toContainElement(
       screen.getByRole("button", { name: "Guide" }),
     );
-  });
-
-  it("stays pocket where the picture may not be covered: controls under it, and inside the player while that is fullscreen", async () => {
-    stubViewport(true);
-    const client = new FakeSparrowClient({ pictureOverlay: false });
-    const user = userEvent.setup();
-    renderInstalledBrowser(client);
-
-    await user.click(
-      await screen.findByRole("button", { name: "Tune World News" }),
-    );
-
-    // By the time the player shows its controls the device has answered.
-    const video = await screen.findByLabelText("World News live video");
-    const player = screen.getByRole("region", { name: "World News" });
-    const controls = () =>
-      screen.getByRole("group", { name: "Playback controls" });
-    expect(requireShell()).toHaveAttribute("data-layout", "pocket");
-    // Under the picture, clear of it: icon controls in the info block, with
-    // a More menu that opens away from the picture.
-    await waitFor(() =>
-      expect(requireControlsSlot()).toContainElement(controls()),
-    );
-    expect(controls()).toHaveAttribute("data-variant", "compact");
-    expect(
-      screen.queryByRole("button", { name: "Copy diagnostics" }),
-    ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "More" }));
-    expect(await screen.findByRole("menu")).toHaveAttribute(
-      "data-side",
-      "bottom",
-    );
-    expect(
-      screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Restart", "Copy diagnostics"]);
-    await user.keyboard("{Escape}");
-
-    // Full screen takes the player alone, so its controls move inside it as
-    // the bar, with the More menu's actions as plain buttons.
-    const root = stubRequestFullscreen(document.documentElement);
-    const section = stubRequestFullscreen(player, { enters: true });
-    try {
-      await user.click(screen.getByRole("button", { name: "Full screen" }));
-      await waitFor(() => expect(section.request).toHaveBeenCalledTimes(1));
-      expect(root.request).not.toHaveBeenCalled();
-      await waitFor(() =>
-        expect(controls()).toHaveAttribute("data-variant", "bar"),
-      );
-      expect(player).toContainElement(controls());
-      expect(requireControlsSlot()).toBeEmptyDOMElement();
-      expect(
-        within(controls()).getByRole("button", { name: "Restart" }),
-      ).toBeInTheDocument();
-      expect(
-        within(controls()).getByRole("button", { name: "Copy diagnostics" }),
-      ).toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "More" }),
-      ).not.toBeInTheDocument();
-      expect(requireShell()).toHaveAttribute("data-layout", "pocket");
-      expect(screen.getByLabelText("World News live video")).toBe(video);
-
-      act(() => section.exit());
-
-      expect(controls()).toHaveAttribute("data-variant", "compact");
-      expect(requireControlsSlot()).toContainElement(controls());
-      expect(screen.getByLabelText("World News live video")).toBe(video);
-      expect(client.installedSessionCount).toBe(1);
-    } finally {
-      root.restore();
-      section.restore();
-    }
-  });
-
-  it("moves an installed device that allows it into the Theater layout", async () => {
-    stubViewport(true);
-    renderInstalledBrowser(new FakeSparrowClient());
-
-    await screen.findByRole("button", { name: "Tune World News" });
-
-    await waitFor(() =>
-      expect(requireShell()).toHaveAttribute("data-layout", "theater"),
-    );
-  });
-
-  it("keeps the guide open while the picture plays in the mpv window", async () => {
-    stubViewport(true);
-    const client = new FakeSparrowClient({ transport: { _tag: "linux-mpv" } });
-    const user = userEvent.setup();
-    renderInstalledBrowser(client);
-    await waitFor(() =>
-      expect(requireShell()).toHaveAttribute("data-layout", "theater"),
-    );
-
-    await user.click(
-      await screen.findByRole("button", { name: "Tune World News" }),
-    );
-
-    expect(await screen.findByText("Playing in mpv")).toBeVisible();
-    expect(requireShell()).toHaveAttribute("data-mode", "guide");
-    expect(screen.getByRole("button", { name: "Guide" })).toBeDisabled();
   });
 
   it("opens and closes the guide with G, returns to the picture with Esc, and goes to search with /", async () => {
@@ -2205,36 +1753,6 @@ describe("CatalogBrowser Theater layout", () => {
     );
   });
 
-  it("shows the next Channel at once on an arrow press and tunes it when no other press follows", async () => {
-    const client = new FakeSparrowClient();
-    const { shell, heading } = await watchWorldNews(
-      renderHostedBrowser,
-      client,
-    );
-    const rail = screen.getByRole("navigation", { name: "Nearby channels" });
-    expect(heading).toHaveTextContent("Live Bulletin");
-
-    fireEvent.keyDown(document.body, { key: "ArrowDown" });
-
-    // The info block and the rail move at once; the player has not yet.
-    expect(heading).toHaveTextContent("Feature Presentation");
-    expect(within(rail).getByRole("button", { current: true })).toHaveTextContent(
-      "Cinema One",
-    );
-    expect(screen.getByLabelText("World News live video")).toBeInTheDocument();
-    expect(client.playbackInputs).toHaveLength(1);
-
-    expect(
-      await screen.findByLabelText("Cinema One live video"),
-    ).toBeInTheDocument();
-    expect(client.playbackInputs.map(({ id }) => id)).toEqual([
-      WORLD_NEWS.id,
-      CINEMA_ONE.id,
-    ]);
-    expect(heading).toHaveTextContent("Feature Presentation");
-    expect(shell).toHaveAttribute("data-mode", "watch");
-  });
-
   it("applies a burst of Channel presses before React commits a render", async () => {
     const client = new FakeSparrowClient();
     await watchWorldNews(renderHostedBrowser, client);
@@ -2274,9 +1792,14 @@ describe("CatalogBrowser Theater layout", () => {
     expect(client.playbackInputs).toHaveLength(1);
   });
 
-  it("tunes a zap target 350 ms after the last arrow press, and changes nothing but the Channel", async () => {
+  it("shows the next Channel at once on an arrow press and tunes it 350 ms after the last press", async () => {
     const client = new FakeSparrowClient();
-    const { shell } = await watchWorldNews(renderHostedBrowser, client);
+    const { shell, heading } = await watchWorldNews(
+      renderHostedBrowser,
+      client,
+    );
+    const rail = screen.getByRole("navigation", { name: "Nearby channels" });
+    expect(heading).toHaveTextContent("Live Bulletin");
     vi.useFakeTimers();
     const wait = (milliseconds: number) =>
       act(async () => {
@@ -2284,12 +1807,15 @@ describe("CatalogBrowser Theater layout", () => {
       });
 
     fireEvent.keyDown(document.body, { key: "ArrowDown" });
+    // The info block and the rail move at once; the player has not yet.
+    expect(heading).toHaveTextContent("Feature Presentation");
+    expect(within(rail).getByRole("button", { current: true })).toHaveTextContent(
+      "Cinema One",
+    );
     await wait(300);
     // Further presses start the wait again.
     fireEvent.keyDown(document.body, { key: "ArrowUp" });
     fireEvent.keyDown(document.body, { key: "ArrowDown" });
-    // Opening the guide meanwhile is the viewer's choice; the zap keeps it.
-    fireEvent.keyDown(document.body, { key: "g" });
     await wait(349);
     expect(screen.getByLabelText("World News live video")).toBeInTheDocument();
     expect(client.playbackInputs).toHaveLength(1);
@@ -2297,6 +1823,18 @@ describe("CatalogBrowser Theater layout", () => {
     await wait(1);
 
     expect(screen.getByLabelText("Cinema One live video")).toBeInTheDocument();
+    expect(client.playbackInputs.map(({ id }) => id)).toEqual([
+      WORLD_NEWS.id,
+      CINEMA_ONE.id,
+    ]);
+    expect(heading).toHaveTextContent("Feature Presentation");
+    expect(shell).toHaveAttribute("data-mode", "watch");
+
+    // Opening the guide while another zap is pending preserves guide mode on commit.
+    fireEvent.keyDown(document.body, { key: "ArrowUp" });
+    fireEvent.keyDown(document.body, { key: "g" });
+    await wait(350);
+    expect(screen.getByLabelText("World News live video")).toBeInTheDocument();
     expect(shell).toHaveAttribute("data-mode", "guide");
   });
 
@@ -2341,35 +1879,6 @@ describe("CatalogBrowser Theater layout", () => {
     expect(shell).toHaveAttribute("data-mode", "guide");
     expect(screen.getByText("Nothing playing")).toBeVisible();
     expect(client.playbackInputs).toHaveLength(1);
-  });
-
-  it("starts no Playback Session when Agent Control stops while a zap is pending", async () => {
-    const client = new FakeSparrowClient();
-    const { heading } = await watchWorldNews(renderInstalledBrowser, client);
-    expect(client.installedSessionCount).toBe(1);
-    const { dispatchAgentControl } = await import(
-      "../agent-control/agent-control-binding"
-    );
-    vi.useFakeTimers();
-
-    fireEvent.keyDown(document.body, { key: "ArrowDown" });
-    expect(heading).toHaveTextContent("Feature Presentation");
-    await act(async () => {
-      expect(await dispatchAgentControl({ _tag: "stop" })).toEqual({
-        ok: true,
-        result: { _tag: "stopped" },
-      });
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000);
-    });
-
-    expect(client.installedSessionCount).toBe(1);
-    expect(heading).toHaveTextContent("Pick a channel");
-    expect(screen.getByText("Nothing playing")).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Stop stream" }),
-    ).not.toBeInTheDocument();
   });
 
   it("hides the chrome over a playing picture after three idle seconds, and never while the guide is open", async () => {
@@ -2422,7 +1931,6 @@ describe("CatalogBrowser pocket layout", () => {
     expect(shell).toHaveAttribute("data-layout", "pocket");
     expect(shell).toHaveAttribute("data-mode", "guide");
     expect(shell).toHaveAttribute("data-playing", "false");
-    expect(shell).toHaveAttribute("data-external", "false");
     expect(
       screen.queryByRole("group", { name: "Channels" }),
     ).not.toBeInTheDocument();
@@ -2499,7 +2007,7 @@ describe("CatalogBrowser pocket layout", () => {
   });
 
   it("takes a watched picture fullscreen when the phone is turned on its side", async () => {
-    const client = new FakeSparrowClient({ pictureOverlay: false });
+    const client = new FakeSparrowClient();
     const user = userEvent.setup();
     const orientation = Object.assign(new EventTarget(), {
       type: "portrait-primary",
@@ -2520,13 +2028,12 @@ describe("CatalogBrowser pocket layout", () => {
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
     }));
-    renderInstalledBrowser(client);
+    renderHostedBrowser(client);
     await user.click(
       await screen.findByRole("button", { name: "Tune World News" }),
     );
     const video = await screen.findByLabelText("World News live video");
     const bar = within(await screen.findByRole("group", { name: "Channels" }));
-    await screen.findByRole("button", { name: "Pause" });
     const player = video.closest<HTMLElement>(".hosted-player");
     if (player === null) {
       throw new Error("expected the player section");
@@ -2553,211 +2060,12 @@ describe("CatalogBrowser pocket layout", () => {
       await act(async () => {});
       turn("portrait-primary");
       expect(exit).toHaveBeenCalledTimes(1);
-
-      // A paused picture stays where it is.
-      await user.click(screen.getByRole("button", { name: "Pause" }));
-      await screen.findByRole("button", { name: "Resume" });
-      turn("landscape-primary");
-      expect(section.request).toHaveBeenCalledTimes(1);
     } finally {
       section.restore();
       vi.unstubAllGlobals();
       Reflect.deleteProperty(document, "exitFullscreen");
       Reflect.deleteProperty(window.screen, "orientation");
     }
-  });
-
-  // A TV has no watch mode: its held picture is in "keeps a paused picture
-  // docked on a TV" below.
-  it("keeps the held picture and Watch search on a phone", async () => {
-    const client = new FakeSparrowClient({ pictureOverlay: false });
-    const user = userEvent.setup();
-    renderInstalledBrowser(client);
-    await user.click(
-      await screen.findByRole("button", { name: "Tune World News" }),
-    );
-    const shell = requireShell();
-    const video = await screen.findByLabelText("World News live video");
-    const stage = within(requireStage(screen.getByRole("heading", { level: 1 })));
-    const bar = within(await screen.findByRole("group", { name: "Channels" }));
-    await screen.findByRole("button", { name: "Pause" });
-    expect(shell).toHaveAttribute("data-dock", "false");
-
-    // Paused, the native picture stays where it is: opening the guide must
-    // leave its box full width.
-    await user.click(screen.getByRole("button", { name: "Pause" }));
-    await screen.findByRole("button", { name: "Resume" });
-    expect(stage.getByText("Paused", { selector: ".now-playing__state" })).toBeInTheDocument();
-    await user.click(bar.getByRole("button", { name: "Guide" }));
-    expect(shell).toHaveAttribute("data-mode", "guide");
-    expect(shell).toHaveAttribute("data-dock", "false");
-
-    // Live again, the picture follows its box into the band. Resume is a
-    // control of the info block: pressing it is not a tap on the picture.
-    await user.click(screen.getByRole("button", { name: "Resume" }));
-    await screen.findByRole("button", { name: "Pause" });
-    expect(shell).toHaveAttribute("data-mode", "guide");
-    expect(shell).toHaveAttribute("data-dock", "true");
-    // The fixture's transport carries no Audio Track, which is all the state
-    // line has left to say of a live picture.
-    expect(
-      stage.queryByText("Paused", { selector: ".now-playing__state" }),
-    ).not.toBeInTheDocument();
-    expect(
-      stage.getByText("No sound", { selector: ".now-playing__state" }),
-    ).toHaveAttribute("data-state", "silent");
-
-    // And the other way: paused in the band, it stays band-sized in watch mode.
-    await user.click(screen.getByRole("button", { name: "Pause" }));
-    await screen.findByRole("button", { name: "Resume" });
-    await user.click(screen.getByRole("button", { name: "Back to the picture" }));
-    expect(shell).toHaveAttribute("data-mode", "watch");
-    expect(shell).toHaveAttribute("data-dock", "true");
-    expect(within(requireMasthead()).getByRole("button", { name: "Search" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Resume" }));
-    await screen.findByRole("button", { name: "Pause" });
-    expect(shell).toHaveAttribute("data-dock", "false");
-
-    expect(screen.getByLabelText("World News live video")).toBe(video);
-    expect(client.installedSessionCount).toBe(1);
-  });
-
-  it("swaps the TV Guide between Now and Timeline without touching the player or the acceptance marks", async () => {
-    document.documentElement.setAttribute("data-television", "");
-    const client = new FakeSparrowClient({ pictureOverlay: false });
-    const user = userEvent.setup();
-    renderInstalledBrowser(client);
-    await user.click(
-      await screen.findByRole("button", { name: "Tune World News" }),
-    );
-    const shell = requireShell();
-    const video = await screen.findByLabelText("World News live video");
-    await screen.findByRole("button", { name: "Pause" });
-    // A tune on a TV stays in the Guide, with the picture docked in its band.
-    expect(shell).toHaveAttribute("data-mode", "guide");
-    expect(shell).toHaveAttribute("data-dock", "true");
-    // The TV lays its own pocket out, and drops the row of times.
-    expect(shell).toHaveAttribute("data-pocket", "television");
-    expect(screen.queryByRole("button", { name: "Now", expanded: false })).toBeNull();
-    const marksInNow = acceptanceChannels();
-    expect(marksInNow.length).toBeGreaterThan(0);
-
-    const view = screen.getByRole("button", { name: "Timeline" });
-    expect(view).toHaveAttribute("aria-pressed", "false");
-    await user.click(view);
-    expect(view).toHaveAttribute("aria-pressed", "true");
-    const board = document.querySelector<HTMLElement>(".programme-guide__board");
-    expect(board).toHaveAttribute("data-view", "timeline");
-    // Each Channel still carries its mark once, in catalog order, and its
-    // Programmes are cells that tune it without claiming its name.
-    expect(acceptanceChannels()).toEqual(marksInNow);
-    const cells = document.querySelectorAll(".programme-guide__programme");
-    expect(cells.length).toBeGreaterThan(0);
-    for (const cell of cells) {
-      expect(cell.getAttribute("aria-label")).not.toMatch(/^Tune /u);
-      expect(cell).not.toHaveAttribute("data-acceptance-channel");
-    }
-    // The player never noticed.
-    expect(screen.getByLabelText("World News live video")).toBe(video);
-    expect(client.installedSessionCount).toBe(1);
-    expect(shell).toHaveAttribute("data-playing", "true");
-
-    await user.click(view);
-    expect(board).not.toHaveAttribute("data-view");
-    expect(acceptanceChannels()).toEqual(marksInNow);
-    expect(screen.getByLabelText("World News live video")).toBe(video);
-    expect(client.installedSessionCount).toBe(1);
-  });
-
-  it("holds the picture's box at its size while native video cannot follow it, and lets go when it can", async () => {
-    const client = new FakeSparrowClient({ pictureOverlay: false });
-    const user = userEvent.setup();
-    renderInstalledBrowser(client);
-    await user.click(
-      await screen.findByRole("button", { name: "Tune World News" }),
-    );
-    const shell = requireShell();
-    const video = await screen.findByLabelText("World News live video");
-    const bar = within(await screen.findByRole("group", { name: "Channels" }));
-    await screen.findByRole("button", { name: "Pause" });
-    layOutMonitor(360, 202.5);
-    // Live, the picture follows its box: nothing is held.
-    expect(pinnedPictureSize()).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Pause" }));
-    await screen.findByRole("button", { name: "Resume" });
-    expect(pinnedPictureSize()).toEqual({ width: "360px", height: "202.5px" });
-    // A phone places its box by the layout: only the TV holds its origin.
-    expect(pinnedPictureOrigin()).toBeNull();
-
-    // The soft keyboard opens over the guide: the window is lower, and the
-    // page would lay the box out lower with it. The size taken when the
-    // picture stopped following is the one that is kept.
-    layOutMonitor(360, 156);
-    await user.click(bar.getByRole("button", { name: "Guide" }));
-    expect(shell).toHaveAttribute("data-dock", "false");
-    expect(pinnedPictureSize()).toEqual({ width: "360px", height: "202.5px" });
-
-    // Live again, the box is the layout's to size.
-    await user.click(screen.getByRole("button", { name: "Resume" }));
-    await screen.findByRole("button", { name: "Pause" });
-    expect(shell).toHaveAttribute("data-dock", "true");
-    expect(pinnedPictureSize()).toBeNull();
-
-    // Paused in the band, the band's size is held, until the player goes.
-    layOutMonitor(150, 84);
-    await user.click(screen.getByRole("button", { name: "Pause" }));
-    await screen.findByRole("button", { name: "Resume" });
-    expect(pinnedPictureSize()).toEqual({ width: "150px", height: "84px" });
-    expect(screen.getByLabelText("World News live video")).toBe(video);
-    await user.click(screen.getByRole("button", { name: "Stop stream" }));
-    await waitFor(() => expect(shell).toHaveAttribute("data-playing", "false"));
-    await waitFor(() => expect(pinnedPictureSize()).toBeNull());
-  });
-
-  it("docks the picture at once where the page draws it, whatever its state", async () => {
-    const user = userEvent.setup();
-    renderInstalledBrowser(new FakeSparrowClient());
-    await user.click(
-      await screen.findByRole("button", { name: "Tune World News" }),
-    );
-    await screen.findByRole("button", { name: "Pause" });
-    layOutMonitor(360, 202.5);
-    await user.click(screen.getByRole("button", { name: "Pause" }));
-    await screen.findByRole("button", { name: "Resume" });
-    // The page moves the picture with its box: there is nothing to hold.
-    expect(pinnedPictureSize()).toBeNull();
-
-    await user.click(
-      within(screen.getByRole("group", { name: "Channels" })).getByRole(
-        "button",
-        { name: "Guide" },
-      ),
-    );
-
-    expect(requireShell()).toHaveAttribute("data-layout", "pocket");
-    expect(requireShell()).toHaveAttribute("data-dock", "true");
-  });
-
-  it("holds the guide open and marks the shell while mpv has the picture", async () => {
-    const user = userEvent.setup();
-    renderInstalledBrowser(
-      new FakeSparrowClient({ transport: { _tag: "linux-mpv" } }),
-    );
-    await user.click(
-      await screen.findByRole("button", { name: "Tune World News" }),
-    );
-
-    expect(await screen.findByText("Playing in mpv")).toBeVisible();
-    const shell = requireShell();
-    expect(shell).toHaveAttribute("data-layout", "pocket");
-    expect(shell).toHaveAttribute("data-external", "true");
-    expect(shell).toHaveAttribute("data-mode", "guide");
-    expect(shell).toHaveAttribute("data-dock", "true");
-
-    // There is no picture in the page to return to.
-    await user.click(screen.getByRole("button", { name: "Back to the picture" }));
-    expect(shell).toHaveAttribute("data-mode", "guide");
   });
 
   it("names the Channel on either side in its bar, shows the next one at once and tunes it after the commit delay", async () => {
@@ -3118,508 +2426,6 @@ describe("CatalogBrowser pocket layout", () => {
   });
 });
 
-describe("CatalogBrowser on a TV", () => {
-  /** jsdom lays nothing out: gives a Guide control the box a TV gives it. */
-  function layOut(element: HTMLElement): void {
-    const box = DOMRect.fromRect({ x: 0, y: 400, width: 300, height: 80 });
-    Object.defineProperty(element, "getClientRects", {
-      configurable: true,
-      value: () => [box],
-    });
-    Object.defineProperty(element, "getBoundingClientRect", {
-      configurable: true,
-      value: () => box,
-    });
-  }
-
-  /**
-   * Element fullscreen as the WebView grants it: whatever asks becomes the
-   * document's fullscreen element, and the document's exit ends it.
-   */
-  function stubElementFullscreen(): {
-    readonly requested: Element[];
-    restore(): void;
-  } {
-    const requested: Element[] = [];
-    Object.defineProperty(HTMLElement.prototype, "requestFullscreen", {
-      configurable: true,
-      value(this: HTMLElement) {
-        requested.push(this);
-        setFullscreenElement(this);
-        return Promise.resolve();
-      },
-    });
-    stubExitFullscreen();
-    return {
-      requested,
-      restore: () => Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen"),
-    };
-  }
-
-  async function openTelevision(
-    client = new FakeSparrowClient({ pictureOverlay: false }),
-  ) {
-    document.documentElement.setAttribute("data-television", "");
-    const user = userEvent.setup();
-    renderInstalledBrowser(client);
-    const row = await screen.findByRole("button", { name: "Tune World News" });
-    layOut(row);
-    return { client, user, row };
-  }
-
-  /** The remote's Center on a Guide control. */
-  async function center(
-    user: ReturnType<typeof userEvent.setup>,
-    control: HTMLElement,
-  ): Promise<void> {
-    act(() => control.focus());
-    await user.keyboard("{Enter}");
-  }
-
-  /** The Channel the band's info block names. */
-  function bandChannel(): string | null | undefined {
-    return document.querySelector(".now-playing__channel strong")?.textContent;
-  }
-
-  /** The remote's Back, as the Android shell turns it into Escape. */
-  async function back(): Promise<void> {
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-    await act(async () => {});
-  }
-
-  it("plays a Center press in the docked picture, takes the playing Channel fullscreen on the next, and Back returns to its row", async () => {
-    const fullscreen = stubElementFullscreen();
-    try {
-      const { client, user, row } = await openTelevision();
-      await center(user, row);
-      const video = await screen.findByLabelText("World News live video");
-      await screen.findByRole("button", { name: "Pause" });
-      const shell = requireShell();
-
-      // 1. The Channel plays in the band's docked picture; the Guide stays,
-      // and so does focus.
-      expect(shell).toHaveAttribute("data-mode", "guide");
-      expect(shell).toHaveAttribute("data-dock", "true");
-      expect(shell).toHaveAttribute("data-playing", "true");
-      expect(row).toHaveAttribute("aria-pressed", "true");
-      expect(row).toHaveFocus();
-      expect(fullscreen.requested).toEqual([]);
-
-      // 2. Center on the Channel that plays takes its player fullscreen: the
-      // same Playback Session and the same picture, with the bar inside it.
-      await center(user, row);
-      const player = screen.getByRole("region", { name: "World News" });
-      expect(fullscreen.requested).toEqual([player]);
-      expect(document.fullscreenElement).toBe(player);
-      expect(player).toHaveFocus();
-      await waitFor(() =>
-        expect(
-          within(player).getByRole("group", { name: "Playback controls" }),
-        ).toHaveAttribute("data-variant", "bar"),
-      );
-      expect(screen.getByLabelText("World News live video")).toBe(video);
-      expect(client.installedSessionCount).toBe(1);
-
-      // 4. One Back leaves fullscreen for the Guide, though the bar shows:
-      // the picture plays on, docked, and focus is on its row.
-      expect(player).toHaveAttribute("data-controls-visible", "true");
-      await back();
-      expect(document.fullscreenElement).toBeNull();
-      expect(row).toHaveFocus();
-      expect(shell).toHaveAttribute("data-mode", "guide");
-      expect(shell).toHaveAttribute("data-playing", "true");
-      expect(screen.getByLabelText("World News live video")).toBe(video);
-      expect(client.installedSessionCount).toBe(1);
-    } finally {
-      fullscreen.restore();
-    }
-  });
-
-  it("holds focus inside the TV player and releases native fullscreen on Back, dismissal and Stop", async () => {
-    const messages: string[] = [];
-    vi.stubGlobal("sparrowFullscreen", {
-      postMessage: (message: string) => messages.push(message),
-    });
-    const { user, row } = await openTelevision();
-    await center(user, row);
-    const player = await screen.findByRole("region", { name: "World News" });
-    await screen.findByRole("button", { name: "Pause" });
-    // jsdom has no top layer. Model the WebView's reflected open state on
-    // this surface only; the remote, focus and native bridge are exercised below.
-    const matches = player.matches.bind(player);
-    let popoverOpen = false;
-    Object.defineProperty(player, "showPopover", {
-      value: () => {
-        player.style.display = "block";
-        popoverOpen = true;
-      },
-    });
-    vi.spyOn(player, "matches").mockImplementation((selector) =>
-      selector === ":popover-open" ? popoverOpen : matches(selector),
-    );
-
-    await center(user, row);
-    expect(player).toHaveAttribute("aria-modal", "true");
-    expect(player).toHaveFocus();
-    player.querySelectorAll<HTMLElement>("button, select").forEach(layOut);
-    await user.tab({ shift: true });
-    const last = document.activeElement;
-    expect(player.contains(last)).toBe(true);
-    expect(last).not.toBe(player);
-    await user.tab();
-    expect(player.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).not.toBe(last);
-    act(() => row.focus());
-    expect(player).toHaveFocus();
-    await back();
-    expect(row).toHaveFocus();
-    expect(player).not.toHaveAttribute("popover");
-
-    await center(user, row);
-    popoverOpen = false;
-    fireEvent(player, new Event("toggle"));
-    expect(row).toHaveFocus();
-    expect(player).not.toHaveAttribute("popover");
-
-    await center(user, row);
-    const stop = within(player).getByRole("button", { name: "Stop stream" });
-    await user.click(stop);
-    await waitFor(() => expect(player).not.toBeInTheDocument());
-    expect(messages).toEqual(["enter", "exit", "enter", "exit", "enter", "exit"]);
-  });
-
-  it("switches the docked picture to another Channel, and Exit fullscreen returns to that Channel's row", async () => {
-    const fullscreen = stubElementFullscreen();
-    try {
-      const { client, user, row } = await openTelevision();
-      await center(user, row);
-      await screen.findByLabelText("World News live video");
-      const cinema = screen.getByRole("button", { name: "Tune Cinema One" });
-      layOut(cinema);
-
-      // 3. Center on another Channel while one plays changes the Channel in
-      // the docked picture and stays in the Guide.
-      await center(user, cinema);
-      await screen.findByLabelText("Cinema One live video");
-      expect(client.installedSessionCount).toBe(2);
-      expect(fullscreen.requested).toEqual([]);
-      expect(requireShell()).toHaveAttribute("data-mode", "guide");
-      expect(cinema).toHaveAttribute("aria-pressed", "true");
-      expect(cinema).toHaveFocus();
-
-      await center(user, cinema);
-      const player = screen.getByRole("region", { name: "Cinema One" });
-      expect(document.fullscreenElement).toBe(player);
-      await user.click(
-        await within(player).findByRole("button", { name: "Exit fullscreen" }),
-      );
-      await waitFor(() => expect(document.fullscreenElement).toBeNull());
-      expect(cinema).toHaveFocus();
-      expect(requireShell()).toHaveAttribute("data-mode", "guide");
-      expect(client.installedSessionCount).toBe(2);
-    } finally {
-      fullscreen.restore();
-    }
-  });
-
-  it("has no watch screen: the band's caption goes fullscreen, and Stop there leaves the Guide with nothing playing", async () => {
-    const fullscreen = stubElementFullscreen();
-    try {
-      const { user, row } = await openTelevision();
-      await center(user, row);
-      await screen.findByLabelText("World News live video");
-      const shell = requireShell();
-
-      // 5. The way back to a large picture is gone; the caption takes the
-      // docked picture fullscreen instead.
-      expect(
-        screen.queryByRole("button", { name: "Back to the picture" }),
-      ).not.toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: "Watch full screen" }));
-      const player = screen.getByRole("region", { name: "World News" });
-      expect(fullscreen.requested).toEqual([player]);
-      expect(shell).toHaveAttribute("data-mode", "guide");
-
-      // 7. Stop stream ends the Playback Session. The browser ends the
-      // fullscreen of an element that leaves the document.
-      await user.click(
-        within(player).getByRole("button", { name: "Stop stream" }),
-      );
-      await waitFor(() => expect(shell).toHaveAttribute("data-playing", "false"));
-      expect(player).not.toBeInTheDocument();
-      act(() => setFullscreenElement(null));
-      expect(shell).toHaveAttribute("data-mode", "guide");
-      expect(row).toHaveAttribute("aria-pressed", "false");
-      expect(row).toHaveFocus();
-    } finally {
-      fullscreen.restore();
-    }
-  });
-
-  it("treats a Quality Variant chip as a change of Channel unless it is the variant that plays", async () => {
-    const fullscreen = stubElementFullscreen();
-    try {
-      document.documentElement.setAttribute("data-television", "");
-      const client = new FakeSparrowClient({ pictureOverlay: false, guide: variantGuide });
-      const sessions = vi.spyOn(client, "createPlaybackSession");
-      const user = userEvent.setup();
-      renderInstalledBrowser(client);
-      const guide = within(await screen.findByLabelText("Programme guide"));
-      const row = await guide.findByRole("button", { name: "Tune SVT1" });
-      const sd = guide.getByRole("button", { name: "Tune SVT1 SD" });
-      const hd = guide.getByRole("button", { name: "Tune SVT1 HD" });
-      for (const control of [row, sd, hd]) layOut(control);
-
-      await center(user, row);
-      await screen.findByLabelText("SVT1 HD live video");
-      expect(sessions).toHaveBeenNthCalledWith(1, { id: SVT1_HD.id });
-
-      // Another variant of the playing Channel plays docked, like any change.
-      // The D-pad reaches the chips: Right from the row.
-      await user.keyboard("{ArrowRight}");
-      expect(sd).toHaveFocus();
-      await user.keyboard("{Enter}");
-      await screen.findByLabelText("SVT1 SD live video");
-      expect(sessions).toHaveBeenNthCalledWith(2, { id: SVT1_SD.id });
-      expect(fullscreen.requested).toEqual([]);
-      await nextFrame();
-      expect(sd).toHaveFocus();
-
-      // The exact variant that plays is the fullscreen gesture.
-      await user.keyboard("{Enter}");
-      expect(document.fullscreenElement).toBe(
-        screen.getByRole("region", { name: "SVT1 SD" }),
-      );
-      expect(sessions).toHaveBeenCalledTimes(2);
-      await back();
-      expect(document.fullscreenElement).toBeNull();
-      // Back returns to the chip that went fullscreen, and it keeps focus.
-      expect(sd).toHaveFocus();
-      await nextFrame();
-      expect(sd).toHaveFocus();
-
-      await user.keyboard("{ArrowRight}");
-      expect(hd).toHaveFocus();
-      await user.keyboard("{Enter}");
-      await screen.findByLabelText("SVT1 HD live video");
-      expect(sessions).toHaveBeenNthCalledWith(3, { id: SVT1_HD.id });
-      expect(fullscreen.requested).toHaveLength(1);
-    } finally {
-      fullscreen.restore();
-    }
-  });
-
-  it("takes a failed Channel fullscreen to show its failure instead of starting it again", async () => {
-    const fullscreen = stubElementFullscreen();
-    try {
-      document.documentElement.setAttribute("data-television", "");
-      const client = new FakeSparrowClient({ pictureOverlay: false });
-      const first = client.createPlaybackSession();
-      client.installedSessionCount = 0;
-      const sessions = vi.spyOn(client, "createPlaybackSession").mockReturnValueOnce({
-        ...first,
-        start: async () =>
-          failure({ _tag: "playback-failed", reason: "unavailable", retryable: false }),
-      });
-      const user = userEvent.setup();
-      renderInstalledBrowser(client);
-      const row = await screen.findByRole("button", { name: "Tune World News" });
-      layOut(row);
-      await center(user, row);
-      await waitFor(() =>
-        expect(
-          document.querySelector('.hosted-player__state[data-state="failed"]'),
-        ).not.toBeNull(),
-      );
-      expect(requireShell()).toHaveAttribute("data-dock", "true");
-
-      await center(user, row);
-      const player = screen.getByRole("region", { name: "World News" });
-      expect(document.fullscreenElement).toBe(player);
-      expect(sessions).toHaveBeenCalledTimes(1);
-      // Its way out is in the fullscreen bar, where Back also leaves.
-      expect(
-        within(player).getByRole("button", { name: "Back to Guide" }),
-      ).toBeInTheDocument();
-      await back();
-      expect(document.fullscreenElement).toBeNull();
-      expect(row).toHaveFocus();
-
-      // "Back to Guide" does what Back does: the failed Playback Session
-      // stays docked, and Center on its row shows the failure again.
-      await center(user, row);
-      expect(document.fullscreenElement).toBe(player);
-      await user.click(within(player).getByRole("button", { name: "Back to Guide" }));
-      await waitFor(() => expect(document.fullscreenElement).toBeNull());
-      expect(row).toHaveFocus();
-      expect(row).toHaveAttribute("aria-pressed", "true");
-      expect(requireShell()).toHaveAttribute("data-playing", "true");
-      expect(player).toBeInTheDocument();
-      expect(
-        document.querySelector('.hosted-player__state[data-state="failed"]'),
-      ).not.toBeNull();
-      expect(sessions).toHaveBeenCalledTimes(1);
-    } finally {
-      fullscreen.restore();
-    }
-  });
-
-  it("never takes a held OK fullscreen: only a fresh press on the playing Channel does", async () => {
-    const fullscreen = stubElementFullscreen();
-    try {
-      const { client, user, row } = await openTelevision();
-      const cinema = screen.getByRole("button", { name: "Tune Cinema One" });
-      layOut(cinema);
-      await center(user, cinema);
-      await screen.findByLabelText("Cinema One live video");
-      await screen.findByRole("button", { name: "Pause" });
-
-      // Holding OK on a Channel that does not play, as the Shield's WebView
-      // delivers it: the first press tunes it docked, and the key's repeat
-      // presses the same row again, its keydown never flagged as a repeat.
-      act(() => row.focus());
-      fireEvent.keyDown(row, { key: "Enter", code: "Enter", repeat: false });
-      fireEvent.click(row);
-      expect(row).toHaveAttribute("aria-pressed", "true");
-      fireEvent.keyDown(row, { key: "Enter", code: "Enter", repeat: false });
-      fireEvent.click(row);
-      fireEvent.keyUp(row, { key: "Enter", code: "Enter" });
-      await screen.findByLabelText("World News live video");
-      expect(row).toHaveAttribute("aria-pressed", "true");
-      expect(fullscreen.requested).toEqual([]);
-      expect(client.installedSessionCount).toBe(2);
-
-      // An OK whose keyup went to another window is not held for good.
-      fireEvent.keyDown(row, { key: "Enter", code: "Enter" });
-      act(() => window.dispatchEvent(new Event("blur")));
-
-      // A fresh press on the playing Channel is the fullscreen gesture.
-      await user.keyboard("{Enter}");
-      expect(document.fullscreenElement).toBe(
-        screen.getByRole("region", { name: "World News" }),
-      );
-    } finally {
-      fullscreen.restore();
-    }
-  });
-
-  it("drops a queued Channel change when the viewer picks the playing Channel", async () => {
-    const fullscreen = stubElementFullscreen();
-    const port = androidPortFixture();
-    androidBridge.current = createAndroidPlayerBridge(port.value);
-    try {
-      const { client, user, row } = await openTelevision();
-      await center(user, row);
-      await screen.findByLabelText("World News live video");
-      await screen.findByRole("button", { name: "Pause" });
-      const sessions = vi.spyOn(client, "createPlaybackSession");
-
-      // Channel Up queues the next Channel; within the delay, Center on the
-      // row that plays takes it fullscreen and the queued change is dropped.
-      act(() => port.deliver("tv:channel-up"));
-      await center(user, row);
-      const player = screen.getByRole("region", { name: "World News" });
-      expect(document.fullscreenElement).toBe(player);
-      await act(
-        () => new Promise<void>((resolve) => setTimeout(resolve, 500)),
-      );
-      expect(document.fullscreenElement).toBe(player);
-      expect(sessions).not.toHaveBeenCalled();
-      expect(screen.getByLabelText("World News live video")).toBeInTheDocument();
-      expect(row).toHaveAttribute("aria-pressed", "true");
-
-      // The same holds for the band's caption.
-      await back();
-      expect(document.fullscreenElement).toBeNull();
-      act(() => port.deliver("tv:channel-up"));
-      // The band already names the Channel the change is queued for.
-      expect(bandChannel()).toBe("Cinema One");
-      await user.click(screen.getByRole("button", { name: "Watch full screen" }));
-      expect(document.fullscreenElement).toBe(player);
-      expect(bandChannel()).toBe("World News");
-      await act(
-        () => new Promise<void>((resolve) => setTimeout(resolve, 500)),
-      );
-      expect(sessions).not.toHaveBeenCalled();
-      expect(row).toHaveAttribute("aria-pressed", "true");
-    } finally {
-      fullscreen.restore();
-    }
-  });
-
-  it("tunes a folded search result as its guide row does, without choosing a quality for the row", async () => {
-    document.documentElement.setAttribute("data-television", "");
-    const client = new FakeSparrowClient({
-      pictureOverlay: false,
-      guide: variantGuide,
-      search: async () =>
-        success(
-          clientSchemas.searchResults.parse({
-            generation: 7,
-            channels: { generation: 7, items: [SVT1_SD, SVT1_HD], next: null },
-            programmes: { generation: 7, items: [], next: null },
-          }),
-        ),
-    });
-    const sessions = vi.spyOn(client, "createPlaybackSession");
-    const user = userEvent.setup();
-    renderInstalledBrowser(client);
-    const field = await screen.findByRole("combobox", {
-      name: "Search channels and programmes",
-    });
-    act(() => field.focus());
-    await user.keyboard("{Enter}");
-    await user.paste("svt");
-    const results = await screen.findAllByRole("option", { name: /SVT1/u });
-    expect(results).toHaveLength(1);
-
-    await user.click(results[0] as HTMLElement);
-    await screen.findByLabelText("SVT1 HD live video");
-    expect(sessions).toHaveBeenCalledWith({ id: SVT1_HD.id });
-    // Only a quality chip chooses the row's quality.
-    expect(localStorage.getItem(VARIANT_PREFERENCES_STORAGE_KEY)).toBeNull();
-  });
-
-  it("keeps a paused picture docked at the size it holds, through fullscreen and back", async () => {
-    const fullscreen = stubElementFullscreen();
-    try {
-      const { client, user, row } = await openTelevision();
-      await center(user, row);
-      const video = await screen.findByLabelText("World News live video");
-      await screen.findByRole("button", { name: "Pause" });
-      layOutMonitor(320, 180);
-      await user.click(screen.getByRole("button", { name: "Pause" }));
-      await screen.findByRole("button", { name: "Resume" });
-      const shell = requireShell();
-      expect(shell).toHaveAttribute("data-dock", "true");
-      expect(pinnedPictureSize()).toEqual({ width: "320px", height: "180px" });
-      // The TV holds where the box lies too, so the box, its caption and the
-      // panel beside it stay put if the window's width changes.
-      expect(pinnedPictureOrigin()).toEqual({ left: "0px", top: "38px" });
-
-      // Fullscreen lays the picture out on its own; nothing is held there.
-      await center(user, row);
-      const player = screen.getByRole("region", { name: "World News" });
-      expect(document.fullscreenElement).toBe(player);
-      expect(pinnedPictureSize()).toBeNull();
-      expect(pinnedPictureOrigin()).toBeNull();
-
-      // A paused bar does not hide: one Back leaves, to the band's held box.
-      await back();
-      expect(document.fullscreenElement).toBeNull();
-      expect(shell).toHaveAttribute("data-mode", "guide");
-      expect(shell).toHaveAttribute("data-dock", "true");
-      expect(pinnedPictureSize()).toEqual({ width: "320px", height: "180px" });
-      expect(pinnedPictureOrigin()).toEqual({ left: "0px", top: "38px" });
-      expect(row).toHaveFocus();
-      expect(screen.getByLabelText("World News live video")).toBe(video);
-      expect(client.installedSessionCount).toBe(1);
-    } finally {
-      fullscreen.restore();
-    }
-  });
-});
-
 /** Waits until the frame callbacks already asked for have run. */
 function nextFrame(): Promise<void> {
   return act(
@@ -3660,8 +2466,8 @@ function listRowLines(channel: string): readonly (string | null)[] {
  * Channels around it on offer.
  */
 async function watchWorldNews(
-  renderShell: (client: InstalledSparrowClient) => QueryClient,
-  client: InstalledSparrowClient,
+  renderShell: (client: SparrowClient) => QueryClient,
+  client: SparrowClient,
   user = userEvent.setup(),
 ): Promise<{ readonly shell: HTMLElement; readonly heading: HTMLElement }> {
   stubViewport(true);
@@ -3670,7 +2476,6 @@ async function watchWorldNews(
     await screen.findByRole("button", { name: "Tune World News" }),
   );
   await screen.findByLabelText("World News live video");
-  // An installed device is pocket until it has said the picture may be covered.
   await screen.findByRole("navigation", { name: "Nearby channels" });
   return {
     shell: requireShell(),
@@ -3684,34 +2489,6 @@ function requireMonitor(): HTMLElement {
     throw new Error("expected the picture box");
   }
   return monitor;
-}
-
-/** Gives the picture box the size a browser would have laid it out at. */
-function layOutMonitor(width: number, height: number): void {
-  requireMonitor().getBoundingClientRect = () =>
-    DOMRect.fromRect({ x: 0, y: 38, width, height });
-}
-
-/** The size the shell holds the picture's box at, or null while it holds none. */
-function pinnedPictureSize(): {
-  readonly width: string;
-  readonly height: string;
-} | null {
-  const root = document.documentElement.style;
-  const width = root.getPropertyValue("--pocket-pinned-w");
-  const height = root.getPropertyValue("--pocket-pinned-h");
-  return width === "" && height === "" ? null : { width, height };
-}
-
-/** Where the TV holds the picture's box, or null while it holds no origin. */
-function pinnedPictureOrigin(): {
-  readonly left: string;
-  readonly top: string;
-} | null {
-  const root = document.documentElement.style;
-  const left = root.getPropertyValue("--pocket-pinned-x");
-  const top = root.getPropertyValue("--pocket-pinned-y");
-  return left === "" && top === "" ? null : { left, top };
 }
 
 function requireShell(): HTMLElement {
@@ -3794,25 +2571,14 @@ function requireControlsSlot(): HTMLElement {
   return slot;
 }
 
-function renderHostedBrowser(client: InstalledSparrowClient): QueryClient {
+function renderHostedBrowser(client: SparrowClient): QueryClient {
   return renderBrowser(
     <CatalogBrowser client={client} playbackEngine={TEST_PLAYBACK_ENGINE} />,
   );
 }
 
-function renderInstalledBrowser(client: InstalledSparrowClient): QueryClient {
-  return renderBrowser(
-    <CatalogBrowser
-      client={client}
-      runtime="installed"
-      playbackEngine={TEST_INSTALLED_PLAYBACK_ENGINE}
-    />,
-    "installed",
-  );
-}
-
-function renderBrowser(browser: ReactElement, runtime: "hosted" | "installed" = "hosted"): QueryClient {
-  const queryClient = createSparrowQueryClient(runtime);
+function renderBrowser(browser: ReactElement): QueryClient {
+  const queryClient = createSparrowQueryClient();
   render(
     <QueryClientProvider client={queryClient}>{browser}</QueryClientProvider>,
   );
@@ -3822,13 +2588,6 @@ function renderBrowser(browser: ReactElement, runtime: "hosted" | "installed" = 
 const TEST_PLAYBACK_ENGINE: HostedPlaybackEngine = {
   start: ({ video }) => {
     video.dispatchEvent(new Event("playing"));
-    return { stop: () => undefined };
-  },
-};
-
-const TEST_INSTALLED_PLAYBACK_ENGINE: InstalledPlaybackEngine = {
-  start: ({ onPlaying }) => {
-    onPlaying();
     return { stop: () => undefined };
   },
 };

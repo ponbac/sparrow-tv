@@ -39,19 +39,6 @@ const sameOriginPlaybackEndpointSchema = z
   .max(4096)
   .regex(/^\/api\/v1\/play\/[^/?#]+$/)
   .brand<"SameOriginPlaybackEndpoint">();
-const playbackSessionIdSchema = z
-  .string()
-  .max(64)
-  .regex(/^play1_[0-9a-f]{32}_[0-9a-f]+$/u)
-  .brand<"PlaybackSessionId">();
-const nativeStreamHandleSchema = z
-  .string()
-  .regex(/^stream1_[0-9a-f]{16}$/u)
-  .brand<"NativeStreamHandle">();
-const audioTrackIdSchema = z
-  .string()
-  .regex(/^atrk1_[0-9a-f]{32}$/u)
-  .brand<"AudioTrackId">();
 const catalogGenerationSchema = z
   .number()
   .int()
@@ -85,15 +72,6 @@ export type SameOriginPlaybackEndpoint = z.output<
   typeof sameOriginPlaybackEndpointSchema
 >;
 
-/** An opaque identifier for one installed playback intent and pinned source. */
-export type PlaybackSessionId = z.output<typeof playbackSessionIdSchema>;
-
-/** An opaque identifier for one native transport generation within a session. */
-export type NativeStreamHandle = z.output<typeof nativeStreamHandleSchema>;
-
-/** An opaque stable identity for one compatible Audio Track rendition. */
-export type AudioTrackId = z.output<typeof audioTrackIdSchema>;
-
 /** A positive, JavaScript-safe integer identifying one immutable catalog view. */
 export type CatalogGeneration = z.output<typeof catalogGenerationSchema>;
 
@@ -110,63 +88,8 @@ export interface HostedCapabilities {
   readonly pictureOverlay: boolean;
 }
 
-/** Installed deployment capabilities exposed by the local Tauri shell. */
-export interface InstalledCapabilities {
-  readonly sourceConfiguration: "device-writable";
-  readonly playbackTransport: "platform-native";
-  readonly audioTrackSelection: true;
-  readonly mpvFailover: boolean;
-  /** Whether page content may be drawn over the picture. */
-  readonly pictureOverlay: boolean;
-}
-
-/** Audio codecs that the native MPEG-TS selector can safely forward. */
-export type AudioCodec =
-  | "mpeg-1-audio"
-  | "mpeg-2-audio"
-  | "aac-adts"
-  | "aac-latm"
-  | "ac-3"
-  | "e-ac-3";
-
-/** Safe programme metadata for one compatible native Audio Track. */
-export interface AudioTrack {
-  readonly id: AudioTrackId;
-  readonly language?: string;
-  readonly label?: string;
-  readonly codec: AudioCodec;
-  readonly selected: boolean;
-}
-
-/** Why native playback selected or visibly fell back from one Audio Track. */
-export type AudioSelection =
-  | { readonly _tag: "none" }
-  | {
-      readonly _tag: "selected";
-      readonly trackId: AudioTrackId;
-      readonly reason:
-        | "requested"
-        | "saved-preference"
-        | "current-session"
-        | "first-available";
-    }
-  | {
-      readonly _tag: "fallback";
-      readonly trackId?: AudioTrackId;
-      readonly missing: "requested" | "saved-preference";
-    };
-
-/** Persistence outcome returned after an explicit Audio Track selection. */
-export type AudioPreferenceStatus = "saved" | "not-saved" | "unchanged";
-
-/** Native restart policy for a suspended, failed, or explicitly reselected transport. */
-export type PlaybackRestartIntent =
-  | { readonly _tag: "retry" }
-  | { readonly _tag: "resume" }
-  | { readonly _tag: "select-audio"; readonly audioTrackId: AudioTrackId };
-
-/** Deployment capabilities that determine which client controls may be offered. */
-export type Capabilities = HostedCapabilities | InstalledCapabilities;
+/** Deployment capabilities exposed by the hosted Sparrow server. */
+export type Capabilities = HostedCapabilities;
 
 /** A minimized, closed source failure safe to render or retain in browser state. */
 export type SafeFailure =
@@ -494,184 +417,14 @@ export interface StartPlaybackInput extends ClientRequestOptions {
   readonly id: ChannelId;
 }
 
-/** Input for pulling one bounded native stream chunk. */
-export interface ReadPlaybackInput extends ClientRequestOptions {
-  readonly sessionId: PlaybackSessionId;
-  readonly streamHandle: NativeStreamHandle;
-}
-
-/** Input for stopping one installed Playback Session. */
-export interface StopPlaybackInput extends ClientRequestOptions {
-  readonly sessionId: PlaybackSessionId;
-  /** Required after a descriptor was issued; omitted only while opening never succeeded. */
-  readonly streamHandle?: NativeStreamHandle;
-}
-
-/** Explicit player choice retained for one session; new Channels default to in-app playback. */
-export type InstalledPlayerChoice = "in-app" | "mpv";
-
-/** Input for creating one installed Playback Session around a Channel intent. */
-export interface CreatePlaybackSessionInput {
-  readonly id: ChannelId;
-  readonly engine?: InstalledPlayerChoice;
-}
-
-/** Input for reading the current transport owned by one installed session. */
-export interface ReadInstalledPlaybackInput extends ClientRequestOptions {
-  readonly streamHandle: NativeStreamHandle;
-}
-
-/** Input for atomically replacing the current transport of an installed session. */
-export interface RestartInstalledPlaybackInput extends ClientRequestOptions {
-  readonly expectedStreamHandle: NativeStreamHandle;
-  readonly intent: PlaybackRestartIntent;
-}
-
-/** Transient source locations accepted only by the installed configuration command. */
-export interface SourceConfigurationInput extends ClientRequestOptions {
-  readonly m3uLocation: string;
-  readonly epgLocation: string | null;
-}
-
 /** The browser-safe transport needed to start one hosted live stream. */
 export interface HostedPlaybackDescriptor {
   readonly _tag: "same-origin-http";
   readonly endpoint: SameOriginPlaybackEndpoint;
 }
 
-/** Opaque access to one Rust-owned installed stream; it names no provider. */
-export interface NativePlaybackDescriptor {
-  readonly _tag: "tauri-native-stream";
-  readonly sessionId: PlaybackSessionId;
-  readonly streamHandle: NativeStreamHandle;
-  readonly presentation: "android-media3" | "webview-mse";
-  readonly tracks: readonly AudioTrack[];
-  readonly selection: AudioSelection;
-  readonly preferenceStatus?: AudioPreferenceStatus;
-}
-
-/** Correlated acknowledgement that Linux mpv owns the Primary Playback Engine. */
-export interface LinuxMpvPlaybackDescriptor {
-  readonly _tag: "linux-mpv";
-  readonly sessionId: PlaybackSessionId;
-}
-
-/** Session-scoped native byte stream projected without its private session identifier. */
-export interface NativeStreamPlaybackTransport {
-  readonly _tag: "tauri-native-stream";
-  readonly streamHandle: NativeStreamHandle;
-  readonly presentation: "android-media3" | "webview-mse";
-  readonly tracks: readonly AudioTrack[];
-  readonly selection: AudioSelection;
-  readonly preferenceStatus?: AudioPreferenceStatus;
-}
-
-/** Session-scoped Linux process ownership without a provider or stream handle. */
-export interface LinuxMpvPlaybackTransport {
-  readonly _tag: "linux-mpv";
-}
-
-/** Platform-selected installed presentation returned by a Playback Session. */
-export type InstalledPlaybackTransport =
-  | NativeStreamPlaybackTransport
-  | LinuxMpvPlaybackTransport;
-
-/** Physical-pixel viewport reserved for Android's native video surface. */
-export interface AndroidPlaybackViewport {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-  readonly fullscreen: boolean;
-}
-
-/**
- * What the Android Media3 presentation is doing with the Audio Track it was
- * given. Only the two decoder values mean sound is being produced, by the
- * device (a decoder of its own, or an output it passes the track to
- * undecoded) or by the decoder bundled with the app. "pending" is a track no
- * decoder has started on yet, "undecodable" one that nothing on the device or
- * in the app can play, and "absent" a transport in which the player found no
- * audio track.
- */
-export type AndroidPlaybackAudio =
-  | "pending"
-  | "device-decoder"
-  | "bundled-decoder"
-  | "undecodable"
-  | "absent";
-
-/** Safe aggregate state reported by the Android Media3 presentation. */
-export interface AndroidPlaybackStatus {
-  readonly state: "starting" | "playing" | "paused" | "failed" | "stopped";
-  readonly decodedFrames: number;
-  readonly droppedFrames: number;
-  readonly bufferedDurationMs: number;
-  /** Whether the Media3 instance's effective app-scoped output is silent. */
-  readonly silent: boolean;
-  readonly audio: AndroidPlaybackAudio;
-}
-
-/** Initial presentation values paired with one exact native stream generation. */
-export interface StartAndroidPlaybackPresentationInput extends ClientRequestOptions {
-  readonly streamHandle: NativeStreamHandle;
-  readonly viewport: AndroidPlaybackViewport;
-  readonly volume: number;
-  readonly muted: boolean;
-}
-
-/**
- * Client-owned Android presentation resource. It retains only opaque native
- * identities and serializes every update against an idempotent final stop.
- */
-export interface AndroidPlaybackPresentation {
-  /** Reads aggregate-only Media3 state and frame/buffer counters. */
-  status(
-    options?: ClientRequestOptions,
-  ): Promise<ClientResult<AndroidPlaybackStatus>>;
-
-  /** Pauses rendering without changing the state-owned volume or mute values. */
-  pause(options?: ClientRequestOptions): Promise<ClientResult<void>>;
-
-  /** Resumes rendering without changing the state-owned volume or mute values. */
-  resume(options?: ClientRequestOptions): Promise<ClientResult<void>>;
-
-  /** Applies a finite 0..1 volume while preserving mute and pause state. */
-  setVolume(
-    volume: number,
-    options?: ClientRequestOptions,
-  ): Promise<ClientResult<void>>;
-
-  /** Applies mute while preserving volume and pause state. */
-  setMuted(
-    muted: boolean,
-    options?: ClientRequestOptions,
-  ): Promise<ClientResult<void>>;
-
-  /** Updates the bounded viewport, including its explicit fullscreen state. */
-  setViewport(
-    viewport: AndroidPlaybackViewport,
-    options?: ClientRequestOptions,
-  ): Promise<ClientResult<void>>;
-
-  /** Idempotently releases Media3 and removes its native surface. */
-  stop(options?: ClientRequestOptions): Promise<ClientResult<void>>;
-}
-
-/** Closed, privacy-safe controls accepted by the Linux mpv process adapter. */
-export type MpvPlaybackControl =
-  | { readonly _tag: "health-check" }
-  | { readonly _tag: "pause" }
-  | { readonly _tag: "resume" }
-  | { readonly _tag: "set-volume"; readonly percent: number }
-  | { readonly _tag: "set-muted"; readonly muted: boolean }
-  | { readonly _tag: "set-fullscreen"; readonly fullscreen: boolean };
-
-/** A capability-selected playback transport that never contains a provider URL. */
-export type PlaybackDescriptor =
-  | HostedPlaybackDescriptor
-  | NativePlaybackDescriptor
-  | LinuxMpvPlaybackDescriptor;
+/** A playback transport that never contains a provider URL. */
+export type PlaybackDescriptor = HostedPlaybackDescriptor;
 
 /** Independently paginated Channel and Programme matches from one catalog generation. */
 export interface SearchResults {
@@ -734,19 +487,6 @@ export type ClientError =
       readonly _tag: "playback-failed";
       readonly reason:
         "rejected" | "timed-out" | "unavailable" | "invalid-response";
-      readonly retryable: boolean;
-    }
-  | {
-      readonly _tag: "mpv-failed";
-      readonly reason:
-        | "unsupported"
-        | "primary-active"
-        | "stale-session"
-        | "not-installed"
-        | "incompatible"
-        | "launch-failed"
-        | "control-unavailable"
-        | "terminated";
       readonly retryable: boolean;
     }
   | {
@@ -815,76 +555,6 @@ export interface SparrowClient {
   ): Promise<ClientResult<PlaybackDescriptor>>;
 }
 
-/**
- * Session-scoped installed playback capability. The opaque session identifier
- * remains inside this resource while transports may be suspended and reopened.
- */
-export interface InstalledPlaybackSession {
-  /** Opens this session once, pinning its private Playback Source even on a retryable failure. */
-  start(
-    options?: ClientRequestOptions,
-  ): Promise<ClientResult<InstalledPlaybackTransport>>;
-
-  /** Reopens at the live edge, including recovery before any descriptor existed. */
-  reopen(
-    options?: ClientRequestOptions,
-  ): Promise<ClientResult<InstalledPlaybackTransport>>;
-
-  /** Atomically replaces the expected transport at the live edge without overlap. */
-  restart(
-    input: RestartInstalledPlaybackInput,
-  ): Promise<ClientResult<InstalledPlaybackTransport>>;
-
-  /** Pulls at most 64 KiB from the exact current native stream handle. */
-  read(input: ReadInstalledPlaybackInput): Promise<ClientResult<ArrayBuffer>>;
-
-  /** Starts Android Media3 over this session's exact opaque native transport. */
-  startAndroidPresentation(
-    input: StartAndroidPlaybackPresentationInput,
-  ): Promise<ClientResult<AndroidPlaybackPresentation>>;
-
-  /** Applies one correlated control when Linux mpv owns this session. */
-  controlMpv(
-    control: MpvPlaybackControl,
-    options?: ClientRequestOptions,
-  ): Promise<ClientResult<void>>;
-
-  /** Idempotently releases transport work while retaining the pinned session. */
-  suspend(options?: ClientRequestOptions): Promise<ClientResult<void>>;
-
-  /** Owns Android screen wake for a matching playing or recovering session only. */
-  setActivity(
-    active: boolean,
-    options?: ClientRequestOptions,
-  ): Promise<ClientResult<void>>;
-
-  /** Idempotently releases the transport and final session ownership. */
-  stop(options?: ClientRequestOptions): Promise<ClientResult<void>>;
-
-}
-
-/** Installed client extension for atomically replacing on-device source configuration. */
-export interface InstalledSparrowClient extends SparrowClient {
-  /**
-   * Replaces persisted source configuration and returns only browser-safe catalog status.
-   * Source locations are never returned from this operation.
-   */
-  replaceSourceConfiguration(
-    input: SourceConfigurationInput,
-  ): Promise<ClientResult<CatalogStatus>>;
-
-  /** Creates a client-owned resource for one pinned installed playback intent. */
-  createPlaybackSession(
-    input: CreatePlaybackSessionInput,
-  ): InstalledPlaybackSession;
-
-  /** Pulls at most 64 KiB from the exact active native stream. */
-  readPlayback(input: ReadPlaybackInput): Promise<ClientResult<ArrayBuffer>>;
-
-  /** Idempotently stops the exact installed Playback Session. */
-  stopPlayback(input: StopPlaybackInput): Promise<ClientResult<void>>;
-}
-
 const hostedCapabilitiesSchema: z.ZodType<HostedCapabilities> = z.strictObject({
   sourceConfiguration: z.literal("deployment-readonly"),
   playbackTransport: z.literal("same-origin-http"),
@@ -892,18 +562,7 @@ const hostedCapabilitiesSchema: z.ZodType<HostedCapabilities> = z.strictObject({
   mpvFailover: z.literal(false),
   pictureOverlay: z.boolean(),
 });
-const installedCapabilitiesSchema: z.ZodType<InstalledCapabilities> =
-  z.strictObject({
-    sourceConfiguration: z.literal("device-writable"),
-    playbackTransport: z.literal("platform-native"),
-    audioTrackSelection: z.literal(true),
-    mpvFailover: z.boolean(),
-    pictureOverlay: z.boolean(),
-  });
-const capabilitiesSchema: z.ZodType<Capabilities> = z.union([
-  hostedCapabilitiesSchema,
-  installedCapabilitiesSchema,
-]);
+const capabilitiesSchema: z.ZodType<Capabilities> = hostedCapabilitiesSchema;
 
 const sourceKindSchema = z.enum(["m3u", "epg"]);
 const safeUnsignedIntegerSchema = z
@@ -1215,138 +874,8 @@ const hostedPlaybackDescriptorSchema: z.ZodType<HostedPlaybackDescriptor> =
     _tag: z.literal("same-origin-http"),
     endpoint: sameOriginPlaybackEndpointSchema,
   });
-const audioMetadataSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(128)
-  .refine((value) => withinUtf8ByteLimit(value, 128), {
-    message: "Audio metadata cannot exceed 128 UTF-8 bytes.",
-  })
-  .refine((value) => !/\p{Cc}/u.test(value), {
-    message: "Audio metadata cannot contain control characters.",
-  });
-const audioCodecSchema: z.ZodType<AudioCodec> = z.enum([
-  "mpeg-1-audio",
-  "mpeg-2-audio",
-  "aac-adts",
-  "aac-latm",
-  "ac-3",
-  "e-ac-3",
-]);
-const audioTrackSchema: z.ZodType<AudioTrack> = z.strictObject({
-  id: audioTrackIdSchema,
-  language: audioMetadataSchema.optional(),
-  label: audioMetadataSchema.optional(),
-  codec: audioCodecSchema,
-  selected: z.boolean(),
-});
-const audioSelectionSchema: z.ZodType<AudioSelection> = z.discriminatedUnion(
-  "_tag",
-  [
-    z.strictObject({ _tag: z.literal("none") }),
-    z.strictObject({
-      _tag: z.literal("selected"),
-      trackId: audioTrackIdSchema,
-      reason: z.enum([
-        "requested",
-        "saved-preference",
-        "current-session",
-        "first-available",
-      ]),
-    }),
-    z.strictObject({
-      _tag: z.literal("fallback"),
-      trackId: audioTrackIdSchema.optional(),
-      missing: z.enum(["requested", "saved-preference"]),
-    }),
-  ],
-);
-const audioPreferenceStatusSchema: z.ZodType<AudioPreferenceStatus> = z.enum([
-  "saved",
-  "not-saved",
-  "unchanged",
-]);
-const nativePlaybackDescriptorSchema: z.ZodType<NativePlaybackDescriptor> = z
-  .strictObject({
-    _tag: z.literal("tauri-native-stream"),
-    sessionId: playbackSessionIdSchema,
-    streamHandle: nativeStreamHandleSchema,
-    presentation: z.enum(["android-media3", "webview-mse"]),
-    tracks: z.array(audioTrackSchema).max(32),
-    selection: audioSelectionSchema,
-    preferenceStatus: audioPreferenceStatusSchema.optional(),
-  })
-  .superRefine((descriptor, context) => {
-    const ids = new Set<AudioTrackId>();
-    for (const track of descriptor.tracks) {
-      if (ids.has(track.id)) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "Audio Track identifiers must be unique.",
-          path: ["tracks"],
-        });
-      }
-      ids.add(track.id);
-    }
-
-    const selectedId =
-      descriptor.selection._tag === "none"
-        ? undefined
-        : descriptor.selection.trackId;
-    const selectedTracks = descriptor.tracks.filter((track) => track.selected);
-    if (
-      (descriptor.selection._tag === "none" ||
-        (descriptor.selection._tag === "fallback" &&
-          descriptor.selection.trackId === undefined)) &&
-      descriptor.tracks.length !== 0
-    ) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Audio Tracks require one explicit selection.",
-        path: ["tracks"],
-      });
-    }
-    if (
-      (selectedId === undefined && selectedTracks.length !== 0) ||
-      (selectedId !== undefined &&
-        (selectedTracks.length !== 1 || selectedTracks[0]?.id !== selectedId))
-    ) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Audio selection must match exactly one selected track.",
-        path: ["selection"],
-      });
-    }
-  });
-const linuxMpvPlaybackDescriptorSchema: z.ZodType<LinuxMpvPlaybackDescriptor> =
-  z.strictObject({
-    _tag: z.literal("linux-mpv"),
-    sessionId: playbackSessionIdSchema,
-  });
-const installedPlaybackDescriptorSchema = z.union([
-  nativePlaybackDescriptorSchema,
-  linuxMpvPlaybackDescriptorSchema,
-]);
-const androidPlaybackStatusSchema: z.ZodType<AndroidPlaybackStatus> =
-  z.strictObject({
-    state: z.enum(["starting", "playing", "paused", "failed", "stopped"]),
-    decodedFrames: safeUnsignedIntegerSchema,
-    droppedFrames: safeUnsignedIntegerSchema,
-    bufferedDurationMs: safeUnsignedIntegerSchema,
-    silent: z.boolean(),
-    audio: z.enum([
-      "pending",
-      "device-decoder",
-      "bundled-decoder",
-      "undecodable",
-      "absent",
-    ]),
-  });
-const playbackDescriptorSchema: z.ZodType<PlaybackDescriptor> = z.union([
-  hostedPlaybackDescriptorSchema,
-  installedPlaybackDescriptorSchema,
-]);
+const playbackDescriptorSchema: z.ZodType<PlaybackDescriptor> =
+  hostedPlaybackDescriptorSchema;
 
 const pageSchema = <Item>(itemSchema: z.ZodType<Item>): z.ZodType<Page<Item>> =>
   z.strictObject({
@@ -1585,20 +1114,6 @@ const serverClientErrorSchema: z.ZodType<ServerClientError> =
       ]),
       retryable: z.boolean(),
     }),
-    z.strictObject({
-      _tag: z.literal("mpv-failed"),
-      reason: z.enum([
-        "unsupported",
-        "primary-active",
-        "stale-session",
-        "not-installed",
-        "incompatible",
-        "launch-failed",
-        "control-unavailable",
-        "terminated",
-      ]),
-      retryable: z.boolean(),
-    }),
   ]);
 
 const clientErrorEnvelopeSchema: z.ZodType<{
@@ -1610,7 +1125,6 @@ const clientErrorEnvelopeSchema: z.ZodType<{
 /** Runtime parsers and request-aware parser factories for hosted protocol payloads. */
 export const clientSchemas = Object.freeze({
   capabilities: capabilitiesSchema,
-  installedCapabilities: installedCapabilitiesSchema,
   status: catalogStatusSchema,
   refreshOutcome: refreshOutcomeSchema,
   refreshReport: refreshReportSchema,
@@ -1629,17 +1143,7 @@ export const clientSchemas = Object.freeze({
   searchChannelsPageFor: searchChannelsPageSchemaFor,
   searchProgrammesPageFor: searchProgrammesPageSchemaFor,
   playbackDescriptor: playbackDescriptorSchema,
-  playbackSessionId: playbackSessionIdSchema,
-  nativeStreamHandle: nativeStreamHandleSchema,
-  audioTrackId: audioTrackIdSchema,
-  audioTrack: audioTrackSchema,
-  audioSelection: audioSelectionSchema,
-  audioPreferenceStatus: audioPreferenceStatusSchema,
   hostedPlaybackDescriptor: hostedPlaybackDescriptorSchema,
-  nativePlaybackDescriptor: nativePlaybackDescriptorSchema,
-  linuxMpvPlaybackDescriptor: linuxMpvPlaybackDescriptorSchema,
-  installedPlaybackDescriptor: installedPlaybackDescriptorSchema,
-  androidPlaybackStatus: androidPlaybackStatusSchema,
   serverError: serverClientErrorSchema,
   errorEnvelope: clientErrorEnvelopeSchema,
 });

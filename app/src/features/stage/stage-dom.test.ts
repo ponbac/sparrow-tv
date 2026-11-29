@@ -1,9 +1,6 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  isPictureTap,
-  revealInScrollContainer,
-  stageMonitorBox,
-} from "./stage-dom";
+import { isPictureTap, revealInScrollContainer } from "./stage-dom";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -51,9 +48,9 @@ describe("isPictureTap", () => {
   it("takes a click on the picture, and none on a control inside or outside its box", () => {
     document.body.innerHTML = `
       <div id="monitor">
-        <section><video></video><button id="inline"><span id="label">Pause</span></button></section>
+        <section><video></video><button id="inline"><span id="label">Mute</span></button></section>
       </div>
-      <div id="slot"><button id="portalled">Pause</button></div>
+      <div id="slot"><button id="portalled">Mute</button></div>
     `;
     const monitor = byId("monitor");
 
@@ -67,24 +64,6 @@ describe("isPictureTap", () => {
     expect(isPictureTap(monitor, byId("portalled"))).toBe(false);
     expect(isPictureTap(monitor, byId("slot"))).toBe(false);
     expect(isPictureTap(monitor, null)).toBe(false);
-  });
-});
-
-describe("stageMonitorBox", () => {
-  it("measures the picture box, and nothing where there is none or it is not laid out", () => {
-    expect(stageMonitorBox()).toBeNull();
-
-    document.body.innerHTML = `<div class="stage__monitor"></div>`;
-    const monitor = document.querySelector<HTMLElement>(".stage__monitor");
-    if (monitor === null) {
-      throw new Error("expected the picture box");
-    }
-    // jsdom lays nothing out: every box is empty, as one out of the layout is.
-    expect(stageMonitorBox()).toBeNull();
-
-    monitor.getBoundingClientRect = () =>
-      DOMRect.fromRect({ x: 0, y: 38, width: 360, height: 202.5 });
-    expect(stageMonitorBox()).toEqual({ left: 0, top: 38, width: 360, height: 202.5 });
   });
 });
 

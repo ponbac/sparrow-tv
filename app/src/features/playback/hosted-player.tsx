@@ -108,9 +108,6 @@ export function HostedPlayer({
       state={state}
       videoKey={`${channel.id}:${attempt}`}
       videoRef={videoRef}
-      privacyCopy="Provider details remain behind the Sparrow relay."
-      // The session owns playing events, including guards against stale media.
-      onPlaying={() => undefined}
       {...(recoveryAction === undefined ? {} : { recoveryAction })}
       volume={volume}
       muted={muted}

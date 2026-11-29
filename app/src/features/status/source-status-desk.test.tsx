@@ -31,17 +31,6 @@ const INDEPENDENT_GUIDE_FAILURE = clientSchemas.status.parse({
 });
 
 describe("SourceStatusDesk", () => {
-  it("marks a card sentence that only restates its label, so the TV can leave it out", () => {
-    renderDesk(INDEPENDENT_GUIDE_FAILURE);
-    const sentences = Array.from(document.querySelectorAll(".source-card p"));
-
-    expect(sentences.map((sentence) => sentence.hasAttribute("data-restates-label"))).toEqual([
-      true,
-      true,
-    ]);
-    expect(screen.getByText("The refresh failed. The saved copy stays in use.")).toBeInTheDocument();
-  });
-
   it("presents Channel freshness independently from a retained Guide failure", () => {
     renderDesk(INDEPENDENT_GUIDE_FAILURE);
 
@@ -162,44 +151,6 @@ describe("SourceStatusDesk", () => {
     expect(within(feedback).getByText(/Browsing and playback stay available/)).toBeVisible();
   });
 
-  it("does not promise playback after an installed Guide-only refresh failure", () => {
-    const result = clientSchemas.refreshReport.parse({
-      trigger: "manual",
-      m3u: {
-        _tag: "updated",
-        validatedAt: "2026-08-30T10:02:00Z",
-      },
-      epg: {
-        _tag: "failed",
-        failure: {
-          _tag: "snapshot",
-          source: "epg",
-          operation: "activate",
-          reason: "corrupt",
-        },
-        nextAttemptAt: "2026-08-30T10:05:00Z",
-      },
-      status: INDEPENDENT_GUIDE_FAILURE,
-    });
-
-    render(
-      <SourceStatusDesk
-        status={INDEPENDENT_GUIDE_FAILURE}
-        refreshing={false}
-        refreshResult={{ ok: true, value: result }}
-        latestEvent={null}
-        onRefresh={() => undefined}
-        playbackAvailable={false}
-      />,
-    );
-
-    const feedback = screen.getByRole("alert");
-    expect(
-      within(feedback).getByText(/Channel browsing and search stay available/),
-    ).toBeVisible();
-    expect(within(feedback).queryByText(/playback/i)).not.toBeInTheDocument();
-  });
-
   it.each([
     ["Channel-only", false],
     ["combined Channel and Guide", true],
@@ -258,7 +209,6 @@ describe("SourceStatusDesk", () => {
           refreshResult={{ ok: true, value: result }}
           latestEvent={null}
           onRefresh={() => undefined}
-          playbackAvailable={false}
         />,
       );
 
@@ -278,7 +228,9 @@ describe("SourceStatusDesk", () => {
       expect(
         within(feedback).queryByText(/because the channel source loaded/),
       ).not.toBeInTheDocument();
-      expect(within(feedback).queryByText(/playback/i)).not.toBeInTheDocument();
+      expect(
+        within(feedback).getByText(/Browsing and playback stay available from that copy/),
+      ).toBeVisible();
     },
   );
 
@@ -407,6 +359,28 @@ describe("SourceStatusDesk", () => {
         screen.getByRole("button", { name: "Copy diagnostics" }),
       ).toBeVisible(),
     );
+  });
+
+  it("offers manual selection copy feedback when clipboard access is unavailable", async () => {
+    const user = userEvent.setup();
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+    try {
+      renderDesk(FRESH_STATUS);
+      await user.click(screen.getByText("Diagnostics you can copy"));
+      await user.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+      expect(
+        await screen.findByRole("button", { name: "Select text to copy" }),
+      ).toBeVisible();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
   });
 });
 

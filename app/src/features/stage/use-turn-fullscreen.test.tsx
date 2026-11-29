@@ -1,9 +1,6 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  useTurnFullscreen,
-  type TurnFullscreenPicture,
-} from "./use-turn-fullscreen";
+import { useTurnFullscreen } from "./use-turn-fullscreen";
 
 afterEach(() => {
   cleanup();
@@ -38,23 +35,9 @@ describe("useTurnFullscreen", () => {
 
     // What counts is the moment of the turn.
     phone.turn("portrait-primary");
-    phone.picture({ watching: true, follows: true });
+    phone.setWatching(true);
     phone.turn("landscape-primary");
     expect(phone.press).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the turn's fullscreen while the picture cannot follow, and ends it once it can", () => {
-    const phone = renderPhone({ watching: true });
-    phone.turn("landscape-primary");
-    phone.documentFullscreen(true);
-
-    // Paused: the native picture stays where fullscreen put it.
-    phone.picture({ watching: false, follows: false });
-    phone.turn("portrait-primary");
-    expect(phone.exit).not.toHaveBeenCalled();
-
-    phone.picture({ watching: false, follows: true });
-    expect(phone.exit).toHaveBeenCalledTimes(1);
   });
 
   it("leaves a window alone on a screen that is not held in the hand", () => {
@@ -103,17 +86,19 @@ describe("useTurnFullscreen", () => {
 
   it("does nothing where the screen reports no orientation", () => {
     const press = vi.fn();
-    render(<Phone watching follows press={press} />);
+    render(<Phone watching press={press} />);
     expect(press).not.toHaveBeenCalled();
   });
 });
 
 function Phone({
   watching,
-  follows,
   press,
-}: TurnFullscreenPicture & { readonly press: () => void }) {
-  useTurnFullscreen({ watching, follows });
+}: {
+  readonly watching: boolean;
+  readonly press: () => void;
+}) {
+  useTurnFullscreen(watching);
   return (
     <button type="button" data-stage-action="fullscreen" onClick={press}>
       Full screen
@@ -149,7 +134,7 @@ function renderPhone({
     value: exit,
   });
   const press = vi.fn();
-  const view = render(<Phone watching={watching} follows press={press} />);
+  const view = render(<Phone watching={watching} press={press} />);
   return {
     press,
     exit,
@@ -157,9 +142,8 @@ function renderPhone({
       orientation.type = type;
       orientation.dispatchEvent(new Event("change"));
     },
-    /** The shell's picture changes: what is watched, or whether it follows. */
-    picture(next: TurnFullscreenPicture) {
-      view.rerender(<Phone {...next} press={press} />);
+    setWatching(next: boolean) {
+      view.rerender(<Phone watching={next} press={press} />);
     },
     /** The document enters or leaves fullscreen and says so. */
     documentFullscreen(fullscreen: boolean) {

@@ -8,9 +8,6 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { clientSchemas } from "../../client/contracts";
-import { clockWindow } from "../guide/guide-window";
-import { catalogStatusQueryOptions } from "../status/catalog-synchronization";
 import type {
   CatalogGeneration,
   ChannelGroup,
@@ -55,7 +52,6 @@ interface GuideSpan {
 
 interface GuideCatalogInput {
   readonly client: SparrowClient;
-  readonly enabled: boolean;
   readonly group: string | null;
   readonly startsAt: IsoInstant;
   readonly endsAt: IsoInstant;
@@ -76,32 +72,9 @@ export interface GuideCatalogRead {
   readonly prefetchGroup: (group: string | null) => void;
 }
 
-/**
- * Overlaps the initial TV shell render with opening the local catalog. Prefetch
- * only a configured generation; the mounted Guide joins these same queries.
- */
-export async function prefetchTelevisionGuide(queryClient: QueryClient, client: SparrowClient): Promise<void> {
-  const statusOptions = catalogStatusQueryOptions(client);
-  await queryClient.prefetchQuery(statusOptions);
-  const status = queryClient.getQueryData(statusOptions.queryKey)?.value;
-  if (!status?.configuration.configured || status.generation === null) return;
-  const window = clockWindow(new Date());
-  await Promise.all([
-    queryClient.prefetchInfiniteQuery(groupsQueryOptions(client, status.generation)),
-    queryClient.prefetchInfiniteQuery(guideWindowQueryOptions({
-      client,
-      group: null,
-      startsAt: clientSchemas.isoInstant.parse(window.startsAt.toISOString()),
-      endsAt: clientSchemas.isoInstant.parse(window.endsAt.toISOString()),
-      expectedGeneration: status.generation,
-    })),
-  ]);
-}
-
 /** Owns generation-bound group and guide pagination for the shell. */
 export function useGuideCatalog({
   client,
-  enabled,
   group,
   startsAt,
   endsAt,
@@ -115,7 +88,6 @@ export function useGuideCatalog({
   );
   const groupsQuery = useInfiniteQuery({
     ...groupsQueryOptions(client, groupsGeneration),
-    enabled,
     placeholderData: keepPreviousData,
     initialData: promotableBootstrapData<ChannelGroup>(
       queryClient,
@@ -147,7 +119,6 @@ export function useGuideCatalog({
       endsAt: shown.endsAt,
       expectedGeneration: guideGeneration,
     }),
-    enabled,
     placeholderData: keepPreviousData,
     initialData: promotableBootstrapData<GuideWindowChannel>(
       queryClient,
@@ -170,8 +141,7 @@ export function useGuideCatalog({
     : (guideQuery.data?.pages.length ?? 0);
   // How many pages of the new window to read before its rows are shown;
   // null when it can be shown at once.
-  const catchUpPages =
-    windowMoved && enabled && shownPages > 1 ? shownPages : null;
+  const catchUpPages = windowMoved && shownPages > 1 ? shownPages : null;
   if (windowMoved && catchUpPages === null) {
     setShown({ startsAt, endsAt });
   }
@@ -250,9 +220,6 @@ export function useGuideCatalog({
   );
   const prefetchGroup = useCallback(
     (nextGroup: string | null) => {
-      if (!enabled) {
-        return;
-      }
       void queryClient.prefetchInfiniteQuery(
         guideWindowQueryOptions({
           client,
@@ -263,7 +230,7 @@ export function useGuideCatalog({
         }),
       );
     },
-    [client, enabled, endsAt, expectedGeneration, queryClient, startsAt],
+    [client, endsAt, expectedGeneration, queryClient, startsAt],
   );
   const retry = useCallback(() => {
     if (guideError !== null) {
@@ -281,9 +248,8 @@ export function useGuideCatalog({
     groups,
     rows,
     loading:
-      enabled &&
-      (guideQuery.isPending ||
-        (guideQuery.isPlaceholderData && rows.length === 0)),
+      guideQuery.isPending ||
+      (guideQuery.isPlaceholderData && rows.length === 0),
     replacing:
       guideQuery.isRefetching || guideQuery.isPlaceholderData || windowMoved,
     error,

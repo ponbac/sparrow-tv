@@ -1,6 +1,5 @@
 import mpegts from "mpegts.js";
 import type { SameOriginPlaybackEndpoint } from "../../client/contracts";
-import type { NativeLoaderConstructor } from "./native-mpegts-loader";
 
 const PROGRESS_TIMEOUT_MS = 15_000;
 const PROGRESS_CHECK_MS = 1_000;
@@ -73,7 +72,6 @@ export interface MpegtsRuntime {
       readonly enableWorker?: false;
       readonly lazyLoadRecoverDuration?: number;
       readonly deferLoadAfterSourceOpen?: boolean;
-      readonly customLoader?: NativeLoaderConstructor;
     },
   ) => EnginePlayer;
   readonly getFeatureList: () => { readonly mseLivePlayback: boolean };

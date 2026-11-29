@@ -4,10 +4,8 @@ import { channelFixture } from "../../test/channel-fixture";
 import {
   BOARD_GROUP_EXCLUSIONS_STORAGE_KEY,
   groupDisplayName,
-  parsePersistedExclusions,
   readStoredExclusions,
   resolvedActiveGroup,
-  serializeExclusions,
   setGroupExcluded,
   shouldAdvancePastExcludedPage,
   visibleChannelGroups,
@@ -36,26 +34,25 @@ describe("board-group-roster", () => {
     expect(groupDisplayName("News")).toBe("News");
   });
 
-  it("parses a versioned exclusion list and rejects unknown shapes", () => {
-    expect(parsePersistedExclusions({ excluded: ["News", ""] })).toEqual(
-      new Set(["News", ""]),
-    );
-    expect(parsePersistedExclusions({ excluded: ["News"], extra: true })).toEqual(
-      new Set(),
-    );
-    expect(parsePersistedExclusions(["News"])).toEqual(new Set());
-    expect(parsePersistedExclusions({ excluded: ["\u0007"] })).toEqual(
-      new Set(),
-    );
+  it("reads a versioned exclusion payload and rejects unknown or unsafe shapes", () => {
+    const withRaw = (payload: string) => {
+      const storage = memoryStorage();
+      storage.setItem(BOARD_GROUP_EXCLUSIONS_STORAGE_KEY, payload);
+      return readStoredExclusions(storage);
+    };
+    expect(withRaw('{"excluded":["News",""]}')).toEqual(new Set(["News", ""]));
+    expect(withRaw('{"excluded":["News"],"extra":true}')).toEqual(new Set());
+    expect(withRaw('["News"]')).toEqual(new Set());
+    expect(withRaw('{"excluded":["\\u0007"]}')).toEqual(new Set());
   });
 
   it("round-trips exclusions through web storage without mutating the input set", () => {
     const storage = memoryStorage();
     const excluded = new Set(["News"]);
     writeStoredExclusions(storage, excluded);
-    expect(storage.getItem(BOARD_GROUP_EXCLUSIONS_STORAGE_KEY)).toBe(
-      serializeExclusions(excluded),
-    );
+    expect(
+      JSON.parse(storage.getItem(BOARD_GROUP_EXCLUSIONS_STORAGE_KEY) ?? "null"),
+    ).toEqual({ excluded: ["News"] });
     expect(readStoredExclusions(storage)).toEqual(new Set(["News"]));
     expect(readStoredExclusions(memoryStorage())).toEqual(new Set());
     excluded.add("Cinema");

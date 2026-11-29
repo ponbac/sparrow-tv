@@ -1,7 +1,7 @@
 import { Autocomplete } from "@base-ui/react/autocomplete";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw, Search, X } from "lucide-react";
-import { useCallback, useInsertionEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type {
   CatalogGeneration,
   ChannelSummary,
@@ -16,7 +16,6 @@ import { useDebounce } from "../../hooks/useDebounce";
 import { groupDisplayName } from "./board-group-roster";
 import { BoardSearchDesk } from "./board-search-desk";
 import {
-  foldSearchVariants,
   visibleSearchChannels,
   visibleSearchProgrammes,
 } from "./board-search-scope";
@@ -25,17 +24,7 @@ import {
   SEARCH_DEBOUNCE_MS,
   searchTermFits,
 } from "./board-search-term";
-import { useTelevisionInputEdit } from "./dialog-navigation";
-import { revealInScrollContainer } from "../stage/stage-dom";
-import { ChannelIcon } from "./channel-icon";
-import { SearchQualities } from "./search-qualities";
-import type { SearchOnNow } from "./search-on-now";
-import {
-  channelTitle,
-  qualityLabel,
-  type VariantPreferences,
-} from "./guide-families";
-import { focusGuideFallback } from "./guide-navigation";
+import { channelTitle, qualityLabel } from "./guide-families";
 import { clockLabel } from "./guide-window";
 import "./board-search.css";
 
@@ -47,16 +36,7 @@ const RETRY_CHOICE_LABEL = "Search again";
 type SearchChoice =
   | { readonly _tag: "retry" }
   | { readonly _tag: "desk" }
-  | {
-      readonly _tag: "channel";
-      /** The Channel the result tunes. */
-      readonly channel: ChannelSummary;
-      /**
-       * On the TV, the Quality Variants of its guide row that matched,
-       * folded into this one result; elsewhere the Channel alone.
-       */
-      readonly variants: readonly ChannelSummary[];
-    }
+  | { readonly _tag: "channel"; readonly channel: ChannelSummary }
   | { readonly _tag: "programme"; readonly programme: ProgrammeSearchHit };
 
 type SearchPresentation =
@@ -71,48 +51,27 @@ type SearchPresentation =
 
 /** Inputs for the asynchronous Channel and Programme board search. */
 export interface BoardSearchProps {
-  /** Uses press-Center-to-edit on Android TV so browsing across search keeps the keyboard closed. */
-  readonly television?: boolean;
   readonly client: Pick<SparrowClient, "search" | "searchChannels">;
   readonly generation: CatalogGeneration | null;
   readonly excludedGroups: ReadonlySet<string>;
-  /**
-   * The viewer's chosen quality per guide row. The TV folds a guide row's
-   * Quality Variants into one result that tunes the chosen or best one.
-   */
-  readonly variantPreferences?: VariantPreferences;
   readonly onGenerationMismatch: () => void;
   readonly onPreparePlayback: () => void;
   readonly onTune: (channel: ChannelSummary) => void;
-  /**
-   * The Programmes the Guide has already read, so the TV's Find a channel
-   * sheet can say what is on for a hit without a read of its own.
-   */
-  readonly onNow?: SearchOnNow;
 }
-
-const NO_PREFERENCES: VariantPreferences = new Map();
 
 /** Searches the complete catalog while keeping results inside the guide pane. */
 export function BoardSearch({
-  television = false,
   client,
   generation,
   excludedGroups,
-  variantPreferences = NO_PREFERENCES,
   onGenerationMismatch,
   onPreparePlayback,
   onTune,
-  onNow,
 }: BoardSearchProps) {
   const queryClient = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const searchEdit = useTelevisionInputEdit(television);
   const [searchBoundary, setSearchBoundary] = useState<HTMLElement | null>(null);
   const bindSearchBoundary = useCallback((element: HTMLElement | null) => {
-    // In the pocket layout the results must stay inside the guide pane,
-    // below the native picture.
     setSearchBoundary(
       element?.closest<HTMLElement>(".programme-guide") ??
         element?.closest<HTMLElement>(".shell") ??
@@ -190,15 +149,11 @@ export function BoardSearch({
   const error = clientErrorFromQuery(searchQuery.error);
   const generationMismatch = error?._tag === "stale-cursor";
   const choices = useMemo<readonly SearchChoice[]>(() => {
-    const channelRows = television
-      ? foldSearchVariants(visibleChannels, variantPreferences)
-      : visibleChannels.map((channel) => ({ channel, variants: [channel] }));
     const hits: SearchChoice[] = [
-      ...channelRows.slice(0, SEARCH_RESULT_LIMIT).map(
-        (row): SearchChoice => ({
+      ...visibleChannels.slice(0, SEARCH_RESULT_LIMIT).map(
+        (channel): SearchChoice => ({
           _tag: "channel",
-          channel: row.channel,
-          variants: row.variants,
+          channel,
         }),
       ),
       ...visibleProgrammes.slice(0, SEARCH_RESULT_LIMIT).map(
@@ -219,8 +174,6 @@ export function BoardSearch({
     generationMismatch,
     requestTerm.length,
     requestValid,
-    television,
-    variantPreferences,
     visibleChannels,
     visibleProgrammes,
   ]);
@@ -262,14 +215,6 @@ export function BoardSearch({
     clear();
   };
   const popupOpen = open && requestTerm.length > 0 && !deskOpen;
-  // The TV dims the Guide under open results by a root attribute, not by
-  // `html:has(input[aria-expanded])`, which restyles the page on every move.
-  // Set before layout effects, as the input's own attribute was.
-  useInsertionEffect(() => {
-    if (!popupOpen) return;
-    document.documentElement.setAttribute("data-search-expanded", "");
-    return () => document.documentElement.removeAttribute("data-search-expanded");
-  }, [popupOpen]);
 
   return (
     <>
@@ -312,51 +257,9 @@ export function BoardSearch({
             placeholder="Search channels and programmes"
             autoComplete="off"
             spellCheck={false}
-            readOnly={searchEdit.readOnly}
-            onClick={searchEdit.startEditing}
-            onBlur={searchEdit.stopEditing}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) {
                 event.preventBaseUIHandler();
-                return;
-              }
-              if (
-                television &&
-                popupOpen &&
-                event.key === "ArrowDown" &&
-                !event.altKey &&
-                !event.ctrlKey &&
-                !event.metaKey
-              ) {
-                // On Android TV WebView, pressing Center (KEYCODE_DPAD_CENTER)
-                // on a focused editable <input> re-opens the soft keyboard
-                // instead of firing Enter. Move real DOM focus into the option
-                // list so D-pad Center activates suggestions directly.
-                const firstOption = listRef.current?.querySelector<HTMLElement>(
-                  ".board-search__result",
-                );
-                if (firstOption != null) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  event.preventBaseUIHandler();
-                  searchEdit.stopEditing();
-                  firstOption.focus({ preventScroll: true });
-                  revealInScrollContainer(listRef.current, firstOption);
-                  return;
-                }
-              }
-              if (searchEdit.handleKeyDown(event, { popupOpen })) {
-                event.preventBaseUIHandler();
-                return;
-              }
-              if (television && event.key === "Escape" && !popupOpen) {
-                event.preventDefault();
-                event.stopPropagation();
-                searchEdit.stopEditing();
-                focusGuideFallback(
-                  event.currentTarget.closest<HTMLElement>(".programme-guide"),
-                  { includeNotice: true },
-                );
               }
             }}
           />
@@ -372,14 +275,7 @@ export function BoardSearch({
             sideOffset={7}
             collisionBoundary={searchBoundary ?? undefined}
           >
-            <Autocomplete.Popup
-              className="board-search__popup"
-              onFocus={(event) => {
-                if (television) {
-                  event.preventBaseUIHandler();
-                }
-              }}
-            >
+            <Autocomplete.Popup className="board-search__popup">
               {presentation === "invalid" ? (
                 <p className="board-search__state" role="alert">
                   That search is too long. Shorten it and try again.
@@ -390,86 +286,7 @@ export function BoardSearch({
                 </p>
               ) : (
                 <>
-                  <Autocomplete.List
-                    ref={listRef}
-                    className="board-search__results"
-                    onKeyDown={(event) => {
-                      if (
-                        !television ||
-                        event.defaultPrevented ||
-                        event.nativeEvent.isComposing ||
-                        event.altKey ||
-                        event.ctrlKey ||
-                        event.metaKey ||
-                        !(event.target instanceof HTMLElement)
-                      ) {
-                        return;
-                      }
-                      const list = listRef.current;
-                      const item = event.target.closest<HTMLElement>(
-                        ".board-search__result",
-                      );
-                      if (list === null || item === null || !list.contains(item)) {
-                        return;
-                      }
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setOpen(false);
-                        searchEdit.stopEditing();
-                        inputRef.current?.focus({ preventScroll: true });
-                        return;
-                      }
-                      if (
-                        event.key === "ArrowLeft" ||
-                        event.key === "ArrowRight"
-                      ) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        return;
-                      }
-                      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const items = Array.from(
-                          list.querySelectorAll<HTMLElement>(
-                            ".board-search__result",
-                          ),
-                        );
-                        const idx = items.indexOf(item);
-                        if (idx === -1) return;
-                        if (event.key === "ArrowUp" && idx === 0) {
-                          searchEdit.stopEditing();
-                          inputRef.current?.focus({ preventScroll: true });
-                          return;
-                        }
-                        const next =
-                          items[event.key === "ArrowDown" ? idx + 1 : idx - 1];
-                        if (next !== undefined) {
-                          next.focus({ preventScroll: true });
-                          revealInScrollContainer(list, next);
-                        }
-                        return;
-                      }
-                      if (
-                        (event.key === "Enter" || event.key === " ") &&
-                        !event.repeat
-                      ) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const items = Array.from(
-                          list.querySelectorAll<HTMLElement>(
-                            ".board-search__result",
-                          ),
-                        );
-                        const idx = items.indexOf(item);
-                        const choice = idx >= 0 ? choices[idx] : undefined;
-                        if (choice !== undefined) {
-                          choose(choice);
-                        }
-                      }
-                    }}
-                  >
+                  <Autocomplete.List className="board-search__results">
                     {choices.map((choice, index) =>
                       choice._tag === "retry" ? (
                         <Autocomplete.Item
@@ -477,7 +294,6 @@ export function BoardSearch({
                           key="retry"
                           index={index}
                           value={choice}
-                          tabIndex={television ? -1 : undefined}
                           onClick={() => choose(choice)}
                         >
                           <span className="board-search__number">
@@ -494,7 +310,6 @@ export function BoardSearch({
                           key="desk"
                           index={index}
                           value={choice}
-                          tabIndex={television ? -1 : undefined}
                           onClick={() => choose(choice)}
                         >
                           <span className="board-search__number">
@@ -511,34 +326,14 @@ export function BoardSearch({
                           key={choiceKey(choice, index)}
                           index={index}
                           value={choice}
-                          tabIndex={television ? -1 : undefined}
                           onMouseEnter={prepareChoice}
                           onFocus={prepareChoice}
                           onClick={() => choose(choice)}
                         >
-                          {television ? (
-                            <ChannelIcon
-                              className="board-search__icon"
-                              icon={choiceChannel(choice).icon}
-                              number={choiceChannel(choice).number}
-                            />
-                          ) : (
-                            <span className="board-search__number">
-                              {choiceChannel(choice).number}
-                            </span>
-                          )}
-                          {choice._tag === "channel" && television ? (
-                            <span className="board-search__name">
-                              <span className="board-search__channel-number">
-                                {choice.channel.number}
-                              </span>
-                              <strong>{channelTitle(choice.channel)}</strong>
-                              <SearchQualities
-                                variants={choice.variants}
-                                current={choice.channel}
-                              />
-                            </span>
-                          ) : choice._tag === "channel" ? (
+                          <span className="board-search__number">
+                            {choiceChannel(choice).number}
+                          </span>
+                          {choice._tag === "channel" ? (
                             <span className="board-search__name">
                               <strong>{channelTitle(choice.channel)}</strong>
                               {choice.channel.variant === null ? null : (
@@ -583,13 +378,10 @@ export function BoardSearch({
         </Autocomplete.Portal>
       </Autocomplete.Root>
       <BoardSearchDesk
-        television={television}
         client={client}
         generation={generation}
         term={query}
         excludedGroups={excludedGroups}
-        variantPreferences={variantPreferences}
-        onNow={onNow}
         open={deskOpen}
         onOpenChange={setDeskOpen}
         onTermChange={setQuery}

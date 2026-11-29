@@ -200,18 +200,14 @@ Omarchy `omarchy capture screenshot fullscreen save` can sit beside this as visu
 
 ## Verification
 
-`just check` includes the GPUI socket contract and the embedded libmpv playback test, legacy frontend command and lifecycle tests, mpegts.js pause and resume regressions, and CLI tests against real Unix sockets. Verify moving video and audio output separately in the installed build.
+`just check` includes the GPUI socket contract and the embedded libmpv playback test, hosted web playback/guide tests, and CLI tests against real Unix sockets. Verify moving video and audio output separately in the installed build.
 
 ## Implementation map
 
 | Piece | Location |
 |---|---|
 | GPUI socket, dispatch and diagnostics | `crates/sparrow-desktop/src/linux/agent_control.rs` |
-| Legacy socket, token, eval dispatch | `app/src-tauri/src/agent_control.rs` |
-| Command execution | `app/src/features/agent-control/agent-control.ts` |
-| Catalog / player bindings | `app/src/features/agent-control/agent-control-binding.ts` |
-| Webview reply bridge | `app/src/features/agent-control/installed-agent-bridge.tsx` |
 | CLI | `scripts/agent-control/cli.ts` |
-| Diagnostics allowlist | `app/src/features/playback/installed-playback-diagnostics.ts` |
+| CLI response schema | `app/src/features/agent-control/agent-control-response.ts` |
 
 The synthetic C harness in `scripts/debug/linux-playback-lab/` is a different tool: fixture streams and renderer variants, not the installed catalog.

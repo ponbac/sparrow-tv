@@ -18,11 +18,6 @@
   background: var(--cell-live);
 }
 
-.feeds-trigger[data-attention="true"] {
-  color: var(--on-amber);
-  background: var(--amber);
-}
-
 .feeds-trigger svg {
   width: 0.9375rem;
 }
