@@ -7,6 +7,9 @@ import android.app.UiModeManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
@@ -38,6 +41,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     private HandheldWindow handheld;
     private boolean started;
     private boolean hostKeyRouting;
+    private boolean activityResumed;
     private OpeningGuideView openingGuide;
 
     static {
@@ -79,7 +83,27 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backCallbacks = new BackCallbacks(getOnBackInvokedDispatcher(), this::routeBack, editor::cancel);
         }
-        nativeStart(getApplicationContext(), getDataDir().getAbsolutePath());
+        String versionName = "";
+        long versionCode = 0L;
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (info.versionName != null) {
+                versionName = info.versionName;
+            }
+            versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? info.getLongVersionCode()
+                    : info.versionCode;
+        } catch (PackageManager.NameNotFoundException ignored) {
+        }
+        AppUpdater.initializeProcessOnce(getApplicationContext(), versionCode);
+        boolean releaseBuild = "xyz.ponbac.sparrow".equals(getPackageName())
+                && (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0;
+        nativeStart(
+                getApplicationContext(),
+                getDataDir().getAbsolutePath(),
+                getCacheDir().getAbsolutePath(),
+                versionName,
+                releaseBuild);
         nativeRegisterHost(hostId, isTelevision, playback.supportsPictureInPicture());
         CatalogRefreshScheduler.reconcileSchedule(this);
         updateMotionPreference();
@@ -117,9 +141,11 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         updateMotionPreference();
         playback.setAmbientResumed(true);
         nativeResume(hostId);
+        nativeUpdateActivityResumed(hostId, AppUpdater.canRequestPackageInstalls(this));
     }
 
     private void updateMotionPreference() {
@@ -130,6 +156,8 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
 
     @Override
     protected void onPause() {
+        activityResumed = false;
+        nativeUpdateActivityPaused(hostId);
         playback.setAmbientResumed(false);
         nativePause(hostId);
         super.onPause();
@@ -327,6 +355,65 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         postForHost(id, () -> sourceDraft.close(session));
     }
 
+    public void repositionTextEditor(long id, long generation, int x, int y, int width, int height) {
+        postForHost(id, () -> editor.reposition(generation, x, y, width, height));
+    }
+
+    public boolean canRequestPackageInstalls() {
+        return AppUpdater.canRequestPackageInstalls(getApplicationContext());
+    }
+
+    public boolean canOpenUnknownSourcesSettings() {
+        return AppUpdater.canOpenUnknownSourcesSettings(getApplicationContext());
+    }
+
+    public boolean openUnknownSourcesSettings(long id) {
+        if (!AppUpdater.canOpenUnknownSourcesSettings(getApplicationContext())) {
+            return false;
+        }
+        postForHost(id, () -> {
+            if (!AppUpdater.openUnknownSourcesSettings(this)) {
+                nativeSettingsLaunchFailed();
+            }
+        });
+        return true;
+    }
+
+    public int stageAndCommitUpdate(long id, String apkPath, long targetVersionCode) {
+        if (id != hostId) {
+            return -1;
+        }
+        return AppUpdater.stageAndCommitApk(
+                getApplicationContext(),
+                apkPath,
+                targetVersionCode,
+                ShieldActivity::nativeRegisterInstallSession);
+    }
+
+    public boolean launchPendingUpdateConfirmation(long id, int sessionId) {
+        if (!AppUpdater.hasPendingConfirmation(sessionId)) {
+            return false;
+        }
+        postForHost(id, () -> {
+            if (!activityResumed || isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (!nativeClaimPendingConfirmation(id, sessionId)) {
+                return;
+            }
+            if (AppUpdater.launchPendingConfirmation(this, sessionId)) {
+                nativeConfirmLaunched(sessionId);
+            } else {
+                nativeConfirmLaunchFailed(sessionId);
+            }
+        });
+        return true;
+    }
+
+    static void dispatchInstallStatus(int sessionId, int outcome, boolean hasConfirmIntent) {
+        nativeInstallStatus(sessionId, outcome, hasConfirmIntent);
+    }
+
     /** The current guide key route stays active until the native host installs its own handler. */
     public void setHostKeyRouting(long id, boolean enabled) {
         postForHost(id, () -> {
@@ -473,8 +560,21 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         nativeSurface(hostId, holder.getSurface(), getResources().getDisplayMetrics().density);
     }
 
-    private native void nativeStart(Context applicationContext, String dataDir);
+    private native void nativeStart(
+            Context applicationContext,
+            String dataDir,
+            String cacheDir,
+            String versionName,
+            boolean releaseBuild);
     private native void nativeRegisterHost(long id, boolean television, boolean supportsPictureInPicture);
+    private native void nativeUpdateActivityResumed(long id, boolean canInstall);
+    private native void nativeUpdateActivityPaused(long id);
+    private static native boolean nativeRegisterInstallSession(int sessionId);
+    private static native void nativeInstallStatus(int sessionId, int outcome, boolean hasConfirmIntent);
+    private static native boolean nativeClaimPendingConfirmation(long hostId, int sessionId);
+    private static native void nativeConfirmLaunched(int sessionId);
+    private static native void nativeConfirmLaunchFailed(int sessionId);
+    private static native void nativeSettingsLaunchFailed();
     private native void nativeInsets(long id, int top, int right, int bottom, int left, int ime, float density);
     private native boolean nativeTouch(int action, int index, int[] ids, float[] positions);
     private native void nativePictureInPicture(long id, boolean active);

@@ -22,7 +22,20 @@ if [[ "${SPARROW_SHIELD_FIXTURE:-0}" == 1 ]]; then
         echo "Android release builds exclude fixture commands" >&2
         exit 2
     fi
-    features=(--features fixture)
+    features+=(fixture)
+fi
+if [[ "${SPARROW_SHIELD_LOOPBACK_UPDATE:-0}" == 1 ]]; then
+    if [[ "$mode" == release ]]; then
+        echo "Android release builds exclude loopback update transport" >&2
+        exit 2
+    fi
+    features+=(loopback-update)
+fi
+feature_args=()
+if (( ${#features[@]} > 0 )); then
+    IFS=,
+    feature_args=(--features "${features[*]}")
+    unset IFS
 fi
 
 android_project=app/src-shield/android
@@ -55,7 +68,7 @@ for abi in "${abis[@]}"; do
     clang="$toolchain/$clang_target$min_sdk-clang"
     export "CARGO_TARGET_${target_env^^}_LINKER=$clang"
     export "CC_${target_env}=$clang" "CXX_${target_env}=$clang++" "AR_${target_env}=$toolchain/llvm-ar"
-    build_args=(--locked --package sparrow-shield --target "$target" "${features[@]}")
+    build_args=(--locked --package sparrow-shield --target "$target" "${feature_args[@]}")
     if [[ "$mode" == check ]]; then
         cargo check "${build_args[@]}"
         cargo clippy "${build_args[@]}" -- -D warnings -D clippy::debug_assert_with_mut_call

@@ -193,6 +193,43 @@ impl GuideSurface {
         cx.notify();
     }
 
+    pub(super) fn open_sources_on_update(&mut self, cx: &mut Context<Self>) {
+        self.begin_source_draft(None, Presentation::Sheet, cx);
+        if self.update.enabled()
+            && let Some(source) = self.source.as_mut()
+        {
+            source.focus = SourceFocus::Update;
+        }
+        cx.notify();
+    }
+
+    fn activate_update(&self) {
+        match &self.update.phase {
+            crate::UpdatePhase::Idle
+            | crate::UpdatePhase::UpToDate
+            | crate::UpdatePhase::Failed { version: None, .. } => {
+                self.host.check_for_update(true);
+            }
+            crate::UpdatePhase::Available { .. }
+            | crate::UpdatePhase::Failed {
+                version: Some(_), ..
+            } => {
+                self.host.start_update();
+            }
+            crate::UpdatePhase::Downloading { .. } => {
+                self.host.cancel_update();
+            }
+            crate::UpdatePhase::ReadyToRestart { .. }
+            | crate::UpdatePhase::ReadyToInstall { .. }
+            | crate::UpdatePhase::PermissionRequired { .. } => {
+                self.host.finish_update();
+            }
+            crate::UpdatePhase::Disabled
+            | crate::UpdatePhase::Checking
+            | crate::UpdatePhase::Installing { .. } => {}
+        }
+    }
+
     /// Reserves a new draft session. Setup reads the saved locations first and
     /// opens the Activity draft with them, so a correction starts prefilled.
     pub(super) fn begin_source_draft(
@@ -306,6 +343,7 @@ impl GuideSurface {
                 backdrop: self.backdrop(),
                 status: status.as_deref(),
                 ambient: self.ambient_light(),
+                update: &self.update,
                 focus: source.focus,
                 editing: matches!(source.request, Some(FieldRequest::Edit(..))),
                 scroll: source.scroll,
@@ -334,6 +372,7 @@ impl GuideSurface {
         guide_view::source_sheet_hit(
             layout,
             source.diagnostics.as_deref(),
+            self.update.enabled(),
             (
                 source.focus,
                 matches!(source.request, Some(FieldRequest::Edit(..))),
@@ -368,6 +407,19 @@ impl GuideSurface {
         if let Some(source) = &mut self.source {
             source.focus = focus;
         }
+    }
+
+    pub(super) fn retire_disabled_update_focus(&mut self) {
+        if let Some(source) = &mut self.source
+            && source.focus == SourceFocus::Update
+        {
+            source.focus = SourceFocus::Ambient;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn source_focus(&self) -> Option<SourceFocus> {
+        self.source.as_ref().map(|source| source.focus)
     }
 
     /// Opens the Activity editor on one field. `false` means it could not open.
@@ -500,6 +552,7 @@ impl GuideSurface {
         let configured = status
             .as_ref()
             .is_some_and(|s| s.configuration().is_configured());
+        let update_enabled = self.update.enabled();
         let key = match (source.focus, key) {
             (SourceFocus::Ambient, ScreenKey::Arrow(Direction::Left | Direction::Right)) => {
                 ScreenKey::Activate
@@ -519,15 +572,21 @@ impl GuideSurface {
                     (SourceFocus::Backdrop, Direction::Up) => SourceFocus::Close,
                     (SourceFocus::Backdrop, Direction::Down) => SourceFocus::Ambient,
                     (SourceFocus::Ambient, Direction::Up) => SourceFocus::Backdrop,
-                    (SourceFocus::Ambient, Direction::Down) if configured => SourceFocus::Refresh,
-                    (SourceFocus::Ambient | SourceFocus::Refresh, Direction::Down)
-                        if status.is_some() =>
-                    {
-                        SourceFocus::Diagnostics
+                    (SourceFocus::Ambient, Direction::Down) if update_enabled => {
+                        SourceFocus::Update
                     }
-                    (SourceFocus::Ambient | SourceFocus::Refresh, Direction::Down) => {
-                        SourceFocus::M3u
+                    (SourceFocus::Update, Direction::Up) => SourceFocus::Ambient,
+                    (SourceFocus::Ambient | SourceFocus::Update, Direction::Down) if configured => {
+                        SourceFocus::Refresh
                     }
+                    (
+                        SourceFocus::Ambient | SourceFocus::Update | SourceFocus::Refresh,
+                        Direction::Down,
+                    ) if status.is_some() => SourceFocus::Diagnostics,
+                    (
+                        SourceFocus::Ambient | SourceFocus::Update | SourceFocus::Refresh,
+                        Direction::Down,
+                    ) => SourceFocus::M3u,
                     (SourceFocus::Diagnostics, Direction::Down) if source.diagnostics.is_some() => {
                         SourceFocus::DiagnosticText
                     }
@@ -553,6 +612,10 @@ impl GuideSurface {
                     (
                         SourceFocus::M3u | SourceFocus::Refresh | SourceFocus::Diagnostics,
                         Direction::Up,
+                    ) if update_enabled => SourceFocus::Update,
+                    (
+                        SourceFocus::M3u | SourceFocus::Refresh | SourceFocus::Diagnostics,
+                        Direction::Up,
                     ) => SourceFocus::Ambient,
                     (focus, _) => focus,
                 };
@@ -561,6 +624,7 @@ impl GuideSurface {
                 SourceFocus::Backdrop => self.step_backdrop(false, cx),
                 SourceFocus::Close => self.close_sources(cx),
                 SourceFocus::Ambient => self.step_ambient(cx),
+                SourceFocus::Update if update_enabled => self.activate_update(),
                 SourceFocus::Refresh if configured => self.request_source_refresh(cx),
 
                 SourceFocus::Diagnostics => {

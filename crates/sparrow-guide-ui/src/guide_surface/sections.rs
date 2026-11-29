@@ -45,6 +45,7 @@ impl Render for SectionView {
                         },
                         minute,
                         frame.inline_search,
+                        frame.update_badge,
                     ),
                     Section::Band => guide_view::band::render(
                         layout,
@@ -64,6 +65,13 @@ impl Render for SectionView {
                                 ScreenFocus::Toolbar(toolbar) => Some(toolbar),
                                 _ => None,
                             },
+                            update_pill: owner
+                                .sections
+                                .band
+                                .key
+                                .as_ref()
+                                .and_then(|key| key.update_pill.as_deref()),
+                            update_badge: frame.update_badge,
                         },
                         &owner.icons,
                         wave,
@@ -209,6 +217,8 @@ struct BandInputs {
     description: Option<SharedString>,
     now: i64,
     icons: u64,
+    update_pill: Option<String>,
+    update_badge: bool,
 }
 
 #[derive(PartialEq)]
@@ -259,6 +269,7 @@ pub(super) struct GuideFrame {
     /// The lane starts with the time chip, and whether its hours are open.
     pub time_chips: bool,
     pub hours_open: bool,
+    pub update_badge: bool,
 }
 
 impl GuideFrame {
@@ -297,6 +308,7 @@ impl Sections {
         description: Option<&SharedString>,
         icons: &ChannelIcons,
         marker: Option<guide_view::playing_marker::PlayingMarker>,
+        update_pill: Option<String>,
         frame: GuideFrame,
         minute: guide_view::MinuteFrame,
     ) -> Div {
@@ -346,6 +358,8 @@ impl Sections {
                 description: description.cloned(),
                 now,
                 icons: icons.revision(),
+                update_pill,
+                update_badge: frame.update_badge,
             },
             arriving || ticking,
             viewport,

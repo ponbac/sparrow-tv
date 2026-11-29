@@ -101,6 +101,8 @@ pub(super) struct GuideBand<'a> {
     pub(super) docked: bool,
     pub(super) inline_search: bool,
     pub(super) focus: ScreenFocus,
+    pub(super) update_pill: Option<&'a str>,
+    pub(super) update_badge: bool,
 }
 
 #[derive(Clone, Eq, PartialEq)]

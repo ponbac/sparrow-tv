@@ -121,6 +121,24 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        val versionOverride = providers.environmentVariable("SPARROW_SHIELD_VERSION_OVERRIDE").orNull
+        if (!versionOverride.isNullOrBlank()) {
+            require(Regex("(0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})").matches(versionOverride)) {
+                "SPARROW_SHIELD_VERSION_OVERRIDE must be a valid Sparrow SemVer"
+            }
+            val (oMajor, oMinor, oPatch) = versionOverride.split('.').map(String::toInt)
+            require(oMajor + oMinor + oPatch > 0) { "Override version must be greater than 0.0.0" }
+            val code = oMajor * 1_000_000 + oMinor * 1_000 + oPatch
+            variant.outputs.forEach { output ->
+                output.versionName.set(versionOverride)
+                output.versionCode.set(code)
+            }
+        }
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -143,6 +161,12 @@ gradle.taskGraph.whenReady {
         }
         check(providers.environmentVariable("SPARROW_SHIELD_FIXTURE").orNull != "1") {
             "Android release builds exclude fixture commands"
+        }
+        check(providers.environmentVariable("SPARROW_SHIELD_LOOPBACK_UPDATE").orNull != "1") {
+            "Android release builds exclude loopback update transport"
+        }
+        check(providers.environmentVariable("SPARROW_SHIELD_VERSION_OVERRIDE").orNull.isNullOrBlank()) {
+            "Android release builds must use app/package.json version"
         }
     }
 }

@@ -208,16 +208,28 @@ impl GuideSurface {
             )
             .filter(scrim);
         }
+        let docked = self.playback.docked() || self.playback.fullscreen();
+        let compact = layout.compact_pocket();
+        let update_pill_visible = self.band_update_pill_visible(layout);
         if self.search.state().view() != SearchView::Closed {
-            let panel = self.search_panel_inputs(None);
+            if self.search.state().view() == SearchView::Inline && update_pill_visible {
+                let guide = layout.region(layout.m.guide);
+                let guide_point = guide.local(point);
+                if guide_view::band::toolbar_hit(guide, window, docked, true, guide_point)
+                    == Some(ToolbarFocus::Update)
+                {
+                    return Some(HitTarget::Screen(ScreenFocus::Toolbar(
+                        ToolbarFocus::Update,
+                    )));
+                }
+            }
+            let panel = self.search_panel_inputs(update_pill_visible, None);
             return match guide_view::search_hit(sheet, &panel, &self.search_viewport, sheet_point) {
                 SearchHit::Control(focus) => Some(HitTarget::Search(focus)),
                 SearchHit::Empty => None,
                 SearchHit::Scrim => Some(HitTarget::Scrim),
             };
         }
-        let docked = self.playback.docked() || self.playback.fullscreen();
-        let compact = layout.compact_pocket();
         if self.playback.docked()
             && guide_view::contains(guide_view::playback::dock_bounds(layout), point)
         {
@@ -235,7 +247,9 @@ impl GuideSurface {
             if let Some(tool) = guide_view::pocket_toolbar_hit(guide, point) {
                 return Some(HitTarget::Tool(tool));
             }
-        } else if let Some(toolbar) = guide_view::band::toolbar_hit(guide, window, docked, point) {
+        } else if let Some(toolbar) =
+            guide_view::band::toolbar_hit(guide, window, docked, update_pill_visible, point)
+        {
             return Some(HitTarget::Screen(ScreenFocus::Toolbar(toolbar)));
         }
         let time_chips = self.time_chips_shown(window);
@@ -348,7 +362,7 @@ impl GuideSurface {
         if target.is_none() && self.search.state().view() != SearchView::Closed {
             return;
         }
-        let editing = match self.active_editor.map(|(_, target)| target) {
+        let editing = match self.active_editor.map(|editor| editor.target) {
             Some(TextTarget::Search) => Some(HitTarget::Search(SearchFocus::Field)),
             Some(TextTarget::GroupFilter) => Some(HitTarget::Chooser(GroupChooserFocus::Filter)),
             None if self.source_editor_open() => target.filter(|target| {
@@ -432,9 +446,17 @@ impl GuideSurface {
             }
             HitTarget::Picture | HitTarget::Band => self.reveal_player_controls(cx),
             HitTarget::Screen(focus) => {
-                self.clear_dock_focus();
-                if self.screen.set_focus(focus) {
-                    self.press(ScreenKey::Activate, false, window, cx);
+                if focus == ScreenFocus::Toolbar(ToolbarFocus::Update)
+                    && self.search.state().view() == SearchView::Inline
+                {
+                    let effect = self.search.back();
+                    self.search_effect(effect, Some((window, false)), cx);
+                    self.open_sources_on_update(cx);
+                } else {
+                    self.clear_dock_focus();
+                    if self.screen.set_focus(focus) {
+                        self.press(ScreenKey::Activate, false, window, cx);
+                    }
                 }
             }
         }

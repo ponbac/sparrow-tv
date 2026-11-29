@@ -1,4 +1,12 @@
-use std::{cell::Cell, env, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    env,
+    ffi::OsString,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use gpui::{
     AppContext, Application, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px,
@@ -11,10 +19,12 @@ mod agent_control;
 mod host;
 mod playback;
 mod screen_wake;
+mod updater;
 
 use host::DesktopHost;
 use playback::DesktopPlayback;
 use screen_wake::{DesktopScreenWake, ScreenWakeController};
+use updater::{DesktopUpdater, VerifiedRelaunch};
 
 const USAGE: &str = "Usage: sparrow-desktop [--data-dir DIRECTORY | --fixture]\n\
     Click, scroll or use the arrow keys. Enter selects. Escape goes back.\n\
@@ -22,13 +32,18 @@ const USAGE: &str = "Usage: sparrow-desktop [--data-dir DIRECTORY | --fixture]\n
     --fixture uses a temporary data directory and the loopback Shield fixture on port 18108.";
 
 pub(super) fn run() -> Result<(), &'static str> {
-    let mut args = env::args_os().skip(1);
+    let user_args: Vec<OsString> = env::args_os().skip(1).collect();
+    let mut args = user_args.iter().cloned();
     let option = args.next();
     let mut fixture_dir = None;
     let root = match option.as_deref().and_then(|arg| arg.to_str()) {
         None if option.is_none() => default_data_dir()?,
         Some("--help" | "-h") => {
             println!("{USAGE}");
+            return Ok(());
+        }
+        Some("--version" | "-V") => {
+            println!("Sparrow {}", updater::product_version());
             return Ok(());
         }
         Some("--data-dir") => args.next().map(PathBuf::from).ok_or(USAGE)?,
@@ -58,6 +73,8 @@ pub(super) fn run() -> Result<(), &'static str> {
     let status = Rc::clone(&opened);
     let guide_catalog = Arc::clone(&catalog);
     let use_fixture = fixture_dir.is_some();
+    let relaunch_slot: Arc<Mutex<Option<VerifiedRelaunch>>> = Arc::new(Mutex::new(None));
+    let relaunch_for_updater = Arc::clone(&relaunch_slot);
     let platform = gpui_platform::current_platform(false);
     Application::with_platform(Rc::clone(&platform)).run(move |cx| {
         let catalog = guide_catalog;
@@ -65,8 +82,17 @@ pub(super) fn run() -> Result<(), &'static str> {
         register_fonts(cx);
 
         let (events, mut pending) = mpsc::unbounded_channel();
+        let (quit_tx, mut quit_rx) = mpsc::unbounded_channel();
+        let desktop_updater = DesktopUpdater::new(
+            catalog.runtime().map(|rt| rt.handle().clone()),
+            events.clone(),
+            user_args,
+            relaunch_for_updater,
+            quit_tx,
+            use_fixture,
+        );
         let hide_platform = Rc::clone(&platform);
-        let host = Rc::new(DesktopHost::new(events, move || {
+        let host = Rc::new(DesktopHost::new(events, desktop_updater, move || {
             hide_platform.hide_cursor_until_mouse_moves();
         }));
         let id = host.id();
@@ -164,6 +190,10 @@ pub(super) fn run() -> Result<(), &'static str> {
                             break;
                         }
                     }
+                    Some(()) = quit_rx.recv() => {
+                        cx.update(|cx| cx.quit());
+                        break;
+                    }
                     changed = screen_wake_updates.changed(), if wake.is_some() => {
                         if changed.is_err() {
                             break;
@@ -204,6 +234,9 @@ pub(super) fn run() -> Result<(), &'static str> {
         }
     }
     drop(catalog);
+    if let Some(relaunch) = relaunch_slot.lock().unwrap().take() {
+        updater::exec_verified_relaunch(relaunch);
+    }
     opened
         .get()
         .then_some(())

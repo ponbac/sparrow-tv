@@ -218,6 +218,10 @@ impl PlaybackUi {
         self.state.controls.fullscreen && self.state.selected.is_some()
     }
 
+    pub(super) fn picture_in_picture(&self) -> bool {
+        self.picture_in_picture
+    }
+
     pub(super) fn docked(&self) -> bool {
         self.state.selected.is_some() && !self.fullscreen()
     }

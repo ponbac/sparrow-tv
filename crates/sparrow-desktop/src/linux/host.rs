@@ -6,15 +6,18 @@ use gpui::{
 };
 use sparrow_guide_ui::{
     ClipboardTarget, DraftStatus, Edit, EditorKey, FieldEdit, FormFactor, GuideHost, HostEvent,
-    SourceEvent, TextEditorHost,
+    SourceEvent, TextEditorHost, UpdateSnapshot,
 };
 use sparrow_installed_catalog::SavedSourceLocations;
 use sparrow_tv_guide::{guide_screen::ScreenKey, now_focus::Direction, setup::SetupField};
 use tokio::sync::mpsc;
 
+use super::updater::DesktopUpdater;
+
 pub(super) struct DesktopHost {
     events: mpsc::UnboundedSender<HostEvent>,
     hide_cursor: Box<dyn Fn()>,
+    updater: DesktopUpdater,
     draft: RefCell<Option<Draft>>,
     editor: RefCell<Option<Editor>>,
 }
@@ -135,11 +138,13 @@ impl Editor {
 impl DesktopHost {
     pub(super) fn new(
         events: mpsc::UnboundedSender<HostEvent>,
+        updater: DesktopUpdater,
         hide_cursor: impl Fn() + 'static,
     ) -> Self {
         Self {
             events,
             hide_cursor: Box::new(hide_cursor),
+            updater,
             draft: RefCell::new(None),
             editor: RefCell::new(None),
         }
@@ -313,6 +318,26 @@ impl GuideHost for DesktopHost {
             }
         }
     }
+
+    fn initial_update(&self) -> UpdateSnapshot {
+        self.updater.snapshot()
+    }
+
+    fn check_for_update(&self, manual: bool) {
+        self.updater.check_for_update(manual);
+    }
+
+    fn start_update(&self) {
+        self.updater.start_update();
+    }
+
+    fn finish_update(&self) {
+        self.updater.finish_update();
+    }
+
+    fn cancel_update(&self) {
+        self.updater.cancel_update();
+    }
 }
 
 impl TextEditorHost for DesktopHost {
@@ -330,6 +355,14 @@ impl TextEditorHost for DesktopHost {
         self.editor
             .borrow_mut()
             .take_if(|editor| editor.generation == generation);
+    }
+
+    fn reposition_editor(&self, generation: u64, rect: [i32; 4]) {
+        if let Some(editor) = self.editor.borrow_mut().as_mut()
+            && editor.generation == generation
+        {
+            editor.rect = rect;
+        }
     }
 
     fn begin_draft(&self, session: u64, seed: Option<SavedSourceLocations>) -> bool {
@@ -501,7 +534,7 @@ mod tests {
     #[test]
     fn query_arrows_and_enter_commit_the_text_and_return_the_navigation_key() {
         let (send, _) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send, || {});
+        let host = DesktopHost::new(send, DesktopUpdater::disabled(), || {});
         for (name, expected) in [
             ("down", ScreenKey::Arrow(Direction::Down)),
             ("up", ScreenKey::Arrow(Direction::Up)),
@@ -519,7 +552,7 @@ mod tests {
     #[test]
     fn escape_dismisses_the_query_layer_but_only_cancels_a_source_field() {
         let (send, mut events) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send, || {});
+        let host = DesktopHost::new(send, DesktopUpdater::disabled(), || {});
         let escape = key("escape", false);
         assert!(host.open_query(1, [0; 4], "query"));
         assert!(matches!(
@@ -561,7 +594,7 @@ mod tests {
     #[test]
     fn search_shortcuts_select_query_text_for_replacement() {
         let (send, mut events) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send, || {});
+        let host = DesktopHost::new(send, DesktopUpdater::disabled(), || {});
         for shortcut in ["f", "k"] {
             assert!(host.open_query(1, [0; 4], "old"));
             assert!(matches!(

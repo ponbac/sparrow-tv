@@ -1347,3 +1347,32 @@ fn clock() -> DateTime<Utc> {
 fn local_offset() -> FixedOffset {
     FixedOffset::east_opt(0).unwrap()
 }
+
+#[tokio::test]
+async fn update_toolbar_focus_only_exists_when_visible_and_never_steals_focus() {
+    let fixture = support::open(catalog(6), None).await;
+    let mut screen = open_screen(fixture.core(), HashSet::new());
+    screen.set_board_metrics(BoardMetrics::tv(1080.));
+
+    assert!(screen.set_focus(ScreenFocus::Toolbar(ToolbarFocus::Search)));
+    assert!(!screen.set_focus(ScreenFocus::Toolbar(ToolbarFocus::Update)));
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Sources));
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Search));
+
+    // Async discovery makes the Update pill visible without stealing focus from Search.
+    screen.set_update_toolbar_visible(true);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Search));
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Update));
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Sources));
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Update));
+
+    // Hiding the pill (for example resizing into compact Pocket) falls back cleanly to Sources.
+    screen.set_update_toolbar_visible(false);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Sources));
+    assert!(!screen.set_focus(ScreenFocus::Toolbar(ToolbarFocus::Update)));
+}

@@ -72,6 +72,7 @@ impl GuideSurface {
             SearchEffect::ReconcileGeneration => self.catalog.reconcile_status(),
             SearchEffect::Edit => {
                 if let Some((window, _)) = input {
+                    let layout = self.layout(window);
                     let sheet = self.sheet_layout(window);
                     let rect = sheet.to_window(
                         guide_view::search_editor_rect(
@@ -80,6 +81,7 @@ impl GuideSurface {
                             self.search.state(),
                             self.search.has_exclusions(),
                             self.playback.docked(),
+                            self.band_update_pill_visible(layout),
                         ),
                         window.scale_factor(),
                     );

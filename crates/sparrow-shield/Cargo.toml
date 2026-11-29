@@ -9,6 +9,8 @@ crate-type = ["cdylib"]
 
 [features]
 fixture = ["sparrow-guide-ui/fixture"]
+# Opt-in development transport for local Android APK proof. Never enabled in releases.
+loopback-update = ["sparrow-updater/loopback-update"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
@@ -27,4 +29,5 @@ sparrow-guide-ui = { path = "../sparrow-guide-ui" }
 sparrow-installed-playback = { path = "../sparrow-installed-playback" }
 sparrow-source-http = { path = "../sparrow-source-http" }
 sparrow-tv-guide = { path = "../sparrow-tv-guide" }
+sparrow-updater = { path = "../sparrow-updater" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
