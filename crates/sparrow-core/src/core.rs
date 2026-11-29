@@ -1,4 +1,5 @@
 use arc_swap::ArcSwap;
+use bytes::BytesMut;
 use futures_util::{FutureExt, StreamExt};
 use std::{
     collections::HashSet,
@@ -36,6 +37,7 @@ const M3U_DECODED_LIMIT: u64 = 128 * 1024 * 1024;
 const EPG_DECODED_LIMIT: u64 = 64 * 1024 * 1024;
 const BLOCKING_OFFLOAD_BYTES: u64 = 32 * 1024;
 const BLOCKING_OFFLOAD_CHANNELS: usize = 64;
+const STAGE_APPEND_BATCH_BYTES: usize = 256 * 1024;
 const FRESHNESS: chrono::Duration = chrono::Duration::hours(6);
 const EVENT_CAPACITY: usize = 32;
 const BACKOFF_MINUTES: [i64; 4] = [1, 5, 15, 60];
@@ -1743,7 +1745,7 @@ impl CoreRuntime {
     async fn publish_m3u(
         self: &Arc<Self>,
         context: &ConfigurationContext,
-        loaded: LoadedSource<Vec<m3u::ParsedChannel>>,
+        loaded: LoadedSource<m3u::ParsedPlaylist>,
     ) -> bool {
         let _build_guard = self.catalog_build.lock().await;
         if !self.epoch_is_current_ready(context.epoch) {
@@ -2898,34 +2900,9 @@ async fn fetch_source<T: Send + 'static>(
                     retry_after: None,
                 });
             };
-            let validated_at = adapters.clock().now();
             let validators = current.metadata().validators().merged_with(&validators);
-            let metadata = SnapshotMetadata::new(
-                snapshot,
-                current.metadata().decoded_bytes(),
-                *current.metadata().checksum(),
-                validated_at,
-                validators.clone(),
-            );
-            let expected =
-                SnapshotCandidate::new(current.token(), metadata, current.requires_adoption());
-            let revalidation = SnapshotRevalidation::new(validated_at, validators);
-            let candidate = adapters
-                .snapshot_store()
-                .revalidate_candidate(&current, &revalidation)
-                .await
-                .map_err(|reason| SafeFailure::Snapshot {
-                    kind: source,
-                    operation: SnapshotOperation::RevalidateCandidate,
-                    reason,
-                })?;
-            if candidate != expected {
-                return Err(SafeFailure::Snapshot {
-                    kind: source,
-                    operation: SnapshotOperation::RevalidateCandidate,
-                    reason: crate::domain::StoreError::Corrupt,
-                });
-            }
+            let (candidate, validated_at) =
+                revalidate_snapshot(adapters, snapshot, &current, validators).await?;
             return Ok(FetchedSource::NotModified {
                 candidate,
                 validated_at,
@@ -2942,7 +2919,7 @@ async fn fetch_source<T: Send + 'static>(
 
     let store = adapters.snapshot_store();
     let stage = store
-        .begin_stage(SnapshotStageRequest::new(snapshot, protected))
+        .begin_stage(SnapshotStageRequest::new(snapshot, protected.clone()))
         .map_err(|reason| SafeFailure::Snapshot {
             kind: source,
             operation: SnapshotOperation::BeginStage,
@@ -2951,6 +2928,7 @@ async fn fetch_source<T: Send + 'static>(
     let staged = StagedCandidate::new(store, stage);
     let mut decoded_bytes = 0_u64;
     let mut checksum = blake3::Hasher::new();
+    let mut batcher = StageBatcher::new(store, staged.stage());
 
     while let Some(next) = body.next().await {
         let chunk = match next {
@@ -2962,6 +2940,9 @@ async fn fetch_source<T: Send + 'static>(
                 }));
             }
         };
+        if chunk.is_empty() {
+            continue;
+        }
         decoded_bytes = match decoded_bytes.checked_add(chunk.len() as u64) {
             Some(length) if length <= decoded_limit => length,
             _ => {
@@ -2972,13 +2953,37 @@ async fn fetch_source<T: Send + 'static>(
             }
         };
         checksum.update(&chunk);
-        if let Err(reason) = store.append(staged.stage(), chunk).await {
+        if let Err(reason) = batcher.push(chunk).await {
             return Err(staged.reject(SafeFailure::Snapshot {
                 kind: source,
                 operation: SnapshotOperation::WriteStage,
                 reason,
             }));
         }
+    }
+    let checksum = *checksum.finalize().as_bytes();
+    if store.supports_revalidation()
+        && let Some(current) = protected.as_ref()
+        && !current.requires_adoption()
+        && current.metadata().decoded_bytes() == decoded_bytes
+        && current.metadata().checksum() == &checksum
+    {
+        drop(batcher);
+        staged.discard_checked()?;
+        let (candidate, validated_at) =
+            revalidate_snapshot(adapters, snapshot, current, validators).await?;
+        return Ok(FetchedSource::NotModified {
+            candidate,
+            validated_at,
+        });
+    }
+
+    if let Err(reason) = batcher.finish().await {
+        return Err(staged.reject(SafeFailure::Snapshot {
+            kind: source,
+            operation: SnapshotOperation::WriteStage,
+            reason,
+        }));
     }
 
     let mut reader = match store.open_staged(staged.stage()).await {
@@ -3004,7 +3009,6 @@ async fn fetch_source<T: Send + 'static>(
         }
     };
 
-    let checksum = *checksum.finalize().as_bytes();
     let validated_at = adapters.clock().now();
     let validated = staged.validate(decoded_bytes, checksum, validated_at, validators);
     if let Err(reason) = store.prepare_activation(validated.value()).await {
@@ -3043,7 +3047,7 @@ async fn fetch_source<T: Send + 'static>(
 }
 
 fn should_offload_catalog_build(
-    channels: &[m3u::ParsedChannel],
+    channels: &m3u::ParsedPlaylist,
     m3u_decoded_bytes: u64,
     guide: Option<&xmltv::ParsedGuide>,
     epg_decoded_bytes: u64,
@@ -3155,6 +3159,101 @@ impl<'a> StagedCandidate<'a> {
         let stage = self.stage.take().expect("staged candidate is armed");
         discard_after(self.store, stage, original)
     }
+
+    fn discard_checked(mut self) -> Result<(), SafeFailure> {
+        let stage = self.stage.take().expect("staged candidate is armed");
+        let source = stage.source().kind();
+        self.store
+            .discard(stage)
+            .map_err(|reason| SafeFailure::Snapshot {
+                kind: source,
+                operation: SnapshotOperation::Discard,
+                reason,
+            })
+    }
+}
+
+struct StageBatcher<'a> {
+    store: &'a dyn crate::ports::SnapshotStore,
+    stage: &'a SnapshotStage,
+    pending: BytesMut,
+}
+
+impl<'a> StageBatcher<'a> {
+    fn new(store: &'a dyn crate::ports::SnapshotStore, stage: &'a SnapshotStage) -> Self {
+        Self {
+            store,
+            stage,
+            pending: BytesMut::new(),
+        }
+    }
+
+    async fn push(&mut self, chunk: bytes::Bytes) -> Result<(), crate::domain::StoreError> {
+        if !self.pending.is_empty()
+            && self.pending.len().saturating_add(chunk.len()) > STAGE_APPEND_BATCH_BYTES
+        {
+            self.flush().await?;
+        }
+        if chunk.len() >= STAGE_APPEND_BATCH_BYTES {
+            return self.store.append(self.stage, chunk).await;
+        }
+        if self.pending.is_empty() && self.pending.capacity() < STAGE_APPEND_BATCH_BYTES {
+            self.pending.reserve(STAGE_APPEND_BATCH_BYTES);
+        }
+        self.pending.extend_from_slice(&chunk);
+        if self.pending.len() >= STAGE_APPEND_BATCH_BYTES {
+            self.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn flush(&mut self) -> Result<(), crate::domain::StoreError> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let batch = self.pending.split().freeze();
+        self.store.append(self.stage, batch).await
+    }
+
+    async fn finish(mut self) -> Result<(), crate::domain::StoreError> {
+        self.flush().await
+    }
+}
+
+async fn revalidate_snapshot(
+    adapters: &CoreAdapters,
+    snapshot: SnapshotSource,
+    current: &SnapshotCandidate,
+    validators: PrivateSourceValidators,
+) -> Result<(SnapshotCandidate, chrono::DateTime<chrono::Utc>), SafeFailure> {
+    let source = snapshot.kind();
+    let validated_at = adapters.clock().now();
+    let metadata = SnapshotMetadata::new(
+        snapshot,
+        current.metadata().decoded_bytes(),
+        *current.metadata().checksum(),
+        validated_at,
+        validators.clone(),
+    );
+    let expected = SnapshotCandidate::new(current.token(), metadata, current.requires_adoption());
+    let revalidation = SnapshotRevalidation::new(validated_at, validators);
+    let candidate = adapters
+        .snapshot_store()
+        .revalidate_candidate(current, &revalidation)
+        .await
+        .map_err(|reason| SafeFailure::Snapshot {
+            kind: source,
+            operation: SnapshotOperation::RevalidateCandidate,
+            reason,
+        })?;
+    if candidate != expected {
+        return Err(SafeFailure::Snapshot {
+            kind: source,
+            operation: SnapshotOperation::RevalidateCandidate,
+            reason: crate::domain::StoreError::Corrupt,
+        });
+    }
+    Ok((candidate, validated_at))
 }
 
 impl Drop for StagedCandidate<'_> {

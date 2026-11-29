@@ -12,7 +12,7 @@ use crate::{
         ProgrammeSummary, ResolvedPlaybackSource, ScheduleQuery, SearchRequest, SearchResults,
         SearchTerm, SecretPlaybackLocation, SelectionPrefix, SourceConfiguration, TextSlot,
     },
-    m3u::ParsedChannel,
+    m3u::ParsedPlaylist,
     ports::{CatalogCacheMapping, SnapshotCandidate, SnapshotStore},
     xmltv::ParsedGuide,
 };
@@ -48,7 +48,7 @@ pub(crate) struct ChannelCatalog {
 impl ChannelCatalog {
     pub(crate) fn from_parsed(
         configuration: &SourceConfiguration,
-        parsed: &[ParsedChannel],
+        parsed: &ParsedPlaylist,
         guide: Option<&ParsedGuide>,
         generation: CatalogGeneration,
     ) -> Self {
@@ -59,7 +59,7 @@ impl ChannelCatalog {
 
     pub(crate) fn from_parsed_with_existing_guide(
         configuration: &SourceConfiguration,
-        parsed: &[ParsedChannel],
+        parsed: &ParsedPlaylist,
         existing: &ChannelCatalog,
         generation: CatalogGeneration,
     ) -> Self {

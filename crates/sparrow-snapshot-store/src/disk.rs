@@ -29,7 +29,7 @@ use crate::{
 };
 
 const FIRST_TRANSIENT_TOKEN: u64 = 1_024;
-const HASH_BUFFER_BYTES: usize = 64 * 1024;
+const HASH_BUFFER_BYTES: usize = 256 * 1024;
 const IO_BUFFER_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -183,7 +183,7 @@ impl DiskStore {
         loop {
             self.finish_pending_discard(source.kind)?;
             if let Some(candidate) = protected {
-                self.target_opposite_protected(source, candidate)?;
+                self.verify_protected_structure(source, candidate)?;
             }
             let token = self.next_token();
             {
@@ -490,11 +490,16 @@ impl DiskStore {
     }
 
     pub(crate) fn discard(&self, token: u64, source: DiskSource) -> Result<(), DiskError> {
-        let _ = self
+        if let Some(writer) = self
             .stage_writers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&token);
+            .remove(&token)
+        {
+            // Drop buffered bytes without flushing them to a stage file we are
+            // about to unlink.
+            drop(writer.into_parts());
+        }
         let has_record = {
             let mut registry = self.registry();
             match registry.get_mut(&token) {
@@ -639,11 +644,11 @@ impl DiskStore {
         Ok(protected.map_or(Slot::A, Slot::other))
     }
 
-    fn target_opposite_protected(
+    fn verify_protected_structure(
         &self,
         source: DiskSource,
         protected: &DiskCandidate,
-    ) -> Result<Slot, DiskError> {
+    ) -> Result<(), DiskError> {
         if protected.metadata.source != source {
             return Err(DiskError::Corrupt);
         }
@@ -653,6 +658,16 @@ impl DiskStore {
             return Err(DiskError::Corrupt);
         }
         self.verify_candidate(protected.slot, &protected.metadata)?;
+        Ok(())
+    }
+
+    fn target_opposite_protected(
+        &self,
+        source: DiskSource,
+        protected: &DiskCandidate,
+    ) -> Result<Slot, DiskError> {
+        self.verify_protected_structure(source, protected)?;
+        let payload = self.layout.payload(source.kind, protected.slot);
         validate_payload(
             &payload,
             protected.metadata.decoded_bytes,
@@ -1965,6 +1980,24 @@ mod tests {
 
         fs::remove_file(store.layout().manifest(expected_source.kind, retained.slot))
             .expect("retained manifest removes");
+        assert_eq!(
+            store.begin_stage(expected_source, Some(&retained)),
+            Err(DiskError::Corrupt)
+        );
+    }
+
+    #[test]
+    fn begin_stage_rejects_wrong_length_protected_payload_structurally() {
+        let directory = TempDir::new().expect("temporary directory");
+        let store = DiskStore::open(directory.path()).expect("store opens");
+        let expected_source = source(DiskKind::M3u, 43);
+        let retained = activate_payload(&store, expected_source, b"retained", instant(1));
+
+        fs::write(
+            store.layout().payload(expected_source.kind, retained.slot),
+            b"short",
+        )
+        .expect("truncated payload writes");
         assert_eq!(
             store.begin_stage(expected_source, Some(&retained)),
             Err(DiskError::Corrupt)

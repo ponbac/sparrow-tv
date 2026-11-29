@@ -401,6 +401,10 @@ impl SnapshotStore for CapturingSnapshotStore {
         self.inner.adopt_candidate(candidate).await
     }
 
+    fn supports_revalidation(&self) -> bool {
+        self.inner.supports_revalidation()
+    }
+
     async fn revalidate_candidate(
         &self,
         candidate: &SnapshotCandidate,
@@ -2170,6 +2174,10 @@ async fn deferred_epg_adoption_does_not_roll_back_concurrent_epg_refresh_on_disk
                 self.finished.notify_one();
             }
             result
+        }
+
+        fn supports_revalidation(&self) -> bool {
+            self.inner.supports_revalidation()
         }
 
         async fn revalidate_candidate(

@@ -6,19 +6,20 @@ use crate::domain::SourceConfigurationFingerprint;
 const SEED_DOMAIN: &[u8] = b"sparrow-channel-identity-seed-v1\0";
 const CHANNEL_ID_DOMAIN: &[u8] = b"sparrow-channel-identifier-v1\0";
 
-/// Builds the playback-independent identity shared by recognizable entries
-/// alongside the normalized channel name so callers avoid normalizing twice.
-pub(crate) fn seed_and_normalized_name(
+/// Computes a Channel identity seed and normalized display name from its
+/// `tvg-id`, display name, and a pre-normalized Channel Group key so large
+/// catalogs do not re-normalize repeated group names per Channel.
+pub(crate) fn seed_and_normalized_name_with_normalized_group(
     tvg_id: &str,
     name: &str,
-    group: &str,
+    normalized_group: &str,
 ) -> ([u8; 32], String) {
     let normalized_name = normalize_identity_field(name);
     let mut hasher = Hasher::new();
     hasher.update(SEED_DOMAIN);
     hash_identity_field(&mut hasher, tvg_id);
     hash_field(&mut hasher, normalized_name.as_bytes());
-    hash_identity_field(&mut hasher, group);
+    hash_field(&mut hasher, normalized_group.as_bytes());
     (*hasher.finalize().as_bytes(), normalized_name)
 }
 
@@ -80,10 +81,11 @@ pub(crate) fn normalize_identity_field(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::seed_and_normalized_name;
+    use super::{normalize_identity_field, seed_and_normalized_name_with_normalized_group};
 
     fn seed(tvg_id: &str, name: &str, group: &str) -> [u8; 32] {
-        seed_and_normalized_name(tvg_id, name, group).0
+        let normalized_group = normalize_identity_field(group);
+        seed_and_normalized_name_with_normalized_group(tvg_id, name, &normalized_group).0
     }
 
     #[test]
