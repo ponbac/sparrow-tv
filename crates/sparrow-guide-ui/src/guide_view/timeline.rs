@@ -378,11 +378,7 @@ fn render_row(
             .children(match hover {
                 Some(TimelineFocus::Programme { cell, .. }) => programmes
                     .get(cell)
-                    .and_then(|programme| frame.axis.placement(programme))
-                    .and_then(|placement| cell::bounds(placement, frame.track))
-                    .map(|[x, y, w, h]| {
-                        layout.rect(x, y, w, h).child(super::hover_rim(layout, 8.))
-                    }),
+                    .and_then(|programme| cell::hover_rim(layout, frame, programme)),
                 _ => None,
             })
     };
