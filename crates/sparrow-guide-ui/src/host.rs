@@ -62,6 +62,8 @@ pub trait GuideHost: TextEditorHost {
         false
     }
     fn guide_painted(&self) {}
+    /// Hides the pointer cursor until the pointer moves again.
+    fn hide_cursor(&self) {}
     fn finish(&self, window: &mut Window);
     fn copy_diagnostics(&self, target: ClipboardTarget, text: &str, cx: &mut App) -> bool;
 }

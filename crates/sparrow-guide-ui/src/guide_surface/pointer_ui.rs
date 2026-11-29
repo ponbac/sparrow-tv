@@ -3,8 +3,8 @@
 //! target without revealing focus, then activates it like Enter.
 
 use gpui::{
-    Context, CursorStyle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    ScrollDelta, ScrollWheelEvent, Window, px,
+    Context, CursorStyle, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, Window, px,
 };
 use sparrow_core::ChannelDirection;
 use sparrow_tv_guide::{
@@ -57,6 +57,8 @@ pub(super) enum HitTarget {
 #[derive(Default)]
 pub(super) struct PointerState {
     pub(super) hover: Option<HitTarget>,
+    window_hovered: bool,
+    window_active: bool,
     position: Option<Point<Pixels>>,
     /// Wheel travel, in layout units, not yet spent on whole rows or half hours.
     rows: f32,
@@ -66,6 +68,14 @@ pub(super) struct PointerState {
 }
 
 impl PointerState {
+    pub(super) fn new(window_hovered: bool, window_active: bool) -> Self {
+        Self {
+            window_hovered,
+            window_active,
+            ..Self::default()
+        }
+    }
+
     /// Records a press and returns whether it completes a double press on the
     /// same target. A double click on the dock lands its second press on the
     /// fullscreen picture the first one opened, and must not close it again.
@@ -82,7 +92,52 @@ impl GuideSurface {
     }
 
     pub(super) fn pointer_holds_band(&self) -> bool {
-        self.pointer.hover == Some(HitTarget::Band)
+        self.playback.controls_visible() && self.pointer.hover == Some(HitTarget::Band)
+    }
+
+    pub(super) fn window_hovered(&self) -> bool {
+        self.pointer.window_hovered
+    }
+
+    pub(super) fn window_active(&self) -> bool {
+        self.pointer.window_active
+    }
+
+    pub(super) fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.pointer.window_active == active {
+            return;
+        }
+        self.pointer.window_active = active;
+        if self.playback.fullscreen() {
+            self.arm_fullscreen_idle(cx, false);
+        }
+    }
+
+    /// Reconciles GPUI's window-hover flag when the platform enters without
+    /// emitting `MouseMove` (such as X11 `XinputEnter`). Exits always deliver
+    /// `MouseExitEvent`, so a `false` read here is left alone (also keeping
+    /// headless `TestWindow`, whose `is_hovered()` is always `false`, faithful).
+    pub(super) fn sync_window_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.set_window_hovered(true, cx);
+        }
+    }
+
+    pub(super) fn set_window_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) -> bool {
+        let changed = hovered != self.pointer.window_hovered
+            || (!hovered && (self.pointer.hover.is_some() || self.pointer.position.is_some()));
+        if !changed {
+            return false;
+        }
+        self.pointer.window_hovered = hovered;
+        if !hovered {
+            self.pointer.hover = None;
+            self.pointer.position = None;
+        }
+        if self.playback.fullscreen() {
+            self.arm_fullscreen_idle(cx, false);
+        }
+        true
     }
 
     pub(super) fn cursor(&self) -> CursorStyle {
@@ -246,6 +301,7 @@ impl GuideSurface {
         if self.profile.pointer() != Some(Pointer::Fine) {
             return;
         }
+        self.pointer.window_hovered = true;
         let moved = self.pointer.position.is_none_or(|last| {
             let delta = event.position - last;
             f32::from(delta.x).abs() + f32::from(delta.y).abs() > REVEAL_TRAVEL
@@ -255,10 +311,24 @@ impl GuideSurface {
             if self.playback.fullscreen() {
                 self.reveal_player_controls(cx);
             }
+        } else if self.playback.fullscreen() {
+            // Sub-threshold motion still causes the platform to restore a hidden cursor.
+            self.arm_fullscreen_idle(cx, false);
         }
         let hover = self.hit_test(window, event.position);
         if hover != self.pointer.hover {
             self.pointer.hover = hover;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn mouse_exit(
+        &mut self,
+        _: &MouseExitEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.set_window_hovered(false, cx) {
             cx.notify();
         }
     }

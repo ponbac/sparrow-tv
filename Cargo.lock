@@ -6009,6 +6009,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sparrow-core",
@@ -6020,6 +6021,10 @@ dependencies = [
  "sparrow-tv-guide",
  "tempfile",
  "tokio",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
 ]
 
 [[package]]

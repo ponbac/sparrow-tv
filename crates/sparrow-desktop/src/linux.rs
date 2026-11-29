@@ -1,15 +1,20 @@
 use std::{cell::Cell, env, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
-use gpui::{AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    AppContext, Application, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
+};
 use sparrow_guide_ui::{Catalog, GuideHost, GuideSurface, register_fonts};
 use tokio::sync::mpsc;
 
 mod agent_control;
 mod host;
 mod playback;
+mod screen_wake;
 
 use host::DesktopHost;
 use playback::DesktopPlayback;
+use screen_wake::{DesktopScreenWake, ScreenWakeController};
 
 const USAGE: &str = "Usage: sparrow-desktop [--data-dir DIRECTORY | --fixture]\n\
     Click, scroll or use the arrow keys. Enter selects. Escape goes back.\n\
@@ -42,7 +47,9 @@ pub(super) fn run() -> Result<(), &'static str> {
         return Err(USAGE);
     }
 
-    let playback = Arc::new(DesktopPlayback::default());
+    let screen_wake = Arc::new(DesktopScreenWake::default());
+    let mut screen_wake_updates = screen_wake.subscribe();
+    let playback = Arc::new(DesktopPlayback::new(screen_wake));
     let catalog = Arc::new(Catalog::new(Some(playback.clone())));
     catalog.start(root);
     let (agent, mut intents) = mpsc::channel(8);
@@ -51,13 +58,17 @@ pub(super) fn run() -> Result<(), &'static str> {
     let status = Rc::clone(&opened);
     let guide_catalog = Arc::clone(&catalog);
     let use_fixture = fixture_dir.is_some();
-    gpui_platform::application().run(move |cx| {
+    let platform = gpui_platform::current_platform(false);
+    Application::with_platform(Rc::clone(&platform)).run(move |cx| {
         let catalog = guide_catalog;
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         register_fonts(cx);
 
         let (events, mut pending) = mpsc::unbounded_channel();
-        let host = Rc::new(DesktopHost::new(events));
+        let hide_platform = Rc::clone(&platform);
+        let host = Rc::new(DesktopHost::new(events, move || {
+            hide_platform.hide_cursor_until_mouse_moves();
+        }));
         let id = host.id();
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
@@ -80,6 +91,38 @@ pub(super) fn run() -> Result<(), &'static str> {
             cx.quit();
             return;
         };
+        let wake = window
+            .update(cx, |_, window, _| {
+                let controller = Rc::new(ScreenWakeController::for_window(window)?);
+                if !controller.surface_scoped() {
+                    let visible = Rc::clone(&controller);
+                    window
+                        .observe_window_visibility(move |visibility, _, _| {
+                            visible.set_window_visible(visibility.is_visible());
+                        })
+                        .detach();
+                }
+                Some(controller)
+            })
+            .ok()
+            .flatten();
+        if let Some(controller) = &wake {
+            let window_id = window.window_id();
+            let on_close = Rc::clone(controller);
+            cx.on_window_closed(move |_, closed_id| {
+                if closed_id == window_id {
+                    on_close.teardown();
+                }
+            })
+            .detach();
+            let on_quit = Rc::clone(controller);
+            cx.on_app_quit(move |_| {
+                // Release borrowed display handles synchronously before GPUI clears windows.
+                on_quit.teardown();
+                async {}
+            })
+            .detach();
+        }
         status.set(true);
         playback.present(window, cx);
         let fixture = use_fixture.then(|| {
@@ -100,6 +143,10 @@ pub(super) fn run() -> Result<(), &'static str> {
                 }
             }
             catalog.set_active(id, true);
+            if let Some(controller) = &wake {
+                let active = *screen_wake_updates.borrow_and_update();
+                controller.set_playback_active(active);
+            }
             loop {
                 tokio::select! {
                     event = pending.recv() => {
@@ -117,7 +164,19 @@ pub(super) fn run() -> Result<(), &'static str> {
                             break;
                         }
                     }
+                    changed = screen_wake_updates.changed(), if wake.is_some() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let active = *screen_wake_updates.borrow_and_update();
+                        if let Some(controller) = &wake {
+                            controller.set_playback_active(active);
+                        }
+                    }
                 }
+            }
+            if let Some(controller) = &wake {
+                controller.teardown();
             }
             catalog.host_destroyed(id, true);
         })

@@ -1689,29 +1689,111 @@ impl GuideSurface {
         self.zap(direction, false, cx);
     }
 
+    fn fullscreen_idle_inputs(&self, cx: &gpui::App) -> FullscreenIdleInputs {
+        let controls = if !self.playback.controls_visible {
+            FullscreenControlsState::Hidden
+        } else if self.pointer_holds_band() {
+            FullscreenControlsState::HeldByPointer
+        } else {
+            FullscreenControlsState::Visible
+        };
+        FullscreenIdleInputs {
+            fullscreen: self.playback.fullscreen(),
+            menu_open: self.playback.menu.is_some(),
+            stage: self.playback.stage(),
+            controls,
+            fine_pointer: self.profile.pointer() == Some(guide_view::Pointer::Fine),
+            window_hovered: self.window_hovered(),
+            window_active: self.window_active(),
+            cursor_visible: cx.is_cursor_visible(),
+        }
+    }
+
     fn arm_controls(&mut self, cx: &mut Context<Self>) {
+        self.arm_fullscreen_idle(cx, true);
+    }
+
+    pub(super) fn arm_fullscreen_idle(&mut self, cx: &mut Context<Self>, notify: bool) {
         self.playback.idle = None;
-        if self.playback.controls_visible
-            && self.playback.menu.is_none()
-            && self.playback.stage() == PlaybackStage::Playing
-        {
+        if fullscreen_idle_expiry(self.fullscreen_idle_inputs(cx)) != FullscreenIdleExpiry::None {
             self.playback.idle = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(CONTROLS_IDLE).await;
                 let _ = view.update(cx, |view, cx| {
-                    if view.pointer_holds_band() {
-                        view.arm_controls(cx);
-                    } else if view.playback.fullscreen()
-                        && view.playback.stage() == PlaybackStage::Playing
-                    {
-                        view.playback.controls_visible = false;
-                        view.playback.retarget_motion(cx);
-                        view.playback.control = None;
-                        cx.notify();
+                    match fullscreen_idle_expiry(view.fullscreen_idle_inputs(cx)) {
+                        FullscreenIdleExpiry::None => {}
+                        FullscreenIdleExpiry::Rearm => view.arm_fullscreen_idle(cx, false),
+                        FullscreenIdleExpiry::Hide {
+                            hide_controls,
+                            hide_cursor,
+                        } => {
+                            if hide_controls {
+                                view.playback.controls_visible = false;
+                                view.playback.retarget_motion(cx);
+                                view.playback.control = None;
+                                cx.notify();
+                            }
+                            if hide_cursor {
+                                view.host.hide_cursor();
+                            }
+                        }
                     }
                 });
             }));
         }
-        cx.notify();
+        if notify {
+            cx.notify();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FullscreenControlsState {
+    Hidden,
+    Visible,
+    HeldByPointer,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FullscreenIdleInputs {
+    fullscreen: bool,
+    menu_open: bool,
+    stage: PlaybackStage,
+    controls: FullscreenControlsState,
+    fine_pointer: bool,
+    window_hovered: bool,
+    window_active: bool,
+    cursor_visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FullscreenIdleExpiry {
+    None,
+    Rearm,
+    Hide {
+        hide_controls: bool,
+        hide_cursor: bool,
+    },
+}
+
+fn fullscreen_idle_expiry(inputs: FullscreenIdleInputs) -> FullscreenIdleExpiry {
+    if !inputs.fullscreen || inputs.menu_open || inputs.stage != PlaybackStage::Playing {
+        return FullscreenIdleExpiry::None;
+    }
+    if inputs.controls == FullscreenControlsState::HeldByPointer {
+        return FullscreenIdleExpiry::Rearm;
+    }
+    let hide_controls = inputs.controls == FullscreenControlsState::Visible;
+    let hide_cursor = inputs.fine_pointer
+        && inputs.window_hovered
+        && inputs.window_active
+        && inputs.cursor_visible;
+    if hide_controls || hide_cursor {
+        FullscreenIdleExpiry::Hide {
+            hide_controls,
+            hide_cursor,
+        }
+    } else {
+        FullscreenIdleExpiry::None
     }
 }
 
@@ -1807,5 +1889,432 @@ fn failure_label(failure: TvPlaybackFailure) -> &'static str {
         TvPlaybackFailure::CleanupUnconfirmed => {
             "The previous Playback Session could not be released."
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use gpui::{
+        App, KeyDownEvent, Keystroke, Modifiers, MouseExitEvent, MouseMoveEvent, PlatformInput,
+        TestAppContext, Window, point, px,
+    };
+    use sparrow_core::ChannelId;
+    use sparrow_installed_catalog::SavedSourceLocations;
+    use sparrow_installed_playback::tv::{
+        TvPauseCause, TvPlaybackControls, TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget,
+    };
+    use sparrow_tv_guide::setup::SetupField;
+
+    use super::*;
+    use crate::{
+        Catalog, ClipboardTarget, FormFactor, GuideHost, GuideSurface, TextEditorHost,
+        guide_surface::pointer_ui::HitTarget,
+    };
+
+    struct RecordingHost {
+        form_factor: FormFactor,
+        hides: Cell<usize>,
+    }
+
+    impl RecordingHost {
+        fn new(form_factor: FormFactor) -> Rc<Self> {
+            Rc::new(Self {
+                form_factor,
+                hides: Cell::new(0),
+            })
+        }
+
+        fn hides(&self) -> usize {
+            self.hides.get()
+        }
+    }
+
+    impl TextEditorHost for RecordingHost {
+        fn open_query(&self, _: u64, _: [i32; 4], _: &str) -> bool {
+            false
+        }
+        fn close_editor(&self, _: u64) {}
+        fn begin_draft(&self, _: u64, _: Option<SavedSourceLocations>) -> bool {
+            false
+        }
+        fn close_draft(&self, _: u64) {}
+        fn edit_field(&self, _: u64, _: u64, _: SetupField, _: [i32; 4]) -> bool {
+            false
+        }
+        fn clear_field(&self, _: u64, _: u64, _: SetupField) -> bool {
+            false
+        }
+        fn submit_draft(&self, _: u64, _: u64) -> bool {
+            false
+        }
+        fn finish_save(&self, _: u64, _: u64, _: bool) {}
+        fn cancel_editor(&self) {}
+    }
+
+    impl GuideHost for RecordingHost {
+        fn id(&self) -> u64 {
+            1
+        }
+        fn form_factor(&self) -> FormFactor {
+            self.form_factor
+        }
+        fn hide_cursor(&self) {
+            self.hides.set(self.hides.get() + 1);
+        }
+        fn finish(&self, _: &mut Window) {}
+        fn copy_diagnostics(&self, _: ClipboardTarget, _: &str, _: &mut App) -> bool {
+            false
+        }
+    }
+
+    fn playing_snapshot(fullscreen: bool, phase: TvPlaybackPhase) -> TvPlaybackSnapshot {
+        TvPlaybackSnapshot {
+            visible_host: Some(1),
+            selected: Some(TvTuneTarget {
+                channel: ChannelId::parse(format!("ch1_{}", "0".repeat(64))).unwrap(),
+                number: 1,
+                quality: None,
+                lower: None,
+            }),
+            phase,
+            first_picture: Some(Instant::now()),
+            controls: TvPlaybackControls {
+                fullscreen,
+                ..TvPlaybackControls::default()
+            },
+            ..TvPlaybackSnapshot::default()
+        }
+    }
+
+    fn open_fullscreen_surface(
+        cx: &mut TestAppContext,
+    ) -> (Rc<RecordingHost>, gpui::WindowHandle<GuideSurface>) {
+        let host = RecordingHost::new(FormFactor::Desktop);
+        let catalog = Arc::new(Catalog::new(None));
+        let host_trait: Rc<dyn GuideHost> = host.clone();
+        let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.activation = Some(1);
+                view.set_window_active(true, cx);
+                view.sync_window_hover(true, cx);
+                view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+            })
+            .unwrap();
+        (host, window)
+    }
+
+    #[gpui::test]
+    fn entering_fullscreen_hides_idle_cursor_at_timeout(cx: &mut TestAppContext) {
+        let (host, window) = open_fullscreen_surface(cx);
+        window
+            .update(cx, |view, _, _| assert!(!view.playback.controls_visible()))
+            .unwrap();
+
+        cx.background_executor
+            .advance_clock(CONTROLS_IDLE - Duration::from_millis(100));
+        assert_eq!(host.hides(), 0);
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(100));
+        assert_eq!(host.hides(), 1);
+    }
+
+    #[gpui::test]
+    fn small_motion_rearms_cursor_hide_without_revealing_controls(cx: &mut TestAppContext) {
+        let (host, window) = open_fullscreen_surface(cx);
+
+        window
+            .update(cx, |view, window, cx| {
+                view.mouse_move(
+                    &MouseMoveEvent {
+                        position: point(px(400.), px(200.)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(view.playback.controls_visible());
+            })
+            .unwrap();
+
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        window
+            .update(cx, |view, _, _| assert!(!view.playback.controls_visible()))
+            .unwrap();
+        assert_eq!(host.hides(), 1);
+
+        // Sub-threshold motion (< REVEAL_TRAVEL) leaves controls hidden yet
+        // re-arms the timer to hide the cursor again.
+        window
+            .update(cx, |view, window, cx| {
+                view.mouse_move(
+                    &MouseMoveEvent {
+                        position: point(px(401.), px(200.)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(!view.playback.controls_visible());
+            })
+            .unwrap();
+
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        assert_eq!(host.hides(), 2);
+    }
+
+    #[gpui::test]
+    fn hovering_band_holds_controls_and_cursor_until_pointer_leaves_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, window) = open_fullscreen_surface(cx);
+
+        window
+            .update(cx, |view, window, cx| {
+                let size = window.viewport_size();
+                view.mouse_move(
+                    &MouseMoveEvent {
+                        position: point(size.width * 0.5, size.height - px(12.)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(view.playback.controls_visible());
+                assert_eq!(view.pointer.hover, Some(HitTarget::Band));
+            })
+            .unwrap();
+
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        window
+            .update(cx, |view, _, _| assert!(view.playback.controls_visible()))
+            .unwrap();
+        assert_eq!(host.hides(), 0);
+
+        window
+            .update(cx, |view, window, cx| {
+                view.mouse_exit(
+                    &MouseExitEvent {
+                        position: point(px(0.), px(0.)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        window
+            .update(cx, |view, _, _| assert!(!view.playback.controls_visible()))
+            .unwrap();
+        assert_eq!(host.hides(), 0);
+    }
+
+    #[gpui::test]
+    fn losing_window_focus_prevents_cursor_hide_while_controls_still_hide(cx: &mut TestAppContext) {
+        let (host, window) = open_fullscreen_surface(cx);
+
+        window
+            .update(cx, |view, window, cx| {
+                view.mouse_move(
+                    &MouseMoveEvent {
+                        position: point(px(400.), px(200.)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(view.playback.controls_visible());
+            })
+            .unwrap();
+
+        // Focus another window before the idle timer expires.
+        window
+            .update(cx, |view, _, cx| {
+                view.set_window_active(false, cx);
+            })
+            .unwrap();
+
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        window
+            .update(cx, |view, _, _| assert!(!view.playback.controls_visible()))
+            .unwrap();
+        assert_eq!(host.hides(), 0);
+
+        // Regaining focus while the pointer remains over the window re-arms cursor hiding.
+        window
+            .update(cx, |view, _, cx| {
+                view.set_window_active(true, cx);
+            })
+            .unwrap();
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        assert_eq!(host.hides(), 1);
+    }
+
+    #[gpui::test]
+    fn quick_exit_and_reentry_after_keydown_rearms_cursor_hide(cx: &mut TestAppContext) {
+        let (host, window) = open_fullscreen_surface(cx);
+        cx.refresh().unwrap();
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        assert_eq!(host.hides(), 1);
+
+        // Dispatch a real keydown so GPUI marks keyboard as the last input
+        // modality, then dispatch a real MouseExited through GPUI's event
+        // pipeline followed by stationary re-entry before the next frame.
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        key: "right".into(),
+                        key_char: None,
+                        modifiers: Modifiers::default(),
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            assert!(window.last_input_was_keyboard());
+            let _ = window.dispatch_event(
+                PlatformInput::MouseExited(MouseExitEvent {
+                    position: point(px(0.), px(0.)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                assert!(!view.window_hovered());
+                view.playback.controls_visible = false;
+                view.sync_window_hover(true, cx);
+                assert!(view.window_hovered());
+            })
+            .unwrap();
+
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        assert_eq!(host.hides(), 2);
+    }
+
+    #[gpui::test]
+    fn pausing_cancels_idle_hiding_and_resuming_rearms_it(cx: &mut TestAppContext) {
+        let (host, window) = open_fullscreen_surface(cx);
+
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(
+                    playing_snapshot(true, TvPlaybackPhase::Paused(TvPauseCause::User)),
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.background_executor.advance_clock(CONTROLS_IDLE * 2);
+        window
+            .update(cx, |view, _, _| assert!(view.playback.controls_visible()))
+            .unwrap();
+        assert_eq!(host.hides(), 0);
+
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+            })
+            .unwrap();
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        window
+            .update(cx, |view, _, _| assert!(!view.playback.controls_visible()))
+            .unwrap();
+        assert_eq!(host.hides(), 1);
+    }
+
+    #[test]
+    fn fullscreen_idle_decision_respects_stage_controls_focus_and_hover() {
+        let base = FullscreenIdleInputs {
+            fullscreen: true,
+            menu_open: false,
+            stage: PlaybackStage::Playing,
+            controls: FullscreenControlsState::Hidden,
+            fine_pointer: true,
+            window_hovered: true,
+            window_active: true,
+            cursor_visible: true,
+        };
+        assert_eq!(
+            fullscreen_idle_expiry(base),
+            FullscreenIdleExpiry::Hide {
+                hide_controls: false,
+                hide_cursor: true,
+            }
+        );
+        assert_eq!(
+            fullscreen_idle_expiry(FullscreenIdleInputs {
+                cursor_visible: false,
+                ..base
+            }),
+            FullscreenIdleExpiry::None
+        );
+        assert_eq!(
+            fullscreen_idle_expiry(FullscreenIdleInputs {
+                window_hovered: false,
+                ..base
+            }),
+            FullscreenIdleExpiry::None
+        );
+        assert_eq!(
+            fullscreen_idle_expiry(FullscreenIdleInputs {
+                window_active: false,
+                ..base
+            }),
+            FullscreenIdleExpiry::None
+        );
+        assert_eq!(
+            fullscreen_idle_expiry(FullscreenIdleInputs {
+                window_active: false,
+                controls: FullscreenControlsState::Visible,
+                ..base
+            }),
+            FullscreenIdleExpiry::Hide {
+                hide_controls: true,
+                hide_cursor: false,
+            }
+        );
+        assert_eq!(
+            fullscreen_idle_expiry(FullscreenIdleInputs {
+                fine_pointer: false,
+                ..base
+            }),
+            FullscreenIdleExpiry::None
+        );
+        assert_eq!(
+            fullscreen_idle_expiry(FullscreenIdleInputs {
+                menu_open: true,
+                controls: FullscreenControlsState::Visible,
+                ..base
+            }),
+            FullscreenIdleExpiry::None
+        );
+        assert_eq!(
+            fullscreen_idle_expiry(FullscreenIdleInputs {
+                controls: FullscreenControlsState::HeldByPointer,
+                ..base
+            }),
+            FullscreenIdleExpiry::Rearm
+        );
     }
 }

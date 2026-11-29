@@ -10,17 +10,28 @@ use gpui::{App, RenderImage, WindowHandle};
 use sparrow_guide_ui::{GuideSurface, HostEvent, PlaybackHost};
 use sparrow_installed_catalog::InstalledCatalog;
 use sparrow_installed_playback::{
-    PlaybackManager, android::AndroidPlaybackViewport, noop_screen_wake, tv::TvPlaybackRunner,
+    PlaybackManager, ScreenWake, android::AndroidPlaybackViewport, tv::TvPlaybackRunner,
 };
 use sparrow_mpv_player::{Backend, MpvPresentation};
 use sparrow_source_http::HttpPlaybackAccess;
 use tokio::sync::watch;
 
-#[derive(Default)]
 pub(super) struct DesktopPlayback {
     runner: OnceLock<TvPlaybackRunner>,
     player: watch::Sender<Option<Weak<MpvPresentation>>>,
     ambient_epoch: AtomicU64,
+    screen_wake: Arc<dyn ScreenWake>,
+}
+
+impl DesktopPlayback {
+    pub(super) fn new(screen_wake: Arc<dyn ScreenWake>) -> Self {
+        Self {
+            runner: OnceLock::new(),
+            player: watch::Sender::default(),
+            ambient_epoch: AtomicU64::default(),
+            screen_wake,
+        }
+    }
 }
 
 impl PlaybackHost for DesktopPlayback {
@@ -30,7 +41,7 @@ impl PlaybackHost for DesktopPlayback {
             core.clone(),
             HttpPlaybackAccess::new().ok()?,
             catalog.private_root().to_path_buf(),
-            noop_screen_wake(),
+            Arc::clone(&self.screen_wake),
         ));
         let player = Arc::new(MpvPresentation::new(&manager, Backend::Software).ok()?);
         let runner = TvPlaybackRunner::spawn(core, manager, player.clone()).ok()?;
