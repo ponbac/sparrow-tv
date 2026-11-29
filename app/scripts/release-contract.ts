@@ -28,10 +28,6 @@ import {
 } from "./release-filesystem.ts";
 import { HOSTED_REHEARSAL_FIXTURE_SHA256 } from "./hosted-cutover-domain.ts";
 import {
-  projectAcceptanceCandidate,
-  verifyAcceptanceApprovalHistory,
-} from "./release-acceptance-domain.ts";
-import {
   ANDROID_ABIS,
   ANDROID_APPLICATION_ID,
   ANDROID_MIN_SDK,
@@ -367,8 +363,6 @@ async function staticCheck(): Promise<void> {
     "--run-attempt",
     "--artifact-id",
     "--artifact-digest",
-    "release-acceptance-seal",
-    "release-acceptance-approve",
     "artifact-digest: ${{ steps.upload.outputs.artifact-digest }}",
     '--artifact-id "${{ needs.candidate.outputs.artifact-id }}"',
     '--artifact-digest "${{ needs.candidate.outputs.artifact-digest }}"',
@@ -423,22 +417,21 @@ async function staticCheck(): Promise<void> {
   const publishFunctionOffset = releaseContractSource.indexOf(
     "async function publish(",
   );
-  const approvalOffset = releaseContractSource.indexOf(
-    "await verifyPublicationApproval(",
+  const verificationOffset = releaseContractSource.indexOf(
+    "await verifyPublicationCandidate(",
     publishFunctionOffset,
   );
   const releaseCreationOffset = releaseContractSource.indexOf(
     '"publish immutable GitHub Release"',
-    approvalOffset,
+    verificationOffset,
   );
   if (
     publishFunctionOffset < 0 ||
-    approvalOffset < publishFunctionOffset ||
-    releaseCreationOffset < approvalOffset ||
-    !releaseContractSource.includes("/approvals`")
+    verificationOffset < publishFunctionOffset ||
+    releaseCreationOffset < verificationOffset
   ) {
     throw new ContractFailure(
-      "publication is not fail-closed on authenticated acceptance",
+      "publication is not fail-closed on live candidate artifact verification",
     );
   }
 
@@ -1296,7 +1289,7 @@ async function publish(values: ReadonlyMap<string, string>): Promise<void> {
       workflowRunId,
       workflowRunAttempt,
     });
-    await verifyPublicationApproval({
+    await verifyPublicationCandidate({
       directory,
       repository,
       version,
@@ -1363,7 +1356,7 @@ async function publish(values: ReadonlyMap<string, string>): Promise<void> {
   }
 }
 
-async function verifyPublicationApproval(input: {
+async function verifyPublicationCandidate(input: {
   readonly directory: string;
   readonly repository: string;
   readonly version: ProductVersion;
@@ -1400,7 +1393,7 @@ async function verifyPublicationApproval(input: {
     currentRun.data.status === "completed"
   ) {
     throw new ContractFailure(
-      "publication is not running in the accepted workflow attempt",
+      "publication is not running in the verified workflow attempt",
     );
   }
   const artifactEndpoint = formatWorkflowRunArtifactsEndpoint(
@@ -1441,7 +1434,7 @@ async function verifyPublicationApproval(input: {
   );
   if (matchingArtifacts.length !== 1) {
     throw new ContractFailure(
-      "the approved candidate artifact identity is invalid",
+      "the candidate artifact identity is invalid",
     );
   }
 
@@ -1453,30 +1446,6 @@ async function verifyPublicationApproval(input: {
     input.commit,
   );
   if (!manifest.ok) throw new ContractFailure(manifest.reason);
-  const reviewHistory = run(
-    "gh",
-    [
-      "api",
-      "--method",
-      "GET",
-      "--header",
-      "Accept: application/vnd.github+json",
-      "--header",
-      "X-GitHub-Api-Version: 2026-03-10",
-      `repos/${input.repository}/actions/runs/${input.workflowRunId}/approvals`,
-    ],
-    "read release publication approval",
-  );
-  const approval = verifyAcceptanceApprovalHistory(
-    parseJsonText(reviewHistory.stdout),
-    {
-      candidate: projectAcceptanceCandidate(manifest.value),
-      artifactId: input.artifactId,
-      artifactSha256: input.artifactSha256,
-      manifestSha256: await sha256(manifestPath),
-    },
-  );
-  if (!approval.ok) throw new ContractFailure(approval.reason);
 }
 
 function parseArguments(argv: readonly string[]): CliArguments {

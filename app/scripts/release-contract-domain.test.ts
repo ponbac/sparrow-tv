@@ -458,7 +458,7 @@ describe("release contract", () => {
     });
   });
 
-  it("requires exact owner review and tag-only publication policies", () => {
+  it("requires non-bypassable tag-only publication policies", () => {
     const protectedEnvironment = {
       name: "release-publish",
       can_admins_bypass: false,
@@ -466,14 +466,7 @@ describe("release contract", () => {
         protected_branches: false,
         custom_branch_policies: true,
       },
-      protection_rules: [
-        { type: "wait_timer", wait_timer: 5 },
-        {
-          type: "required_reviewers",
-          prevent_self_review: false,
-          reviewers: [{ type: "User", reviewer: { id: 42, login: "ponbac" } }],
-        },
-      ],
+      protection_rules: [{ type: "branch_policy" }],
       url: "ignored",
     };
     const publishPolicies = {
@@ -510,25 +503,6 @@ describe("release contract", () => {
         "ponbac",
       ).ok,
     ).toBe(false);
-    expect(
-      verifyEnvironmentProtection(
-        {
-          ...protectedEnvironment,
-          protection_rules: [
-            {
-              type: "required_reviewers",
-              prevent_self_review: true,
-              reviewers: [
-                { type: "User", reviewer: { id: 42, login: "someone-else" } },
-              ],
-            },
-          ],
-        },
-        publishPolicies,
-        "release-publish",
-        "ponbac",
-      ).ok,
-    ).toBe(false);
   });
 
   it("allows only master rehearsals and stable tags to use release signing", () => {
@@ -539,13 +513,7 @@ describe("release contract", () => {
         protected_branches: false,
         custom_branch_policies: true,
       },
-      protection_rules: [
-        {
-          type: "required_reviewers",
-          prevent_self_review: false,
-          reviewers: [{ type: "User", reviewer: { id: 42, login: "ponbac" } }],
-        },
-      ],
+      protection_rules: [{ type: "branch_policy" }],
     };
     const policies = {
       total_count: 2,

@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-build}
 case "$mode" in
-    check|build|release) ;;
-    *) printf 'Usage: %s [build|check|release]\n' "$0" >&2; exit 2 ;;
+    check|build|release|native-release) ;;
+    *) printf 'Usage: %s [build|check|release|native-release]\n' "$0" >&2; exit 2 ;;
 esac
 
 android_sdk="${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}"
@@ -18,14 +18,14 @@ CARGO_TARGET_DIR="$(realpath -m -- "${CARGO_TARGET_DIR:-target}")"
 
 features=()
 if [[ "${SPARROW_SHIELD_FIXTURE:-0}" == 1 ]]; then
-    if [[ "$mode" == release ]]; then
+    if [[ "$mode" == release || "$mode" == native-release ]]; then
         echo "Android release builds exclude fixture commands" >&2
         exit 2
     fi
     features+=(fixture)
 fi
 if [[ "${SPARROW_SHIELD_LOOPBACK_UPDATE:-0}" == 1 ]]; then
-    if [[ "$mode" == release ]]; then
+    if [[ "$mode" == release || "$mode" == native-release ]]; then
         echo "Android release builds exclude loopback update transport" >&2
         exit 2
     fi
@@ -42,6 +42,7 @@ android_project=app/src-shield/android
 gradle=("$android_project/gradlew" -p "$android_project" --no-daemon --max-workers=2)
 abis=("${SPARROW_SHIELD_ABI:-arm64-v8a}")
 gradle_task=:app:assembleDebug
+prebuilt_jni="${SPARROW_SHIELD_PREBUILT_JNI_LIBS:-}"
 if [[ "$mode" == release ]]; then
     read -r -a abis <<< "$supported_abis"
     unset SPARROW_SHIELD_ABI
@@ -50,7 +51,19 @@ if [[ "$mode" == release ]]; then
     "${gradle[@]}" "$gradle_task" --dry-run
 fi
 
-if [[ "$mode" != check ]]; then
+if [[ "$mode" == native-release ]]; then
+    : "${SPARROW_SHIELD_JNI_LIBS:?Set SPARROW_SHIELD_JNI_LIBS for native-release mode}"
+    export SPARROW_SHIELD_JNI_LIBS
+elif [[ "$mode" == release && -n "$prebuilt_jni" ]]; then
+    for abi in "${abis[@]}"; do
+        if [[ ! -f "$prebuilt_jni/$abi/libsparrow_shield.so" ]]; then
+            echo "Missing prebuilt Sparrow native library for $abi in $prebuilt_jni" >&2
+            exit 2
+        fi
+    done
+    export SPARROW_SHIELD_JNI_LIBS="$prebuilt_jni"
+    abis=()
+elif [[ "$mode" != check ]]; then
     export SPARROW_SHIELD_JNI_LIBS
     SPARROW_SHIELD_JNI_LIBS=$(mktemp -d)
     trap 'rm -rf -- "$SPARROW_SHIELD_JNI_LIBS"' EXIT
@@ -79,6 +92,6 @@ for abi in "${abis[@]}"; do
     fi
 done
 
-if [[ "$mode" != check ]]; then
+if [[ "$mode" != check && "$mode" != native-release ]]; then
     "${gradle[@]}" "$gradle_task"
 fi
