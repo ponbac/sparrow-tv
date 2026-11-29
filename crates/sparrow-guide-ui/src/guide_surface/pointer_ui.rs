@@ -773,7 +773,92 @@ impl GuideSurface {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use gpui::{Hsla, PlatformInput, Quad, TestAppContext, VisualTestContext, point, size};
+    use sparrow_tv_guide::guide_screen::LaneFocus;
+
     use super::*;
+    use crate::{Catalog, guide_surface::playback_ui::tests::RecordingHost};
+
+    /// Opens a resting Guide and returns the quads painted with the pointer
+    /// away from, then over, the control at `position`.
+    fn hover_frames(
+        cx: &mut TestAppContext,
+        (width, height): (f32, f32),
+        position: Point<Pixels>,
+        target: ScreenFocus,
+    ) -> [Vec<Quad>; 2] {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let host = RecordingHost::new(FormFactor::Desktop);
+        let catalog = Arc::new(Catalog::new(None));
+        let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
+        cx.simulate_window_resize(window.into(), size(px(width), px(height)));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.activation = Some(1);
+                view.arrival.presented = true;
+                view.screen.catalog_open_failed();
+                cx.notify();
+            })
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let rest = cx.update(|window, _| window.painted_quads());
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |view, _, _| {
+                assert_eq!(view.pointer.hover, Some(HitTarget::Screen(target)));
+                assert_ne!(view.screen.focus(), target);
+            })
+            .unwrap();
+        [rest, cx.update(|window, _| window.painted_quads())]
+    }
+
+    #[gpui::test]
+    fn a_hovered_control_shows_one_outline_on_its_own_edge(cx: &mut TestAppContext) {
+        let search = ScreenFocus::Toolbar(ToolbarFocus::Search);
+        let phase = ScreenFocus::GroupLane(LaneFocus::Phase);
+        for (viewport, position, target, name) in [
+            ((1280., 720.), (900., 40.), search, "Desktop Search"),
+            ((1280., 720.), (130., 325.), phase, "view switch"),
+            ((480., 900.), (70., 180.), phase, "Pocket time chip"),
+        ] {
+            let position = point(px(position.0), px(position.1));
+            let [rest, hovered] = hover_frames(cx, viewport, position, target);
+            // The test window scales by two; nothing else paints over a resting control here.
+            let at = position.scale(2.);
+            let control = rest.iter().rfind(|quad| quad.bounds.contains(&at)).unwrap();
+            let edge = Hsla::from(gpui::rgba(guide_view::HOVER_EDGE));
+            // GPUI paints a large hollow border as masked copies of one quad.
+            let mut outlines = hovered
+                .iter()
+                .filter(|quad| quad.border_color == edge)
+                .map(|quad| quad.bounds)
+                .collect::<Vec<_>>();
+            outlines.dedup();
+            assert_eq!(outlines, [control.bounds], "{name}");
+            assert!(
+                hovered
+                    .iter()
+                    .filter(
+                        |quad| quad.bounds == control.bounds && !quad.border_color.is_transparent()
+                    )
+                    .all(|quad| quad.border_color == edge),
+                "{name} keeps its resting border"
+            );
+        }
+    }
 
     #[test]
     fn desktop_search_shortcuts_require_control_for_letter_keys() {

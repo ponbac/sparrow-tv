@@ -1897,7 +1897,7 @@ fn failure_label(failure: TvPlaybackFailure) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{
         cell::Cell,
         rc::Rc,
@@ -1922,13 +1922,13 @@ mod tests {
         guide_surface::pointer_ui::HitTarget,
     };
 
-    struct RecordingHost {
+    pub(crate) struct RecordingHost {
         form_factor: FormFactor,
         hides: Cell<usize>,
     }
 
     impl RecordingHost {
-        fn new(form_factor: FormFactor) -> Rc<Self> {
+        pub(crate) fn new(form_factor: FormFactor) -> Rc<Self> {
             Rc::new(Self {
                 form_factor,
                 hides: Cell::new(0),

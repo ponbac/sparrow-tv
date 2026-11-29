@@ -247,7 +247,14 @@ fn hours_row(layout: Layout, chips: TimeChips<'_>) -> Div {
         }))
 }
 
-fn time_chip(layout: Layout, rect: Div, label: &str, active: bool, focused: bool) -> Div {
+fn time_chip(
+    layout: Layout,
+    rect: Div,
+    label: &str,
+    active: bool,
+    focused: bool,
+    hovered: bool,
+) -> Div {
     let ink = if focused {
         rgb(ON_ICE)
     } else if active {
@@ -268,8 +275,9 @@ fn time_chip(layout: Layout, rect: Div, label: &str, active: bool, focused: bool
         .when(!focused && active, |chip| {
             chip.bg(layout.surface(CELL_ELAPSED))
         })
-        .when(!focused && !active, |chip| {
-            chip.border(layout.px(1.5)).border_color(rgba(FAINT))
+        .when(!focused && (hovered || !active), |chip| {
+            chip.border(layout.px(1.5))
+                .border_color(control_edge(hovered))
         })
         .text_color(ink)
         .child(label.to_owned())
@@ -432,6 +440,7 @@ pub(crate) fn render(
         16.,
     );
     let focused = lane_focus == Some(LaneFocus::Phase);
+    let hovered = hover == Some(LaneFocus::Phase);
     let switch = match chips {
         Some(chips) => time_chip(
             layout,
@@ -439,43 +448,53 @@ pub(crate) fn render(
             chips.label,
             chips.viewing.is_some(),
             focused,
+            hovered,
         ),
-        None => view_switch(layout, switch_rect, GuideMode::Now, focused),
+        None => view_switch(layout, switch_rect, GuideMode::Now, focused, hovered),
     };
 
-    lane.child(switch.when(hover == Some(LaneFocus::Phase), |switch| {
-        switch.child(super::hover_rim(layout, CONTROL_HEIGHT / 2.))
-    }))
-    .child(groups(
-        layout,
-        screen,
-        viewport,
-        window,
-        (groups_x, available),
-        (lane_focus, hover),
-        (slide, wave),
-    ))
-    .when(roster_width > 0., |lane| {
-        lane.child(
-            choose_groups(
-                layout,
-                wave.enter(
+    lane.child(switch)
+        .child(groups(
+            layout,
+            screen,
+            viewport,
+            window,
+            (groups_x, available),
+            (lane_focus, hover),
+            (slide, wave),
+        ))
+        .when(roster_width > 0., |lane| {
+            lane.child(
+                choose_groups(
                     layout,
-                    layout.rect(roster_x, control_y, roster_width, CONTROL_HEIGHT),
-                    216.,
-                    0.,
-                    16.,
-                ),
-                lane_focus == Some(LaneFocus::ChooseGroups),
+                    wave.enter(
+                        layout,
+                        layout.rect(roster_x, control_y, roster_width, CONTROL_HEIGHT),
+                        216.,
+                        0.,
+                        16.,
+                    ),
+                    lane_focus == Some(LaneFocus::ChooseGroups),
+                )
+                .when(hover == Some(LaneFocus::ChooseGroups), |roster| {
+                    roster.bg(super::layout_hover_fill())
+                }),
             )
-            .when(hover == Some(LaneFocus::ChooseGroups), |roster| {
-                roster.bg(super::layout_hover_fill())
-            }),
-        )
-    })
+        })
 }
 
-pub(super) fn view_switch(layout: Layout, rect: Div, mode: GuideMode, focused: bool) -> Div {
+/// The border of an unfocused lane control.
+fn control_edge(hovered: bool) -> Rgba {
+    rgba(if hovered { super::HOVER_EDGE } else { FAINT })
+}
+
+pub(super) fn view_switch(
+    layout: Layout,
+    rect: Div,
+    mode: GuideMode,
+    focused: bool,
+    hovered: bool,
+) -> Div {
     let now_icon = include_bytes!("../../assets/icons/now.svg");
     let timeline_icon = include_bytes!("../../assets/icons/timeline.svg");
     let mut switch = rect
@@ -484,7 +503,9 @@ pub(super) fn view_switch(layout: Layout, rect: Div, mode: GuideMode, focused: b
         .py(layout.px(if focused { 4. } else { 2.5 }))
         .when(focused, |control| control.bg(rgb(ICE)))
         .when(!focused, |control| {
-            control.border(layout.px(1.5)).border_color(rgba(FAINT))
+            control
+                .border(layout.px(1.5))
+                .border_color(control_edge(hovered))
         })
         .flex()
         .gap(layout.px(2.));

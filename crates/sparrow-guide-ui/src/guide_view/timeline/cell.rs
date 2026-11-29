@@ -1,6 +1,6 @@
 use gpui::{
-    Bounds, ContentMask, Div, PathBuilder, Pixels, Window, canvas, fill, point, prelude::*, rgb,
-    rgba, size,
+    Bounds, ContentMask, Div, PathBuilder, Pixels, Window, canvas, fill, point, prelude::*, px,
+    rgb, rgba, size,
 };
 use sparrow_core::GuideProgramme;
 use sparrow_tv_guide::{
@@ -9,8 +9,8 @@ use sparrow_tv_guide::{
 };
 
 use super::super::{
-    CELL, CELL_ELAPSED, DIM, ICE, ICE_ELAPSED, Layout, ON_ICE, ON_ICE_DIM, SAIRA, TEXT, WASH,
-    clock_time, programme_title,
+    CELL, CELL_ELAPSED, DIM, HOVER_EDGE, ICE, ICE_ELAPSED, Layout, ON_ICE, ON_ICE_DIM, SAIRA, TEXT,
+    WASH, clock_time, programme_title,
 };
 use super::{RIGHT_FADE_WIDTH, TimelineFrame};
 
@@ -66,9 +66,7 @@ pub(super) fn render(
                 },
             )
         });
-    // Geometry past the track's clip cannot affect its image unless it rounds
-    // back into view. Bound the painted shape even for very long programmes.
-    let paint_width = full_width.min(frame.track - left + CORNER_RADIUS);
+    let paint_width = paint_width(frame, left, full_width);
     let fade = if layout.translucent {
         0.
     } else {
@@ -128,6 +126,47 @@ pub(super) fn render(
     )
 }
 
+/// Geometry past the track's clip cannot affect its image unless it rounds
+/// back into view. Bounds the painted shape even for very long programmes.
+fn paint_width(frame: TimelineFrame, left: f32, full_width: f32) -> f32 {
+    full_width.min(frame.track - left + CORNER_RADIUS)
+}
+
+/// The rim on a resting cell under the pointer, following a cut cell's point.
+pub(super) fn hover_rim(
+    layout: Layout,
+    frame: TimelineFrame,
+    programme: &GuideProgramme,
+) -> Option<Div> {
+    let placement = frame.axis.placement(programme)?;
+    let [left, top, width, height] = bounds(placement, frame.track)?;
+    let rim = layout.rect(left, top, paint_width(frame, left, width), height);
+    Some(if placement.cut_at_start {
+        rim.child(cut_rim(layout))
+    } else {
+        rim.child(super::super::hover_rim(layout, CORNER_RADIUS))
+    })
+}
+
+fn cut_rim(layout: Layout) -> impl gpui::IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            // A stroke straddles its path, so half its width keeps it inside the cell.
+            let half = px(0.5);
+            if let Some(path) = left_cut(
+                PathBuilder::stroke(half * 2.),
+                bounds.inset(half),
+                layout.px(CLIP_POINT),
+                layout.px(CORNER_RADIUS),
+            ) {
+                window.paint_path(path, rgba(HOVER_EDGE));
+            }
+        },
+    )
+    .size_full()
+}
+
 fn cell_fill(
     layout: Layout,
     cut: bool,
@@ -138,7 +177,8 @@ fn cell_fill(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let radius = layout.px(CORNER_RADIUS);
-            let path = cut.then(|| left_cut(bounds, layout.px(CLIP_POINT), radius));
+            let path =
+                cut.then(|| left_cut(PathBuilder::fill(), bounds, layout.px(CLIP_POINT), radius));
             let paint = |window: &mut Window, color| {
                 if let Some(path) = path.as_ref().and_then(|path| path.as_ref()) {
                     window.paint_path(path.clone(), color);
@@ -159,8 +199,12 @@ fn cell_fill(
     .size_full()
 }
 
-fn left_cut(bounds: Bounds<Pixels>, tip: Pixels, radius: Pixels) -> Option<gpui::Path<Pixels>> {
-    let mut path = PathBuilder::fill();
+fn left_cut(
+    mut path: PathBuilder,
+    bounds: Bounds<Pixels>,
+    tip: Pixels,
+    radius: Pixels,
+) -> Option<gpui::Path<Pixels>> {
     let width = bounds.size.width;
     let height = bounds.size.height;
     let radius = radius.min(width / 2.);

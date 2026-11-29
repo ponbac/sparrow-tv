@@ -69,7 +69,7 @@ const ON_ICE: u32 = 0x06121c;
 const ON_ICE_DIM: u32 = 0x06121cb8;
 /// A control under the pointer on Desktop.
 const CELL_HOVER: u32 = 0x17233a;
-const HOVER_EDGE: u32 = 0x9fe0ff47;
+pub(super) const HOVER_EDGE: u32 = 0x9fe0ff47;
 
 pub(super) const SAIRA: &str = "Sparrow Guide 92";
 const SAIRA_PREVIEW: &str = "Sparrow Guide 72";
@@ -82,12 +82,13 @@ fn layout_hover_fill() -> gpui::Rgba {
     gpui::rgb(CELL_HOVER)
 }
 
-/// The 1px rim on a control under the pointer.
+/// The 1px rim on a control under the pointer. A control with its own border
+/// recolors that to `HOVER_EDGE` instead, or it would show two outlines.
 fn hover_rim(layout: Layout, radius: f32) -> gpui::Div {
     use gpui::{Styled, div};
     div()
         .absolute()
-        .size_full()
+        .inset_0()
         .rounded(layout.px(radius))
         .border(gpui::px(1.))
         .border_color(gpui::rgba(HOVER_EDGE))

@@ -159,6 +159,7 @@ pub(super) fn render(
             layout.rect(0., TOP, WIDTH, CONTROL_HEIGHT),
             GuideMode::Timeline,
             focus == Some(LaneFocus::Phase),
+            false,
         ))
         .child(groups)
         .when(end < count, |rail| {
