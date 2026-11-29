@@ -31,3 +31,36 @@ earlier acceptance.
 
 Manual workflow dispatch is rehearsal-only. It can build candidates but cannot publish, and it
 must be dispatched from the current `master` commit.
+
+## Android signing keys
+
+Two Android packages exist with separate application IDs and signing keys:
+
+- **Development (`xyz.ponbac.sparrow.shield`)**: built via `just build-shield-host` (uses a
+  `--release`-optimized Rust library signed with the local Android debug keystore). Installs
+  side-by-side with the production package and updates in place without release credentials.
+- **Release (`xyz.ponbac.sparrow`)**: built via `bash scripts/debug/build-shield-host.sh release`
+  (or `just build-android-release`) and signed with the long-lived release keystore whose public
+  SHA-256 certificate digest is pinned in `release/android-signing-identity.json`.
+
+The release keystore (`sparrow-release.jks`), alias (`sparrow-release`), and signing passwords
+are stored in 1Password in the `Personal` vault under the item
+**`Sparrow TV Android Release Keystore`** (fields: `keystore_password`, `key_password`, `alias`,
+`certificate_sha256`; file attachment: `sparrow-release.jks`). Never commit the keystore or its
+passwords to Git.
+
+To run a local signed release build without leaving passwords on disk, fetch the binary attachment
+with `op read --out-file` (preserving exact bytes without a trailing newline) into a `0600` temp
+file and export the four Gradle signing variables:
+
+```sh
+umask 077
+ks="$(mktemp /tmp/sparrow-release.XXXXXX.jks)"
+trap 'rm -f -- "$ks"' EXIT
+op read --out-file "$ks" 'op://Personal/Sparrow TV Android Release Keystore/sparrow-release.jks'
+export SPARROW_ANDROID_KEYSTORE_PATH="$ks"
+export SPARROW_ANDROID_KEY_ALIAS="$(op read 'op://Personal/Sparrow TV Android Release Keystore/alias')"
+export SPARROW_ANDROID_KEYSTORE_PASSWORD="$(op read 'op://Personal/Sparrow TV Android Release Keystore/keystore_password')"
+export SPARROW_ANDROID_KEY_PASSWORD="$(op read 'op://Personal/Sparrow TV Android Release Keystore/key_password')"
+bash scripts/debug/build-shield-host.sh release
+```
