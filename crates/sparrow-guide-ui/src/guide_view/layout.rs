@@ -84,6 +84,9 @@ const POCKET_BAND_ROW: f32 = POCKET_BAND_PAD + 144.;
 pub(super) const POCKET_TOOLBAR_GAP: f32 = 8.;
 pub(super) const POCKET_ROW_HEIGHT: f32 = 116.;
 const POCKET_ROW_PITCH: f32 = 118.;
+/// Compact list rows reach this far into the gutter, so their content lines up
+/// with the toolbar while the playing wash and the focus ring get room around it.
+pub(super) const POCKET_ROW_INSET: f32 = 18.;
 const POCKET_FULLSCREEN_BAND: f32 = 200.;
 const TABLET_FULLSCREEN_BAND: f32 = 220.;
 const TABLET_SHEET_SHARE: f32 = 0.45;
@@ -631,13 +634,31 @@ impl Layout {
         self.m.board.now.top - self.band_bottom()
     }
 
+    /// Side padding of the lane.
+    pub(super) fn lane_gutter(self) -> f32 {
+        if self.compact_pocket() {
+            POCKET_GUTTER
+        } else {
+            GUTTER
+        }
+    }
+
+    /// Side padding of the Now board.
+    pub(super) fn board_gutter(self) -> f32 {
+        if self.compact_pocket() {
+            POCKET_GUTTER - POCKET_ROW_INSET
+        } else {
+            GUTTER
+        }
+    }
+
     pub(super) fn columns(self) -> usize {
         self.m.board.now.columns
     }
 
     pub(super) fn column_width(self) -> f32 {
         let columns = self.columns();
-        (self.width - GUTTER * 2. - CARD_GAP * (columns - 1) as f32) / columns as f32
+        (self.width - self.board_gutter() * 2. - CARD_GAP * (columns - 1) as f32) / columns as f32
     }
 
     pub(super) fn dock_preview_x(self) -> f32 {

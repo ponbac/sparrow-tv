@@ -3,7 +3,7 @@ use gpui::{Div, FontWeight, Rgba, SharedString, TextRun, Window, font, prelude::
 use sparrow_core::{CatalogGeneration, ChannelGroupView};
 use sparrow_tv_guide::guide_screen::{GuideMode, GuideScreen, LaneFocus, ScreenFocus};
 
-use super::{CELL_ELAPSED, DIM, FAINT, GUTTER, ICE, Layout, MUTE, ON_ICE, ON_ICE_DIM, SAIRA, TEXT};
+use super::{CELL_ELAPSED, DIM, FAINT, ICE, Layout, MUTE, ON_ICE, ON_ICE_DIM, SAIRA, TEXT};
 
 const CONTROL_HEIGHT: f32 = 50.;
 const GROUP_GAP: f32 = 4.;
@@ -185,8 +185,8 @@ impl LaneBounds {
                 25.5,
             )
         };
-        let roster_x = layout.width - GUTTER - roster_width;
-        let groups_x = GUTTER + switch_width + 25.5;
+        let roster_x = layout.width - layout.lane_gutter() - roster_width;
+        let groups_x = layout.lane_gutter() + switch_width + 25.5;
         Self {
             switch_width,
             roster_x,
@@ -201,8 +201,8 @@ impl LaneBounds {
 pub(crate) fn hour_hit(layout: Layout, hours: usize, [x, y]: [f32; 2]) -> Option<usize> {
     let y = y - layout.band_bottom() - control_y(layout);
     let slots = hours + 1;
-    let pitch = (layout.width - 2. * GUTTER + HOUR_GAP) / slots as f32;
-    let x = x - GUTTER;
+    let pitch = (layout.width - 2. * layout.lane_gutter() + HOUR_GAP) / slots as f32;
+    let x = x - layout.lane_gutter();
     if !(0. ..CONTROL_HEIGHT).contains(&y) || x < 0. {
         return None;
     }
@@ -219,9 +219,9 @@ fn hours_row(layout: Layout, chips: TimeChips<'_>) -> Div {
         .chain(chips.hours.iter().map(|hour| super::clock_time(*hour)));
     layout
         .rect(
-            GUTTER,
+            layout.lane_gutter(),
             control_y(layout),
-            (layout.width - 2. * GUTTER).max(0.),
+            (layout.width - 2. * layout.lane_gutter()).max(0.),
             CONTROL_HEIGHT,
         )
         .flex()
@@ -306,7 +306,7 @@ pub(crate) fn lane_hit(
         return None;
     }
     let bounds = LaneBounds::new(layout, window, time_chip);
-    if (GUTTER..GUTTER + bounds.switch_width).contains(&x) {
+    if (layout.lane_gutter()..layout.lane_gutter() + bounds.switch_width).contains(&x) {
         return Some(LaneFocus::Phase);
     }
     if bounds.roster_width > 0.
@@ -434,7 +434,12 @@ pub(crate) fn render(
     let control_y = control_y(layout);
     let switch_rect = wave.enter(
         layout,
-        layout.rect(GUTTER, control_y, switch_width, CONTROL_HEIGHT),
+        layout.rect(
+            layout.lane_gutter(),
+            control_y,
+            switch_width,
+            CONTROL_HEIGHT,
+        ),
         102.,
         0.,
         16.,
@@ -755,31 +760,38 @@ mod tests {
 
     #[test]
     fn open_time_chips_split_the_lane_into_now_and_each_hour() {
-        use super::{CONTROL_HEIGHT, GUTTER, HOUR_GAP, control_y, hour_hit};
-        let mut layout = crate::guide_view::Layout::new(
-            crate::guide_view::Profile::Tv,
-            gpui::size(gpui::px(1920.), gpui::px(1080.)),
-        );
-        layout.width = 700.;
-        let y = layout.band_bottom() + control_y(layout) + CONTROL_HEIGHT / 2.;
-        let pitch = (700. - 2. * GUTTER + HOUR_GAP) / 7.;
-        assert_eq!(hour_hit(layout, 6, [GUTTER + 2., y]), Some(0));
-        assert_eq!(hour_hit(layout, 6, [GUTTER + pitch + 2., y]), Some(1));
-        assert_eq!(hour_hit(layout, 6, [GUTTER + 6. * pitch + 2., y]), Some(6));
-        // Gaps, the edges and the rows above and below take no press.
-        assert_eq!(hour_hit(layout, 6, [GUTTER + pitch - 1., y]), None);
-        assert_eq!(hour_hit(layout, 6, [GUTTER - 2., y]), None);
-        assert_eq!(hour_hit(layout, 6, [700. - GUTTER + 2., y]), None);
-        assert_eq!(hour_hit(layout, 6, [GUTTER + 2., y + CONTROL_HEIGHT]), None);
-        // Late in the evening fewer hours fit the window.
-        assert_eq!(
-            hour_hit(
-                layout,
-                2,
-                [GUTTER + 2. * (700. - 2. * GUTTER + HOUR_GAP) / 3. + 2., y]
-            ),
-            Some(2)
-        );
+        use super::{CONTROL_HEIGHT, HOUR_GAP, control_y, hour_hit};
+        use crate::guide_view::{Layout, PocketClass, Pointer, Profile};
+        use gpui::{px, size};
+
+        let mut tv = Layout::new(Profile::Tv, size(px(1920.), px(1080.)));
+        tv.width = 700.;
+        let phone = |class, width, height| {
+            let layout = Layout::new(
+                Profile::Pocket(class, Pointer::Coarse),
+                size(px(width), px(height)),
+            );
+            layout.region(layout.m.guide)
+        };
+        for (layout, gutter) in [
+            (tv, 40.),
+            (phone(PocketClass::Portrait, 412., 915.), 27.),
+            (phone(PocketClass::ShortLandscape, 915., 412.), 27.),
+        ] {
+            let y = layout.band_bottom() + control_y(layout) + CONTROL_HEIGHT / 2.;
+            let right = layout.width - gutter;
+            let pitch = (right - gutter + HOUR_GAP) / 7.;
+            assert_eq!(hour_hit(layout, 6, [gutter + 1., y]), Some(0));
+            assert_eq!(hour_hit(layout, 6, [gutter + pitch + 1., y]), Some(1));
+            assert_eq!(hour_hit(layout, 6, [right - 1., y]), Some(6));
+            // Gaps, the edges and the rows above and below take no press.
+            assert_eq!(hour_hit(layout, 6, [gutter + pitch - 1., y]), None);
+            assert_eq!(hour_hit(layout, 6, [gutter - 1., y]), None);
+            assert_eq!(hour_hit(layout, 6, [right + 1., y]), None);
+            assert_eq!(hour_hit(layout, 6, [gutter + 1., y + CONTROL_HEIGHT]), None);
+            // Late in the evening fewer hours fit the window.
+            assert_eq!(hour_hit(layout, 2, [right - 1., y]), Some(2));
+        }
     }
 
     #[test]
