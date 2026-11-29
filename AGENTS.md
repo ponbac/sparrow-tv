@@ -12,6 +12,11 @@ Full procedure, environment, commands, and how to read a snapshot: [`docs/debug/
 
 Screenshots (for example Omarchy capture) are evidence that a picture moved. They are not how you steer Sparrow.
 
+## Android and NVIDIA Shield builds
+
+- **Dev (`xyz.ponbac.sparrow.shield`)**: built with `just build-shield-host` (`--release` Rust binary, local Android debug keystore).
+- **Release (`xyz.ponbac.sparrow`)**: signed with the long-lived keystore stored in 1Password (`Personal` vault, item `Sparrow TV Android Release Keystore`); public SHA-256 fingerprint is pinned in `release/android-signing-identity.json`. Full setup and `op read` procedure: [`docs/release/maintainer-setup.md`](docs/release/maintainer-setup.md).
+
 ## Privacy
 
 Never copy Playback Sources, provider URLs, tokens, or `SPARROW_AGENT_TOKEN` into issues, chats, or commit messages. Agent Control `snapshot` is allowlisted diagnostics plus a Channel name. **Copy diagnostics** in the UI omits the Channel name.
