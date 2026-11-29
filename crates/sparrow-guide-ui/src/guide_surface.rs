@@ -211,6 +211,12 @@ impl GuideSurface {
             })
             .detach();
         }
+        if host.form_factor() != FormFactor::Television {
+            cx.observe_window_activation(window, |view, window, cx| {
+                view.set_window_active(window.is_window_active(), cx);
+            })
+            .detach();
+        }
         let host_id = host.id();
         let insets = host.initial_insets();
         let now = Local::now().fixed_offset();
@@ -368,7 +374,7 @@ impl GuideSurface {
             _icon_updates: [icon_updates, disk_updates],
             playback,
             pocket: Default::default(),
-            pointer: PointerState::default(),
+            pointer: PointerState::new(window.is_window_hovered(), window.is_window_active()),
             _playback_updates: None,
             _variant_updates: variant_updates,
         }
@@ -1372,6 +1378,8 @@ impl Render for GuideSurface {
                 self.playback.fullscreen(),
             ) {
                 self.turn_fullscreen(turn, cx);
+            } else if self.playback.fullscreen() {
+                self.arm_fullscreen_idle(cx, false);
             }
         }
         let layout = self.layout(window);
@@ -1421,6 +1429,9 @@ impl Render for GuideSurface {
                 .map_or("None", |setup| control_name(setup.focus())),
         };
         let editor = self.host.editor_overlay(window);
+        if self.host.form_factor() != FormFactor::Television {
+            self.sync_window_hover(window.is_window_hovered(), cx);
+        }
         let root = div()
             .id("sparrow-guide")
             .relative()
@@ -1428,10 +1439,32 @@ impl Render for GuideSurface {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .when(self.host.form_factor() != FormFactor::Television, |root| {
+                let view = cx.weak_entity();
                 root.cursor(self.cursor())
                     .on_mouse_move(cx.listener(Self::mouse_move))
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+                    // Register exit at the window level so keyboard input cannot suppress it
+                    // via element hitbox hover filtering.
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |_, (), window, _| {
+                                let view = view.clone();
+                                window.on_mouse_event(
+                                    move |event: &gpui::MouseExitEvent, phase, window, cx| {
+                                        if phase == gpui::DispatchPhase::Bubble {
+                                            let _ = view.update(cx, |view, cx| {
+                                                view.mouse_exit(event, window, cx);
+                                            });
+                                        }
+                                    },
+                                );
+                            },
+                        )
+                        .absolute()
+                        .size_0(),
+                    )
             });
         if let Some(setup) = self.render_setup(window) {
             self.arrival.leave();

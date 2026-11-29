@@ -43,7 +43,9 @@ fn config_requires_a_private_local_socket_and_printable_token() {
 #[test]
 fn socket_contract_with_a_catalog_and_playback_runner() {
     let root = tempfile::tempdir().unwrap();
-    let playback = Arc::new(DesktopPlayback::default());
+    let playback = Arc::new(DesktopPlayback::new(
+        sparrow_installed_playback::noop_screen_wake(),
+    ));
     let catalog = Arc::new(Catalog::new(Some(playback.clone())));
     catalog.start(root.path().join("data"));
     let runtime = tokio::runtime::Builder::new_current_thread()

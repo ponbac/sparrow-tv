@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 pub(super) struct DesktopHost {
     events: mpsc::UnboundedSender<HostEvent>,
+    hide_cursor: Box<dyn Fn()>,
     draft: RefCell<Option<Draft>>,
     editor: RefCell<Option<Editor>>,
 }
@@ -132,9 +133,13 @@ impl Editor {
 }
 
 impl DesktopHost {
-    pub(super) fn new(events: mpsc::UnboundedSender<HostEvent>) -> Self {
+    pub(super) fn new(
+        events: mpsc::UnboundedSender<HostEvent>,
+        hide_cursor: impl Fn() + 'static,
+    ) -> Self {
         Self {
             events,
+            hide_cursor: Box::new(hide_cursor),
             draft: RefCell::new(None),
             editor: RefCell::new(None),
         }
@@ -280,6 +285,10 @@ impl GuideHost for DesktopHost {
 
     fn guide_painted(&self) {
         self.send(HostEvent::Presented);
+    }
+
+    fn hide_cursor(&self) {
+        (self.hide_cursor)();
     }
 
     fn finish(&self, window: &mut Window) {
@@ -492,7 +501,7 @@ mod tests {
     #[test]
     fn query_arrows_and_enter_commit_the_text_and_return_the_navigation_key() {
         let (send, _) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send);
+        let host = DesktopHost::new(send, || {});
         for (name, expected) in [
             ("down", ScreenKey::Arrow(Direction::Down)),
             ("up", ScreenKey::Arrow(Direction::Up)),
@@ -510,7 +519,7 @@ mod tests {
     #[test]
     fn escape_dismisses_the_query_layer_but_only_cancels_a_source_field() {
         let (send, mut events) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send);
+        let host = DesktopHost::new(send, || {});
         let escape = key("escape", false);
         assert!(host.open_query(1, [0; 4], "query"));
         assert!(matches!(
@@ -552,7 +561,7 @@ mod tests {
     #[test]
     fn search_shortcuts_select_query_text_for_replacement() {
         let (send, mut events) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send);
+        let host = DesktopHost::new(send, || {});
         for shortcut in ["f", "k"] {
             assert!(host.open_query(1, [0; 4], "old"));
             assert!(matches!(
