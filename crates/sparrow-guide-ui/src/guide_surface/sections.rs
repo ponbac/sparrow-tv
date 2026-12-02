@@ -234,6 +234,8 @@ struct LaneInputs {
     selected: LaneFocus,
     focus: Option<LaneFocus>,
     hover: Option<LaneFocus>,
+    /// Where the Now lane and the Timeline rail are scrolled to.
+    scroll: ((usize, f32), f32),
     translucent: bool,
     catalog: u64,
 }
@@ -272,6 +274,11 @@ pub(super) struct GuideFrame {
     /// The lane starts with the time chip, and whether its hours are open.
     pub time_chips: bool,
     pub hours_open: bool,
+    /// Where the Now lane's pills are scrolled to: the first shown, and how
+    /// far it is clipped.
+    pub lane_scroll: (usize, f32),
+    /// The Timeline rail's rows scrolled past.
+    pub rail_scroll: f32,
     pub update_badge: bool,
     pub refresh: guide_view::SourcesRefresh,
 }
@@ -387,6 +394,7 @@ impl Sections {
                 selected: screen.selected_lane(),
                 focus: lane,
                 hover: frame.lane_hover(),
+                scroll: (frame.lane_scroll, frame.rail_scroll),
                 translucent,
                 catalog: screen.content_revision(),
             },

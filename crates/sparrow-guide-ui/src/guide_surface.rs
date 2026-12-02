@@ -1600,11 +1600,22 @@ impl Render for GuideSurface {
                             |_, _, _| (),
                             move |_, (), window, _| {
                                 let view = view.clone();
+                                let exit_view = view.clone();
                                 window.on_mouse_event(
                                     move |event: &gpui::MouseExitEvent, phase, window, cx| {
                                         if phase == gpui::DispatchPhase::Bubble {
-                                            let _ = view.update(cx, |view, cx| {
+                                            let _ = exit_view.update(cx, |view, cx| {
                                                 view.mouse_exit(event, window, cx);
+                                            });
+                                        }
+                                    },
+                                );
+                                // A press on a lane pill ends wherever it is released.
+                                window.on_mouse_event(
+                                    move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                                        if phase == gpui::DispatchPhase::Bubble {
+                                            let _ = view.update(cx, |view, cx| {
+                                                view.mouse_up(event, window, cx);
                                             });
                                         }
                                     },
@@ -1731,6 +1742,8 @@ impl Render for GuideSurface {
                     },
                     time_chips,
                     hours_open: time_chips && self.pocket.hours_open,
+                    lane_scroll: self.now_lane.position(),
+                    rail_scroll: self.timeline_rail.position(),
                     update_badge,
                     refresh,
                 },
