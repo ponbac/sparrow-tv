@@ -1488,7 +1488,7 @@ fn deferred_epg_recovery_and_concurrent_m3u_refresh_do_not_deadlock_one_blocking
         }
         Ok(())
     });
-    // Bound teardown so a deadlocked blocking worker cannot hang `cargo test`.
+    // Bound teardown so a deadlocked blocking worker cannot hang the test run.
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
     if let Err(message) = outcome {
         panic!("{message}");

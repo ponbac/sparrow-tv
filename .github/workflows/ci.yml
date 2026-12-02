@@ -43,7 +43,7 @@ jobs:
           version: 2026.8.12
           sha256: f2092b1e67f0abc8803d3be120dd2bc5b656dd99680ba3159f710e149da10d05
           cache: false
-          install_args: just
+          install_args: just cargo-nextest
 
       - name: Install pinned host Rust toolchain
         env:
