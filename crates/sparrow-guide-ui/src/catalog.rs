@@ -174,6 +174,11 @@ impl Publication {
         self.snapshot.phase
     }
 
+    /// Whether the M3U Source or the EPG Source is refreshing.
+    pub(super) fn refreshing(&self) -> bool {
+        self.snapshot.refreshing
+    }
+
     fn set_status(&mut self, status: CatalogStatus, reconcile: bool) -> bool {
         if self.status.as_deref() == Some(&status) && !reconcile {
             return false;

@@ -4,7 +4,7 @@ use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
 
 use super::{
     CELL, CELL_ELAPSED, DIM, FAINT, ICE, INK, Layout, MUTE, ON_ICE, PANEL, SAIRA, SAIRA_NOTICE,
-    SAIRA_TITLE, TEXT,
+    SAIRA_TITLE, TEXT, close_button,
 };
 
 const PADDING: f32 = 30.;
@@ -498,15 +498,12 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
                     .child(header_subtitle),
             ),
         )
-        .child(
-            action(
-                layout,
-                layout.rect(width(layout) - 78., 30., 48., 48.),
-                "×",
-                panel.focus == SourceFocus::Close,
-            )
-            .px(layout.px(0.)),
-        )
+        .child(close_button(
+            layout,
+            layout.rect(width(layout) - 78., 30., 48., 48.),
+            panel.focus == SourceFocus::Close,
+            CELL_ELAPSED,
+        ))
         .child(
             layout
                 .rect(PADDING, CONTENT_Y, content_width(layout), content_height)
