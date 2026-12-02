@@ -2,6 +2,10 @@
 
 Use the domain language in [`CONTEXT.md`](CONTEXT.md). Channel, Playback Session, Playback Source, and Agent Control are defined there.
 
+## Running Rust tests
+
+Run Rust tests with `cargo nextest run`, not `cargo test`. `mise.toml` pins the version. While iterating, narrow the run with `-p <crate>` or a test-name filter; `just check-rust-test` runs the whole workspace the way CI does. Nextest does not run doctests, and the workspace has none; if you add one, add `cargo test --doc --workspace --locked` to `check-rust-test`.
+
 ## Installed playback on Linux
 
 Do **not** drive the in-app player by clicking Hyprland windows, injecting compositor keys, or OCR. That path is scaled XWayland and will waste the session.

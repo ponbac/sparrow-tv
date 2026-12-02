@@ -14,7 +14,7 @@ The client and render APIs run on separate threads. Client controls and shutdown
 
 ## Playback test
 
-`cargo test -p sparrow-mpv-player --features embedded` uses a loopback Playback Source and runs without a window or audio device. Its video-only fixture was generated with `ffmpeg -f lavfi -i 'color=c=blue:s=64x48:r=12:d=4' -an -c:v libx264 -g 12 -mpegts_flags +pat_pmt_at_frames -f mpegts tests/fixtures/blue.mpegts` from this crate's directory.
+`cargo nextest run -p sparrow-mpv-player --features embedded` uses a loopback Playback Source and runs without a window or audio device. Its video-only fixture was generated with `ffmpeg -f lavfi -i 'color=c=blue:s=64x48:r=12:d=4' -an -c:v libx264 -g 12 -mpegts_flags +pat_pmt_at_frames -f mpegts tests/fixtures/blue.mpegts` from this crate's directory.
 
 ## Run the benchmark
 

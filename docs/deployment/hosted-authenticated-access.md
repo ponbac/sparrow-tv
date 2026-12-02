@@ -63,7 +63,7 @@ Provider-free Rust contracts cover authenticated SPA, catalog, playback, events,
 refresh guards, redaction, and rejection of public-mode configuration:
 
 ```sh
-cargo test -p sparrow-server --all-targets --locked
+cargo nextest run -p sparrow-server --all-targets --locked
 ```
 
 The existing [hard-cutover](hosted-hard-cutover.md) acceptance/endpoint tooling

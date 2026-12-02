@@ -13,4 +13,4 @@ The Tauri reference is [installed-playback-runner.ts](../../../../app/src/featur
 | Allow one lower Quality Variant only for the first transport's source timeout or early stream interruption, with no Channel-key tune pending. | Initial timeout fallback and exact presentation events |
 | Stop playback and fence new tunes until Source Configuration replacement completes. | Source change and ordered admission |
 
-Run the host tests with `cargo test --locked -p sparrow-installed-playback`. The runner tests control time and exercise presentation ordering. The Android host must also be checked with a real Media3 stream.
+Run the host tests with `cargo nextest run --locked -p sparrow-installed-playback`. The runner tests control time and exercise presentation ordering. The Android host must also be checked with a real Media3 stream.

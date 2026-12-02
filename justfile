@@ -9,7 +9,7 @@ check-rust-lint:
     cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::debug_assert_with_mut_call
 
 check-rust-test:
-    cargo test --workspace --all-targets --locked
+    cargo nextest run --workspace --all-targets --locked
 
 check-app:
     cd app && bun install --frozen-lockfile
