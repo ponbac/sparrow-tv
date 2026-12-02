@@ -12,6 +12,7 @@ use super::{
     board::quality_tags,
     channel_icon::{Plate, family_icon, plate},
     clock_time, programme_title,
+    sources_mark::{self, SourcesRefresh},
 };
 
 pub(super) use super::BAND_TOP;
@@ -40,6 +41,7 @@ pub(crate) fn render(
         inline_search,
         update_pill,
         update_badge,
+        refresh,
     } = band;
     div()
         .when(!docked, |band| {
@@ -62,6 +64,7 @@ pub(crate) fn render(
                 inline_search,
                 update_pill,
                 update_badge,
+                refresh,
             ),
             42.,
             0.,
@@ -151,6 +154,7 @@ fn toolbar(
     inline_search: bool,
     update_pill: Option<&str>,
     update_badge: bool,
+    refresh: SourcesRefresh,
 ) -> Div {
     let (left, width) = panel_bounds(layout, docked);
     let search_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Search);
@@ -220,6 +224,8 @@ fn toolbar(
     });
     let sources_ink = if sources_focus {
         rgb(ON_ICE)
+    } else if refresh.active() {
+        rgb(ICE)
     } else {
         layout.guide_text()
     };
@@ -239,11 +245,7 @@ fn toolbar(
             !sources_focus && hover == Some(ToolbarFocus::Sources),
             |sources| sources.bg(super::layout_hover_fill()),
         )
-        .child(layout.icon(
-            include_bytes!("../../assets/icons/sources.svg"),
-            22.,
-            sources_ink,
-        ))
+        .child(sources_mark::render(layout, 22., sources_ink, refresh))
         .child("Sources")
         .when(update_badge, |sources| {
             sources.child(

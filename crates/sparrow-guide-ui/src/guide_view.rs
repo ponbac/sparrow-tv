@@ -26,6 +26,8 @@ pub(super) mod playing_marker;
 mod search_panel;
 mod setup;
 mod sources;
+mod sources_mark;
+pub(crate) use sources_mark::SourcesRefresh;
 pub(super) mod timeline;
 
 use std::sync::Arc;
@@ -94,6 +96,20 @@ fn hover_rim(layout: Layout, radius: f32) -> gpui::Div {
         .border_color(gpui::rgba(HOVER_EDGE))
 }
 
+const CLOSE: &[u8] = include_bytes!("../assets/icons/close.svg");
+
+/// A sheet's round close button. `bounds` places it; `idle` fills it unfocused.
+fn close_button(layout: Layout, bounds: gpui::Div, focused: bool, idle: u32) -> gpui::Div {
+    use gpui::{ParentElement, Styled, rgb};
+    bounds
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(if focused { ICE } else { idle }))
+        .child(layout.icon(CLOSE, 28., rgb(if focused { ON_ICE } else { TEXT })))
+}
+
 pub(super) struct GuideBand<'a> {
     pub(super) minute: MinuteFrame<'a>,
     pub(super) hover: Option<sparrow_tv_guide::guide_screen::ToolbarFocus>,
@@ -104,6 +120,7 @@ pub(super) struct GuideBand<'a> {
     pub(super) focus: ScreenFocus,
     pub(super) update_pill: Option<&'a str>,
     pub(super) update_badge: bool,
+    pub(super) refresh: SourcesRefresh,
 }
 
 #[derive(Clone, Eq, PartialEq)]

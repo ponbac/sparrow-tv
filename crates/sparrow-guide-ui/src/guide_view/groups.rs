@@ -7,6 +7,7 @@ use sparrow_tv_guide::{
 
 use super::{
     CELL, DIM, FAINT, ICE, INK, Layout, MUTE, ON_ICE, PANEL, PLATE, SAIRA, SAIRA_TITLE, TEXT,
+    close_button,
 };
 
 use super::layout::RowScroll;
@@ -296,11 +297,11 @@ pub(in super::super) fn group_sheet(
                     .child("Pick a group to show in the guide, or hide the ones you never watch."),
             ),
         )
-        .child(pill(
+        .child(close_button(
             layout,
             layout.rect(width(layout) - 78., 30., 48., 48.),
-            "×",
             focus == GroupChooserFocus::Close,
+            PLATE,
         ))
         .child(
             layout

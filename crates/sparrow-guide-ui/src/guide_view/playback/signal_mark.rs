@@ -8,6 +8,10 @@ use gpui::{
 use super::{AMBER, ERROR, ICE, Layout, PANEL, PlaybackOverlay, PlaybackStage, TALLY, TEXT};
 
 const LAND: Duration = Duration::from_millis(550);
+/// One searching cycle while a Channel tunes.
+pub(in crate::guide_view) const TUNING_PERIOD: Duration = Duration::from_millis(1100);
+/// Inner and outer arc opacity when motion is reduced.
+pub(in crate::guide_view) const STEADY_ARCS: (f32, f32) = (0.85, 0.55);
 const INNER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M15.5 7.5a8 8 0 0 0 0 9m17-9a8 8 0 0 1 0 9" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>"#;
 const OUTER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M9 3.5a14 14 0 0 0 0 17m30-17a14 14 0 0 1 0 17" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>"#;
 
@@ -34,15 +38,15 @@ pub(super) fn render(layout: Layout, playback: &PlaybackOverlay<'_>, focused: bo
         PlaybackStage::Tuning | PlaybackStage::Reconnecting => {
             let color = signal_color(stage);
             let (period, id) = if stage == PlaybackStage::Tuning {
-                (1100, "signal-tuning")
+                (TUNING_PERIOD, "signal-tuning")
             } else {
-                (1600, "signal-reconnecting")
+                (Duration::from_millis(1600), "signal-reconnecting")
             };
             let frame = backing(frame, 1.);
             if playback.reduce_motion {
                 return steady(layout, frame, color).into_any_element();
             }
-            let animation = Animation::new(Duration::from_millis(period)).repeat();
+            let animation = Animation::new(period).repeat();
             let animation = if stage == PlaybackStage::Reconnecting {
                 animation.with_max_fps(24.)
             } else {
@@ -91,12 +95,19 @@ pub(super) fn render(layout: Layout, playback: &PlaybackOverlay<'_>, focused: bo
 }
 
 pub(super) fn waves(frame: Div, layout: Layout, color: u32, t: f32) -> Div {
-    let inner = pulse(t);
-    let outer = pulse((t + 0.8).fract());
+    let (inner, outer) = wave_arcs(t);
     frame
-        .child(arcs(layout, INNER, color, 1., 0.32 + 0.68 * inner))
-        .child(arcs(layout, OUTER, color, 1., 0.32 + 0.68 * outer))
-        .child(dot(layout, color, 7.5 + 2.5 * inner))
+        .child(arcs(layout, INNER, color, 1., inner))
+        .child(arcs(layout, OUTER, color, 1., outer))
+        .child(dot(layout, color, 7.5 + 2.5 * pulse(t)))
+}
+
+/// Inner and outer arc opacity at `t` through a searching cycle; the outer arc trails.
+pub(in crate::guide_view) fn wave_arcs(t: f32) -> (f32, f32) {
+    (
+        0.32 + 0.68 * pulse(t),
+        0.32 + 0.68 * pulse((t + 0.8).fract()),
+    )
 }
 
 fn signal_color(stage: PlaybackStage) -> u32 {
@@ -147,19 +158,14 @@ fn searching(
 ) -> AnyElement {
     frame
         .with_animation(id, animation, move |frame, t| {
-            let inner = pulse(t);
-            let outer = pulse((t + 0.8).fract());
-            frame
-                .child(arcs(layout, INNER, color, 1., 0.32 + 0.68 * inner))
-                .child(arcs(layout, OUTER, color, 1., 0.32 + 0.68 * outer))
-                .child(dot(layout, color, 7.5 + 2.5 * inner))
+            waves(frame, layout, color, t)
         })
         .into_any_element()
 }
 
 pub(in crate::guide_view) fn steady(layout: Layout, frame: Div, color: u32) -> Div {
     frame
-        .child(arcs(layout, INNER, color, 1., 0.85))
-        .child(arcs(layout, OUTER, color, 1., 0.55))
+        .child(arcs(layout, INNER, color, 1., STEADY_ARCS.0))
+        .child(arcs(layout, OUTER, color, 1., STEADY_ARCS.1))
         .child(dot(layout, color, 10.))
 }

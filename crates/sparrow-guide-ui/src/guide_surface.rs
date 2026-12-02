@@ -146,6 +146,8 @@ pub struct GuideSurface {
     group_ticket: Option<GroupPrefetchTicket>,
     activation: Option<u64>,
     status_revision: Option<u64>,
+    /// The M3U Source or the EPG Source is refreshing.
+    sources_refreshing: bool,
     feedback: Option<&'static str>,
     group_dwell: Option<Task<()>>,
     preview_dwell: Option<Task<()>>,
@@ -256,18 +258,26 @@ impl GuideSurface {
         let mut updates = catalog.subscribe();
         let catalog_updates = cx.spawn(async move |view, cx| {
             loop {
-                let (activation, phase, revision, status) = {
+                let (activation, phase, revision, status, refreshing) = {
                     let publication = updates.borrow_and_update();
                     (
                         publication.activation(host_id),
                         publication.phase(),
                         publication.status_revision,
                         publication.status.clone(),
+                        publication.refreshing(),
                     )
                 };
                 if view
                     .update(cx, |view, cx| {
-                        view.catalog_update(activation, phase, revision, status.as_deref(), cx);
+                        view.catalog_update(
+                            activation,
+                            phase,
+                            revision,
+                            status.as_deref(),
+                            refreshing,
+                            cx,
+                        );
                     })
                     .is_err()
                     || updates.changed().await.is_err()
@@ -376,6 +386,7 @@ impl GuideSurface {
             group_ticket: None,
             activation: None,
             status_revision: None,
+            sources_refreshing: false,
             feedback: None,
             group_dwell: None,
             preview_dwell: None,
@@ -404,6 +415,7 @@ impl GuideSurface {
         phase: Phase,
         revision: u64,
         status: Option<&CatalogStatus>,
+        refreshing: bool,
         cx: &mut Context<Self>,
     ) {
         let resumed = activation.is_some() && self.activation != activation;
@@ -485,6 +497,7 @@ impl GuideSurface {
                 self.screen.set_group_exclusions(exclusions);
             }
             self.status_revision = Some(revision);
+            self.sources_refreshing = refreshing;
             self.screen.catalog_status(status);
             self.setup_catalog(status, cx);
             self.icons.set_generation(self.screen.generation());
@@ -1284,6 +1297,13 @@ impl GuideSurface {
             .flatten()
     }
 
+    /// A sheet covers the Guide's toolbar.
+    fn toolbar_covered(&self) -> bool {
+        self.sources_sheet_open()
+            || self.screen.group_chooser().is_some()
+            || self.search.state().view() == SearchView::Desk
+    }
+
     pub(super) fn band_update_badge(&self, layout: guide_view::Layout) -> bool {
         self.update.shows_indicator() && !self.band_update_pill_visible(layout)
     }
@@ -1677,6 +1697,10 @@ impl Render for GuideSurface {
         let time_chips = self.time_chips_shown(window);
         let update_pill = self.band_update_pill(layout);
         let update_badge = self.band_update_badge(layout);
+        let refresh = guide_view::SourcesRefresh::new(
+            self.sources_refreshing,
+            cx.reduce_motion() || self.toolbar_covered(),
+        );
         let guide = (!watch).then(|| {
             self.sections.guide(
                 &self.screen,
@@ -1708,6 +1732,7 @@ impl Render for GuideSurface {
                     time_chips,
                     hours_open: time_chips && self.pocket.hours_open,
                     update_badge,
+                    refresh,
                 },
                 minute,
             )

@@ -15,7 +15,8 @@ use crate::{channel_icons::ChannelIcons, search_flow::SearchFocus};
 
 use super::playing_marker::{PlayingMarker, mark_row};
 use super::{
-    CELL, CELL_ELAPSED, DIM, FAINT, ICE, INK, Layout, MUTE, ON_ICE, ON_ICE_DIM, PANEL, SAIRA, TEXT,
+    CELL, CELL_ELAPSED, CLOSE, DIM, FAINT, ICE, INK, Layout, MUTE, ON_ICE, ON_ICE_DIM, PANEL,
+    SAIRA, TEXT,
     band::{BAND_TOP, TOOLBAR_HEIGHT, panel_bounds},
     board::quality_chip,
     channel_icon::{Plate, plate},
@@ -25,7 +26,6 @@ use super::{
 };
 
 const SEARCH: &[u8] = include_bytes!("../../assets/icons/search.svg");
-const CLOSE: &[u8] = include_bytes!("../../assets/icons/close.svg");
 const SEARCH_AGAIN: &[u8] = include_bytes!("../../assets/icons/search-again.svg");
 const RESULT_TITLE: &str = "Sparrow Guide 84";
 const DESK_TITLE: &str = "Sparrow Guide 76";

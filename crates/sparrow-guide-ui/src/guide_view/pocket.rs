@@ -5,7 +5,10 @@ use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
 
 use super::{
     BAND_TOP, CELL, CELL_ELAPSED, DIM, FAINT, ICE, Layout, ON_ICE, SAIRA, SAIRA_TITLE, TEXT,
-    band::TOOLBAR_HEIGHT, layout::POCKET_GUTTER, playback::signal_mark,
+    band::TOOLBAR_HEIGHT,
+    layout::POCKET_GUTTER,
+    playback::signal_mark,
+    sources_mark::{self, SourcesRefresh},
 };
 
 const BUTTON: f32 = TOOLBAR_HEIGHT;
@@ -64,6 +67,7 @@ pub(crate) fn toolbar(
     minute: super::MinuteFrame<'_>,
     inline_search: bool,
     update_badge: bool,
+    refresh: SourcesRefresh,
 ) -> Div {
     let [left, top, width, height] = bounds(layout);
     let search_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Search);
@@ -105,14 +109,22 @@ pub(crate) fn toolbar(
         let focused = tool == PocketTool::Sources && sources_focus;
         let ink = if focused {
             rgb(ON_ICE)
+        } else if tool == PocketTool::Sources && refresh.active() {
+            rgb(ICE)
         } else {
             layout.guide_text()
         };
-        let icon: &'static [u8] = match tool {
-            PocketTool::Groups => include_bytes!("../../assets/icons/choose-groups.svg"),
-            PocketTool::Appearance => APPEARANCE,
+        let icon = match tool {
+            PocketTool::Groups => layout
+                .icon(
+                    include_bytes!("../../assets/icons/choose-groups.svg"),
+                    26.,
+                    ink,
+                )
+                .into_any_element(),
+            PocketTool::Appearance => layout.icon(APPEARANCE, 26., ink).into_any_element(),
             PocketTool::Sources | PocketTool::Search => {
-                include_bytes!("../../assets/icons/sources.svg")
+                sources_mark::render(layout, 26., ink, refresh)
             }
         };
         div()
@@ -132,7 +144,7 @@ pub(crate) fn toolbar(
                 !focused && tool == PocketTool::Sources && hover == Some(ToolbarFocus::Sources),
                 |button| button.child(super::hover_rim(layout, BUTTON / 2.)),
             )
-            .child(layout.icon(icon, 26., ink))
+            .child(icon)
             .when(update_badge && tool == PocketTool::Sources, |button| {
                 button.child(
                     div()

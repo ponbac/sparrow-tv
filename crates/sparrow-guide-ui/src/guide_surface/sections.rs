@@ -46,6 +46,7 @@ impl Render for SectionView {
                         minute,
                         frame.inline_search,
                         frame.update_badge,
+                        frame.refresh,
                     ),
                     Section::Band => guide_view::band::render(
                         layout,
@@ -72,6 +73,7 @@ impl Render for SectionView {
                                 .as_ref()
                                 .and_then(|key| key.update_pill.as_deref()),
                             update_badge: frame.update_badge,
+                            refresh: frame.refresh,
                         },
                         &owner.icons,
                         wave,
@@ -219,6 +221,7 @@ struct BandInputs {
     icons: u64,
     update_pill: Option<String>,
     update_badge: bool,
+    refresh: guide_view::SourcesRefresh,
 }
 
 #[derive(PartialEq)]
@@ -270,6 +273,7 @@ pub(super) struct GuideFrame {
     pub time_chips: bool,
     pub hours_open: bool,
     pub update_badge: bool,
+    pub refresh: guide_view::SourcesRefresh,
 }
 
 impl GuideFrame {
@@ -360,6 +364,7 @@ impl Sections {
                 icons: icons.revision(),
                 update_pill,
                 update_badge: frame.update_badge,
+                refresh: frame.refresh,
             },
             arriving || ticking,
             viewport,
