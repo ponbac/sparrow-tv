@@ -10,6 +10,8 @@ const GROUP_GAP: f32 = 4.;
 const REVEAL_MARGIN: f32 = 48.;
 const TIME_CHIP_WIDTH: f32 = 150.;
 const HOUR_GAP: f32 = 6.;
+/// Tests find the selected group's ink by this name.
+pub(crate) const SELECTED_INK: &str = "lane-selected-ink";
 
 /// The time chip in place of the board view switch. Open, its hours replace the lane.
 #[derive(Clone, Copy)]
@@ -53,6 +55,13 @@ pub(crate) struct LaneViewport {
     measured_scale: f32,
     scroll: LaneScroll,
     ink: super::group_slide::GroupInk,
+}
+
+impl LaneViewport {
+    /// The first pill shown and how far it is scrolled under the lane's edge.
+    pub(crate) fn position(&self) -> (usize, f32) {
+        (self.scroll.first, self.scroll.clipped)
+    }
 }
 
 #[derive(Default)]
@@ -325,6 +334,20 @@ pub(crate) fn lane_hit(
             0 => LaneFocus::All,
             index => LaneFocus::Group(index - 1),
         })
+}
+
+/// Whether a point lies in the stretch of lane the pills scroll through.
+/// Touch pans report every step at the point they began, so scrolling is
+/// routed by this fixed area rather than by the pill that was there.
+pub(crate) fn groups_scroll_hit(
+    layout: Layout,
+    window: &Window,
+    time_chip: bool,
+    [x, y]: [f32; 2],
+) -> bool {
+    let bounds = LaneBounds::new(layout, window, time_chip);
+    (0. ..layout.lane_height()).contains(&(y - layout.band_bottom()))
+        && (bounds.groups_x..bounds.groups_x + bounds.available).contains(&x)
 }
 
 /// Scrolls the Channel Group pills sideways; a vertical wheel lands here too.
@@ -619,12 +642,10 @@ fn groups(
         };
         if selected == index {
             let [x, w] = viewport.ink.bounds(selected, [left, width], slide);
-            row = row.child(enter(super::group_slide::GroupInk::pill(layout.rect(
-                x,
-                0.,
-                w,
-                CONTROL_HEIGHT,
-            ))));
+            row = row.child(enter(
+                super::group_slide::GroupInk::pill(layout.rect(x, 0., w, CONTROL_HEIGHT))
+                    .debug_selector(|| SELECTED_INK.into()),
+            ));
         }
         pills.push(pill.render(
             layout,

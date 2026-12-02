@@ -681,6 +681,10 @@ pub(crate) fn contains([x, y, width, height]: [f32; 4], [px, py]: [f32; 2]) -> b
 pub(super) struct RowScroll(f32);
 
 impl RowScroll {
+    pub(super) fn offset(self) -> f32 {
+        self.0
+    }
+
     pub(super) fn advance(&mut self, rows: f32) {
         self.0 = (self.0 + rows).max(0.);
     }

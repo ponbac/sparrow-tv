@@ -77,9 +77,16 @@ pub(crate) fn rail_hit(
 }
 
 impl RailViewport {
-    /// Scrolls the rail's group rows; focus is revealed again on the next key press.
-    pub(crate) fn scroll(&mut self, rows: f32) {
+    /// Scrolls the rail's `count` group rows, stopping where `render` would;
+    /// focus is revealed again on the next key press.
+    pub(crate) fn scroll(&mut self, layout: Layout, count: usize, rows: f32) {
         self.scroll.advance(rows);
+        self.scroll.reveal(count, RailRows::new(layout).rows, None);
+    }
+
+    /// The rows scrolled past.
+    pub(crate) fn position(&self) -> f32 {
+        self.scroll.offset()
     }
 
     fn reveal(&mut self, selected: usize, focused: Option<usize>, count: usize, rows: usize) {
@@ -189,4 +196,26 @@ pub(super) fn render(
                     .border_color(rgba(FAINT)),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{px, size};
+
+    use super::{RailRows, RailViewport};
+    use crate::guide_view::{Layout, Profile};
+
+    #[test]
+    fn the_rail_stops_scrolling_where_its_last_group_is_drawn() {
+        let window = Layout::new(Profile::Tv, size(px(1920.), px(1080.)));
+        let layout = window.region(window.m.guide);
+        let last = (40 - RailRows::new(layout).rows) as f32;
+        let mut viewport = RailViewport::default();
+        viewport.scroll(layout, 40, 100.);
+        assert_eq!(viewport.position(), last);
+        // Pushing against the end leaves the offset the rail is drawn at, so
+        // a cached frame and the hit test agree on which row is where.
+        viewport.scroll(layout, 40, 1.);
+        assert_eq!(viewport.position(), last);
+    }
 }
