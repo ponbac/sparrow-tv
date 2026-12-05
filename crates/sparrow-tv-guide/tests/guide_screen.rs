@@ -265,8 +265,6 @@ async fn group_focus_guards_prefetch_and_activation_reuses_the_loaded_group() {
     }
     assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::All));
     arrow(&mut screen, Direction::Up);
-    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Sources));
-    arrow(&mut screen, Direction::Left);
     assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Search));
     assert_eq!(activate(&mut screen), ScreenAction::Unavailable);
     arrow(&mut screen, Direction::Down);
@@ -321,6 +319,223 @@ async fn group_focus_guards_prefetch_and_activation_reuses_the_loaded_group() {
     assert!(screen.selected_group().is_none());
     assert_eq!(screen.families().len(), 140);
     assert!(screen.take_reads().is_empty());
+}
+
+#[tokio::test]
+async fn arrows_back_into_the_group_lane_return_to_the_control_they_left() {
+    let fixture = support::open(catalog(30), None).await;
+    let mut screen = open_screen(fixture.core(), HashSet::new());
+    let browsed = browse_to_the_second_group(&mut screen);
+
+    // Search sits above the pills, and Down goes back to the browsed group.
+    arrow(&mut screen, Direction::Up);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Search));
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(screen.focus(), browsed);
+
+    // Down into the board and straight back up.
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(screen.focus(), channel(0));
+    arrow(&mut screen, Direction::Up);
+    assert_eq!(screen.focus(), browsed);
+
+    // Sources sits above Choose groups.
+    arrow(&mut screen, Direction::Up);
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Sources));
+    arrow(&mut screen, Direction::Down);
+    let choose = ScreenFocus::GroupLane(LaneFocus::ChooseGroups);
+    assert_eq!(screen.focus(), choose);
+    arrow(&mut screen, Direction::Up);
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Sources));
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(screen.focus(), choose);
+}
+
+#[tokio::test]
+async fn a_guide_refresh_keeps_the_lane_control_but_a_board_move_forgets_it() {
+    let fixture = support::open(catalog(30), None).await;
+    let core = fixture.core();
+    let mut screen = open_screen(core, HashSet::new());
+    let browsed = browse_to_the_second_group(&mut screen);
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(screen.focus(), channel(0));
+
+    screen.set_clock(clock() + TimeDelta::minutes(30), local_offset());
+    let refresh = guide_request(&mut screen);
+    complete_guide(&mut screen, core, refresh);
+    assert_eq!(screen.focus(), channel(0));
+    arrow(&mut screen, Direction::Up);
+    assert_eq!(screen.focus(), browsed);
+
+    arrow(&mut screen, Direction::Down);
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), channel(1));
+    arrow(&mut screen, Direction::Up);
+    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::All));
+}
+
+#[tokio::test]
+async fn the_timeline_rail_returns_left_to_the_group_right_left() {
+    let fixture = support::open(catalog(30), None).await;
+    let core = fixture.core();
+    let mut screen = open_screen(core, HashSet::new());
+    open_timeline(&mut screen);
+    finish_reads(&mut screen, core);
+    arrow(&mut screen, Direction::Down);
+    arrow(&mut screen, Direction::Down);
+    arrow(&mut screen, Direction::Down);
+    let browsed = ScreenFocus::GroupLane(LaneFocus::Group(1));
+    assert_eq!(screen.focus(), browsed);
+    assert!(screen.selected_group().is_none());
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(
+        screen.focus(),
+        ScreenFocus::TimelineBoard(TimelineFocus::Channel(0))
+    );
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), browsed);
+}
+
+#[tokio::test]
+async fn a_timeline_rollover_keeps_the_rail_group_its_programme_was_entered_from() {
+    let m3u = concat!(
+        "#EXTM3U\n",
+        "#EXTINF:-1 tvg-id=\"one\" group-title=\"Guide\",One\nhttps://fixture.invalid/one.ts\n",
+        "#EXTINF:-1 group-title=\"Empty\",Two\nhttps://fixture.invalid/two.ts\n",
+    );
+    let epg = r#"<?xml version="1.0"?>
+<tv>
+  <channel id="one"><display-name>One</display-name></channel>
+  <programme channel="one" start="20260109113000 +0000" stop="20260109120500 +0000"><title>Ending</title></programme>
+  <programme channel="one" start="20260109120500 +0000" stop="20260109124000 +0000"><title>Airing</title></programme>
+</tv>"#;
+    let fixture = support::open(m3u.into(), Some(epg.into())).await;
+    let core = fixture.core();
+    let before = Utc.with_ymd_and_hms(2026, 1, 9, 12, 29, 0).unwrap();
+    let after = before + TimeDelta::minutes(1);
+    let mut screen = GuideScreen::new(before, local_offset(), HashSet::new());
+    screen.catalog_status(&core.status());
+    finish_reads(&mut screen, core);
+    let press = |screen: &mut GuideScreen, key, now| {
+        screen.press(key, now, local_offset());
+        finish_reads(screen, core);
+    };
+    press(&mut screen, ScreenKey::Arrow(Direction::Up), before);
+    press(&mut screen, ScreenKey::Arrow(Direction::Left), before);
+    press(&mut screen, ScreenKey::Activate, before);
+    assert_eq!(screen.mode(), GuideMode::Timeline);
+    press(&mut screen, ScreenKey::Arrow(Direction::Down), before);
+    press(&mut screen, ScreenKey::Arrow(Direction::Down), before);
+    let browsed = ScreenFocus::GroupLane(LaneFocus::Group(0));
+    assert_eq!(screen.focus(), browsed);
+    press(&mut screen, ScreenKey::Arrow(Direction::Right), before);
+    assert_eq!(screen.focus(), programme(0, 1));
+
+    // The Programme that ended at 12:05 drops out, so Airing becomes cell 0.
+    screen.set_clock(after, local_offset());
+    finish_reads(&mut screen, core);
+    assert_eq!(screen.focus(), programme(0, 0));
+    press(&mut screen, ScreenKey::Arrow(Direction::Left), after);
+    assert_eq!(screen.focus(), browsed);
+}
+
+#[tokio::test]
+async fn a_deferred_down_that_lands_forgets_the_rail_group() {
+    let mut m3u = String::from("#EXTM3U\n");
+    let mut epg = String::from("<?xml version=\"1.0\"?>\n<tv>\n");
+    for index in 0..60 {
+        let group = ["A", "B"][index % 2];
+        writeln!(m3u, "#EXTINF:-1 tvg-id=\"c{index}\" group-title=\"{group}\",Fixture {index}\nhttps://fixture.invalid/{index}.ts").unwrap();
+        writeln!(epg, "<channel id=\"c{index}\"><display-name>Fixture {index}</display-name></channel>\n<programme channel=\"c{index}\" start=\"20260109110000 +0000\" stop=\"20260109140000 +0000\"><title>Show {index}</title></programme>").unwrap();
+    }
+    epg.push_str("</tv>");
+    let fixture = support::open(m3u, Some(epg)).await;
+    let core = fixture.core();
+    let mut screen = open_screen(core, HashSet::new());
+    screen.set_board_metrics(BoardMetrics::tv(1080.));
+    open_timeline(&mut screen);
+    finish_reads(&mut screen, core);
+
+    // Leave Timeline on the last loaded row while the next page is still pending.
+    arrow(&mut screen, Direction::Down);
+    arrow(&mut screen, Direction::Right);
+    for _ in 0..39 {
+        arrow(&mut screen, Direction::Down);
+    }
+    assert_eq!(screen.focus(), programme(39, 0));
+    let next = guide_request(&mut screen);
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::All));
+
+    // Browse to a group, return to that row, and press Down before the page arrives.
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::Group(0)));
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), programme(39, 0));
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(screen.focus(), programme(39, 0));
+    complete_guide(&mut screen, core, next);
+    assert_eq!(screen.focus(), programme(40, 0));
+
+    // That Down was a move, so Left opens the rail on the checked group.
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::All));
+}
+
+/// Moves from the board to the second group pill without checking it.
+fn browse_to_the_second_group(screen: &mut GuideScreen) -> ScreenFocus {
+    arrow(screen, Direction::Up);
+    arrow(screen, Direction::Right);
+    arrow(screen, Direction::Right);
+    let browsed = ScreenFocus::GroupLane(LaneFocus::Group(1));
+    assert_eq!(screen.focus(), browsed);
+    assert!(screen.selected_group().is_none());
+    browsed
+}
+
+#[tokio::test]
+async fn a_remembered_lane_group_survives_groups_before_it_being_hidden() {
+    let fixture = support::open(catalog(30), None).await;
+    let core = fixture.core();
+    let mut screen = open_screen(core, HashSet::new());
+    arrow(&mut screen, Direction::Up);
+    arrow(&mut screen, Direction::Right);
+    arrow(&mut screen, Direction::Right);
+    let browsed = screen.groups()[1].name().to_owned();
+    let hidden = screen.groups()[0].name().to_owned();
+    arrow(&mut screen, Direction::Up);
+
+    assert!(screen.set_group_exclusions(HashSet::from([hidden])));
+    finish_reads(&mut screen, core);
+    arrow(&mut screen, Direction::Down);
+    let ScreenFocus::GroupLane(LaneFocus::Group(index)) = screen.focus() else {
+        panic!("expected a group pill, got {:?}", screen.focus());
+    };
+    assert_eq!(screen.groups()[index].name(), browsed);
+}
+
+#[tokio::test]
+async fn picking_a_group_in_the_chooser_focuses_its_pill() {
+    let fixture = support::open(catalog(30), None).await;
+    let core = fixture.core();
+    let mut screen = open_screen(core, HashSet::new());
+    open_chooser_from_now_board(&mut screen);
+    let picked = screen.group_roster()[1].name().to_owned();
+    assert_eq!(
+        screen.group_chooser_intent(GroupChooserIntent::Activate(GroupChooserFocus::Pick(2))),
+        ScreenAction::None
+    );
+    assert!(screen.group_chooser().is_none());
+    assert_eq!(screen.selected_group().unwrap().as_str(), picked);
+    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::Group(1)));
+
+    open_chooser_from_now_board(&mut screen);
+    screen.group_chooser_intent(GroupChooserIntent::Close);
+    assert_eq!(
+        screen.focus(),
+        ScreenFocus::GroupLane(LaneFocus::ChooseGroups)
+    );
 }
 
 #[tokio::test]
@@ -558,7 +773,7 @@ async fn hidden_groups_produce_a_distinct_notice_without_a_phantom_board_target(
     }
     assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Sources));
     arrow(&mut screen, Direction::Down);
-    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::All));
+    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::Phase));
 }
 
 #[tokio::test]
@@ -1049,10 +1264,10 @@ async fn chooser_filters_across_catalog_pages_and_unhides_ungrouped_when_picked(
         })
     );
     assert!(screen.group_chooser().is_none());
-    assert_eq!(
-        screen.focus(),
-        ScreenFocus::GroupLane(LaneFocus::ChooseGroups)
-    );
+    let ScreenFocus::GroupLane(LaneFocus::Group(picked)) = screen.focus() else {
+        panic!("expected the picked group's pill, got {:?}", screen.focus());
+    };
+    assert_eq!(screen.groups()[picked].name(), "");
     assert_eq!(screen.selected_group().unwrap().as_str(), "");
     assert!(!screen.exclusions().contains(""));
     assert!(screen.exclusions().contains("Former group"));
@@ -1082,7 +1297,11 @@ async fn chooser_hiding_a_selected_group_rejects_its_pending_read_and_show_all_r
     );
     let stale = guide_request(&mut screen);
     assert_eq!(screen.selected_group().unwrap().as_str(), shown_group);
+    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::Group(0)));
 
+    arrow(&mut screen, Direction::Up);
+    arrow(&mut screen, Direction::Right);
+    arrow(&mut screen, Direction::Down);
     activate(&mut screen);
     assert_eq!(
         screen.group_chooser().unwrap().focus(),
@@ -1267,6 +1486,7 @@ async fn exclusions_keep_a_surviving_focused_channel_during_page_catch_up() {
 fn open_chooser_from_now_board(screen: &mut GuideScreen) {
     arrow(screen, Direction::Up);
     arrow(screen, Direction::Up);
+    arrow(screen, Direction::Right);
     arrow(screen, Direction::Down);
     assert_eq!(
         screen.focus(),
