@@ -151,6 +151,14 @@ struct BoardTarget {
     programme: Option<ProgrammeFocus>,
 }
 
+/// The lane control an arrow key left, so the arrow back lands on it again.
+/// A group is kept by name because hiding another group shifts the indices.
+enum LaneOrigin {
+    /// Phase, All or Choose groups; never a group.
+    Control(LaneFocus),
+    Group(String),
+}
+
 #[derive(Clone, Copy)]
 enum FocusZone {
     None,
@@ -254,6 +262,7 @@ pub struct GuideScreen {
     group_chooser: Option<GroupChooser>,
     selected: Option<ChannelGroupFilter>,
     selected_lane: LaneFocus,
+    lane_origin: Option<LaneOrigin>,
     pages: Option<GuidePages>,
     cached: VecDeque<CachedGroup>,
     mode: BoardMode,
@@ -285,6 +294,7 @@ impl GuideScreen {
             group_chooser: None,
             selected: None,
             selected_lane: LaneFocus::All,
+            lane_origin: None,
             pages: None,
             cached: VecDeque::new(),
             mode: BoardMode::Now {
@@ -451,7 +461,7 @@ impl GuideScreen {
         }
         match intent {
             GroupChooserIntent::Close => {
-                self.close_group_chooser();
+                self.close_group_chooser(LaneFocus::ChooseGroups);
                 ScreenAction::None
             }
             GroupChooserIntent::Filter(filter) => {
@@ -846,11 +856,31 @@ impl GuideScreen {
         match key {
             ScreenKey::Activate => self.activate(now, offset),
             ScreenKey::Arrow(direction) => {
+                let previous = self.focus();
                 self.arrow(direction, now);
+                self.remember_lane_origin(previous);
                 self.schedule_reads();
                 ScreenAction::None
             }
         }
+    }
+
+    /// Only the next arrow move, including a deferred Down when it lands, can return to
+    /// the lane control an arrow move leaves. Refreshes that re-place focus keep it.
+    fn remember_lane_origin(&mut self, previous: ScreenFocus) {
+        let focus = self.focus();
+        if focus == previous {
+            return;
+        }
+        self.lane_origin = match (previous, focus) {
+            (_, ScreenFocus::GroupLane(_)) => None,
+            (ScreenFocus::GroupLane(LaneFocus::Group(index)), _) => self
+                .visible_groups
+                .get(index)
+                .map(|group| LaneOrigin::Group(group.name().to_owned())),
+            (ScreenFocus::GroupLane(lane), _) => Some(LaneOrigin::Control(lane)),
+            _ => None,
+        };
     }
 
     fn cancel_pending_navigation(&mut self) {
@@ -929,7 +959,7 @@ impl GuideScreen {
             ScreenFocus::Toolbar(toolbar) => {
                 if direction == Direction::Down && self.mode() == GuideMode::Timeline {
                     let focus = self.timeline_entry(now).map_or(
-                        ScreenFocus::GroupLane(self.selected_lane()),
+                        ScreenFocus::GroupLane(self.lane_return()),
                         ScreenFocus::TimelineBoard,
                     );
                     self.move_focus(focus);
@@ -957,7 +987,7 @@ impl GuideScreen {
                         }
                     }
                     (ToolbarFocus::Search, Direction::Down) => {
-                        ScreenFocus::GroupLane(self.selected_lane())
+                        ScreenFocus::GroupLane(self.lane_return())
                     }
                     (ToolbarFocus::Update | ToolbarFocus::Sources, Direction::Down) => {
                         ScreenFocus::GroupLane(LaneFocus::ChooseGroups)
@@ -1073,7 +1103,7 @@ impl GuideScreen {
                     navigation.down(focus, anchor, board)
                 };
                 if movement == TimelineMove::ToGroupLane && focus == TimelineFocus::Retry {
-                    self.move_focus(ScreenFocus::GroupLane(self.selected_lane()));
+                    self.move_focus(ScreenFocus::GroupLane(self.lane_return()));
                 } else {
                     self.apply_timeline_movement(movement);
                 }
@@ -1107,7 +1137,7 @@ impl GuideScreen {
         let Some(family) = focus.family() else {
             return current;
         };
-        let rail = ScreenFocus::GroupLane(self.selected_lane());
+        let rail = ScreenFocus::GroupLane(self.lane_return());
         let programme = |cell| TimelineFocus::Programme { family, cell };
         let variant = |chip| TimelineFocus::Variant { family, chip };
         let here = || axis.cell_at(cells, anchor).map(programme);
@@ -1139,8 +1169,13 @@ impl GuideScreen {
     fn lane_arrow(&mut self, lane: LaneFocus, direction: Direction) {
         let last = self.visible_groups.len().checked_sub(1);
         let target = match (lane, direction) {
-            (_, Direction::Up) => {
+            // Sources sits above Choose groups, and Search above everything else.
+            (LaneFocus::ChooseGroups, Direction::Up) => {
                 self.move_focus(ScreenFocus::Toolbar(ToolbarFocus::Sources));
+                return;
+            }
+            (_, Direction::Up) => {
+                self.move_focus(ScreenFocus::Toolbar(ToolbarFocus::Search));
                 return;
             }
             (_, Direction::Down) => {
@@ -1216,6 +1251,19 @@ impl GuideScreen {
         self.selected_lane
     }
 
+    /// Where an arrow back into the lane lands: the control it left, else the checked group.
+    fn lane_return(&self) -> LaneFocus {
+        match &self.lane_origin {
+            Some(LaneOrigin::Control(lane)) => *lane,
+            Some(LaneOrigin::Group(name)) => self
+                .visible_groups
+                .iter()
+                .position(|group| group.name() == name)
+                .map_or(self.selected_lane, LaneFocus::Group),
+            None => self.selected_lane,
+        }
+    }
+
     fn update_selected_lane(&mut self) {
         self.selected_lane = self
             .selected
@@ -1266,10 +1314,11 @@ impl GuideScreen {
         ChannelGroupFilter::parse(self.group_roster().get(index)?.name()).ok()
     }
 
-    fn close_group_chooser(&mut self) {
+    /// Closes the chooser on `lane`: the picked group, or Choose groups when dismissed.
+    fn close_group_chooser(&mut self, lane: LaneFocus) {
         self.group_chooser = None;
         self.focus_epoch = self.focus_epoch.wrapping_add(1);
-        self.move_focus(ScreenFocus::GroupLane(LaneFocus::ChooseGroups));
+        self.move_focus(ScreenFocus::GroupLane(lane));
     }
 
     fn activate_group_chooser(&mut self, target: GroupChooserFocus) -> ScreenAction {
@@ -1284,13 +1333,13 @@ impl GuideScreen {
         self.focus_epoch = self.focus_epoch.wrapping_add(1);
         let change = match target {
             GroupChooserFocus::Close => {
-                self.close_group_chooser();
+                self.close_group_chooser(LaneFocus::ChooseGroups);
                 None
             }
             GroupChooserFocus::Filter => return ScreenAction::EditGroupFilter,
             GroupChooserFocus::Pick(0) => {
                 self.select_group(None);
-                self.close_group_chooser();
+                self.close_group_chooser(self.selected_lane);
                 None
             }
             GroupChooserFocus::Pick(row) => {
@@ -1310,7 +1359,7 @@ impl GuideScreen {
                     self.select_group(Some(group));
                     None
                 };
-                self.close_group_chooser();
+                self.close_group_chooser(self.selected_lane);
                 change
             }
             GroupChooserFocus::Toggle(row) => {
@@ -1494,6 +1543,8 @@ impl GuideScreen {
                     self.apply_timeline_movement(movement);
                 }
             }
+            // A deferred Down landing now is the arrow move it was held for.
+            self.remember_lane_origin(focus);
         }
         self.schedule_reads();
     }
@@ -1695,7 +1746,7 @@ impl GuideScreen {
         match movement {
             NowMove::Stay => {}
             NowMove::Focus(focus) => self.move_focus(ScreenFocus::Board(focus)),
-            NowMove::ToGroupLane => self.move_focus(ScreenFocus::GroupLane(self.selected_lane())),
+            NowMove::ToGroupLane => self.move_focus(ScreenFocus::GroupLane(self.lane_return())),
             NowMove::LoadMore => self.load_guide_page(),
         }
     }
@@ -1896,6 +1947,7 @@ impl GuideScreen {
         self.cancel_pending_navigation();
         self.follow_focus = false;
         self.move_focus(focus);
+        self.lane_origin = None;
         self.schedule_reads();
         true
     }
