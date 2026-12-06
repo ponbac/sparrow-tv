@@ -18,6 +18,8 @@ const EVENT_KEY_PREFIX: &str = "ev1_";
 /// never move it. It identifies text and a start, not a Contest. Listing
 /// order never matters. A key identifies an Event on this device only: it promises
 /// nothing about another device's catalog, and it holds no source data.
+/// Sharing or comparing Events across devices would need a key scoped beyond
+/// one catalog.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EventKey(SharedText);
 
@@ -108,6 +110,15 @@ impl EventCarrier {
 }
 
 /// One Event: a scheduled live broadcast stated by one or more Event Channels.
+///
+/// An Event Channel is a Channel whose name states one broadcast and its
+/// start, such as `20:40 Alpha FC ‧ Beta FC Orbit Play 5/12 XYZSE`, rather than
+/// a linear service. The real-world match or race behind it, the Contest, is
+/// something the catalog cannot recognise: it compares text, so the same
+/// Contest written differently stays two Events. The same broadcast on
+/// several Event Channels, a `4K:` Quality Variant included, is one Event, and
+/// each carrying Channel stays its own Channel. Events never come from the
+/// EPG Source.
 ///
 /// The catalog knows only when an Event starts, not when it ends, and holds
 /// no notion of now: whether it is live is the client's call from

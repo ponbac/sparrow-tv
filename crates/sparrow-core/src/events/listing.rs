@@ -11,6 +11,12 @@
 //! Names arrive as the M3U parser catalogues them, with runs of whitespace
 //! collapsed. A name that contains a URL-like value is never a listing, so no
 //! Event can carry one. Neither is a name whose date no year has.
+//!
+//! In a large December snapshot these shapes covered about 99.9 % of the
+//! non-header, non-idle names in Channel Groups that hold Event Channels, and
+//! no linear Channel matched. Revisit them when the `event_coverage` example
+//! shows that share below 97 %, when a linear Channel becomes an Event, or
+//! when a provider introduces a new name shape.
 
 use chrono::{DateTime, NaiveTime, Utc};
 
@@ -116,7 +122,8 @@ fn parse_time_first<'a>(
 
 /// `<title> DD/MM - <slot label>`. The shape has no tag, so its zone is the
 /// country code that ends its Channel Group's name; without one it is not a
-/// listing. The slot label is never read for a zone.
+/// listing. The slot label is never read for a zone, since a word of it can
+/// end in a country code by accident (`…SIDE` would name Germany).
 fn parse_slot_suffixed<'a>(
     time: NaiveTime,
     rest: &'a str,

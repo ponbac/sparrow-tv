@@ -44,6 +44,10 @@ impl Zone {
     /// A European abbreviation names its civil zone, and the date decides
     /// whether summer time applies: providers write `CET` all year for local
     /// time. `UTC` and `GMT` are taken literally.
+    ///
+    /// This civil-zone reading is provisional: it has been checked against
+    /// winter listings only. Check it against summer listings before relying
+    /// on it, and change it here if they write `CET` for a fixed UTC+1.
     pub(super) fn for_abbreviation(abbreviation: &str) -> Option<Self> {
         match abbreviation {
             "UTC" | "GMT" => Some(Self::Utc),

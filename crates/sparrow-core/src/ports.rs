@@ -383,7 +383,10 @@ pub enum PrivateValidatorError {
 /// `acquired_at` is when these payload bytes were first acquired. Unlike
 /// `validated_at`, it never moves while the bytes stay the same: a `304`, a
 /// byte-identical `200` and recovery all keep it. A store must persist it
-/// unchanged across [`SnapshotStore::revalidate_candidate`].
+/// unchanged across [`SnapshotStore::revalidate_candidate`]. Events take
+/// their year from it because `validated_at` moves on every revalidation:
+/// read from that, a revalidation months later could move every Event by a
+/// year with no change to the bytes.
 #[derive(Clone, Eq, PartialEq)]
 pub struct SnapshotMetadata {
     source: SnapshotSource,
