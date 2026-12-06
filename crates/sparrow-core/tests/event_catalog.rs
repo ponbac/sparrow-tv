@@ -34,13 +34,13 @@ async fn each_name_shape_becomes_an_event_with_its_title_sides_start_and_carrier
         carriers(gullhaven),
         [
             (
-                "Tidecast XYZ SE",
+                "XYZ Tidecast SE",
                 "20:40 Gullhaven FC ‧ Le Brumeux Tidecast SE 5/12 XYZSE",
                 Some("Tidecast SE"),
                 utc("2026-12-05T19:40:00Z"),
             ),
             (
-                "Tidecast XYZ NO",
+                "XYZ Tidecast NO",
                 "20:40 Gullhaven FC ‧ Le Brumeux Tidecast NO 5/12 XYZNO",
                 Some("Tidecast NO"),
                 utc("2026-12-05T19:40:00Z"),
@@ -167,24 +167,27 @@ async fn headers_idle_slots_linear_channels_and_urls_never_become_events() {
         assert!(texts.iter().all(|text| !text.contains("://")));
         assert!(!format!("{event:?}").contains("private-playback"));
     }
-    assert_eq!(events.len(), 27);
+    assert_eq!(events.len(), 29);
 
     // Names that come close to a shape but are not listings.
     let near_misses = events_core(
         &playlist(&[
-            ("Stream XYZ SE", "↓ 5/12 00:00 Streaming North XYZ"),
-            ("Stream XYZ SE", "24/7 Classics"),
-            ("Stream XYZ SE", "08:45 Morning Club -"),
-            ("Stream XYZ SE", "25:00 Late Show Stream SE 5/12 XYZSE"),
-            ("Stream XYZ SE", "20:00 Match 31/2 XYZSE"),
-            ("Stream XYZ SE", "20:00 5/12 XYZSE"),
-            ("Stream XYZ SE", "20:00 Match Stream 5/12 XYZUS"),
-            // Placeholder sides, in every shape.
-            ("Stream XYZ SE", "20:00 TBD ‧ TBA Stream SE 5/12 XYZSE"),
-            ("Stream XYZ SE", "20:30 Home ‧ Unknown Stream SE 5/12 XYZSE"),
-            ("Stream XYZ SE", "21:00 TBA VS TBD 05/12 - SLSE 1"),
+            ("XYZ Stream SE", "↓ 5/12 00:00 Streaming North XYZ"),
+            ("XYZ Stream SE", "24/7 Classics"),
+            ("XYZ Stream SE", "08:45 Morning Club -"),
+            ("XYZ Stream SE", "25:00 Late Show Stream SE 5/12 XYZSE"),
+            ("XYZ Stream SE", "20:00 Match 31/2 XYZSE"),
+            ("XYZ Stream SE", "20:00 5/12 XYZSE"),
+            ("XYZ Stream SE", "20:00 Match Stream 5/12 XYZUS"),
+            // Placeholder sides and titles, in every shape.
+            ("XYZ Stream SE", "20:00 TBD ‧ TBA Stream SE 5/12 XYZSE"),
+            ("XYZ Stream SE", "20:30 Home ‧ Unknown Stream SE 5/12 XYZSE"),
+            ("XYZ Stream SE", "21:00 TBA VS TBD 05/12 - SLSE 1"),
+            ("XYZ Stream SE", "21:30 TBD Stream SE 5/12 XYZSE"),
+            ("XYZ Stream SE", "12:00 TBD 05/12 - SLSE 1"),
+            ("XYZ Stream SE", "12:00 TBD - TBA 05/12 - SLSE 2"),
             (
-                "Stream XYZ SE",
+                "XYZ Stream SE",
                 "LIVE | TBC VS X | Sat 05 Dec 12:25 CET (SE) | PPV 1",
             ),
             // A slot label is never zone evidence, even when its letters end
@@ -241,10 +244,10 @@ async fn runs_of_whitespace_do_not_hide_a_listing() {
     let core = events_core(
         &playlist(&[
             (
-                "Stream XYZ SE",
+                "XYZ Stream SE",
                 "20:40  Spaced  ‧ Out  Stream SE  5/12  XYZSE ",
             ),
-            ("Stream XYZ SE", "21:40 Other ‧ Row Stream SE 5/12 XYZSE"),
+            ("XYZ Stream SE", "21:40 Other ‧ Row Stream SE 5/12 XYZSE"),
             ("Slotline XYZ NO", "12:00  Spaced Cup  05/12 - SLNO 1"),
         ]),
         VALIDATED_AT,
@@ -272,28 +275,19 @@ async fn one_contest_on_several_channels_is_one_event() {
         carriers(quarry),
         [
             (
-                "Tidecast XYZ SE",
+                "XYZ Tidecast SE",
                 "16:05 Quarry Rovers ‧ Fernhill Tidecast SE 5/12 XYZSE",
                 Some("Tidecast SE"),
                 utc("2026-12-05T15:05:00Z"),
             ),
             (
-                "Orbit 7 Play XYZ NO",
+                "XYZ Orbit 7 Play NO",
                 "16:10 Quarry Rovers ‧ Fernhill Orbit 7 Play 5/12 XYZNO",
                 Some("Orbit 7 Play"),
                 utc("2026-12-05T15:10:00Z"),
             ),
         ]
     );
-
-    // A commentary note after the away side tells Channels apart, not contests.
-    let upriver = only(&events, "Upriver ‧ Downriver");
-    assert_eq!(upriver.carriers().len(), 2);
-
-    // One service writes more competition words after the away side than
-    // another; the shorter listing names the Event.
-    let quill = only(&events, "Aldo Quill ‧ Bram Tessel Open Championship");
-    assert_eq!(group_names(quill), ["Zentro XYZ SE", "Zentro XYZ DK"]);
 
     // A `4K:` copy is the same Event as the plain listing and stays its own
     // Channel with its Quality Variant.
@@ -317,22 +311,22 @@ async fn one_contest_on_several_channels_is_one_event() {
     assert_eq!(cross_zone.starts_at(), utc("2026-12-05T23:30:00Z"));
     assert_eq!(
         group_names(cross_zone),
-        ["Tidecast XYZ SE", "Harbourline Sports XYZ UK"]
+        ["XYZ Tidecast SE", "XYZ Harbourline Sports UK"]
     );
 
-    // A programme label before the home side and a status-first listing of
-    // the same sides join the same Event.
-    let hockey = only(&events, "TALLÅSEN AIK VS FROSTVIK HC");
+    // A time-first and a status-first listing of the same sides join the
+    // same Event.
+    let hockey = only(&events, "Tallåsen AIK ‧ Frostvik HC");
     assert_eq!(
         group_names(hockey),
-        ["Picks Play XYZ SE", "Hockey Live XYZ SE"]
+        ["XYZ Picks Play SE", "Hockey Live XYZ SE"]
     );
     assert_eq!(hockey.starts_at(), utc("2026-12-05T13:30:00Z"));
     assert_eq!(hockey.carriers()[0].service(), Some("Picks Play"));
 }
 
 #[tokio::test]
-async fn one_contest_in_two_shapes_is_one_event() {
+async fn one_contest_in_three_shapes_is_one_event() {
     let core = events_core(
         &playlist(&[
             (
@@ -343,17 +337,76 @@ async fn one_contest_in_two_shapes_is_one_event() {
                 "Slotline XYZ SE",
                 "18:00 Alder IK VS Birch HC 05/12 - SLSE 2",
             ),
+            (
+                "XYZ Stream SE",
+                "18:10 Alder IK ‧ Birch HC Stream SE 5/12 XYZSE",
+            ),
         ]),
         VALIDATED_AT,
     )
     .await;
     let events = all_events(&core);
     assert_eq!(events.len(), 1);
-    assert_eq!(sides(&events[0]), Some(("ALDER IK", "BIRCH HC")));
+    assert_eq!(events[0].starts_at(), utc("2026-12-05T17:00:00Z"));
+    assert_eq!(sides(&events[0]), Some(("Alder IK", "Birch HC")));
     assert_eq!(
         group_names(&events[0]),
-        ["Hockey XYZ SE", "Slotline XYZ SE"]
+        ["Hockey XYZ SE", "Slotline XYZ SE", "XYZ Stream SE"]
     );
+}
+
+#[tokio::test]
+async fn the_same_contest_written_differently_stays_apart() {
+    // Matching is exact. A commentary note, more competition words, a
+    // programme label or a squad qualifier is part of what a listing names,
+    // so each of these is its own Event even when it is the same Contest.
+    let core = events_core(EVENT_M3U, VALIDATED_AT).await;
+    let events = all_events(&core);
+    only(&events, "Upriver ‧ Downriver (ENG)");
+    only(&events, "Upriver ‧ Downriver");
+    only(
+        &events,
+        "Aldo Quill ‧ Bram Tessel Open Championship Semifinal",
+    );
+    only(&events, "Aldo Quill ‧ Bram Tessel Open Championship");
+
+    let row = |listing: &str| ("XYZ Stream SE", format!("{listing} Stream SE 5/12 XYZSE"));
+    let rows = [
+        row("18:00 North Harbor (U17) VS South Ridge (U17)"),
+        row("18:00 North Harbor (U19) VS South Ridge (U19)"),
+        row("18:00 U17: North Harbor VS South Ridge"),
+        row("18:00 U19: North Harbor VS South Ridge"),
+        row("18:00 North Harbor VS South Ridge"),
+        row("18:00 North Harbor U17 VS South Ridge U17"),
+        row("18:10 Gullhaven ‧ Le Brumeux"),
+        row("18:00 Gullhaven FC ‧ Le Brumeux AC"),
+    ];
+    let rows: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(group, name)| (*group, name.as_str()))
+        .collect();
+    let core = events_core(&playlist(&rows), VALIDATED_AT).await;
+    assert!(
+        all_events(&core)
+            .iter()
+            .all(|event| event.carriers().len() == 1)
+    );
+    assert_eq!(all_events(&core).len(), rows.len());
+}
+
+#[tokio::test]
+async fn case_and_separator_never_tell_events_apart() {
+    let shouted = ("XYZ Stream SE", "20:00 NORTH VS SOUTH Stream SE 5/12 XYZSE");
+    let quiet = ("XYZ Arena SE", "20:00 North ‧ South Arena SE 5/12 XYZSE");
+    let both = all_events(&events_core(&playlist(&[shouted, quiet]), VALIDATED_AT).await);
+    assert_eq!(both.len(), 1);
+    assert_eq!(both[0].carriers().len(), 2);
+    // Either listing alone gives the Event the same key.
+    for alone in [shouted, quiet] {
+        let events = all_events(&events_core(&playlist(&[alone]), VALIDATED_AT).await);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].key(), both[0].key());
+    }
 }
 
 #[tokio::test]
@@ -405,111 +458,75 @@ async fn different_contests_stay_apart() {
 
 #[tokio::test]
 async fn a_merged_event_never_spans_more_than_its_bound() {
-    // 12:08 is within the bound of both 12:00 and 12:16, which are not within
-    // the bound of each other. No Event chains them, and 12:08, which could
-    // belong to either, stands apart. 18:40 is within the bound of 18:00 only.
+    // The bound is measured from an Event's earliest start. 12:08 is within
+    // ten minutes of both 12:00 and 12:16, which are not within ten minutes
+    // of each other: it joins 12:00, the earliest, and 12:16 opens a new
+    // Event, whatever order the playlist lists them in. 18:40 is within 45
+    // minutes of 18:00; 19:20 is not.
     let title = |start: &str| format!("{start} Chain Cup Stream SE 5/12 XYZSE");
     let sided = |start: &str| format!("{start} Alpha ‧ Beta Stream SE 5/12 XYZSE");
-    let core = events_core(
-        &playlist(&[
-            ("Stream XYZ SE", &title("12:00")),
-            ("Stream XYZ SE", &title("12:08")),
-            ("Stream XYZ SE", &title("12:16")),
-            ("Stream XYZ SE", &sided("18:00")),
-            ("Stream XYZ SE", &sided("18:40")),
-            ("Stream XYZ SE", &sided("19:30")),
-        ]),
-        VALIDATED_AT,
-    )
-    .await;
-    assert_eq!(
-        carrier_names(&core, |name| name[..5].to_owned()),
-        [
-            vec!["12:00"],
-            vec!["12:08"],
-            vec!["12:16"],
-            vec!["18:00", "18:40"],
-            vec!["19:30"],
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_side_is_one_team_only_when_one_spelling_starts_the_other() {
-    let row = |listing: &str| format!("{listing} Stream SE 5/12 XYZSE");
-    let core = events_core(
-        &playlist(&[
-            // One service writes both sides in short form.
-            ("Stream XYZ SE", &row("12:00 Gullhaven FC ‧ Le Brumeux AC")),
-            ("Stream XYZ SE", &row("12:30 Gullhaven ‧ Le Brumeux")),
-            // The short form again, beyond the bound of the first.
-            ("Stream XYZ SE", &row("13:30 Gullhaven ‧ Le Brumeux")),
-            // Two clubs of one town: the short form could be either, so it
-            // stands apart from both.
-            ("Stream XYZ SE", &row("15:00 Gullhaven FC ‧ Le Brumeux AC")),
-            (
-                "Stream XYZ SE",
-                &row("15:00 Gullhaven United ‧ Le Brumeux AC"),
-            ),
-            ("Stream XYZ SE", &row("15:15 Gullhaven ‧ Le Brumeux")),
-            // Words that differ name another squad.
-            (
-                "Stream XYZ SE",
-                &row("18:00 North Harbor U17 ‧ South Ridge U17"),
-            ),
-            (
-                "Stream XYZ SE",
-                &row("18:00 North Harbor U19 ‧ South Ridge U19"),
-            ),
-            ("Stream XYZ SE", &row("18:00 North Harbor ‧ South Ridge")),
-            // One shared leading word is not the same team.
-            ("Stream XYZ SE", &row("20:00 IF Alpha ‧ Beta")),
-            ("Stream XYZ SE", &row("20:00 IF Gamma ‧ Beta")),
-        ]),
-        VALIDATED_AT,
-    )
-    .await;
-    let mut events = carrier_names(&core, |name| {
-        name.trim_end_matches(" Stream SE 5/12 XYZSE").to_owned()
-    });
-    events.sort();
-    assert_eq!(
-        events,
-        [
-            vec![
-                "12:00 Gullhaven FC ‧ Le Brumeux AC",
-                "12:30 Gullhaven ‧ Le Brumeux"
+    let rows = [
+        title("12:16"),
+        title("12:00"),
+        title("12:08"),
+        sided("19:20"),
+        sided("18:40"),
+        sided("18:00"),
+    ];
+    for order in [
+        [0, 1, 2, 3, 4, 5],
+        [1, 2, 0, 5, 3, 4],
+        [2, 0, 1, 4, 5, 3],
+        [0, 2, 1, 3, 5, 4],
+        [1, 0, 2, 4, 3, 5],
+        [2, 1, 0, 5, 4, 3],
+    ] {
+        let ordered: Vec<(&str, &str)> = order
+            .iter()
+            .map(|index| ("XYZ Stream SE", rows[*index].as_str()))
+            .collect();
+        let core = events_core(&playlist(&ordered), VALIDATED_AT).await;
+        let mut events = carrier_names(&core, |name| name[..5].to_owned());
+        for carriers in &mut events {
+            carriers.sort();
+        }
+        assert_eq!(
+            events,
+            [
+                vec!["12:00", "12:08"],
+                vec!["12:16"],
+                vec!["18:00", "18:40"],
+                vec!["19:20"],
             ],
-            vec!["13:30 Gullhaven ‧ Le Brumeux"],
-            vec!["15:00 Gullhaven FC ‧ Le Brumeux AC"],
-            vec!["15:00 Gullhaven United ‧ Le Brumeux AC"],
-            vec!["15:15 Gullhaven ‧ Le Brumeux"],
-            vec!["18:00 North Harbor U17 ‧ South Ridge U17"],
-            vec!["18:00 North Harbor U19 ‧ South Ridge U19"],
-            vec!["18:00 North Harbor ‧ South Ridge"],
-            vec!["20:00 IF Alpha ‧ Beta"],
-            vec!["20:00 IF Gamma ‧ Beta"],
-        ]
-    );
+            "{order:?}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn a_service_label_only_takes_words_its_channel_group_names() {
-    // Every listing of each group ends with the same word before the
-    // service, so recurrence alone would make it part of the label and both
-    // relays would read `Alpine Relay`.
+async fn a_service_label_is_a_run_of_words_of_its_channel_group_name() {
     let core = events_core(
         &playlist(&[
+            // The whole label is a run of the group's words.
+            ("XYZ Stream SE", "10:00 Relay One Stream SE 5/12 XYZSE"),
+            // `Stream SE` is not a run of `Stream XYZ SE`, nor of `XYZ SE
+            // Stream`: only `SE` is the label.
+            ("Stream XYZ SE", "10:00 Relay Two Stream SE 5/12 XYZSE"),
+            ("XYZ SE Stream", "10:00 Relay Three Stream SE 5/12 XYZSE"),
+            // A label-like word the group name lacks stays in the text.
+            ("XYZ Stream SE", "10:00 Relay Four Stream HD SE 5/12 XYZSE"),
+            // The label never takes the whole title.
+            ("XYZ Relay SE", "10:00 Relay SE 5/12 XYZSE"),
+            // A group name whose distinguishing word is not where the label
+            // reads keeps that word in the text.
             (
-                "Stream XYZ SE",
-                "10:00 Alpine Relay Women Stream SE 5/12 XYZSE",
+                "Stream XYZ Women SE",
+                "11:00 Alpine Relay Women Stream SE 5/12 XYZSE",
             ),
             (
-                "Stream XYZ SE",
-                "12:00 Giant Slalom Women Stream SE 5/12 XYZSE",
+                "Arena XYZ Men NO",
+                "11:00 Alpine Relay Men Arena NO 5/12 XYZNO",
             ),
-            ("Arena XYZ NO", "10:00 Alpine Relay Men Arena NO 5/12 XYZNO"),
-            ("Arena XYZ NO", "12:00 Giant Slalom Men Arena NO 5/12 XYZNO"),
         ]),
         VALIDATED_AT,
     )
@@ -528,10 +545,13 @@ async fn a_service_label_only_takes_words_its_channel_group_names() {
     assert_eq!(
         titled,
         [
-            ("Alpine Relay Men", Some("Arena NO")),
-            ("Alpine Relay Women", Some("Stream SE")),
-            ("Giant Slalom Men", Some("Arena NO")),
-            ("Giant Slalom Women", Some("Stream SE")),
+            ("Alpine Relay Men Arena", Some("NO")),
+            ("Alpine Relay Women Stream", Some("SE")),
+            ("Relay", Some("SE")),
+            ("Relay Four Stream HD", Some("SE")),
+            ("Relay One", Some("Stream SE")),
+            ("Relay Three Stream", Some("SE")),
+            ("Relay Two Stream", Some("SE")),
         ]
     );
 }
@@ -541,15 +561,15 @@ async fn a_listing_takes_the_nearest_year_its_day_exists_in() {
     let new_years_eve = events_core(
         &playlist(&[
             (
-                "Stream XYZ SE",
+                "XYZ Stream SE",
                 "20:00 Old Year ‧ Rivals Stream SE 31/12 XYZSE",
             ),
-            ("Stream XYZ SE", "21:00 Late ‧ Show Stream SE 31/12 XYZSE"),
+            ("XYZ Stream SE", "21:00 Late ‧ Show Stream SE 31/12 XYZSE"),
             (
-                "Stream XYZ SE",
+                "XYZ Stream SE",
                 "12:00 New Year ‧ Rivals Stream SE 1/1 XYZSE",
             ),
-            ("Stream XYZ SE", "12:00 Leap ‧ Day Stream SE 29/2 XYZSE"),
+            ("XYZ Stream SE", "12:00 Leap ‧ Day Stream SE 29/2 XYZSE"),
         ]),
         "2026-12-31T20:00:00Z",
     )
@@ -567,14 +587,14 @@ async fn a_listing_takes_the_nearest_year_its_day_exists_in() {
     let new_years_day = events_core(
         &playlist(&[
             (
-                "Stream XYZ SE",
+                "XYZ Stream SE",
                 "20:00 Old Year ‧ Rivals Stream SE 31/12 XYZSE",
             ),
             (
-                "Stream XYZ SE",
+                "XYZ Stream SE",
                 "12:00 New Year ‧ Rivals Stream SE 1/1 XYZSE",
             ),
-            ("Stream XYZ SE", "15:00 Fresh ‧ Start Stream SE 1/1 XYZSE"),
+            ("XYZ Stream SE", "15:00 Fresh ‧ Start Stream SE 1/1 XYZSE"),
         ]),
         "2027-01-01T08:00:00Z",
     )
@@ -594,13 +614,13 @@ async fn daylight_saving_resolves_repeated_and_skipped_wall_clock_times() {
     // 02:30 happens twice on 25 October 2026: the earlier, summer-time instant.
     let autumn = events_core(
         &playlist(&[
-            ("Stream XYZ SE", "02:30 Twice ‧ Over Stream SE 25/10 XYZSE"),
+            ("XYZ Stream SE", "02:30 Twice ‧ Over Stream SE 25/10 XYZSE"),
             (
-                "Stream XYZ SE",
+                "XYZ Stream SE",
                 "03:30 After ‧ Change Stream SE 25/10 XYZSE",
             ),
             (
-                "Stream XYZ SE",
+                "XYZ Stream SE",
                 "01:30 Before ‧ Change Stream SE 25/10 XYZSE",
             ),
         ]),
@@ -619,14 +639,14 @@ async fn daylight_saving_resolves_repeated_and_skipped_wall_clock_times() {
     // 02:30 does not exist on 29 March 2026: it is read forward, as 03:30.
     let spring = events_core(
         &playlist(&[
-            ("Stream XYZ SE", "02:30 Never ‧ Was Stream SE 29/3 XYZSE"),
-            ("Stream XYZ SE", "03:30 Summer ‧ Time Stream SE 29/3 XYZSE"),
+            ("XYZ Stream SE", "02:30 Never ‧ Was Stream SE 29/3 XYZSE"),
+            ("XYZ Stream SE", "03:30 Summer ‧ Time Stream SE 29/3 XYZSE"),
             (
-                "Stream XYZ FI",
+                "XYZ Stream FI",
                 "12:00 Kuusikko ‧ Lumikko Stream FI 29/3 XYZFI",
             ),
             (
-                "Stream XYZ FI",
+                "XYZ Stream FI",
                 "13:00 Tammirinne ‧ Routala Stream FI 29/3 XYZFI",
             ),
         ]),
@@ -678,7 +698,7 @@ async fn event_keys_survive_a_refresh_with_the_same_listings() {
     let mut entries = fixture_entries();
     entries.reverse();
     entries.push(entry(
-        "Tidecast XYZ SE",
+        "XYZ Tidecast SE",
         "21:15 Newly ‧ Listed Tidecast SE 5/12 XYZSE",
     ));
     source.replace_bytes(SourceKind::M3u, join_entries(&entries));
@@ -692,43 +712,107 @@ async fn event_keys_survive_a_refresh_with_the_same_listings() {
 }
 
 #[tokio::test]
-async fn an_event_key_never_passes_to_another_contest() {
-    let listed = vec![
-        entry(
-            "Stream XYZ SE",
-            "19:00 North Oaks ‧ South Lake Stream SE 5/12 XYZSE",
-        ),
-        entry("Stream XYZ SE", "10:00 Cedar ‧ Dune Stream SE 5/12 XYZSE"),
+async fn a_listing_with_another_match_text_never_changes_an_event() {
+    // Each row names something else, though many share words, squads, starts
+    // or a short form. Leaving any one out changes no other Event, neither
+    // its Carriers nor its key.
+    let rows = [
+        "12:00 Home VS Ash",
+        "12:00 Home VS Ash U17",
+        "12:15 Home VS Ash U19",
+        "12:00 Home VS Ash Cove",
+        "12:10 Home VS Ash Bay",
+        "12:00 North Fox ‧ South Red",
+        "12:20 North Oaks ‧ South Lake",
+        "12:00 Alpine Relay Women",
+        "12:05 Alpine Relay",
+        "12:00 Gullhaven FC ‧ Le Brumeux AC",
+        "12:30 Gullhaven ‧ Le Brumeux",
+        "12:00 U17: North Harbor VS South Ridge",
+        "12:00 North Harbor VS South Ridge",
     ];
-    let source = ScriptedSource::from_bytes(join_entries(&listed));
-    let core = SparrowCore::bootstrap(
-        Some(configuration()),
-        adapters_at(source.clone(), MemorySnapshotStore::default(), VALIDATED_AT),
-    )
-    .await
-    .expect("bootstrap remains usable");
-    let before = all_events(&core);
-    let oaks_before = only(&before, "North Oaks ‧ South Lake").key().clone();
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|row| format!("{row} Stream SE 5/12 XYZSE"))
+        .collect();
+    let core_of = |rows: &[&String]| {
+        let rows: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| ("XYZ Stream SE", row.as_str()))
+            .collect();
+        playlist(&rows)
+    };
+    let all: Vec<&String> = rows.iter().collect();
+    let everything = event_contents(&events_core(&core_of(&all), VALIDATED_AT).await);
+    assert_eq!(everything.len(), rows.len());
+    for left_out in 0..rows.len() {
+        let kept: Vec<&String> = rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != left_out)
+            .map(|(_, row)| row)
+            .collect();
+        let contents = event_contents(&events_core(&core_of(&kept), VALIDATED_AT).await);
+        assert_eq!(contents.len(), rows.len() - 1);
+        for (key, content) in &contents {
+            assert_eq!(everything.get(key), Some(content), "{}", rows[left_out]);
+        }
+    }
 
-    // An earlier contest whose sides start with the same words arrives.
-    source.replace_bytes(
-        SourceKind::M3u,
-        join_entries(
-            &[
-                listed,
-                vec![entry(
-                    "Stream XYZ SE",
-                    "13:00 North Fox ‧ South Red Stream SE 5/12 XYZSE",
-                )],
-            ]
-            .concat(),
-        ),
+    // A later Listing of the same text in its own Event changes neither noon
+    // Event.
+    let noon = |extra: &[&str]| {
+        let mut rows: Vec<String> = [
+            "12:00 Home VS Ash",
+            "12:00 Home VS Ash U17",
+            "12:15 Home VS Ash U19",
+            "13:00 Home VS Ash U17",
+        ]
+        .iter()
+        .chain(extra)
+        .map(|row| format!("{row} Stream SE 5/12 XYZSE"))
+        .collect();
+        rows.sort();
+        rows
+    };
+    let before = noon(&[]);
+    let after = noon(&["13:00 Home VS Ash"]);
+    let before = event_contents(
+        &events_core(&core_of(&before.iter().collect::<Vec<_>>()), VALIDATED_AT).await,
     );
-    core.refresh(RefreshTrigger::Manual).await;
-    let after = all_events(&core);
-    assert_eq!(after.len(), 3);
-    assert_eq!(only(&after, "North Oaks ‧ South Lake").key(), &oaks_before);
-    assert_ne!(only(&after, "North Fox ‧ South Red").key(), &oaks_before);
+    let after = event_contents(
+        &events_core(&core_of(&after.iter().collect::<Vec<_>>()), VALIDATED_AT).await,
+    );
+    assert_eq!(before.len(), 4);
+    assert_eq!(after.len(), 5);
+    assert!(
+        before
+            .iter()
+            .all(|(key, content)| after.get(key) == Some(content))
+    );
+}
+
+#[tokio::test]
+async fn an_earlier_carrier_moves_the_event_key_and_a_later_one_does_not() {
+    let listed = ("XYZ Stream SE", "12:00 Home ‧ Away Stream SE 5/12 XYZSE");
+    async fn key(rows: &[(&str, &str)]) -> sparrow_core::EventKey {
+        let events = all_events(&events_core(&playlist(rows), VALIDATED_AT).await);
+        assert_eq!(events.len(), 1);
+        events[0].key().clone()
+    }
+    let alone = key(&[listed]).await;
+    let later = key(&[
+        listed,
+        ("XYZ Arena NO", "12:20 Home ‧ Away Arena NO 5/12 XYZNO"),
+    ])
+    .await;
+    let earlier = key(&[
+        listed,
+        ("XYZ Arena NO", "11:40 Home ‧ Away Arena NO 5/12 XYZNO"),
+    ])
+    .await;
+    assert_eq!(later, alone);
+    assert_ne!(earlier, alone);
 }
 
 #[tokio::test]
@@ -752,39 +836,6 @@ async fn listing_order_never_changes_events() {
         let core = events_core(&join_entries(&permuted), VALIDATED_AT).await;
         assert_eq!(event_contents(&core), published);
     }
-
-    // `Ash` fits beside both `Ash Bay` and `Ash Cove`, which do not fit
-    // together, and all three start together. However the playlist orders
-    // them, each is its own Event: `Ash` could be either.
-    let overlapping = [
-        "12:00 Home ‧ Ash Cove Stream SE 5/12 XYZSE",
-        "12:00 Home ‧ Ash Stream SE 5/12 XYZSE",
-        "12:00 Home ‧ Ash Bay Stream SE 5/12 XYZSE",
-    ];
-    let mut outcomes = Vec::new();
-    for order in [
-        [0, 1, 2],
-        [0, 2, 1],
-        [1, 0, 2],
-        [1, 2, 0],
-        [2, 0, 1],
-        [2, 1, 0],
-    ] {
-        let rows: Vec<(&str, &str)> = order
-            .iter()
-            .map(|index| ("Stream XYZ SE", overlapping[*index]))
-            .collect();
-        outcomes.push(event_contents(
-            &events_core(&playlist(&rows), VALIDATED_AT).await,
-        ));
-    }
-    let mut titles: Vec<&str> = outcomes[0]
-        .values()
-        .map(|(title, _, _, _)| title.as_str())
-        .collect();
-    titles.sort_unstable();
-    assert_eq!(titles, ["Home ‧ Ash", "Home ‧ Ash Bay", "Home ‧ Ash Cove"]);
-    assert!(outcomes.iter().all(|outcome| *outcome == outcomes[0]));
 }
 
 #[tokio::test]
@@ -895,8 +946,8 @@ fn the_coverage_diagnostic_counts_without_showing_urls() {
         (30, 3, 2)
     );
     assert_eq!(coverage.two_sided_listings, 28);
-    assert_eq!(coverage.events, 27);
-    assert_eq!(coverage.events_with_several_carriers, 8);
+    assert_eq!(coverage.events, 29);
+    assert_eq!(coverage.events_with_several_carriers, 6);
     assert_eq!(coverage.unparsed_in_event_groups.len(), 12);
     assert_eq!(coverage.unparsed_with_url_in_event_groups, 1);
     assert!(
@@ -921,10 +972,10 @@ async fn identical_snapshot_bytes_give_identical_events_after_revalidation_and_r
     // acquired, which a later revalidation of the same bytes does not move.
     // Seven months on, a validation-time anchor would read 5/12 as next year.
     let m3u = playlist(&[
-        ("Stream XYZ SE", "12:00 Home ‧ Away Stream SE 5/12 XYZSE"),
-        ("Stream XYZ SE", "14:00 North ‧ South Stream SE 5/12 XYZSE"),
+        ("XYZ Stream SE", "12:00 Home ‧ Away Stream SE 5/12 XYZSE"),
+        ("XYZ Stream SE", "14:00 North ‧ South Stream SE 5/12 XYZSE"),
         (
-            "Stream XYZ SE",
+            "XYZ Stream SE",
             "18:00 Summer ‧ Leftover Stream SE 6/6 XYZSE",
         ),
     ]);

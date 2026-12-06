@@ -11,10 +11,11 @@ const EVENT_KEY_PREFIX: &str = "ev1_";
 
 /// The opaque key of one Event within one device's Channel Catalog.
 ///
-/// Each Event in a catalog has its own key, derived from the Event's own
-/// start and text. A refresh keeps it while the Event's earliest start and
-/// the Listing it shows are unchanged; other Events coming and going never
-/// move it, and it never passes to another Contest. Listing order never
+/// Each Event in a catalog has its own key, derived from the Event's
+/// earliest start and the exact text its Listings share. A refresh keeps it
+/// while both are unchanged, so a Carrier with an earlier start moves it;
+/// other Events coming and going never move it, and it never passes to
+/// another Contest. Listing order never
 /// matters. A key identifies an Event on this device only: it promises
 /// nothing about another device's catalog, and it holds no source data.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -57,8 +58,8 @@ impl EventSides {
         self.home.as_str()
     }
 
-    /// The away side. Competition words a Listing writes after it may remain;
-    /// only a Service Label the Channel Group's name confirms is split off.
+    /// The away side. Competition words a Listing writes after it remain;
+    /// only a Service Label, a run of its Channel Group's name, is split off.
     pub fn away(&self) -> &str {
         self.away.as_str()
     }
@@ -92,8 +93,8 @@ impl EventCarrier {
         &self.channel
     }
 
-    /// The Service Label that ends the Listing, when the other Listings of its
-    /// Channel Group and the group's name confirm it.
+    /// The Service Label that ends the Listing: its longest trailing run of
+    /// words that is also a run of words in its Channel Group's name.
     pub fn service(&self) -> Option<&str> {
         self.service.as_ref().map(SharedText::as_str)
     }
