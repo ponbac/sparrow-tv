@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { boundedText, containsLocation } from './wire'
 
 /** Wire limits for one Event, in UTF-8 bytes. */
-export const EVENT_LIMITS = {
+const EVENT_LIMITS = {
   key: 128,
   title: 300,
   side: 150,

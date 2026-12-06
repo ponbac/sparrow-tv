@@ -6,7 +6,7 @@ import type { z } from 'zod'
 import { err, ok, type Result } from './result'
 
 /** Largest accepted request body, in bytes. */
-export const MAX_BODY_BYTES = 256 * 1024
+const MAX_BODY_BYTES = 256 * 1024
 
 /** Every stable error `code` the Hub returns. */
 export type ErrorCode =
@@ -21,7 +21,7 @@ export type ErrorCode =
   | 'internal'
 
 /** One problem with a request body or query, located by path. */
-export interface Issue {
+interface Issue {
   readonly path: string
   readonly message: string
 }
@@ -45,7 +45,7 @@ export function errorResponse(
 }
 
 /** Projects zod issues to safe paths and messages, never echoing input values. */
-export function issuesOf(error: z.ZodError): Issue[] {
+function issuesOf(error: z.ZodError): Issue[] {
   return error.issues.slice(0, 20).map((issue) => ({
     path: issue.path.map(String).join('.'),
     message: issue.message,

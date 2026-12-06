@@ -37,8 +37,3 @@ export const SPORT_IDS: readonly [SportId, ...SportId[]] = Object.keys(SPORTS) a
   SportId,
   ...SportId[],
 ]
-
-/** Returns whether `value` is a Sport id. */
-export function isSportId(value: string): value is SportId {
-  return Object.hasOwn(SPORTS, value)
-}

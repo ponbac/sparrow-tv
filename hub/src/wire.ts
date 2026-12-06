@@ -9,6 +9,7 @@ import { z } from 'zod'
 
 // eslint-disable-next-line no-control-regex -- rejecting control characters is the point.
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
+
 /** Returns whether `text` looks like it carries a location (`://`). */
 export function containsLocation(text: string): boolean {
   return text.includes('://')
@@ -59,6 +60,3 @@ export const utcTimestamp = z
     }
     return canonical
   })
-
-/** A UTC timestamp in the canonical millisecond form produced by {@link utcTimestamp}. */
-export type UtcTimestamp = z.output<typeof utcTimestamp>
