@@ -9,7 +9,7 @@ Devices keep fetching their own M3U and EPG Sources and work fully without the H
 
 ## Local development
 
-Tools come from the repository's `mise.toml`: bun for packages and scripts, Node 24 for wrangler and vitest (they need Node 22.12 or later). Everything runs locally; nothing here deploys or creates remote resources.
+Tools come from mise: bun and just from the repository's `mise.toml`, and Node 24 for wrangler and vitest (they need Node 22.12 or later) from `hub/mise.toml`, which applies only inside `hub/`. Everything runs locally; nothing here deploys or creates remote resources.
 
 ```sh
 cd hub
