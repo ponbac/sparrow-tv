@@ -16,7 +16,7 @@ use sparrow_tv_guide::{
     timeline_focus::TimelineFocus,
 };
 
-use super::{GuideSurface, TextTarget};
+use super::{GuideSurface, Layer, TextTarget};
 use crate::{
     FormFactor,
     guide_view::{self, Layout, PocketMode, PocketTool, Pointer, SearchHit, SourceFocus},
@@ -759,7 +759,8 @@ impl GuideSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.pointer_host() || self.activation.is_none() || self.setup.is_some() {
+        let layer = self.top_layer();
+        if !self.pointer_host() || self.activation.is_none() || layer == Layer::Setup {
             return false;
         }
         let modifiers = event.keystroke.modifiers;
@@ -768,24 +769,18 @@ impl GuideSurface {
         if modifiers.alt || modifiers.platform || (modifiers.control && !control_key) {
             return false;
         }
-        let sheet = self.sources_sheet_open()
-            || self.screen.group_chooser().is_some()
-            || self.search.state().view() != SearchView::Closed;
+        let sheet = layer.is_sheet();
         match key {
             "escape" if !event.is_held => {
                 self.close_top_layer(window, cx);
             }
             key if search_shortcut(key, modifiers.control) => {
                 self.playback_set_fullscreen(false);
-                if self.search.state().view() != SearchView::Closed {
+                if layer == Layer::Search {
                     self.search_viewport.follow_focus();
                     let effect = self.search.activate(SearchFocus::Field);
                     self.search_effect(effect, Some((window, false)), cx);
-                } else if !sheet
-                    && self
-                        .screen
-                        .set_focus(ScreenFocus::Toolbar(ToolbarFocus::Search))
-                {
+                } else if !sheet && self.set_toolbar_focus(ToolbarFocus::Search) {
                     self.press(ScreenKey::Activate, false, window, cx);
                 }
             }
@@ -851,51 +846,72 @@ impl GuideSurface {
 
     /// Tab moves between the toolbar, the lane and the board.
     fn next_region(&mut self, backwards: bool, cx: &mut Context<Self>) {
-        let lane = ScreenFocus::GroupLane(self.screen.selected_lane());
-        let first = self.screen.visible_families(0).start;
-        let board = match self.screen.mode() {
-            GuideMode::Now => ScreenFocus::Board(NowFocus::Channel(first)),
-            GuideMode::Timeline => ScreenFocus::TimelineBoard(TimelineFocus::Channel(first)),
+        const TOOLBAR: usize = 0;
+        const LANE: usize = 1;
+        const BOARD: usize = 2;
+        let current = if self.toolbar_focus().is_some() {
+            TOOLBAR
+        } else if matches!(self.screen.focus(), ScreenFocus::GroupLane(_)) {
+            LANE
+        } else {
+            BOARD
         };
-        let toolbar = ScreenFocus::Toolbar(ToolbarFocus::Search);
-        let regions = [toolbar, lane, board];
-        let current = match self.screen.focus() {
-            ScreenFocus::Toolbar(_) => 0,
-            ScreenFocus::GroupLane(_) => 1,
-            ScreenFocus::None | ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => 2,
-        };
-        for step in 1..regions.len() {
-            let offset = if backwards {
-                regions.len() - step
+        for step in [1, 2] {
+            let region = if backwards {
+                (current + 3 - step) % 3
             } else {
-                step
+                (current + step) % 3
             };
-            if self
-                .screen
-                .set_focus(regions[(current + offset) % regions.len()])
-            {
+            let focused = match region {
+                TOOLBAR => self.set_toolbar_focus(ToolbarFocus::Search),
+                LANE => {
+                    let lane = self.screen.selected_lane();
+                    self.screen.set_focus(ScreenFocus::GroupLane(lane))
+                }
+                _ => {
+                    let first = self.screen.visible_families(0).start;
+                    self.screen.set_focus(match self.screen.mode() {
+                        GuideMode::Now => ScreenFocus::Board(NowFocus::Channel(first)),
+                        GuideMode::Timeline => {
+                            ScreenFocus::TimelineBoard(TimelineFocus::Channel(first))
+                        }
+                    })
+                }
+            };
+            if focused {
                 break;
             }
         }
         self.sync_view(cx);
     }
 
-    /// Closes the topmost menu, sheet, search or fullscreen picture. Returns
-    /// whether there was one; Back with none open leaves the Guide.
+    /// Steps Setup back, or closes the topmost sheet, menu or fullscreen
+    /// picture. Returns whether there was one; Back with none open leaves
+    /// the Guide.
     pub(super) fn close_top_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.source.is_some() {
-            self.close_sources(cx);
-        } else if self.search.state().view() != SearchView::Closed {
-            let effect = self.search.back();
-            self.search_effect(effect, Some((window, false)), cx);
-        } else if self.screen.group_chooser().is_some() {
-            self.screen.group_chooser_intent(GroupChooserIntent::Close);
-            self.retire_query_editor();
-            self.sync_view(cx);
-        } else if self.hours_shown(window) {
-            self.toggle_hours(cx);
-        } else {
-            return self.playback_back(cx);
+        match self.top_layer() {
+            Layer::Setup => {
+                // Android can pass Back on before it mounts a requested editor,
+                // or before it hands over a submitted draft. Acting on it then
+                // would strand the draft.
+                if !self.setup_settling() {
+                    self.setup_back(window, cx);
+                }
+            }
+            Layer::Sources => self.close_sources(cx),
+            Layer::Search => {
+                let effect = self.search.back();
+                self.search_effect(effect, Some((window, false)), cx);
+            }
+            Layer::Groups => {
+                self.screen.group_chooser_intent(GroupChooserIntent::Close);
+                self.retire_query_editor();
+                self.sync_view(cx);
+            }
+            Layer::Screen if self.hours_shown(window) => self.toggle_hours(cx),
+            layer @ (Layer::Fullscreen | Layer::Watch | Layer::Screen) => {
+                return self.playback_back(layer, cx);
+            }
         }
         true
     }

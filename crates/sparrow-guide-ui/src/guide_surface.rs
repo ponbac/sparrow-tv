@@ -30,6 +30,7 @@ use crate::{
     search_flow::{SearchEffect, SearchFlow},
 };
 
+mod input;
 mod playback_ui;
 mod pocket_ui;
 mod pointer_ui;
@@ -37,6 +38,7 @@ mod search_ui;
 mod sections;
 mod setup_ui;
 mod source_flow;
+use input::Layer;
 use playback_ui::PlaybackUi;
 use pointer_ui::PointerState;
 use source_flow::SourceFlow;
@@ -745,16 +747,8 @@ impl GuideSurface {
             }
             HostEvent::Back if self.activation.is_none() => self.host.finish(window),
             _ if self.activation.is_none() => {}
-            HostEvent::Back if self.setup.is_some() => {
-                // Android can pass Back on before it mounts a requested editor,
-                // or before it hands over a submitted draft. Acting on it then
-                // would strand the draft.
-                if !self.setup_settling() {
-                    self.setup_back(window, cx);
-                }
-            }
             // Setup owns the remote: media, channel and held keys stop here.
-            HostEvent::Key { key, held } if self.setup.is_some() => {
+            HostEvent::Key { key, held } if self.top_layer() == Layer::Setup => {
                 if let Some(key) = remote_navigation(key, held) {
                     self.press(key, held, window, cx);
                 }
@@ -777,12 +771,7 @@ impl GuideSurface {
                 }
                 if let Some(key) = remote_navigation(key, held) {
                     self.press(key, held, window, cx);
-                } else if matches!(key, HostKey::Activate)
-                    && self.source.is_none()
-                    && self.screen.group_chooser().is_none()
-                    && self.search.state().view() == SearchView::Closed
-                    && !self.playback.fullscreen()
-                {
+                } else if matches!(key, HostKey::Activate) && self.top_layer() == Layer::Screen {
                     self.guide_tune(true, cx);
                 }
             }
@@ -836,52 +825,21 @@ impl GuideSurface {
         self.icons.note_navigation();
         self.group_viewport.follow_focus();
         self.search_viewport.follow_focus();
-        if self.setup.is_some() {
-            self.setup_key(key, window, cx);
-            return;
-        }
-        if self.source.is_some() {
-            self.source_key(key, window, cx);
-            return;
-        }
-        if self.search.state().view() != SearchView::Closed {
-            let effect = self.search.key(key);
-            self.search_effect(effect, Some((window, repeat)), cx);
-            return;
-        }
-        if self.screen.group_chooser().is_none() && self.player_key(key, repeat, cx) {
-            return;
-        }
-        if key == ScreenKey::Activate
-            && self.screen.group_chooser().is_none()
-            && self.screen.focus() == ScreenFocus::GroupLane(LaneFocus::Phase)
-            && self.time_chips_shown(window)
-        {
-            self.toggle_hours(cx);
-            return;
-        }
-        if key == ScreenKey::Activate
-            && self.screen.group_chooser().is_none()
-            && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Search)
-        {
-            let timer = self.search.open_inline();
-            self.schedule_search(timer, cx);
-            self.search_effect(SearchEffect::Edit, Some((window, repeat)), cx);
-            return;
-        }
-        if key == ScreenKey::Activate
-            && self.screen.group_chooser().is_none()
-            && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Update)
-        {
-            self.open_sources_on_update(cx);
-            return;
-        }
-        if key == ScreenKey::Activate
-            && self.screen.group_chooser().is_none()
-            && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Sources)
-        {
-            self.open_sources(cx);
-            return;
+        match self.top_layer() {
+            Layer::Setup => return self.setup_key(key, window, cx),
+            Layer::Sources => return self.source_key(key, window, cx),
+            Layer::Search => {
+                let effect = self.search.key(key);
+                return self.search_effect(effect, Some((window, repeat)), cx);
+            }
+            Layer::Fullscreen => return self.fullscreen_key(key, repeat, cx),
+            // `GuideScreen` moves focus in its own Choose groups sheet.
+            Layer::Groups => {}
+            Layer::Watch | Layer::Screen => {
+                if self.dock_key(key, cx) || self.screen_activate(key, repeat, window, cx) {
+                    return;
+                }
+            }
         }
         let now = Local::now().fixed_offset();
         if matches!(key, ScreenKey::Arrow(_)) && self.tint_dwell.is_some() {
@@ -921,6 +879,37 @@ impl GuideSurface {
         };
         self.show_feedback(feedback, cx);
         self.sync_view(cx);
+    }
+
+    /// Acts on Activate at a shown screen control that the surface opens
+    /// itself. Returns whether it did.
+    fn screen_activate(
+        &mut self,
+        key: ScreenKey,
+        repeat: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if key != ScreenKey::Activate {
+            return false;
+        }
+        if self.screen.focus() == ScreenFocus::GroupLane(LaneFocus::Phase)
+            && self.time_chips_shown(window)
+        {
+            self.toggle_hours(cx);
+            return true;
+        }
+        match self.toolbar_focus() {
+            Some(ToolbarFocus::Search) => {
+                let timer = self.search.open_inline();
+                self.schedule_search(timer, cx);
+                self.search_effect(SearchEffect::Edit, Some((window, repeat)), cx);
+            }
+            Some(ToolbarFocus::Update) => self.open_sources_on_update(cx),
+            Some(ToolbarFocus::Sources) => self.open_sources(cx),
+            None => return false,
+        }
+        true
     }
 
     fn open_group_filter(&mut self, window: &Window) -> bool {
@@ -1747,6 +1736,7 @@ impl Render for GuideSurface {
             self.sources_refreshing,
             cx.reduce_motion() || self.toolbar_covered(),
         );
+        let band_focus = layout.shown_focus(self.screen_key_focus());
         let guide = (!watch).then(|| {
             self.sections.guide(
                 &self.screen,
@@ -1766,11 +1756,7 @@ impl Render for GuideSurface {
                     slide,
                     docked: selected,
                     inline_search: self.search.state().view() == SearchView::Inline,
-                    band_focus: if self.playback.dock_focused() {
-                        ScreenFocus::None
-                    } else {
-                        layout.shown_focus(self.screen.focus())
-                    },
+                    band_focus,
                     hover: match self.pointer.hover {
                         Some(pointer_ui::HitTarget::Screen(focus)) => focus,
                         _ => ScreenFocus::None,

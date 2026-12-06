@@ -24,11 +24,11 @@ use sparrow_tv_guide::{
     search::SearchView,
 };
 
-use super::GuideSurface;
+use super::{GuideSurface, Layer};
 use crate::{
     ClipboardTarget, FormFactor, HostKey, PlaybackHost,
     guide_view::{
-        self,
+        self, PocketMode,
         playback::{
             FullscreenFrame, FullscreenMotion, PlaybackControl as Control, PlaybackNext,
             PlaybackOverlay, PlaybackProgramme, PlaybackStage, PlayerClick, PlayerPointer, ZapRoll,
@@ -88,6 +88,25 @@ pub(super) struct PlaybackUi {
     pub(super) volume_slider: bool,
     /// Handhelds that support it get a picture-in-picture control.
     pub(super) picture_in_picture_button: bool,
+    /// The commands the surface tried to send. Tests run without a Playback
+    /// Session owner, so every send fails after this records it.
+    #[cfg(test)]
+    attempted: std::cell::RefCell<Vec<std::mem::Discriminant<Command>>>,
+}
+
+#[cfg(test)]
+impl PlaybackUi {
+    /// Whether the surface tried to send a command like `command`.
+    pub(super) fn attempted(&self, command: &Command) -> bool {
+        self.attempted
+            .borrow()
+            .contains(&std::mem::discriminant(command))
+    }
+
+    /// A Channel key started a zap.
+    pub(super) fn zapped(&self) -> bool {
+        self.last_zap.is_some()
+    }
 }
 
 /// A still of the picture that GPUI moves between the dock and fullscreen
@@ -740,6 +759,11 @@ impl GuideSurface {
     }
 
     fn send_playback(&self, command: Command) -> bool {
+        #[cfg(test)]
+        self.playback
+            .attempted
+            .borrow_mut()
+            .push(std::mem::discriminant(&command));
         self.catalog
             .runner()
             .is_some_and(|runner| runner.commands().try_send(command).is_ok())
@@ -861,10 +885,8 @@ impl GuideSurface {
             self.playback.idle = None;
             self.playback.control = None;
             self.playback.controls_visible = false;
-            if exiting
-                && self.search.state().view() == SearchView::Closed
-                && self.screen.group_chooser().is_none()
-                && self.source.is_none()
+            // A sheet, or Setup's Source draft, keeps the Guide's focus.
+            if exiting && self.source.is_none() && !self.modal_layer().is_some_and(Layer::is_sheet)
             {
                 self.restore_guide_after_playback(true, cx);
             }
@@ -1228,26 +1250,28 @@ impl GuideSurface {
         cx.notify();
     }
 
-    pub(super) fn playback_back(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Back on the player's layers and the shown screen. An open player
+    /// menu closes first. Returns whether Back was used.
+    pub(super) fn playback_back(&mut self, layer: Layer, cx: &mut Context<Self>) -> bool {
         if self.playback.menu.take().is_some() {
             self.arm_controls(cx);
             return true;
         }
-        if self.playback.fullscreen() {
-            self.send_playback(Command::ExitFullscreen);
-            return true;
+        match layer {
+            Layer::Fullscreen => {
+                self.send_playback(Command::ExitFullscreen);
+            }
+            Layer::Watch => {
+                self.pocket.leave_watch(PocketMode::Watch);
+                self.restore_guide_after_playback(false, cx);
+            }
+            // Back from Search on the toolbar returns to the playing row.
+            _ if self.screen_key_focus() == ScreenFocus::Toolbar(ToolbarFocus::Search) => {
+                self.restore_guide_after_playback(false, cx);
+            }
+            _ => return false,
         }
-        if self.pocket.leave_watch(self.pocket_mode()) {
-            self.restore_guide_after_playback(false, cx);
-            return true;
-        }
-        if !self.playback.dock_focused()
-            && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Search)
-        {
-            self.restore_guide_after_playback(false, cx);
-            return true;
-        }
-        false
+        true
     }
 
     fn restore_guide_after_playback(&mut self, preserve_origin: bool, cx: &mut Context<Self>) {
@@ -1262,12 +1286,11 @@ impl GuideSurface {
         self.sync_view(cx);
     }
 
+    /// Sheets and player menus swallow Channel keys; the rest of the
+    /// remote's media keys always reach the Playback Session.
     pub(super) fn media_key(&mut self, key: HostKey, held: bool, cx: &mut Context<Self>) -> bool {
         if matches!(key, HostKey::Channel(_))
-            && (self.source.is_some()
-                || self.screen.group_chooser().is_some()
-                || self.search.state().view() != SearchView::Closed
-                || self.playback.menu.is_some())
+            && (self.top_layer().is_sheet() || self.playback.menu.is_some())
         {
             return true;
         }
@@ -1308,37 +1331,37 @@ impl GuideSurface {
         true
     }
 
-    pub(super) fn player_key(
-        &mut self,
-        key: ScreenKey,
-        repeat: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.playback.fullscreen() {
-            if self.playback.dock_focus {
-                match key {
-                    ScreenKey::Activate => {
-                        self.playback.dock_focus = false;
-                        self.send_playback(Command::Fullscreen);
-                    }
-                    ScreenKey::Arrow(_) => self.playback.dock_focus = false,
+    /// The dock's keys while the shown screen owns the keyboard. The dock
+    /// takes the next key once it holds focus, and Left from the toolbar's
+    /// leftmost control gives it focus. Returns whether it took the key.
+    pub(super) fn dock_key(&mut self, key: ScreenKey, cx: &mut Context<Self>) -> bool {
+        if self.playback.dock_focus {
+            match key {
+                ScreenKey::Activate => {
+                    self.playback.dock_focus = false;
+                    self.send_playback(Command::Fullscreen);
                 }
-                cx.notify();
-                return true;
+                ScreenKey::Arrow(_) => self.playback.dock_focus = false,
             }
-            if self.playback.docked()
-                && key == ScreenKey::Arrow(Direction::Left)
-                && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Search)
-            {
-                self.playback.dock_focus = true;
-                cx.notify();
-                return true;
-            }
-            return false;
+            cx.notify();
+            return true;
         }
+        if self.playback.docked()
+            && key == ScreenKey::Arrow(Direction::Left)
+            && self.toolbar_focus() == Some(ToolbarFocus::Search)
+        {
+            self.playback.dock_focus = true;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Keys for the fullscreen picture: its menu, else its band.
+    pub(super) fn fullscreen_key(&mut self, key: ScreenKey, repeat: bool, cx: &mut Context<Self>) {
         if self.playback.menu.is_some() {
             self.menu_key(key, cx);
-            return true;
+            return;
         }
         match key {
             ScreenKey::Arrow(Direction::Up) if self.playback.control.is_some() => {
@@ -1379,7 +1402,6 @@ impl GuideSurface {
         }
         self.playback.retarget_motion(cx);
         self.arm_controls(cx);
-        true
     }
 
     fn activate_player(&mut self, action: Control, cx: &mut Context<Self>) {
@@ -1930,6 +1952,7 @@ pub(super) mod tests {
     pub(crate) struct RecordingHost {
         form_factor: FormFactor,
         hides: Cell<usize>,
+        finishes: Cell<usize>,
     }
 
     impl RecordingHost {
@@ -1937,11 +1960,17 @@ pub(super) mod tests {
             Rc::new(Self {
                 form_factor,
                 hides: Cell::new(0),
+                finishes: Cell::new(0),
             })
         }
 
         fn hides(&self) -> usize {
             self.hides.get()
+        }
+
+        /// How often the surface asked the host to leave the app.
+        pub(crate) fn finishes(&self) -> usize {
+            self.finishes.get()
         }
     }
 
@@ -1954,8 +1983,9 @@ pub(super) mod tests {
             false
         }
         fn close_draft(&self, _: u64) {}
+        /// The Activity opens every field editor it is asked for.
         fn edit_field(&self, _: u64, _: u64, _: SetupField, _: [i32; 4]) -> bool {
-            false
+            true
         }
         fn clear_field(&self, _: u64, _: u64, _: SetupField) -> bool {
             false
@@ -1977,13 +2007,15 @@ pub(super) mod tests {
         fn hide_cursor(&self) {
             self.hides.set(self.hides.get() + 1);
         }
-        fn finish(&self, _: &mut Window) {}
+        fn finish(&self, _: &mut Window) {
+            self.finishes.set(self.finishes.get() + 1);
+        }
         fn copy_diagnostics(&self, _: ClipboardTarget, _: &str, _: &mut App) -> bool {
             false
         }
     }
 
-    fn playing_snapshot(fullscreen: bool, phase: TvPlaybackPhase) -> TvPlaybackSnapshot {
+    pub(crate) fn playing_snapshot(fullscreen: bool, phase: TvPlaybackPhase) -> TvPlaybackSnapshot {
         TvPlaybackSnapshot {
             visible_host: Some(1),
             selected: Some(TvTuneTarget {

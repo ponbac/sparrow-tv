@@ -142,10 +142,7 @@ pub(crate) fn time_chip_label(viewing: Option<DateTime<Utc>>) -> String {
 impl GuideSurface {
     /// Sheets, Search and Setup always open over the Guide.
     pub(super) fn pocket_mode(&self) -> PocketMode {
-        let covered = self.setup.is_some()
-            || self.source.is_some()
-            || self.screen.group_chooser().is_some()
-            || self.search.state().view() != sparrow_tv_guide::search::SearchView::Closed;
+        let covered = self.modal_layer().is_some();
         self.pocket.mode(
             self.host.form_factor(),
             self.profile,
@@ -192,15 +189,17 @@ impl GuideSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focus = match tool {
-            PocketTool::Search => ScreenFocus::Toolbar(ToolbarFocus::Search),
-            PocketTool::Sources | PocketTool::Appearance => {
-                ScreenFocus::Toolbar(ToolbarFocus::Sources)
-            }
-            PocketTool::Groups => ScreenFocus::GroupLane(LaneFocus::ChooseGroups),
-        };
         self.clear_dock_focus();
-        if self.screen.set_focus(focus) {
+        let focused = match tool {
+            PocketTool::Search => self.set_toolbar_focus(ToolbarFocus::Search),
+            PocketTool::Sources | PocketTool::Appearance => {
+                self.set_toolbar_focus(ToolbarFocus::Sources)
+            }
+            PocketTool::Groups => self
+                .screen
+                .set_focus(ScreenFocus::GroupLane(LaneFocus::ChooseGroups)),
+        };
+        if focused {
             self.press(ScreenKey::Activate, false, window, cx);
         }
         if tool == PocketTool::Appearance {
