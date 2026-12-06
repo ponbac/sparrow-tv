@@ -595,3 +595,78 @@ fn a_leap_second_instant_drops_only_its_record() {
     seed(root.path(), HISTORY_FILE, &bytes);
     assert_eq!(loaded(root.path()).snapshot().records(), kept);
 }
+
+fn ready_names(state: &WatchHistoryState) -> Option<Vec<String>> {
+    match state {
+        WatchHistoryState::Ready(history) => Some(
+            history
+                .records()
+                .iter()
+                .map(|record| record.channel().name().to_owned())
+                .collect(),
+        ),
+        WatchHistoryState::Loading | WatchHistoryState::Off => None,
+    }
+}
+
+#[test]
+fn subscribers_see_ready_only_once_the_leftover_checkpoint_is_settled() {
+    let root = TempDir::new().unwrap();
+    seed(
+        root.path(),
+        OPEN_FILE,
+        &checkpoint_bytes(&record("Alpha FC", 600)),
+    );
+    let store = WatchHistoryStore::new();
+    let mut states = store.subscribe();
+    assert!(matches!(*states.borrow(), WatchHistoryState::Loading));
+
+    let checkpoint = root.path().join(OPEN_FILE);
+    let (first, checkpoint_left) = std::thread::scope(|scope| {
+        let observer = scope.spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(states.changed())
+                .unwrap();
+            let first = states.borrow_and_update().clone();
+            (first, checkpoint.exists())
+        });
+        store.load(root.path()).unwrap();
+        observer.join().unwrap()
+    });
+    assert_eq!(ready_names(&first), Some(vec!["Alpha FC".to_owned()]));
+    assert!(!checkpoint_left, "the checkpoint was settled first");
+
+    // Later closes reach subscribers too.
+    let mut states = store.subscribe();
+    store.close(root.path(), record("Orbit Play", 90)).unwrap();
+    assert!(states.has_changed().unwrap());
+    assert_eq!(
+        ready_names(&states.borrow_and_update()),
+        Some(vec!["Alpha FC".to_owned(), "Orbit Play".to_owned()])
+    );
+}
+
+#[test]
+fn a_failed_load_publishes_off_and_a_later_write_failure_does_not() {
+    let root = TempDir::new().unwrap();
+    seed(root.path(), HISTORY_FILE, br#"{"version":2,"records":[]}"#);
+    let store = WatchHistoryStore::new();
+    let states = store.subscribe();
+    assert!(store.load(root.path()).is_err());
+    assert!(matches!(*states.borrow(), WatchHistoryState::Off));
+
+    let root = TempDir::new().unwrap();
+    let store = loaded(root.path());
+    let mut states = store.subscribe();
+    // A directory where the checkpoint goes makes the write fail.
+    fs::create_dir(root.path().join(OPEN_PENDING_FILE)).unwrap();
+    assert!(
+        store
+            .checkpoint(root.path(), &record("Alpha FC", 90))
+            .is_err()
+    );
+    assert!(!states.has_changed().unwrap());
+    assert_eq!(ready_names(&states.borrow_and_update()), Some(Vec::new()));
+}

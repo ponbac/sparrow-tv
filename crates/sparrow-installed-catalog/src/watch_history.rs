@@ -22,7 +22,7 @@ use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, DeserializeOwned, IgnoredAny, MapAccess, Visitor},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
 use crate::config_store::{
@@ -334,6 +334,19 @@ impl Debug for WatchHistory {
     }
 }
 
+/// Whether Watch History can be read and changed in this run.
+#[derive(Clone, Debug)]
+pub enum WatchHistoryState {
+    /// Not read yet.
+    Loading,
+    /// Read as version 1, with any leftover checkpoint settled.
+    Ready(Arc<WatchHistory>),
+    /// This build cannot read the files, or they could not be read safely:
+    /// recording is off for the run. A write that fails later leaves the
+    /// state as it is.
+    Off,
+}
+
 /// A safe failure that holds neither a path nor Channel text. Any of them
 /// turns recording off for the run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -364,6 +377,8 @@ impl From<ConfigurationStoreError> for WatchHistoryError {
 pub(crate) struct WatchHistoryStore {
     active: StdMutex<Arc<WatchHistory>>,
     loaded: StdMutex<Option<Result<(), WatchHistoryError>>>,
+    /// Follows `active` once the load has settled.
+    state: watch::Sender<WatchHistoryState>,
     /// Serializes loads and writes; each runs on the blocking pool.
     pub(crate) mutation: Arc<Mutex<()>>,
 }
@@ -373,6 +388,7 @@ impl WatchHistoryStore {
         Self {
             active: StdMutex::default(),
             loaded: StdMutex::default(),
+            state: watch::channel(WatchHistoryState::Loading).0,
             mutation: Arc::new(Mutex::new(())),
         }
     }
@@ -381,16 +397,38 @@ impl WatchHistoryStore {
         Arc::clone(&self.active.lock().unwrap())
     }
 
+    pub(crate) fn subscribe(&self) -> watch::Receiver<WatchHistoryState> {
+        self.state.subscribe()
+    }
+
+    /// Makes `records` the history and tells subscribers, once the load has
+    /// settled.
     fn publish(&self, records: Vec<WatchRecord>) {
-        *self.active.lock().unwrap() = Arc::new(WatchHistory { records });
+        let history = Arc::new(WatchHistory { records });
+        *self.active.lock().unwrap() = Arc::clone(&history);
+        self.state.send_if_modified(|state| match state {
+            WatchHistoryState::Ready(_) => {
+                *state = WatchHistoryState::Ready(history);
+                true
+            }
+            WatchHistoryState::Loading | WatchHistoryState::Off => false,
+        });
     }
 
     /// Reads both files once. A leftover checkpoint becomes a record as it
     /// is, unless the history already holds its id; otherwise it is only
-    /// removed. The outcome is kept for the run.
+    /// removed. The outcome is kept for the run, and subscribers see it only
+    /// once the checkpoint is settled.
     pub(crate) fn load(&self, root: &Path) -> Result<Arc<WatchHistory>, WatchHistoryError> {
         let mut loaded = self.loaded.lock().unwrap();
-        let outcome = *loaded.get_or_insert_with(|| self.read_and_settle(root));
+        let outcome = *loaded.get_or_insert_with(|| {
+            let outcome = self.read_and_settle(root);
+            self.state.send_replace(match outcome {
+                Ok(()) => WatchHistoryState::Ready(self.snapshot()),
+                Err(_) => WatchHistoryState::Off,
+            });
+            outcome
+        });
         drop(loaded);
         outcome.map(|()| self.snapshot())
     }
