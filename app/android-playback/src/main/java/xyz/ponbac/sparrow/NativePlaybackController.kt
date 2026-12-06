@@ -396,6 +396,13 @@ internal class NativePlaybackController(
     val createdHost: Boolean,
   )
 
+  /**
+   * One Activity-scoped [PlayerView] on a `SurfaceView` and its [ExoPlayer],
+   * kept across media changes; only the Rust-backed stream binding is made per
+   * stream. Recreating the view or player for each Channel adds UI jank. A
+   * `TextureView` and forcing the window to 60 Hz were tried and did not help:
+   * Media3 already gives the surface content-rate hints.
+   */
   private class PlaybackHost(
     private val activity: Activity,
     private val placement: NativePlaybackPlacement,

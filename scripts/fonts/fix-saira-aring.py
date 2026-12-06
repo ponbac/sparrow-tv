@@ -1,5 +1,5 @@
 #!/usr/bin/env -S uv run --no-project --with fonttools python3
-"""Repair Å in the static Saira instances used by the Shield Guide.
+"""Repair Å in the static Saira instances bundled with the installed Guide.
 
 Saira's variable source keeps Å (`Aring`) at its default-instance advance and
 ring position for every width and weight, so in narrower instances Å is too wide

@@ -1,5 +1,5 @@
 //! Pocket playback chrome. Everything here sits outside the picture rectangle,
-//! which the native surface covers (ADR 0007).
+//! which the native surface covers and draws over.
 
 use sparrow_core::ChannelDirection;
 

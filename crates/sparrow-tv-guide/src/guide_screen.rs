@@ -953,6 +953,9 @@ impl GuideScreen {
         self.reveal_focus();
     }
 
+    /// Up and Down between bands go to fixed logical targets, not to the
+    /// control nearest in measured horizontal position, so a move does not
+    /// depend on the layout's widths.
     fn arrow(&mut self, direction: Direction, now: DateTime<Utc>) {
         match self.focus() {
             ScreenFocus::None => self.recover_focus(),

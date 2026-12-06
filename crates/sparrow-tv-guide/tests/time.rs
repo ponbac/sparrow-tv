@@ -77,6 +77,9 @@ fn windows_follow_local_half_hours_even_with_a_quarter_hour_offset() {
     assert_eq!(extended.ends_at(), at(495));
 }
 
+/// The window takes the offset of the current clock reading, so in the
+/// repeated hour it anchors on the occurrence the viewer is in. A JavaScript
+/// local `Date` picks the earlier occurrence and would jump the anchor back.
 #[test]
 fn guide_window_advances_through_the_repeated_wall_clock_hour() {
     let first = Utc.with_ymd_and_hms(2026, 11, 1, 5, 10, 0).unwrap();

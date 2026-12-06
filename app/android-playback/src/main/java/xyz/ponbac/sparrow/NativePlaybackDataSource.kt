@@ -40,8 +40,9 @@ internal class NativePlaybackDataSource(
     if (length == 0) {
       return 0
     }
-    // Shield adds host and presentation identity in its reader; installed Tauri
-    // keeps the existing JNI entry point and wire arguments.
+    // Shield always supplies a reader, which adds host and presentation
+    // identity. No library built from this repository exports the reader-less
+    // JNI entry point below.
     val read = reader?.read(identity, buffer, offset, length) ?: readNativePlayback(
       identity.sessionId,
       identity.streamHandle,

@@ -19,6 +19,9 @@ use tokio::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(10);
+// Generated from this crate's directory with
+// `ffmpeg -f lavfi -i 'color=c=blue:s=64x48:r=12:d=4' -an -c:v libx264 -g 12 \
+//   -mpegts_flags +pat_pmt_at_frames -f mpegts tests/fixtures/blue.mpegts`.
 const CLIP: &[u8] = include_bytes!("fixtures/blue.mpegts");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

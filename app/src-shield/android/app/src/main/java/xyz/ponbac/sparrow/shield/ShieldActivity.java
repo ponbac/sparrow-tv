@@ -118,6 +118,11 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         root.requestFocus();
     }
 
+    // Playback follows started, not resumed. Picture-in-picture, split screen
+    // and a dialog over the app pause the Activity and leave the picture on
+    // screen; only onStop means the picture cannot be seen. Playback never
+    // outlives a visible picture, so there is no MediaSession, media
+    // notification or foreground service.
     @Override
     protected void onStart() {
         super.onStart();

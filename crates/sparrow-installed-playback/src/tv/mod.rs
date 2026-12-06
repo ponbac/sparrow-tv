@@ -1,5 +1,11 @@
 //! Shared TV Playback Session ownership. The host supplies presentation
 //! operations, Channel targets, layout bounds and visibility.
+//!
+//! The owner holds the selected Channel, transport generation, timers and
+//! recovery budget. The GPUI view renders its snapshots and supplies measured
+//! bounds; on Android, Kotlin applies player and surface changes on the UI
+//! thread. The tests here control time and fake the host, so a change to the
+//! Android host also needs a check with a real Media3 stream.
 
 mod owner;
 mod transport;

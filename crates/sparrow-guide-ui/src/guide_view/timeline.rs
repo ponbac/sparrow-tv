@@ -470,7 +470,7 @@ fn channel(
             )
         })
         .when(focused_chip.is_some(), |channel| {
-            // Tauri rims the Channel column while one of its quality chips holds focus.
+            // Rim the Channel column while one of its quality chips holds focus.
             channel.child(
                 layout
                     .rect(

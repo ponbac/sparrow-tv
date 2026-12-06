@@ -18,6 +18,9 @@ use url::{Host, Url};
 
 use crate::checksums::{ChecksumError, ProductVersion, ReleaseAssetKind, parse_checksums};
 
+// Discovery reads the `latest/download/SHA256SUMS` permalink, a release asset,
+// rather than the Releases REST API: anonymous API calls are rate limited, and
+// the asset needs nothing a release does not already publish.
 const PRODUCTION_RELEASES_BASE: &str = "https://github.com/ponbac/sparrow-tv/releases";
 
 const ALLOWED_GITHUB_HOSTS: [&str; 3] = [

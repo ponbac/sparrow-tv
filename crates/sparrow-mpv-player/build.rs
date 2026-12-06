@@ -5,6 +5,7 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-changed=src/native.c");
+    // libmpv 1.109.0 (mpv 0.33) introduced the software render API.
     let mpv = pkg_config::Config::new()
         .atleast_version("1.109.0")
         .probe("mpv")

@@ -1,3 +1,23 @@
+//! Measures the embedded renderer on a local clip served over loopback.
+//!
+//! Make a 40-second 1080p60 clip with two Audio Tracks, then run each mode:
+//!
+//! ```sh
+//! ffmpeg -y -f lavfi -i 'testsrc2=size=1920x1080:rate=60' \
+//!   -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
+//!   -f lavfi -i 'sine=frequency=660:sample_rate=48000' \
+//!   -map 0:v -map 1:a -map 2:a -metadata:s:a:0 language=eng \
+//!   -metadata:s:a:1 language=swe -t 40 -c:v libx264 -preset veryfast \
+//!   -crf 21 -threads 8 -g 60 -pix_fmt yuv420p -c:a aac \
+//!   -f mpegts /tmp/sparrow-mpv-1080p60.ts
+//! cargo build --release -p sparrow-mpv-player --features benchmark,egl --example benchmark
+//! target/release/examples/benchmark /tmp/sparrow-mpv-1080p60.ts 40 fullscreen sw 18
+//! ```
+//!
+//! CPU is process time over wall time. Native timings cover libmpv rendering
+//! and any EGL readback; packed timings add the copy into opaque BGRA. FPS
+//! counts new pictures. GPUI upload and composition are not measured here.
+
 #[cfg(not(target_os = "linux"))]
 fn main() {}
 

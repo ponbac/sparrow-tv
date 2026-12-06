@@ -245,6 +245,9 @@ pub trait PlaybackHost: Send + Sync {
     ) {
     }
     fn set_ambient_sampling(&self, _id: u64, _epoch: u64) {}
+    /// Asks a native-surface host for a still of the current picture, so a
+    /// flight can move the still instead. The box under a live `SurfaceView`
+    /// never animates: GPUI cannot move it in step with its own frames.
     fn capture_flight_still(&self, _id: u64, _request: u64, _size: [u32; 2]) -> bool {
         false
     }
