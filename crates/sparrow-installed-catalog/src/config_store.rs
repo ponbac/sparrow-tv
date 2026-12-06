@@ -234,18 +234,30 @@ pub(crate) fn sync_private_directory(directory: &File) -> Result<(), Configurati
 /// a symlink, a directory or a file other users can read. A missing file is
 /// already removed.
 pub(crate) fn remove_private_file(root: &Path, name: &str) -> Result<(), ConfigurationStoreError> {
+    match unlink_private_file(root, name)? {
+        Some(directory) => sync_private_directory(&directory),
+        None => Ok(()),
+    }
+}
+
+/// Removes one private regular file as `remove_private_file` does, and
+/// returns its directory to sync, or `None` when there was no file.
+pub(crate) fn unlink_private_file(
+    root: &Path,
+    name: &str,
+) -> Result<Option<File>, ConfigurationStoreError> {
     let path = root.join(name);
     match fs::symlink_metadata(&path) {
         Ok(metadata) => validate_private_regular_file(&metadata)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(ConfigurationStoreError::Unavailable),
     }
     let directory = open_private_directory(root)?;
     fs::remove_file(&path).map_err(|_| ConfigurationStoreError::Unavailable)?;
-    sync_private_directory(&directory)
+    Ok(Some(directory))
 }
 
-fn remove_abandoned_pending(path: &Path) -> Result<(), ConfigurationStoreError> {
+pub(crate) fn remove_abandoned_pending(path: &Path) -> Result<(), ConfigurationStoreError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             validate_private_regular_file(&metadata)?;
