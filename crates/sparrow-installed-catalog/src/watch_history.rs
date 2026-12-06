@@ -13,6 +13,7 @@
 use std::{
     borrow::Cow,
     fmt::{self, Debug, Formatter},
+    fs::File,
     path::Path,
     sync::{Arc, Mutex as StdMutex},
 };
@@ -474,6 +475,37 @@ impl WatchHistoryStore {
     pub(crate) fn close(&self, root: &Path, record: WatchRecord) -> Result<(), WatchHistoryError> {
         self.ready()?;
         self.append(root, record)
+    }
+
+    /// Empties the history. Refused, with every file untouched, unless it
+    /// loaded as version 1. The checkpoint goes first: a stop before the
+    /// history is emptied leaves a clear that can be repeated, never a
+    /// checkpoint the next load turns back into a record.
+    pub(crate) fn clear(&self, root: &Path) -> Result<(), WatchHistoryError> {
+        self.clear_with_directory_sync(root, sync_private_directory)
+    }
+
+    fn clear_with_directory_sync(
+        &self,
+        root: &Path,
+        sync_directory: impl FnOnce(&File) -> Result<(), ConfigurationStoreError>,
+    ) -> Result<(), WatchHistoryError> {
+        self.ready()?;
+        remove_checkpoint(root)?;
+        // A write interrupted by a crash can leave either pending file, and
+        // both hold viewing data. Activating the history removes its own.
+        remove_private_file(root, OPEN_PENDING_FILE)?;
+        let bytes = serde_json::to_vec(&HistoryFile {
+            version: VERSION,
+            records: Vec::new(),
+        })
+        .map_err(|_| WatchHistoryError::Unavailable)?;
+        let directory = activate_private_file(root, HISTORY_FILE, HISTORY_PENDING_FILE, &bytes)?;
+        let synced = sync_directory(&directory);
+        // The empty history is active even if its durability is uncertain,
+        // so a later close cannot bring back what it replaced.
+        self.publish(Vec::new());
+        Ok(synced?)
     }
 
     fn ready(&self) -> Result<(), WatchHistoryError> {

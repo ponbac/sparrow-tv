@@ -195,6 +195,13 @@ impl InstalledCatalog {
             .await
     }
 
+    /// Empties Watch History and removes the open viewing's checkpoint and
+    /// any abandoned pending file, then tells subscribers. Refused, with
+    /// every file untouched, unless the history loaded as version 1.
+    pub async fn clear_watch_history(self: &Arc<Self>) -> Result<(), WatchHistoryError> {
+        self.with_watch_history(WatchHistoryStore::clear).await
+    }
+
     async fn with_watch_history<T: Send + 'static>(
         self: &Arc<Self>,
         operation: impl FnOnce(&WatchHistoryStore, &Path) -> Result<T, WatchHistoryError>

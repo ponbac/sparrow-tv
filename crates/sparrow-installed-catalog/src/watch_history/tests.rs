@@ -670,3 +670,79 @@ fn a_failed_load_publishes_off_and_a_later_write_failure_does_not() {
     assert!(!states.has_changed().unwrap());
     assert_eq!(ready_names(&states.borrow_and_update()), Some(Vec::new()));
 }
+
+#[test]
+fn clear_empties_the_history_removes_the_checkpoint_and_pending_files_and_notifies() {
+    let root = TempDir::new().unwrap();
+    let store = loaded(root.path());
+    store.close(root.path(), record("Alpha FC", 90)).unwrap();
+    store
+        .checkpoint(root.path(), &record("Orbit Play", 120))
+        .unwrap();
+    // Abandoned by a crash mid-write.
+    seed(root.path(), OPEN_PENDING_FILE, b"{\"version\":1");
+    seed(root.path(), HISTORY_PENDING_FILE, b"{\"version\":1");
+    let mut states = store.subscribe();
+
+    store.clear(root.path()).unwrap();
+
+    assert_eq!(entries(root.path()), [HISTORY_FILE]);
+    assert_eq!(
+        history_json(root.path()),
+        serde_json::json!({"version": 1, "records": []})
+    );
+    assert!(store.snapshot().records().is_empty());
+    assert!(states.has_changed().unwrap());
+    assert_eq!(ready_names(&states.borrow_and_update()), Some(Vec::new()));
+    assert!(loaded(root.path()).snapshot().records().is_empty());
+
+    store.close(root.path(), record("Orbit Play", 120)).unwrap();
+    assert_eq!(names(&store), ["Orbit Play"], "a close after a clear");
+    assert_eq!(names(&loaded(root.path())), ["Orbit Play"]);
+}
+
+#[test]
+fn a_clear_whose_directory_sync_fails_still_publishes_the_empty_history() {
+    let root = TempDir::new().unwrap();
+    let store = loaded(root.path());
+    store.close(root.path(), record("Alpha FC", 90)).unwrap();
+    let mut states = store.subscribe();
+
+    assert_eq!(
+        store.clear_with_directory_sync(root.path(), |_| Err(ConfigurationStoreError::Unavailable)),
+        Err(WatchHistoryError::Unavailable)
+    );
+    assert!(store.snapshot().records().is_empty());
+    assert!(states.has_changed().unwrap());
+    assert_eq!(ready_names(&states.borrow_and_update()), Some(Vec::new()));
+    assert_eq!(
+        history_json(root.path()),
+        serde_json::json!({"version": 1, "records": []})
+    );
+}
+
+#[test]
+fn clear_is_refused_unless_the_history_loaded_as_version_1() {
+    let root = TempDir::new().unwrap();
+    let newer = br#"{"version":2,"records":[]}"#;
+    let checkpoint = checkpoint_bytes(&record("Alpha FC", 90));
+    seed(root.path(), HISTORY_FILE, newer);
+    seed(root.path(), OPEN_FILE, &checkpoint);
+    seed(root.path(), OPEN_PENDING_FILE, b"{");
+    let store = WatchHistoryStore::new();
+    assert!(store.load(root.path()).is_err());
+
+    assert_eq!(store.clear(root.path()), Err(WatchHistoryError::Unreadable));
+    assert_eq!(fs::read(root.path().join(HISTORY_FILE)).unwrap(), newer);
+    assert_eq!(fs::read(root.path().join(OPEN_FILE)).unwrap(), checkpoint);
+    assert_eq!(
+        entries(root.path()),
+        [OPEN_PENDING_FILE, HISTORY_FILE, OPEN_FILE]
+    );
+
+    // Not loaded at all is refused too.
+    let root = TempDir::new().unwrap();
+    seed(root.path(), OPEN_FILE, &checkpoint);
+    assert!(WatchHistoryStore::new().clear(root.path()).is_err());
+    assert_eq!(entries(root.path()), [OPEN_FILE]);
+}
