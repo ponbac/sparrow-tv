@@ -4,7 +4,11 @@
 //! their Channel Groups and the time the M3U Source Snapshot's bytes were
 //! first acquired, so identical bytes acquired at the same time give
 //! identical Events, offline or not, warm or raw, and whatever order the
-//! playlist lists them in. The rules are recorded in ADR 0013.
+//! playlist lists them in.
+//!
+//! Two different Contests must never become one Event: a missed merge is
+//! acceptable, a false one is not. Merging is therefore exact, and what
+//! provider text cannot tell apart stays apart.
 
 use std::{collections::BTreeMap, ops::Range};
 
