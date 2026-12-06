@@ -39,7 +39,19 @@ export class DecisionModelTransportError extends Error {
   }
 }
 
-/** The endpoint answered with a non-success HTTP status. */
+/**
+ * The endpoint refused the Hub itself (HTTP 401, 403 or 429): a bad or unfunded key,
+ * or a rate limit. It says nothing about the input, so it does not count toward the
+ * input's backoff; the model is treated as unavailable for the rest of the request.
+ */
+export class DecisionModelRefused extends Error {
+  readonly _tag = 'DecisionModelRefused'
+  constructor(readonly status: number) {
+    super(`decision model refused the Hub with HTTP ${status}`)
+  }
+}
+
+/** The endpoint answered with another non-success status, including a redirect, which is not followed. */
 export class DecisionModelRejected extends Error {
   readonly _tag = 'DecisionModelRejected'
   constructor(readonly status: number) {
@@ -58,6 +70,7 @@ export class DecisionModelMalformed extends Error {
 /** Every expected failure of a classification. All are retryable and never cached. */
 export type DecisionModelError =
   | DecisionModelUnavailable
+  | DecisionModelRefused
   | DecisionModelTimeout
   | DecisionModelTransportError
   | DecisionModelRejected
@@ -65,10 +78,14 @@ export type DecisionModelError =
 
 /** Classifies Event text into a Sport. Implementations never throw for expected failures. */
 export interface DecisionModel {
-  /** The model id recorded next to cached answers; a cached answer from another id is a miss. */
-  readonly modelId: string
-  /** The prompt version recorded next to cached answers; a cached answer from another version is a miss. */
-  readonly promptVersion: number
+  /**
+   * Everything a call sends except the input: the model id and the exact question,
+   * instructions and choices. It is part of every cache key, so changing any of them
+   * makes earlier answers miss.
+   */
+  readonly cacheIdentity: string
+  /** Whether calls can be made at all; `false` when no API key is configured. */
+  readonly available: boolean
   /**
    * Classifies one classifier input with exactly one call to the model, never
    * retried. Resolves to an error value on timeout, transport, HTTP or format
@@ -91,12 +108,8 @@ export type Fetch = (request: Request) => Promise<Response>
 
 const SPORT_QUESTION = 'sport'
 
-/**
- * Version of the question, instructions, choice descriptions and classifier input
- * layout (`classifierInput` in `event.ts`). Bump it whenever any of them changes; it is
- * part of the cache key, so earlier answers stop matching.
- */
-const SPORT_PROMPT_VERSION = 1
+/** HTTP statuses that refuse the Hub rather than the input. */
+const REFUSAL_STATUSES: ReadonlySet<number> = new Set([401, 403, 429])
 
 /** Fixed instructions; listing text never enters them (it travels only in `input`). */
 const SPORT_INSTRUCTIONS =
@@ -125,16 +138,27 @@ const sportAnswerSchema = z.object({
 
 /**
  * Creates the Vercel AI Gateway decision model. Each call is one POST with one
- * `input` and one `choice` question, aborted after `timeoutMs`.
+ * `input` and one `choice` question, aborted after `timeoutMs`. Redirects are not
+ * followed, so a call reaches only the configured endpoint.
  */
 export function createGatewayDecisionModel(
   settings: GatewayDecisionModelSettings,
   fetch: Fetch,
 ): DecisionModel {
-  const choices = SPORT_IDS.map((value) => ({ value, description: SPORTS[value] }))
+  const fixed = {
+    model: settings.modelId,
+    questions: [
+      {
+        type: 'choice',
+        name: SPORT_QUESTION,
+        instructions: SPORT_INSTRUCTIONS,
+        choices: SPORT_IDS.map((value) => ({ value, description: SPORTS[value] })),
+      },
+    ],
+  }
   return {
-    modelId: settings.modelId,
-    promptVersion: SPORT_PROMPT_VERSION,
+    cacheIdentity: JSON.stringify(fixed),
+    available: settings.apiKey !== undefined,
     async classifySport(input) {
       const apiKey = settings.apiKey
       if (apiKey === undefined) {
@@ -144,13 +168,8 @@ export function createGatewayDecisionModel(
       const request = new Request(settings.endpoint, {
         method: 'POST',
         headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          model: settings.modelId,
-          input,
-          questions: [
-            { type: 'choice', name: SPORT_QUESTION, instructions: SPORT_INSTRUCTIONS, choices },
-          ],
-        }),
+        body: JSON.stringify({ ...fixed, input }),
+        redirect: 'manual',
         signal,
       })
       let body: unknown
@@ -158,7 +177,11 @@ export function createGatewayDecisionModel(
         const response = await fetch(request)
         if (!response.ok) {
           await response.body?.cancel()
-          return err(new DecisionModelRejected(response.status))
+          return err(
+            REFUSAL_STATUSES.has(response.status)
+              ? new DecisionModelRefused(response.status)
+              : new DecisionModelRejected(response.status),
+          )
         }
         body = await response.json()
       } catch (cause) {

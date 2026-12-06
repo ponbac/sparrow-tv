@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { ok } from '../src/result'
 import { body, fakeModel, hub } from './support'
@@ -5,7 +6,7 @@ import { body, fakeModel, hub } from './support'
 const send = hub(fakeModel(() => ok({ sport: 'football', confidence: 1 })))
 
 const record = (n: number, overrides: Record<string, unknown> = {}) => ({
-  id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+  id: `abcdef00-0000-4000-8000-${String(n).padStart(12, '0')}`,
   deviceId: 'shield-livingroom',
   startedAt: '2026-12-05T19:00:00Z',
   endedAt: '2026-12-05T20:45:00Z',
@@ -64,6 +65,27 @@ describe('/v1/history', () => {
     expect(all.hasMore).toBe(false)
   })
 
+  it('accepts a record from a Channel without a Channel Group alongside grouped ones', async () => {
+    expect(await body(await post([record(1), record(2, { group: '' })]))).toEqual({
+      results: [
+        { status: 'inserted', record: stored(1) },
+        { status: 'inserted', record: stored(2, { group: '' }) },
+      ],
+    })
+  })
+
+  it('rejects a well-formed cursor past the newest record, as after a database reset', async () => {
+    await post([1, 2, 3].map((n) => record(n)))
+    const caughtUp = await page()
+    expect(caughtUp.records).toHaveLength(3)
+    await env.DB.prepare('DELETE FROM watch_history').run()
+    await post([record(4)])
+    // The kept cursor points at a position this database never issued.
+    const response = await send(`/v1/history?after=${caughtUp.cursor}`)
+    expect(response.status).toBe(400)
+    expect(await body(response)).toMatchObject({ error: { code: 'invalid_request' } })
+  })
+
   it('pages with an opaque cursor that a device can keep to pull only new records', async () => {
     await post([1, 2, 3, 4, 5].map((n) => record(n)))
     const first = await page('?limit=2')
@@ -87,6 +109,7 @@ describe('/v1/history', () => {
 
   it.each([
     ['a cursor the Hub did not issue', '?after=bm90LWEtY3Vyc29y'],
+    ['a well-formed cursor past the newest record', '?after=aDEuOTk'],
     ['a zero limit', '?limit=0'],
     ['a limit above 500', '?limit=501'],
     ['an unknown parameter', '?since=2026-12-01'],
@@ -104,11 +127,11 @@ describe('/v1/history', () => {
     ['a subject without a title', record(1, { subject: { home: 'A', away: 'B' } })],
     ['a URL in the subject', record(1, { subject: { title: 'A', label: 'see rtsp://x' } })],
     ['a Channel name over 300 bytes', record(1, { channelName: 'ö'.repeat(151) })],
-    ['the retired eventKey field', record(1, { eventKey: 'event-7' })],
     ['an id that is not a UUID', record(1, { id: 'watch-1' })],
     ['a URL in the Channel name', record(1, { channelName: 'http://provider.test/live/1.ts' })],
     ['an unknown field', record(1, { playbackSource: 'x' })],
-    ['a sport outside the Sport set', record(1, { sport: 'quidditch' })],
+    ['a sport outside the Sport set', record(1, { subject: { title: 'A', sport: 'quidditch' } })],
+    ['a C1 control character', record(1, { channelName: 'XYZ\u009bSport' })],
   ])('rejects a record with %s and stores nothing', async (_case, invalid) => {
     const response = await post([record(2), invalid])
     expect(response.status).toBe(400)

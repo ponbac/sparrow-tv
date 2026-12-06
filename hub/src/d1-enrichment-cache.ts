@@ -1,15 +1,12 @@
 /** D1 adapter for the enrichment cache (`event_enrichment`, `enrichment_failure`). */
 import { z } from 'zod'
-import type { CacheKey, CachedEnrichment, EnrichmentCache, FailureRecord } from './enrichment'
+import type { CacheKey, EnrichmentCache, FailureRecord, StoredAnswer } from './enrichment'
 import { SPORT_IDS } from './sport'
 
 const answerRowSchema = z.object({
   cache_key: z.string(),
-  state: z.enum(['ready', 'unknown']),
   sport: z.enum(SPORT_IDS),
   confidence: z.number().min(0).max(1),
-  model: z.string(),
-  prompt_version: z.number().int().min(1),
   classified_at: z.string(),
 })
 
@@ -19,10 +16,24 @@ const failureRowSchema = z.object({
   last_failed_at: z.string(),
 })
 
+const SELECT_ANSWERS = `SELECT cache_key, sport, confidence, classified_at
+  FROM event_enrichment WHERE cache_key IN (SELECT value FROM json_each(?1))`
+
+function answersOf(rows: readonly unknown[] | undefined): Map<CacheKey, StoredAnswer> {
+  const answers = new Map<CacheKey, StoredAnswer>()
+  for (const raw of rows ?? []) {
+    const row = answerRowSchema.parse(raw)
+    // SAFETY: rows are written only by `record`, which receives CacheKey values.
+    const key = row.cache_key as CacheKey
+    answers.set(key, { key, sport: row.sport, confidence: row.confidence, classifiedAt: row.classified_at })
+  }
+  return answers
+}
+
 /**
  * Creates the D1-backed {@link EnrichmentCache}. A lookup is one batch of two
- * queries and a record is one batch, whatever their size; each binds one JSON array
- * expanded with `json_each`, well under D1's 100 bound parameters per statement.
+ * queries and a record is one batch, whatever their size; key lists bind as one JSON
+ * array expanded with `json_each`, well under D1's 100 bound parameters per statement.
  */
 export function createD1EnrichmentCache(db: D1Database): EnrichmentCache {
   return {
@@ -32,12 +43,7 @@ export function createD1EnrichmentCache(db: D1Database): EnrichmentCache {
       }
       const json = JSON.stringify(keys)
       const [answerRows, failureRows] = await db.batch([
-        db
-          .prepare(
-            `SELECT cache_key, state, sport, confidence, model, prompt_version, classified_at
-             FROM event_enrichment WHERE cache_key IN (SELECT value FROM json_each(?1))`,
-          )
-          .bind(json),
+        db.prepare(SELECT_ANSWERS).bind(json),
         db
           .prepare(
             `SELECT cache_key, failures, last_failed_at
@@ -45,61 +51,38 @@ export function createD1EnrichmentCache(db: D1Database): EnrichmentCache {
           )
           .bind(json),
       ])
-      const answers = new Map<CacheKey, CachedEnrichment>()
-      for (const raw of answerRows?.results ?? []) {
-        const row = answerRowSchema.parse(raw)
-        // SAFETY: rows are written only by `record`, which receives CacheKey values.
-        const key = row.cache_key as CacheKey
-        answers.set(key, {
-          key,
-          state: row.state,
-          sport: row.sport,
-          confidence: row.confidence,
-          model: row.model,
-          promptVersion: row.prompt_version,
-          classifiedAt: row.classified_at,
-        })
-      }
       const failures = new Map<CacheKey, FailureRecord>()
       for (const raw of failureRows?.results ?? []) {
         const row = failureRowSchema.parse(raw)
         // SAFETY: rows are written only by `record`, which receives CacheKey values.
         failures.set(row.cache_key as CacheKey, { failures: row.failures, lastFailedAt: row.last_failed_at })
       }
-      return { answers, failures }
+      return { answers: answersOf(answerRows?.results), failures }
     },
-    async record({ answers, failed, failedAt }) {
-      // A stored `ready` is final: the WHERE clause skips it whatever arrives later,
-      // so devices racing on one input can never downgrade it to `unknown`.
+    async record({ answers, failed, failedAt, confidenceThreshold }) {
+      // A higher-confidence answer is never replaced by a lower one, so a racing
+      // low-confidence answer cannot downgrade a confident one. Between two answers
+      // below the threshold the later wins, so an unknown answer's expiry never moves back.
       const upsertAnswer = db.prepare(
-        `INSERT INTO event_enrichment
-           (cache_key, state, sport, confidence, model, prompt_version, classified_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        `INSERT INTO event_enrichment (cache_key, sport, confidence, classified_at)
+         VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (cache_key) DO UPDATE SET
-           state = excluded.state,
            sport = excluded.sport,
            confidence = excluded.confidence,
-           model = excluded.model,
-           prompt_version = excluded.prompt_version,
            classified_at = excluded.classified_at
-         WHERE event_enrichment.state = 'unknown'`,
+         WHERE (excluded.confidence >= ?5 AND excluded.confidence > event_enrichment.confidence)
+            OR (excluded.confidence < ?5 AND event_enrichment.confidence < ?5
+                AND excluded.classified_at > event_enrichment.classified_at)`,
       )
-      const statements = answers.map((entry) =>
-        upsertAnswer.bind(
-          entry.key,
-          entry.state,
-          entry.sport,
-          entry.confidence,
-          entry.model,
-          entry.promptVersion,
-          entry.classifiedAt,
-        ),
+      const answered = JSON.stringify(answers.map((answer) => answer.key))
+      const statements = answers.map((answer) =>
+        upsertAnswer.bind(answer.key, answer.sport, answer.confidence, answer.classifiedAt, confidenceThreshold),
       )
       if (answers.length > 0) {
         statements.push(
           db
             .prepare('DELETE FROM enrichment_failure WHERE cache_key IN (SELECT value FROM json_each(?1))')
-            .bind(JSON.stringify(answers.map((entry) => entry.key))),
+            .bind(answered),
         )
       }
       if (failed.length > 0) {
@@ -115,7 +98,11 @@ export function createD1EnrichmentCache(db: D1Database): EnrichmentCache {
             .bind(JSON.stringify(failed), failedAt),
         )
       }
-      await db.batch(statements)
+      // Read back in the same batch: the response reports what is stored, which may
+      // be a racing request's answer rather than this one.
+      statements.push(db.prepare(SELECT_ANSWERS).bind(answered))
+      const results = await db.batch(statements)
+      return answersOf(results.at(-1)?.results)
     },
   }
 }

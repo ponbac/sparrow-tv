@@ -7,8 +7,8 @@
  */
 import { z } from 'zod'
 
-// eslint-disable-next-line no-control-regex -- rejecting control characters is the point.
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
+/** Unicode general category Cc (C0, DEL and C1), the same set as Rust's `char::is_control`. */
+const CONTROL_CHARACTER = /\p{Cc}/u
 
 /** Returns whether `text` looks like it carries a location (`://`). */
 export function containsLocation(text: string): boolean {
@@ -18,24 +18,25 @@ export function containsLocation(text: string): boolean {
 const utf8 = new TextEncoder()
 
 /**
- * Trimmed, non-empty text of at most `maxBytes` UTF-8 bytes with no control
- * characters. It may still contain a location; callers that use this directly must
- * check {@link containsLocation} themselves.
+ * Text of at most `maxBytes` UTF-8 bytes with no leading or trailing whitespace and no
+ * control characters. Non-empty unless `allowEmpty`: Sparrow's "no Channel Group" is
+ * the exact empty string. It may still contain a location; the enrich parser screens
+ * for one itself, every other caller uses {@link plainText}.
  */
-export function boundedText(maxBytes: number) {
+export function boundedText(maxBytes: number, options: { readonly allowEmpty?: boolean } = {}) {
   return z
     .string()
-    .min(1)
+    .min(options.allowEmpty === true ? 0 : 1)
     // Every UTF-16 code unit is at least one UTF-8 byte: a cheap bound before encoding.
     .max(maxBytes)
     .refine((value) => utf8.encode(value).byteLength <= maxBytes, `must be at most ${maxBytes} UTF-8 bytes`)
     .refine((value) => value.trim() === value, 'must not start or end with whitespace')
-    .refine((value) => !CONTROL_CHARACTERS.test(value), 'must not contain control characters')
+    .refine((value) => !CONTROL_CHARACTER.test(value), 'must not contain control characters')
 }
 
 /** {@link boundedText} that is also rejected when it contains `://`. */
-export function plainText(maxBytes: number) {
-  return boundedText(maxBytes).refine(
+export function plainText(maxBytes: number, options: { readonly allowEmpty?: boolean } = {}) {
+  return boundedText(maxBytes, options).refine(
     (value) => !containsLocation(value),
     'must not contain a URL or other location (://)',
   )

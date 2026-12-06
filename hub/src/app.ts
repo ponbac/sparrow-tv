@@ -8,40 +8,18 @@ import type { HubConfig, HubMisconfigured } from './config'
 import { createD1EnrichmentCache } from './d1-enrichment-cache'
 import type { DecisionModel } from './decision-model'
 import { ENRICHMENT_POLICY, enrichEvents } from './enrichment'
-import { classifyEventItem, eventItemSchema } from './event'
-import { createD1FollowsStore, postFollowsSchema } from './follows'
+import { enrichRequestSchema } from './event'
+import { listFollows, mergeFollows, postFollowsSchema } from './follows'
 import {
   HISTORY_LIMITS,
   HISTORY_START,
-  createD1HistoryStore,
+  appendHistory,
   decodeCursor,
   encodeCursor,
   postHistorySchema,
+  readHistory,
 } from './history'
 import { errorResponse, json, readJsonBody } from './http'
-
-/**
- * Most items accepted in one enrich request. Parsing and normalizing 250 items cost
- * about 5 ms of CPU in a cold isolate, half of the Workers Free 10 ms; 200 leaves
- * room for the model calls' request and response handling.
- */
-export const MAX_EVENTS_PER_REQUEST = 200
-
-const enrichRequestSchema = z.strictObject({
-  events: z
-    .array(eventItemSchema)
-    .min(1)
-    .max(MAX_EVENTS_PER_REQUEST)
-    .superRefine((events, context) => {
-      const seen = new Set<string>()
-      events.forEach((event, index) => {
-        if (seen.has(event.key)) {
-          context.addIssue({ code: 'custom', message: 'repeats an earlier key', path: [index, 'key'] })
-        }
-        seen.add(event.key)
-      })
-    }),
-})
 
 /** Everything a request needs, built at the composition root. */
 export interface HubDeps {
@@ -60,9 +38,24 @@ const routes: ReadonlyMap<string, ReadonlyMap<string, Handler>> = new Map([
 ])
 
 /**
+ * What a defect's message may say about its cause, without request content: SQLite
+ * reports a missing table or column by name and a constraint failure by kind.
+ */
+const SAFE_DEFECT_DETAIL =
+  /no such (?:table|column): [\w.]+|(?:CHECK|UNIQUE|NOT NULL|PRIMARY KEY|FOREIGN KEY) constraint failed|SQLITE_[A-Z_]+/g
+
+/** Error name plus the identifier-only parts of its message, for the defect log line. */
+function describeDefect(cause: unknown): { readonly error: string; readonly detail: readonly string[] } {
+  if (!(cause instanceof Error)) {
+    return { error: typeof cause, detail: [] }
+  }
+  return { error: cause.name, detail: [...new Set(cause.message.match(SAFE_DEFECT_DETAIL) ?? [])] }
+}
+
+/**
  * Handles one request. `compose` is called only for authenticated routes, so
  * `/health` answers even when the Hub is misconfigured. Never rejects: defects
- * become a 500 `internal` response and are logged by error name only.
+ * become a 500 `internal` response, logged by error name and identifier-only detail.
  */
 export async function handleRequest(
   request: Request,
@@ -96,8 +89,7 @@ export async function handleRequest(
   try {
     return await handler(request, url, deps)
   } catch (cause) {
-    const name = cause instanceof Error ? cause.name : typeof cause
-    console.error(JSON.stringify({ event: 'unhandled', route: url.pathname, error: name }))
+    console.error(JSON.stringify({ event: 'unhandled', route: url.pathname, ...describeDefect(cause) }))
     return errorResponse(500, 'internal', 'internal error')
   }
 }
@@ -107,7 +99,7 @@ async function enrich(request: Request, _url: URL, deps: HubDeps): Promise<Respo
   if (!body.ok) {
     return body.error
   }
-  const results = await enrichEvents(body.value.events.map(classifyEventItem), {
+  const { results, report } = await enrichEvents(body.value.events, {
     cache: createD1EnrichmentCache(deps.db),
     model: deps.model,
     confidenceThreshold: deps.config.confidenceThreshold,
@@ -117,6 +109,7 @@ async function enrich(request: Request, _url: URL, deps: HubDeps): Promise<Respo
       maxClassificationsPerRequest: deps.config.maxClassificationsPerRequest,
     },
   })
+  console.log(JSON.stringify({ event: 'enrich', ...report }))
   return json({ results })
 }
 
@@ -124,7 +117,7 @@ async function getFollows(_request: Request, url: URL, deps: HubDeps): Promise<R
   if (url.search !== '') {
     return errorResponse(400, 'invalid_request', 'this route takes no query parameters')
   }
-  return json({ follows: await createD1FollowsStore(deps.db).list() })
+  return json({ follows: await listFollows(deps.db) })
 }
 
 async function postFollows(request: Request, _url: URL, deps: HubDeps): Promise<Response> {
@@ -132,7 +125,7 @@ async function postFollows(request: Request, _url: URL, deps: HubDeps): Promise<
   if (!body.ok) {
     return body.error
   }
-  return json({ follows: await createD1FollowsStore(deps.db).merge(body.value.follows) })
+  return json({ follows: await mergeFollows(deps.db, body.value.follows) })
 }
 
 async function postHistory(request: Request, _url: URL, deps: HubDeps): Promise<Response> {
@@ -140,7 +133,7 @@ async function postHistory(request: Request, _url: URL, deps: HubDeps): Promise<
   if (!body.ok) {
     return body.error
   }
-  return json({ results: await createD1HistoryStore(deps.db, deps.now).append(body.value.records) })
+  return json({ results: await appendHistory(deps.db, body.value.records) })
 }
 
 const historyQuerySchema = z.strictObject({
@@ -160,12 +153,12 @@ async function getHistory(_request: Request, url: URL, deps: HubDeps): Promise<R
     return errorResponse(400, 'invalid_request', 'query must be at most one after and one limit')
   }
   const after = query.data.after === undefined ? HISTORY_START : decodeCursor(query.data.after)
-  if (after === undefined) {
+  const page =
+    after === undefined
+      ? undefined
+      : await readHistory(deps.db, after, query.data.limit ?? HISTORY_LIMITS.defaultPage)
+  if (page === undefined) {
     return errorResponse(400, 'invalid_request', 'after is not a cursor this Hub issued')
   }
-  const page = await createD1HistoryStore(deps.db, deps.now).page(
-    after,
-    query.data.limit ?? HISTORY_LIMITS.defaultPage,
-  )
   return json({ records: page.records, cursor: encodeCursor(page.cursor), hasMore: page.hasMore })
 }

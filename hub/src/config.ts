@@ -16,7 +16,7 @@ export interface HubConfig {
   readonly maxClassificationsPerRequest: number
 }
 
-/** Defaults applied when a var is absent. */
+/** Defaults applied when a var is absent; the only place they are set (not in `wrangler.jsonc`). */
 const CONFIG_DEFAULTS = {
   model: 'openai/gpt-6-luna-decisions',
   endpoint: 'https://ai-gateway.vercel.sh/v1/decisions',

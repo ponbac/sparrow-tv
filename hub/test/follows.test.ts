@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { ok } from '../src/result'
 import { body, fakeModel, hub } from './support'
@@ -43,6 +44,19 @@ describe('/v1/follows', () => {
     expect(await merged([refollow])).toEqual([refollow])
   })
 
+  it.each([
+    ['only in updatedAt', { updatedAt: '2026-12-01T10:00:00.000Z' }, { updatedAt: '2026-12-02T10:00:00.000Z' }],
+    ['only in display value', { value: 'AIK' }, { value: 'aik' }],
+  ])('converges on equal revision and state differing %s, in either order', async (_case, lower, higher) => {
+    const loser = { ...follow('team', 'AIK', 'active', 5), ...lower }
+    const winner = { ...follow('team', 'AIK', 'active', 5), ...higher }
+    expect(await merged([winner])).toEqual([winner])
+    expect(await merged([loser])).toEqual([winner])
+    await env.DB.prepare('DELETE FROM follows').run()
+    expect(await merged([loser])).toEqual([loser])
+    expect(await merged([winner])).toEqual([winner])
+  })
+
   it('lets removed win an equal revision whatever order the writes arrive in', async () => {
     const added = follow('team', 'AIK', 'active', 4)
     const removed = follow('team', 'aik', 'removed', 4)
@@ -67,13 +81,33 @@ describe('/v1/follows', () => {
     ])
   })
 
+  it('keeps a channel Follow without a Channel Group apart from every other Follow', async () => {
+    const ungrouped = follow('channel', 'Wimbledon', 'active', 1, { group: '' })
+    const team = follow('team', 'Wimbledon', 'removed', 3)
+    const phrase = follow('phrase', 'Wimbledon', 'active', 2)
+    expect(await merged([ungrouped, team, phrase])).toEqual([ungrouped, team, phrase])
+    expect(await list()).toEqual([ungrouped, phrase, team])
+  })
+
+  it('reads stored Follows without applying the wire limits', async () => {
+    // A row that a later, tighter wire limit would reject must still be listed.
+    await env.DB.prepare(
+      `INSERT INTO follows (kind, channel_group, value_key, value, state, revision, updated_at)
+       VALUES ('phrase', '', 'long', ?1, 'active', 1, '2026-12-01T10:00:00.000Z')`,
+    )
+      .bind('x'.repeat(400))
+      .run()
+    expect(await list()).toEqual([follow('phrase', 'x'.repeat(400), 'active', 1)])
+  })
+
   it.each([
     ['a sport Follow outside the Sport set', follow('sport', 'quidditch', 'active', 1)],
-    ['a competition kind, which does not exist', follow('competition', 'Allsvenskan', 'active', 1)],
+    ['an unknown kind', follow('competition', 'Allsvenskan', 'active', 1)],
     ['a channel Follow without a group', follow('channel', 'XYZ Sport 1', 'active', 1)],
     ['a group on a team Follow', follow('team', 'AIK', 'active', 1, { group: 'XYZ' })],
     ['a missing revision', { kind: 'team', value: 'AIK', state: 'active', updatedAt: '2026-12-01T10:00:00Z' }],
     ['a negative revision', follow('team', 'AIK', 'active', -1)],
+    ['a C1 control character', follow('team', 'AIK\u0085', 'active', 1)],
     ['an unknown state', follow('team', 'AIK', 'paused', 1)],
     ['an unknown field', { ...follow('team', 'AIK', 'active', 1), source: 'x' }],
   ])('rejects %s with 400 invalid_request and stores nothing', async (_case, invalid) => {

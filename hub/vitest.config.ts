@@ -16,8 +16,11 @@ export default defineConfig({
           ].join(','),
           // Overrides any developer .dev.vars so tests never reach the real model.
           AI_GATEWAY_API_KEY: '',
-          // Opt-in live test only: empty unless the developer exports a key.
-          LIVE_AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY ?? '',
+          // The live gateway test runs only with HUB_LIVE_GATEWAY_TEST=1, never just
+          // because AI_GATEWAY_API_KEY happens to be exported.
+          HUB_LIVE_GATEWAY_TEST: process.env.HUB_LIVE_GATEWAY_TEST ?? '',
+          LIVE_AI_GATEWAY_API_KEY:
+            process.env.HUB_LIVE_GATEWAY_TEST === '1' ? (process.env.AI_GATEWAY_API_KEY ?? '') : '',
         },
       },
     })),

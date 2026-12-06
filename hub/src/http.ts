@@ -44,11 +44,15 @@ export function errorResponse(
   return json({ error: { code, message, ...extra } }, status, headers)
 }
 
-/** Projects zod issues to safe paths and messages, never echoing input values. */
+/**
+ * Projects zod issues to safe paths and messages, never echoing input values. An
+ * unknown field gets fixed wording, because zod's own message names the field, and a
+ * field name is client input too.
+ */
 function issuesOf(error: z.ZodError): Issue[] {
   return error.issues.slice(0, 20).map((issue) => ({
     path: issue.path.map(String).join('.'),
-    message: issue.message,
+    message: issue.code === 'unrecognized_keys' ? 'has a field that is not in the contract' : issue.message,
   }))
 }
 

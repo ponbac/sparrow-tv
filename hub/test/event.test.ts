@@ -16,6 +16,10 @@ describe('classifierInput', () => {
     )
   })
 
+  it('leaves out the group line for a Channel without a Channel Group', () => {
+    expect(inputOf({ title: 'Wimbledon Centre Court', group: '' })).toBe('Listing: Wimbledon Centre Court')
+  })
+
   it('is identical for the same listing with different spacing or Unicode composition', () => {
     const composed = inputOf({ home: 'Malmö FF', away: 'AIK' })
     expect(inputOf({ home: 'Malmö  FF', away: ' AIK' })).toBe(composed)
