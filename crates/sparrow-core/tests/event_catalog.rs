@@ -456,20 +456,18 @@ async fn daylight_saving_resolves_repeated_and_skipped_wall_clock_times() {
         starts_by_title(&autumn),
         [
             (
-                "Twice \u{2027} Over".to_owned(),
-                utc("2026-10-25T00:30:00Z")
-            ),
-            (
                 "Before \u{2027} Change".to_owned(),
                 utc("2026-10-24T23:30:00Z")
+            ),
+            (
+                "Twice \u{2027} Over".to_owned(),
+                utc("2026-10-25T00:30:00Z")
             ),
             (
                 "After \u{2027} Change".to_owned(),
                 utc("2026-10-25T02:30:00Z")
             ),
         ]
-        .into_iter()
-        .sorted_by_start()
     );
 
     // 02:30 does not exist on 29 March 2026: it is read forward, as 03:30.
@@ -603,7 +601,7 @@ async fn listing_order_never_changes_events() {
             &events_core(&playlist(&rows), VALIDATED_AT).await,
         ));
     }
-    let grouped: Vec<Vec<String>> = outcomes[0]
+    let mut grouped: Vec<Vec<String>> = outcomes[0]
         .values()
         .map(|(_, _, _, carriers)| {
             carriers
@@ -616,7 +614,6 @@ async fn listing_order_never_changes_events() {
                 .collect()
         })
         .collect();
-    let mut grouped = grouped;
     grouped.sort();
     assert_eq!(grouped, [vec!["X", "X Y"], vec!["X Z"]]);
     assert!(outcomes.iter().all(|outcome| *outcome == outcomes[0]));
@@ -950,18 +947,6 @@ impl SnapshotStore for CachedStore {
 
     fn discard(&self, stage: SnapshotStage) -> Result<(), StoreError> {
         self.inner.discard(stage)
-    }
-}
-
-trait SortedByStart {
-    fn sorted_by_start(self) -> Vec<(String, DateTime<Utc>)>;
-}
-
-impl<I: Iterator<Item = (String, DateTime<Utc>)>> SortedByStart for I {
-    fn sorted_by_start(self) -> Vec<(String, DateTime<Utc>)> {
-        let mut items: Vec<_> = self.collect();
-        items.sort_by_key(|(_, starts_at)| *starts_at);
-        items
     }
 }
 

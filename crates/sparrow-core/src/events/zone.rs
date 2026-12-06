@@ -18,7 +18,7 @@ pub(super) enum Zone {
 }
 
 impl Zone {
-    pub(super) const UTC: Self = Self::Fixed { hours: 0 };
+    const UTC: Self = Self::Fixed { hours: 0 };
     const WESTERN_EUROPEAN: Self = Self::Civil { standard_hours: 0 };
     const CENTRAL_EUROPEAN: Self = Self::Civil { standard_hours: 1 };
     const EASTERN_EUROPEAN: Self = Self::Civil { standard_hours: 2 };

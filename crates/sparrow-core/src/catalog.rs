@@ -4,14 +4,15 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::{
+    diagnostics::EventCoverage,
     domain::{
         CHANNEL_ID_PREFIX, CatalogGeneration, ChannelDetails, ChannelDirection, ChannelFamily,
         ChannelGroupView, ChannelIcon, ChannelId, ChannelQuality, ChannelQuery, ChannelSummary,
-        ChannelVariant, CoreError, CursorQueryHash, EventCarrier, EventCoverage, EventQuery,
-        EventSides, EventSummary, GuideProgramme, GuideWindowChannel, GuideWindowQuery, Page,
-        PageLimit, PageRequest, PageTextArena, ProgrammeSearchHit, ProgrammeSummary,
-        ResolvedPlaybackSource, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
-        SecretPlaybackLocation, SelectionPrefix, SourceConfiguration, TextSlot,
+        ChannelVariant, CoreError, CursorQueryHash, EventCarrier, EventQuery, EventSides,
+        EventSummary, GuideProgramme, GuideWindowChannel, GuideWindowQuery, Page, PageLimit,
+        PageRequest, PageTextArena, ProgrammeSearchHit, ProgrammeSummary, ResolvedPlaybackSource,
+        ScheduleQuery, SearchRequest, SearchResults, SearchTerm, SecretPlaybackLocation,
+        SelectionPrefix, SourceConfiguration, TextSlot,
     },
     events::{ChannelName, EventIndex, Shape},
     m3u::ParsedPlaylist,

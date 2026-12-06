@@ -16,7 +16,7 @@ mod events;
 mod programmes;
 mod text;
 
-pub use events::{EventCarrier, EventCoverage, EventKey, EventQuery, EventSides, EventSummary};
+pub use events::{EventCarrier, EventKey, EventQuery, EventSides, EventSummary};
 use programmes::parse_instant;
 pub use programmes::{
     GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit, ProgrammeSummary,

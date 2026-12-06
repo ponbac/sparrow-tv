@@ -37,10 +37,10 @@ pub(crate) enum Shape {
 /// A listed wall-clock start without its year, which no shape states.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ListedTime {
-    pub(super) zone: Zone,
-    pub(super) day: u32,
-    pub(super) month: u32,
-    pub(super) time: NaiveTime,
+    zone: Zone,
+    day: u32,
+    month: u32,
+    time: NaiveTime,
 }
 
 impl ListedTime {
@@ -86,17 +86,6 @@ impl<'a> Listing<'a> {
             b'0'..=b'9' => parse_time_first_or_slot(name, group),
             _ => parse_status_first(name),
         }
-    }
-
-    /// The home and away sides as written, without any `Label:` prefix on the
-    /// home side. A time-first away side still ends with its service label.
-    #[cfg(test)]
-    fn split_sides(&self) -> Option<(&'a str, &'a str)> {
-        let (home_end, away_start) = self.sides?;
-        Some((
-            strip_label_prefix(&self.body[..home_end]),
-            &self.body[away_start..],
-        ))
     }
 }
 
@@ -301,7 +290,7 @@ pub(super) fn strip_label_prefix(home: &str) -> &str {
 mod tests {
     use chrono::{DateTime, Utc};
 
-    use super::{Listing, Shape};
+    use super::{Listing, Shape, strip_label_prefix};
 
     const GROUP: &str = "Streaming XYZ SE";
 
@@ -311,7 +300,9 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    /// Shape, resolved start, body and sides of one parsed listing.
+    /// Shape, resolved start, body and sides of one parsed listing. The home
+    /// side drops any `Label:` prefix; a time-first away side still ends with
+    /// its service label.
     type Read = (Shape, String, String, Option<(String, String)>);
 
     fn read_in(name: &str, group: &str) -> Option<Read> {
@@ -324,9 +315,12 @@ mod tests {
                     .expect("a fixture date resolves")
                     .to_rfc3339(),
                 listing.body.to_owned(),
-                listing
-                    .split_sides()
-                    .map(|(home, away)| (home.to_owned(), away.to_owned())),
+                listing.sides.map(|(home_end, away_start)| {
+                    (
+                        strip_label_prefix(&listing.body[..home_end]).to_owned(),
+                        listing.body[away_start..].to_owned(),
+                    )
+                }),
             )
         })
     }
