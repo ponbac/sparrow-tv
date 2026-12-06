@@ -1755,10 +1755,11 @@ impl CoreRuntime {
 
         let built = match (&current.sources.m3u, &current.catalog, &epg_candidate) {
             (Some(m3u), Some(existing_catalog), Some(candidate)) => {
-                let m3u_checksum = *m3u.metadata().checksum();
-                let generation = context
-                    .configuration
-                    .catalog_generation(&m3u_checksum, Some(candidate.metadata().checksum()));
+                let generation = context.configuration.catalog_generation(
+                    m3u.metadata().checksum(),
+                    m3u.metadata().acquired_at(),
+                    Some(candidate.metadata().checksum()),
+                );
                 let existing_catalog = Arc::clone(existing_catalog);
                 // Move the parsed guide into the build job so it drops on the
                 // blocking worker instead of under the `publication` mutex.
@@ -1899,8 +1900,8 @@ impl CoreRuntime {
                         let epg = view.sources.epg.clone();
                         let key = crate::catalog::cache_key(
                             &context.configuration,
-                            m3u.metadata(),
-                            epg.as_ref().map(SnapshotCandidate::metadata),
+                            m3u.metadata().checksum(),
+                            epg.as_ref().map(|epg| epg.metadata().checksum()),
                         );
                         Some((context.epoch, Arc::clone(catalog), m3u, epg, key, revision))
                     })
@@ -2864,6 +2865,7 @@ impl CoreRuntime {
             let pending_epg = current.sources.pending_epg.clone();
             let generation = configuration.catalog_generation(
                 loaded.candidate.metadata().checksum(),
+                m3u_acquired_at,
                 current_epg_checksum.as_ref(),
             );
             let offload = should_offload_catalog_build(
@@ -2954,12 +2956,13 @@ impl CoreRuntime {
             && let (Some(m3u), Some(existing_catalog)) =
                 (current.sources.m3u.as_ref(), current.catalog.as_ref())
         {
-            let m3u_checksum = *m3u.metadata().checksum();
             let existing_catalog = Arc::clone(existing_catalog);
             let epg_parsed = epg_value.take().expect("loaded EPG has parsed guide");
-            let generation = context
-                .configuration
-                .catalog_generation(&m3u_checksum, Some(loaded.candidate.metadata().checksum()));
+            let generation = context.configuration.catalog_generation(
+                m3u.metadata().checksum(),
+                m3u.metadata().acquired_at(),
+                Some(loaded.candidate.metadata().checksum()),
+            );
             let offload = should_offload_guide_update(
                 &existing_catalog,
                 loaded.candidate.metadata().decoded_bytes(),
@@ -3520,12 +3523,13 @@ async fn recover_catalog_cache(
     }
     let generation = configuration.catalog_generation(
         m3u.metadata().checksum(),
+        m3u.metadata().acquired_at(),
         epg.as_ref().map(|e| e.metadata().checksum()),
     );
     let key = crate::catalog::cache_key(
         configuration,
-        m3u.metadata(),
-        epg.as_ref().map(SnapshotCandidate::metadata),
+        m3u.metadata().checksum(),
+        epg.as_ref().map(|e| e.metadata().checksum()),
     );
     // The derived copy is independently checksummed and bound to the
     // participating raw candidates' payload stat identity (re-hashing raw
@@ -3652,7 +3656,11 @@ async fn recover_configuration_parts(
     } = epg_recovery;
 
     let generation = m3u.as_ref().map(|m3u| {
-        configuration.catalog_generation(&m3u.checksum, epg.as_ref().map(|epg| &epg.checksum))
+        configuration.catalog_generation(
+            &m3u.checksum,
+            m3u.candidate.metadata().acquired_at(),
+            epg.as_ref().map(|epg| &epg.checksum),
+        )
     });
     let catalog = match generation {
         Some(generation) => {
@@ -3861,7 +3869,11 @@ async fn load_catalog(
         _ => unreachable!("EPG request and snapshot identity are derived together"),
     };
 
-    let generation = configuration.catalog_generation(&m3u.checksum, epg_checksum.as_ref());
+    let generation = configuration.catalog_generation(
+        &m3u.checksum,
+        m3u.candidate.metadata().acquired_at(),
+        epg_checksum.as_ref(),
+    );
     let catalog = ChannelCatalog::from_parsed(
         configuration,
         &m3u.value,
@@ -4451,11 +4463,13 @@ async fn fetch_source<T: Send + 'static>(
     }
 
     let checksum = *checksum.finalize().as_bytes();
+    let same_bytes = protected.as_ref().filter(|current| {
+        current.metadata().decoded_bytes() == decoded_bytes
+            && current.metadata().checksum() == &checksum
+    });
     if store.supports_revalidation()
-        && let Some(current) = protected.as_ref()
+        && let Some(current) = same_bytes
         && !current.requires_adoption()
-        && current.metadata().decoded_bytes() == decoded_bytes
-        && current.metadata().checksum() == &checksum
     {
         drop(batcher);
         if cancel.is_cancelled() {
@@ -4530,13 +4544,7 @@ async fn fetch_source<T: Send + 'static>(
     let validated_at = adapters.clock().now();
     // A store without in-place revalidation activates byte-identical content
     // as a new stage; it is still the same acquisition.
-    let acquired_at = protected
-        .as_ref()
-        .filter(|current| {
-            current.metadata().decoded_bytes() == decoded_bytes
-                && current.metadata().checksum() == &checksum
-        })
-        .map_or(validated_at, |current| current.metadata().acquired_at());
+    let acquired_at = same_bytes.map_or(validated_at, |current| current.metadata().acquired_at());
     let validated = staged.validate(
         decoded_bytes,
         checksum,

@@ -72,6 +72,7 @@ proptest! {
     ) {
         let generation = configuration().catalog_generation(
             &m3u_checksum,
+            ACQUIRED_AT,
             epg_checksum.as_ref(),
         );
 
@@ -389,20 +390,15 @@ fn incremental_epg_and_m3u_rebuilds_are_byte_identical_to_full_from_parsed() {
     let updated_playlist = ParsedPlaylist::from_channels(updated_channels);
 
     // 1. M3U-only -> with_updated_guide must be byte-for-byte identical to full from_parsed.
-    let m3u_only = ChannelCatalog::from_parsed(
-        &config,
-        &initial_playlist,
-        None,
-        generation(1),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
-    );
+    let m3u_only =
+        ChannelCatalog::from_parsed(&config, &initial_playlist, None, generation(1), ACQUIRED_AT);
     let updated_epg = m3u_only.with_updated_guide(&guide, generation(2));
     let full_initial = ChannelCatalog::from_parsed(
         &config,
         &initial_playlist,
         Some(&guide),
         generation(2),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
     assert_eq!(updated_epg.as_bytes(), full_initial.as_bytes());
 
@@ -413,14 +409,14 @@ fn incremental_epg_and_m3u_rebuilds_are_byte_identical_to_full_from_parsed() {
         &updated_playlist,
         &updated_epg,
         generation(3),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
     let full_updated = ChannelCatalog::from_parsed(
         &config,
         &updated_playlist,
         Some(&guide),
         generation(3),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
     assert_eq!(rematched.as_bytes(), full_updated.as_bytes());
 }
@@ -451,7 +447,7 @@ fn equal_ranked_programme_search_hits_follow_channel_id_order_across_page_bounda
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
     let catalog_order_ids = cat.channel_ids_in_order();
     let mut id_sorted = catalog_order_ids.clone();
@@ -504,7 +500,7 @@ fn standalone_programme_search_deduplicates_shared_long_descriptions_in_page_are
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
     let page = cat
         .search_programmes(
@@ -579,7 +575,7 @@ fn compact_programme_projections_bound_ascii_and_multibyte_utf8_titles() {
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
 
     let window = cat
@@ -842,23 +838,33 @@ fn catalog_generation_covers_configuration_m3u_and_optional_epg_content() {
         None::<String>,
     ))
     .expect("alternate fixture Source Configuration is valid");
-    let baseline = first_configuration.catalog_generation(&[1; 32], None);
+    let baseline = first_configuration.catalog_generation(&[1; 32], ACQUIRED_AT, None);
 
     assert_eq!(
         baseline,
-        first_configuration.catalog_generation(&[1; 32], None)
+        first_configuration.catalog_generation(&[1; 32], ACQUIRED_AT, None)
     );
     assert_ne!(
         baseline,
-        first_configuration.catalog_generation(&[2; 32], None)
+        first_configuration.catalog_generation(&[2; 32], ACQUIRED_AT, None)
     );
     assert_ne!(
         baseline,
-        first_configuration.catalog_generation(&[1; 32], Some(&[3; 32]))
+        first_configuration.catalog_generation(&[1; 32], ACQUIRED_AT, Some(&[3; 32]))
+    );
+    // Events read their year from the acquisition time, so the same bytes
+    // acquired at another time publish another catalog.
+    assert_ne!(
+        baseline,
+        first_configuration.catalog_generation(
+            &[1; 32],
+            ACQUIRED_AT + chrono::Duration::days(200),
+            None
+        )
     );
     assert_ne!(
         baseline,
-        other_configuration.catalog_generation(&[1; 32], None)
+        other_configuration.catalog_generation(&[1; 32], ACQUIRED_AT, None)
     );
     assert_ne!(baseline.get(), 0);
     assert!(baseline.get() <= CatalogGeneration::MAX_SAFE_INTEGER);
@@ -1082,7 +1088,7 @@ fn schedule_overlap_index_preserves_long_running_programmes_and_resets_per_chann
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
     let ids = cat
         .channels_page(&ChannelQuery::all(PageRequest::first(
@@ -1171,7 +1177,7 @@ fn schedule_overlap_index_locates_deep_history_in_logarithmic_probes() {
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
     let mut schedules = [
         cat.flat.channel_schedule_range(0),
@@ -1302,7 +1308,7 @@ fn channel_icons_survive_a_mapped_reopen_and_reach_search_and_guide_rows() {
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     );
     let reopened = ChannelCatalog::from_cache_mapping(
         crate::ports::CatalogCacheMapping::new(built.as_bytes().to_vec()),
@@ -1412,7 +1418,7 @@ fn catalog(parsed: Vec<ParsedChannel>, generation: CatalogGeneration) -> Channel
         &ParsedPlaylist::from_channels(parsed),
         None,
         generation,
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     )
 }
 
@@ -1464,12 +1470,14 @@ fn rich_catalog(generation: CatalogGeneration) -> ChannelCatalog {
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation,
-        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        ACQUIRED_AT,
     )
 }
 
+const ACQUIRED_AT: chrono::DateTime<chrono::Utc> = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+
 fn generation(discriminator: u8) -> CatalogGeneration {
-    configuration().catalog_generation(&[discriminator; 32], None)
+    configuration().catalog_generation(&[discriminator; 32], ACQUIRED_AT, None)
 }
 
 fn parsed_programme_for(channel: &str, starts_at: i64, ends_at: i64) -> ParsedProgramme {

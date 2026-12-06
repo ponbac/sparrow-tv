@@ -1633,6 +1633,7 @@ async fn activation_only_snapshot_store_succeeds_on_identical_modified_responses
     /// `supports_revalidation() == false` and default `revalidate_candidate`).
     struct ActivationOnlyStore {
         inner: MemorySnapshotStore,
+        activated_acquisitions: std::sync::Mutex<Vec<DateTime<Utc>>>,
     }
 
     #[async_trait]
@@ -1657,6 +1658,10 @@ async fn activation_only_snapshot_store_succeeds_on_identical_modified_responses
         }
 
         fn activate(&self, validated: &ValidatedStage) -> Result<SnapshotCandidate, StoreError> {
+            self.activated_acquisitions
+                .lock()
+                .expect("activation log")
+                .push(validated.metadata().acquired_at());
             self.inner.activate(validated)
         }
 
@@ -1669,6 +1674,7 @@ async fn activation_only_snapshot_store_succeeds_on_identical_modified_responses
     let source = RefreshSource::default();
     let store = Arc::new(ActivationOnlyStore {
         inner: MemorySnapshotStore::default(),
+        activated_acquisitions: std::sync::Mutex::default(),
     });
     source.push_modified(SourceKind::M3u, INITIAL_M3U);
     let core = SparrowCore::bootstrap(
@@ -1676,7 +1682,11 @@ async fn activation_only_snapshot_store_succeeds_on_identical_modified_responses
             "https://provider.fixture.invalid/channels.m3u",
             None,
         )),
-        CoreAdapters::new(Arc::new(source.clone()), store, Arc::new(clock.clone())),
+        CoreAdapters::new(
+            Arc::new(source.clone()),
+            store.clone(),
+            Arc::new(clock.clone()),
+        ),
     )
     .await
     .expect("bootstrap succeeds");
@@ -1691,6 +1701,11 @@ async fn activation_only_snapshot_store_succeeds_on_identical_modified_responses
         ),
         "activation-only store must fall back to activation on identical 200 OK, got {:?}",
         report.m3u()
+    );
+    // The new stage holds the same bytes, so it keeps their acquisition time.
+    assert_eq!(
+        *store.activated_acquisitions.lock().expect("activation log"),
+        [utc("2026-08-29T12:00:00Z"), utc("2026-08-29T12:00:00Z")]
     );
 }
 

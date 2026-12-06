@@ -83,12 +83,21 @@ impl SourceConfiguration {
 
     /// Derives a restart-stable generation from every input that contributes
     /// to one immutable Channel Catalog.
+    /// The generation of the catalog these sources publish. Events read their
+    /// year from the M3U acquisition time, so identical bytes acquired at
+    /// another time are another generation.
     pub(crate) fn catalog_generation(
         &self,
         m3u_checksum: &[u8; 32],
+        m3u_acquired_at: DateTime<Utc>,
         epg_checksum: Option<&[u8; 32]>,
     ) -> CatalogGeneration {
-        CatalogGeneration::for_content(&self.fingerprint, m3u_checksum, epg_checksum)
+        CatalogGeneration::for_content(
+            &self.fingerprint,
+            m3u_checksum,
+            m3u_acquired_at,
+            epg_checksum,
+        )
     }
 }
 
@@ -279,8 +288,6 @@ pub enum InputField {
     GuideWindowStartsAt,
     GuideWindowEndsAt,
     ScheduleFrom,
-    EventWindowStartsAt,
-    EventWindowEndsAt,
     SearchTerm,
     PageLimit,
     PageCursor,
@@ -296,8 +303,6 @@ impl Display for InputField {
             InputField::GuideWindowStartsAt => "guide window start",
             InputField::GuideWindowEndsAt => "guide window end",
             InputField::ScheduleFrom => "schedule start",
-            InputField::EventWindowStartsAt => "event window start",
-            InputField::EventWindowEndsAt => "event window end",
             InputField::SearchTerm => "search term",
             InputField::PageLimit => "page limit",
             InputField::PageCursor => "page cursor",
@@ -345,6 +350,7 @@ impl CatalogGeneration {
     fn for_content(
         configuration: &SourceConfigurationFingerprint,
         m3u_checksum: &[u8; 32],
+        m3u_acquired_at: DateTime<Utc>,
         epg_checksum: Option<&[u8; 32]>,
     ) -> Self {
         let mut hasher = Hasher::new();
@@ -352,6 +358,9 @@ impl CatalogGeneration {
         hash_field(&mut hasher, configuration.as_bytes());
         hasher.update(b"m3u\0");
         hash_field(&mut hasher, m3u_checksum);
+        hasher.update(b"m3u-acquired\0");
+        hasher.update(&m3u_acquired_at.timestamp().to_le_bytes());
+        hasher.update(&m3u_acquired_at.timestamp_subsec_nanos().to_le_bytes());
         hasher.update(b"epg\0");
         match epg_checksum {
             Some(checksum) => {
