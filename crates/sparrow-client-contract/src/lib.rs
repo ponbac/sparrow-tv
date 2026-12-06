@@ -74,7 +74,7 @@ pub struct ChannelSummaryDto {
     group: String,
     number: u32,
     variant: Option<ChannelVariantDto>,
-    /// The guide row's Channel Icon (see CONTEXT.md), or `null`.
+    /// The guide row's Channel Icon (`sparrow_core::ChannelIcon`), or `null`.
     icon: Option<ChannelIconDto>,
 }
 

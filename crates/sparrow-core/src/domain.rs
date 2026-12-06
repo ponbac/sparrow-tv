@@ -752,8 +752,12 @@ impl ChannelVariant {
     }
 }
 
-/// A Channel Icon (see CONTEXT.md): an absolute `http(s)` location exactly as
-/// the M3U Source gave it. It is provider-derived, so `Debug` never prints it.
+/// A Channel Icon: the image location an M3U Source names for a Channel
+/// (`tvg-logo`), kept exactly as given when it is an absolute `http` or `https`
+/// URL with a host and no credentials. Quality Variants of one guide row share
+/// the first Channel Icon named in Channel Catalog order. The Channel Catalog
+/// projects it to clients, which may load it when they display the Channel.
+/// It is provider-derived, so `Debug` never prints it.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ChannelIcon(SharedText);
 
@@ -850,7 +854,7 @@ impl ChannelSummary {
         }
     }
 
-    /// Returns the guide row's Channel Icon, if any (see CONTEXT.md).
+    /// Returns the guide row's [`ChannelIcon`], if any.
     pub const fn icon(&self) -> Option<&ChannelIcon> {
         self.icon.as_ref()
     }
@@ -945,7 +949,7 @@ impl ChannelDetails {
         }
     }
 
-    /// Returns the guide row's Channel Icon, if any (see CONTEXT.md).
+    /// Returns the guide row's [`ChannelIcon`], if any.
     pub const fn icon(&self) -> Option<&ChannelIcon> {
         self.icon.as_ref()
     }
