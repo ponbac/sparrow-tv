@@ -1,6 +1,9 @@
 /**
  * Event enrichment: answer from the cache, classify a bounded number of classifier
  * inputs inline, and leave the rest pending so the device asks again later.
+ *
+ * Inline only, with no queue or Cron drain: at the default budget a device sending a
+ * day's ~700 listings fills the cache in about 70 requests, a few minutes in all.
  */
 import { mapBounded } from './concurrency'
 import type { DecisionModel, DecisionModelError, SportVerdict } from './decision-model'

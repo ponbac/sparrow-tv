@@ -1,7 +1,8 @@
 /**
  * Device token authentication. The Hub stores only SHA-256 digests of accepted
  * tokens; a presented token is hashed and compared to every digest in constant time.
- * Tokens never leave this module and are never logged.
+ * Tokens never leave this module and are never logged. The Hub serves one owner, so a
+ * digest carries no account or device name.
  */
 
 declare const tokenDigestBrand: unique symbol

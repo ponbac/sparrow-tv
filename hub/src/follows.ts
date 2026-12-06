@@ -7,7 +7,11 @@ import { z } from 'zod'
 import { SPORT_IDS } from './sport'
 import { plainText, utcTimestamp } from './wire'
 
-/** Wire limits for Follows; text limits are UTF-8 bytes. */
+/**
+ * Wire limits for Follows; text limits are UTF-8 bytes. A post's identities bind as one
+ * JSON array, and NFKD can grow text up to 11 times, so 500 Follows at the byte limits
+ * make about 1.81 MB: inside D1's 2 MB string limit.
+ */
 const FOLLOW_LIMITS = { itemsPerPost: 500, value: 300, group: 150 } as const
 
 const FOLLOW_STATES = ['active', 'removed'] as const
