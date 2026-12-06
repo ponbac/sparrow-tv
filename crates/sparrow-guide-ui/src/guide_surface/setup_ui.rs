@@ -113,6 +113,9 @@ impl GuideSurface {
             SetupAction::OpenGuide => {
                 self.setup = None;
                 self.close_sources(cx);
+                // Setup's last button lands on Home, the start screen, even
+                // when the Guide was shown before Setup opened.
+                self.show(super::Shown::Home, cx);
                 None
             }
             SetupAction::Exit => {
@@ -166,5 +169,36 @@ impl GuideSurface {
                 now: self.now,
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use sparrow_tv_guide::setup::{CatalogProgress, Setup, SetupAction};
+
+    use crate::{
+        FormFactor,
+        guide_surface::{
+            Shown,
+            input::tests::{launch, show_guide},
+            playback_ui::tests::RecordingHost,
+        },
+    };
+
+    #[gpui::test]
+    fn setups_last_button_lands_on_home(cx: &mut TestAppContext) {
+        let window = launch(cx, RecordingHost::new(FormFactor::Desktop), (1280., 720.));
+        show_guide(cx, window);
+        window
+            .update(cx, |view, window, cx| {
+                assert_eq!(view.shown, Shown::Guide);
+                view.setup = Setup::start(CatalogProgress::NotConfigured);
+                assert!(view.setup.is_some());
+                view.setup_action(SetupAction::OpenGuide, window, cx);
+                assert!(view.setup.is_none());
+                assert_eq!(view.shown, Shown::Home);
+            })
+            .unwrap();
     }
 }

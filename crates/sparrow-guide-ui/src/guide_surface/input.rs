@@ -165,10 +165,11 @@ pub(super) mod tests {
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    use super::Layer;
+    use super::{Layer, Shown};
     use crate::{
         Catalog, FormFactor, GuideHost, GuideSurface, HostEvent, HostKey,
         guide_surface::{
+            home_ui,
             playback_ui::tests::{RecordingHost, playing_snapshot},
             pointer_ui::HitTarget,
         },
@@ -191,11 +192,32 @@ pub(super) mod tests {
     fn surface_on(
         cx: &mut TestAppContext,
         host: Rc<RecordingHost>,
+        size: (f32, f32),
+    ) -> WindowHandle<GuideSurface> {
+        let window = launch(cx, host, size);
+        show_guide(cx, window);
+        window
+    }
+
+    /// The surface as it opens, on Home, with an activated catalog and
+    /// nothing loaded.
+    pub(in crate::guide_surface) fn launch(
+        cx: &mut TestAppContext,
+        host: Rc<RecordingHost>,
+        size: (f32, f32),
+    ) -> WindowHandle<GuideSurface> {
+        launch_on(cx, host, size, Arc::new(Catalog::new(None)))
+    }
+
+    /// [`launch`] on `catalog`.
+    pub(in crate::guide_surface) fn launch_on(
+        cx: &mut TestAppContext,
+        host: Rc<RecordingHost>,
         (width, height): (f32, f32),
+        catalog: Arc<Catalog>,
     ) -> WindowHandle<GuideSurface> {
         cx.update(|cx| cx.set_reduce_motion(true));
         let host: Rc<dyn GuideHost> = host;
-        let catalog = Arc::new(Catalog::new(None));
         let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
         cx.simulate_window_resize(window.into(), size(px(width), px(height)));
         // The catalog's first publication, with no activation, comes first.
@@ -209,6 +231,18 @@ pub(super) mod tests {
             .unwrap();
         cx.run_until_parked();
         window
+    }
+
+    /// Shows the Guide over Home, the screen the surface opens on, for the
+    /// tests of the Guide itself.
+    pub(in crate::guide_surface) fn show_guide(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) {
+        window
+            .update(cx, |view, _, cx| view.show(Shown::Guide, cx))
+            .unwrap();
+        cx.run_until_parked();
     }
 
     /// A Guide with a Channel playing in the dock and focus on Search.
@@ -354,6 +388,16 @@ pub(super) mod tests {
         channels: &[(String, String)],
         home: bool,
     ) -> tempfile::TempDir {
+        let (directory, catalog) = fixture_catalog(channels);
+        show_catalog(cx, window, &catalog, home);
+        directory
+    }
+
+    /// An installed catalog of invented Channels, as Channel Group and name
+    /// pairs, loaded from a loopback M3U.
+    pub(in crate::guide_surface) fn fixture_catalog(
+        channels: &[(String, String)],
+    ) -> (tempfile::TempDir, Arc<InstalledCatalog>) {
         let mut m3u = String::from("#EXTM3U\n");
         for (index, (group, name)) in channels.iter().enumerate() {
             m3u.push_str(&format!(
@@ -392,6 +436,16 @@ pub(super) mod tests {
             server.await.unwrap();
             catalog
         });
+        (directory, catalog)
+    }
+
+    /// Reads `catalog` into the Guide, and into Home too when `home` is set.
+    pub(in crate::guide_surface) fn show_catalog(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        catalog: &InstalledCatalog,
+        home: bool,
+    ) {
         let core = catalog.core();
         window
             .update(cx, |view, _, cx| {
@@ -440,14 +494,28 @@ pub(super) mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        directory
     }
 
     #[gpui::test]
     fn each_sheet_takes_keys_back_and_channel_keys_but_not_stop_or_pause(cx: &mut TestAppContext) {
-        for sheet in [Layer::Sources, Layer::Search, Layer::Groups] {
+        for sheet in [
+            Layer::Sources,
+            Layer::Search,
+            Layer::Groups,
+            Layer::Carriers,
+        ] {
             let window = docked(cx, FormFactor::Television);
-            open_sheet(cx, window, sheet);
+            let _catalog = (sheet == Layer::Carriers).then(|| {
+                let catalog = home_ui::tests::load_events(cx, window);
+                window
+                    .update(cx, |view, _, cx| view.show(Shown::Home, cx))
+                    .unwrap();
+                home_ui::tests::open_carriers(cx, window, 0);
+                catalog
+            });
+            if sheet != Layer::Carriers {
+                open_sheet(cx, window, sheet);
+            }
             window
                 .update(cx, |view, _, _| {
                     if sheet == Layer::Search {
@@ -473,6 +541,10 @@ pub(super) mod tests {
                             assert_eq!(view.source_focus(), Some(SourceFocus::Backdrop));
                         }
                         Layer::Search => assert_eq!(view.search.focus(), SearchFocus::Clear),
+                        Layer::Carriers => {
+                            let (chooser, card) = view.home.chooser().unwrap();
+                            assert_eq!(chooser.position(card), Some((1, 0)), "Down moves along");
+                        }
                         _ => assert_ne!(
                             view.screen.group_chooser().unwrap().focus(),
                             GroupChooserFocus::Filter,

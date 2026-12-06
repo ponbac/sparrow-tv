@@ -771,7 +771,20 @@ impl GuideSurface {
                 self.sync_update_state(window, layout);
                 cx.notify();
             }
-            HostEvent::Back if self.activation.is_none() => self.host.finish(window),
+            // Before activation only Home's way to the Guide, and Back from
+            // it, work: see `press`.
+            HostEvent::Back if self.activation.is_none() => {
+                if self.shown == home_ui::START {
+                    self.host.finish(window);
+                } else {
+                    self.show(home_ui::START, cx);
+                }
+            }
+            HostEvent::Key { key, held } if self.activation.is_none() => {
+                if let Some(key) = remote_navigation(key, held) {
+                    self.press(key, held, window, cx);
+                }
+            }
             _ if self.activation.is_none() => {}
             // Setup owns the remote: media, channel and held keys stop here.
             HostEvent::Key { key, held } if self.top_layer() == Layer::Setup => {
@@ -847,7 +860,16 @@ impl GuideSurface {
     }
 
     fn press(&mut self, key: ScreenKey, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.activation.is_none() || self.active_editor.is_some() || self.source_editor_open() {
+        if self.active_editor.is_some() || self.source_editor_open() {
+            return;
+        }
+        if self.activation.is_none() {
+            // A catalog that failed to start never activates the surface.
+            // Home's Open the guide needs no catalog, so it still works;
+            // everything that does stays shut.
+            if key == ScreenKey::Activate && self.offers_unactivated_guide() {
+                self.show(Shown::Guide, cx);
+            }
             return;
         }
         self.minute_tick = None;
@@ -1960,7 +1982,10 @@ mod update_tests {
     use sparrow_tv_guide::setup::SetupField;
 
     use super::*;
-    use crate::{ClipboardTarget, TextEditorHost, UpdatePhase, UpdateSnapshot};
+    use crate::{
+        ClipboardTarget, TextEditorHost, UpdatePhase, UpdateSnapshot,
+        guide_surface::input::tests::show_guide,
+    };
 
     pub(super) struct UpdateTestHost {
         form_factor: FormFactor,
@@ -2046,6 +2071,7 @@ mod update_tests {
         let host_trait: Rc<dyn GuideHost> = host.clone();
         let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
         cx.run_until_parked();
+        show_guide(cx, window);
 
         // Activate and open inline Search with a long query while editing.
         window
@@ -2212,6 +2238,7 @@ mod update_tests {
         let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
         cx.simulate_window_resize(window.into(), size(px(600.), px(900.)));
         cx.run_until_parked();
+        show_guide(cx, window);
 
         window
             .update(cx, |view, window, cx| {

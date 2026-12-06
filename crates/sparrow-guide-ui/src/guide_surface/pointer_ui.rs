@@ -226,7 +226,15 @@ impl GuideSurface {
             return guide_view::setup_hit(area, window, &panel, area.local(point))
                 .map(HitTarget::Setup);
         }
-        self.activation?;
+        if self.activation.is_none() {
+            // As for keys, only Home's Open the guide works before activation.
+            let guide = layout.region(layout.m.guide);
+            return (layer == Layer::Screen && self.shown == Shown::Home)
+                .then(|| guide_view::home::hit(guide, &self.home, guide.local(point)))
+                .flatten()
+                .filter(|focus| *focus == HomeFocus::OpenGuide)
+                .map(HitTarget::Home);
+        }
         let sheet = layout.region(layout.m.sheet);
         let sheet_point = sheet.local(point);
         // Pocket sheets fill their region; a press outside it closes them too.
@@ -908,8 +916,17 @@ impl GuideSurface {
         cx: &mut Context<Self>,
     ) -> bool {
         let layer = self.top_layer();
-        if !self.pointer_host() || self.activation.is_none() || layer == Layer::Setup {
+        if !self.pointer_host() || layer == Layer::Setup {
             return false;
+        }
+        if self.activation.is_none() {
+            // Before activation only Home's way to the Guide works, so
+            // Escape leaves the Guide that way as Back does: see `press`.
+            let back = event.keystroke.key == "escape" && !event.is_held;
+            if back && self.shown != home_ui::START {
+                self.show(home_ui::START, cx);
+            }
+            return back;
         }
         let modifiers = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
@@ -1123,6 +1140,7 @@ mod tests {
         let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
         cx.simulate_window_resize(window.into(), size(px(width), px(height)));
         cx.run_until_parked();
+        input::tests::show_guide(cx, window);
         window
             .update(cx, |view, _, cx| {
                 view.activation = Some(1);

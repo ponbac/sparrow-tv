@@ -157,7 +157,9 @@ impl GuideSurface {
 
     /// Whether the lane's first control picks a time on this layout.
     pub(super) fn time_chips_shown(&self, window: &Window) -> bool {
-        self.screen.mode() == GuideMode::Now && self.layout(window).time_chips()
+        self.shown == super::Shown::Guide
+            && self.screen.mode() == GuideMode::Now
+            && self.layout(window).time_chips()
     }
 
     /// The open time chip's row of hours is on screen, under no fullscreen picture.

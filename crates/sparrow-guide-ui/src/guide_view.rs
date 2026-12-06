@@ -35,6 +35,8 @@ pub(super) mod timeline;
 
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(crate) use carrier_sheet::entry_selector as carrier_entry_selector;
 pub(super) use carrier_sheet::{
     CarrierHit, ENTRY_PITCH as CARRIER_PITCH, hit as carrier_sheet_hit, render as carrier_sheet,
     sheet_chip_lines as carrier_chip_lines,
