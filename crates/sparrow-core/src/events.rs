@@ -6,9 +6,16 @@
 //! identical Events, offline or not, warm or raw, and whatever order the
 //! playlist lists them in.
 //!
+//! Event Channel names are the only schedule for this content: the EPG
+//! Source rarely covers part-time Channels, and a catalog without one still
+//! has Events. Deriving them once here, in the core every adapter shares,
+//! keeps every adapter's reads identical.
+//!
 //! Two different Contests must never become one Event: a missed merge is
 //! acceptable, a false one is not. Merging is therefore exact, and what
-//! provider text cannot tell apart stays apart.
+//! provider text cannot tell apart stays apart. Merging what is written
+//! differently, for example from schedule data an optional hub supplies, is
+//! later enrichment, not a looser rule here.
 
 use std::{collections::BTreeMap, ops::Range};
 
@@ -252,6 +259,11 @@ impl Candidate {
 /// head of the name or of one of its segments (the service name, said with or
 /// without the country), or ends at its tail: the final word, or, when that
 /// word is a country code with a known zone, the word before it.
+///
+/// Accepted: a word at such an edge is never part of a Contest's identity,
+/// so two groups whose names differ only there can merge same-named Contests
+/// at the same start (`Relay Women Stream SE` in `XYZ Women Stream SE` and
+/// `Relay Men Arena NO` in `XYZ Men Arena NO` both reduce to `Relay`).
 fn service_label_len(subject: &[&str], group: &GroupName<'_>) -> usize {
     let name = &group.normalized;
     let subject: Vec<String> = subject

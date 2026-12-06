@@ -82,10 +82,9 @@ impl SourceConfiguration {
     }
 
     /// Derives a restart-stable generation from every input that contributes
-    /// to one immutable Channel Catalog.
-    /// The generation of the catalog these sources publish. Events read their
-    /// year from the M3U acquisition time, so identical bytes acquired at
-    /// another time are another generation.
+    /// to one immutable Channel Catalog. Events read their year from the M3U
+    /// acquisition time, so identical bytes acquired at another time are
+    /// another generation.
     pub(crate) fn catalog_generation(
         &self,
         m3u_checksum: &[u8; 32],
