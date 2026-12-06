@@ -51,7 +51,7 @@ impl PocketState {
         }
     }
 
-    /// Tuning from the Guide on a portrait handheld opens the Watch screen.
+    /// A tune on a portrait handheld opens the Watch screen.
     pub(super) fn tuned(&mut self, form: FormFactor, profile: Profile) {
         if watch_profile(form, profile) {
             self.show_watch();
@@ -140,7 +140,7 @@ pub(crate) fn time_chip_label(viewing: Option<DateTime<Utc>>) -> String {
 }
 
 impl GuideSurface {
-    /// Sheets, Search and Setup always open over the Guide.
+    /// Sheets, Search and Setup always open over the shown screen.
     pub(super) fn pocket_mode(&self) -> PocketMode {
         let covered = self.modal_layer().is_some();
         self.pocket.mode(
@@ -191,6 +191,10 @@ impl GuideSurface {
     ) {
         self.clear_dock_focus();
         let focused = match tool {
+            PocketTool::Switch => {
+                self.show(super::Shown::Guide, cx);
+                return;
+            }
             PocketTool::Search => self.set_toolbar_focus(ToolbarFocus::Search),
             PocketTool::Sources | PocketTool::Appearance => {
                 self.set_toolbar_focus(ToolbarFocus::Sources)

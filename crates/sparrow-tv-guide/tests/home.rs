@@ -1169,8 +1169,10 @@ async fn a_new_generations_failed_first_read_shows_the_failure_and_a_failed_rere
     // The next generation's first read fails: the old rows could only answer
     // Unavailable, so the failure and its button show instead.
     home.catalog_status(&second.core().status());
+    let before = home.revision();
     let read = first_read(&mut home);
     home.events_completed(read.unavailable());
+    assert_ne!(home.revision(), before, "the drawn section sees it");
     assert_eq!(home.state(), HomeState::ReadFailed);
     assert!(home.rows().is_empty());
     assert_eq!(home.focus(), HomeFocus::OpenGuide);
@@ -1655,11 +1657,17 @@ async fn the_switch_returning_takes_focus_and_scroll_off_the_footer() {
     let rows = 2. * SHORT.row_pitch - SHORT.height;
     assert_eq!(home.scroll_offset(), rows + SHORT.footer);
 
+    let before = home.revision();
     home.set_toolbar(&[
         ToolbarFocus::Switch,
         ToolbarFocus::Search,
         ToolbarFocus::Sources,
     ]);
+    assert_ne!(
+        home.revision(),
+        before,
+        "the drawn section sees the footer go"
+    );
     assert!(
         home.scroll_offset() <= rows,
         "the scroll ends at the last row"
@@ -1708,7 +1716,7 @@ async fn the_update_pill_leaves_homes_scroll_alone() {
         index: 0
     }));
     assert!(home.scroll_by(1_000.));
-    let offset = home.scroll_offset();
+    let (offset, revision) = (home.scroll_offset(), home.revision());
     for controls in [
         &[
             ToolbarFocus::Switch,
@@ -1720,6 +1728,7 @@ async fn the_update_pill_leaves_homes_scroll_alone() {
     ] {
         home.set_toolbar(controls);
         assert_eq!(home.scroll_offset(), offset);
+        assert_eq!(home.revision(), revision);
     }
 }
 
@@ -1788,11 +1797,13 @@ async fn a_narrower_row_keeps_its_focused_card_in_view() {
     };
     assert_eq!(first(&home), 0., "four cards fit");
 
+    let before = home.revision();
     // Two cards fit.
     home.set_metrics(HomeMetrics {
         width: 900.,
         ..METRICS
     });
+    assert_ne!(home.revision(), before);
     assert_eq!(first(&home), 2., "the focused card is the last in view");
 
     // A card pressed while only partly in view is not in place, since a

@@ -156,6 +156,8 @@ pub(crate) struct PlaybackOverlay<'a> {
     pub(crate) muted: bool,
     /// The picture is painted by GPUI rather than a native surface above it.
     pub(crate) embedded: bool,
+    /// Home is the shown screen, which leaving the picture returns to.
+    pub(crate) home: bool,
 }
 
 pub(crate) struct PlaybackProgramme<'a> {
@@ -831,7 +833,15 @@ fn control(
         Control::ExitFullscreen
             if playback.stage == PlaybackStage::Failed || layout.profile != Profile::Tv =>
         {
-            ("Back to Guide", SHRINK, None)
+            (
+                if playback.home {
+                    "Back to Home"
+                } else {
+                    "Back to Guide"
+                },
+                SHRINK,
+                None,
+            )
         }
         Control::ExitFullscreen => ("Exit fullscreen", SHRINK, None),
         Control::Pause => ("Pause", PAUSE, None),

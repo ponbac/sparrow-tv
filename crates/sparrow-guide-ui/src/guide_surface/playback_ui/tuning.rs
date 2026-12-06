@@ -2,15 +2,24 @@
 
 use gpui::Context;
 use sparrow_core::{CatalogGeneration, ChannelDirection, ChannelFamily, ChannelId, ChannelSummary};
-use sparrow_installed_playback::tv::{TvPlaybackCommand as Command, TvTuneTarget};
+use sparrow_installed_playback::tv::{TvPlaybackCommand as Command, TvPlaybackPhase, TvTuneTarget};
 use sparrow_tv_guide::{
-    VariantPreferences, guide_screen::ScreenFocus, normalize_preference_title, now_focus::NowFocus,
-    search::SearchTune, timeline_focus::TimelineFocus,
+    VariantPreferences, guide_screen::ScreenFocus, home::HomeTune, normalize_preference_title,
+    now_focus::NowFocus, search::SearchTune, timeline_focus::TimelineFocus,
 };
 
 use super::{GuideSurface, channel_title};
 
 const MAX_ZAP_KEYS: usize = 32;
+
+/// How [`GuideSurface::tune`] sends a tune.
+#[derive(Clone, Copy, Default)]
+pub(super) struct TuneAs {
+    /// Store the chosen Quality Variant as the family's preference.
+    pub(super) prefer_quality: bool,
+    /// A held key's repeat, which sends nothing.
+    pub(super) repeat: bool,
+}
 
 impl GuideSurface {
     pub(in super::super) fn guide_tune(&mut self, repeat: bool, cx: &mut Context<Self>) -> bool {
@@ -38,26 +47,109 @@ impl GuideSurface {
         let Some(generation) = self.screen.generation() else {
             return false;
         };
-        self.tune(generation, channel, chip.is_some(), repeat, cx);
-        if !repeat {
-            self.pocket.tuned(self.host.form_factor(), self.profile);
-        }
+        self.screen_tune(
+            generation,
+            channel,
+            TuneAs {
+                prefer_quality: chip.is_some(),
+                repeat,
+            },
+            cx,
+        );
         true
     }
 
     pub(in super::super) fn search_tune(&mut self, tune: SearchTune, cx: &mut Context<Self>) {
         if Some(tune.generation) == self.screen.generation() {
-            self.tune(tune.generation, tune.channel, false, false, cx);
+            self.screen_tune(tune.generation, tune.channel, TuneAs::default(), cx);
+        }
+    }
+
+    /// The selected Channel while it plays or starts: Home's cards tune it
+    /// in preference to their default member. A failed or stopping
+    /// selection decides nothing, so a card tunes its default member then.
+    pub(in super::super) fn home_playing(&self) -> Option<ChannelId> {
+        match self.playback.state.phase {
+            TvPlaybackPhase::Failed { .. } | TvPlaybackPhase::Stopping => None,
+            _ => self
+                .playback
+                .state
+                .selected
+                .as_ref()
+                .map(|target| target.channel.clone()),
+        }
+    }
+
+    /// Tunes a Home member. The selected Channel is not tuned again: its
+    /// failure is shown again, and on a portrait phone its card shows Watch
+    /// as a dock tap does.
+    pub(in super::super) fn home_tune(&mut self, tune: HomeTune, cx: &mut Context<Self>) {
+        // Every activation supersedes the tune work before it, including
+        // one that sends nothing: a lookup still running is dropped.
+        self.playback.cancel_zap();
+        let watch = super::super::pocket_ui::watch_profile(self.host.form_factor(), self.profile);
+        let selected = self
+            .playback
+            .state
+            .selected
+            .as_ref()
+            .is_some_and(|target| target.channel == tune.channel);
+        match self.playback.state.phase {
+            // `(selected, Stopping)` means the owner is switching to the
+            // selected Channel and starts it once the old session stops,
+            // without changing fullscreen. A Tune of it now would be a
+            // same-Channel tune, which the owner turns into Fullscreen,
+            // and no other command plays it, so nothing is sent.
+            TvPlaybackPhase::Stopping if selected => {
+                if watch {
+                    self.pocket.show_watch();
+                }
+                return;
+            }
+            TvPlaybackPhase::Failed { .. } if selected => {
+                if watch {
+                    self.pocket.show_watch();
+                } else {
+                    self.playback_set_fullscreen(true);
+                }
+                return;
+            }
+            _ if selected && watch => {
+                self.pocket.show_watch();
+                return;
+            }
+            _ => {}
+        }
+        self.screen_tune(tune.generation, tune.channel, TuneAs::default(), cx);
+    }
+
+    /// Sends a tune the viewer chose on the Guide, Search or Home.
+    fn screen_tune(
+        &mut self,
+        generation: CatalogGeneration,
+        channel: ChannelId,
+        how: TuneAs,
+        cx: &mut Context<Self>,
+    ) {
+        self.tune(generation, channel, how, cx);
+        if !how.repeat {
+            // Every screen opens Watch on a portrait phone when the viewer
+            // tunes, not when the owner selects the Channel: the owner
+            // acknowledges no command, so no snapshot can be matched to the
+            // tune that caused it.
             self.pocket.tuned(self.host.form_factor(), self.profile);
         }
     }
 
+    /// Resolves and sends a tune.
     pub(super) fn tune(
         &mut self,
         generation: CatalogGeneration,
         channel: ChannelId,
-        prefer_quality: bool,
-        repeat: bool,
+        TuneAs {
+            prefer_quality,
+            repeat,
+        }: TuneAs,
         cx: &mut Context<Self>,
     ) {
         if repeat {

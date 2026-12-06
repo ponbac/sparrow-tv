@@ -155,6 +155,7 @@ impl HomeScreen {
         if self.offers_open_guide() == offered {
             return;
         }
+        self.revision = self.revision.wrapping_add(1);
         // The scroll is clamped to the new content height. Focus is followed
         // only when it had to leave Open the guide, so a viewer who
         // scrolled away from a focused card stays where they scrolled.
@@ -184,6 +185,7 @@ impl HomeScreen {
         let follow = !self.on_toolbar && self.focus_in_place();
         self.metrics = metrics;
         self.viewport.height = metrics.height;
+        self.revision = self.revision.wrapping_add(1);
         self.reveal(follow);
     }
 

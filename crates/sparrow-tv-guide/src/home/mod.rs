@@ -181,6 +181,7 @@ pub struct HomeScreen {
     viewport: VerticalViewport,
     metrics: HomeMetrics,
     reads: Vec<HomeRead>,
+    revision: u64,
 }
 
 impl HomeScreen {
@@ -205,7 +206,17 @@ impl HomeScreen {
             viewport: VerticalViewport::default(),
             metrics: HomeMetrics::default(),
             reads: Vec::new(),
+            revision: 0,
         }
+    }
+
+    /// Home's one change signal for what it draws besides focus and
+    /// scrolling: the rows, the state, whether Open the guide follows the
+    /// rows, and the metrics. It advances on every rebuild, on every change
+    /// of the metrics, and on a change of the toolbar's controls that adds
+    /// or removes Open the guide.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn generation(&self) -> Option<CatalogGeneration> {
@@ -311,7 +322,8 @@ impl HomeScreen {
         }
     }
 
-    /// Accepts a finished read.
+    /// Accepts a finished read. A host learns of a change from
+    /// [`Self::revision`].
     pub fn events_completed(&mut self, completion: EventsCompletion) {
         if self.read.outstanding != Some(completion.id) {
             return;
@@ -411,6 +423,7 @@ impl HomeScreen {
 
     /// Rebuilds the rows from the read Events and places focus again.
     fn rebuild(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         let cards: Vec<EventCard> = self
             .events
             .iter()

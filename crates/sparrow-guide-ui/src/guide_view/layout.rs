@@ -5,6 +5,8 @@
 //! units, choose a legible unit size in logical pixels, and let the canvas width
 //! and the band, dock and board geometry follow the window.
 
+use std::ops::Range;
+
 use gpui::{Div, FontWeight, IntoElement, ParentElement, Pixels, Size, Styled, div, px, svg};
 use sparrow_tv_guide::guide_screen::{BoardGeometry, BoardMetrics, ScreenFocus};
 
@@ -680,6 +682,39 @@ pub(crate) fn contains([x, y, width, height]: [f32; 4], [px, py]: [f32; 2]) -> b
 #[derive(Clone, Copy, Default)]
 pub(super) struct RowScroll(f32);
 
+/// A sheet's list position. The wheel moves it freely; the next key press
+/// brings focus back into view.
+pub(in super::super) struct SheetViewport {
+    pub(super) scroll: RowScroll,
+    /// Cleared by the scroll wheel; the next key press reveals focus again.
+    follow_focus: bool,
+}
+
+impl Default for SheetViewport {
+    fn default() -> Self {
+        Self {
+            scroll: RowScroll::default(),
+            follow_focus: true,
+        }
+    }
+}
+
+impl SheetViewport {
+    pub(in super::super) fn scroll(&mut self, rows: f32) {
+        self.scroll.advance(rows);
+        self.follow_focus = false;
+    }
+
+    pub(in super::super) fn follow_focus(&mut self) {
+        self.follow_focus = true;
+    }
+
+    /// Whether focus is to be revealed: not after the wheel moved the list.
+    pub(super) fn following(&self) -> bool {
+        self.follow_focus
+    }
+}
+
 impl RowScroll {
     pub(super) fn offset(self) -> f32 {
         self.0
@@ -689,14 +724,28 @@ impl RowScroll {
         self.0 = (self.0 + rows).max(0.);
     }
 
+    /// [`Self::reveal_span`] for a list of `count` whole rows with
+    /// `capacity` of them in sight.
     pub(super) fn reveal(&mut self, count: usize, capacity: usize, target: Option<usize>) {
-        self.0 = self.0.min(count.saturating_sub(capacity) as f32);
-        // With no room for a row, no offset can show the target.
-        if let Some(row) = target.filter(|_| capacity > 0) {
-            self.0 = self
-                .0
-                .clamp((row + 1).saturating_sub(capacity) as f32, row as f32);
+        self.reveal_span(
+            count as f32,
+            capacity as f32,
+            target.map(|row| row as f32..(row + 1) as f32),
+        );
+    }
+
+    /// Reveals `target` in a list `content` long with `view` of it in sight,
+    /// all three in rows, which need not be whole: a list whose rows differ
+    /// in height measures them in one pitch. The limit is applied last, so
+    /// the target never moves the offset past the list's end.
+    pub(super) fn reveal_span(&mut self, content: f32, view: f32, target: Option<Range<f32>>) {
+        let limit = (content - view).max(0.);
+        // With no room in sight, no offset can show the target.
+        if let Some(target) = target.filter(|_| view > 0.) {
+            // A target taller than the view shows its top.
+            self.0 = self.0.max(target.end - view).min(target.start);
         }
+        self.0 = self.0.clamp(0., limit);
     }
 
     pub(super) fn first(self) -> usize {

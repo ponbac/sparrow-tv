@@ -6,10 +6,12 @@ pub(crate) mod ambient;
 pub(super) mod arrival;
 pub(super) mod band;
 pub(super) mod board;
+mod carrier_sheet;
 mod channel_icon;
 mod glow;
 mod group_slide;
 mod groups;
+pub(super) mod home;
 mod layout;
 pub use layout::FormFactor;
 use layout::{BAND_TOP, CARD_GAP, GUTTER, POCKET_GUTTER, WatchGeometry};
@@ -20,6 +22,7 @@ mod pocket;
 pub(crate) use minute::{MinuteFrame, MinuteSample, MinuteTick};
 pub(crate) use pocket::{
     PocketTool, idle_band, toolbar as pocket_toolbar, toolbar_hit as pocket_toolbar_hit,
+    tools as pocket_tools,
 };
 pub(super) mod playback;
 pub(super) mod playing_marker;
@@ -32,10 +35,15 @@ pub(super) mod timeline;
 
 use std::sync::Arc;
 
+pub(super) use carrier_sheet::{
+    CarrierHit, ENTRY_PITCH as CARRIER_PITCH, hit as carrier_sheet_hit, render as carrier_sheet,
+    sheet_chip_lines as carrier_chip_lines,
+};
 pub(super) use channel_icon::family_icon;
 pub(crate) use group_slide::{GroupSlide, SlideFrame};
-pub(super) use groups::{GroupViewport, group_filter_rect, group_sheet, group_sheet_hit};
+pub(super) use groups::{group_filter_rect, group_sheet, group_sheet_hit};
 pub(crate) use lane::LaneViewport;
+pub(super) use layout::SheetViewport;
 pub(super) use search_panel::{
     SearchFrame, SearchHit, SearchPanel, SearchViewport, search_editor_rect, search_hit,
 };
@@ -121,6 +129,10 @@ pub(super) struct GuideBand<'a> {
     pub(super) update_pill: Option<&'a str>,
     pub(super) update_badge: bool,
     pub(super) refresh: SourcesRefresh,
+    /// Home is shown: the Switch control reads "Guide".
+    pub(super) home: bool,
+    /// The focused Home card, previewed in place of a Channel.
+    pub(super) event: Option<&'a home::EventPreview>,
 }
 
 #[derive(Clone, Eq, PartialEq)]
