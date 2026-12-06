@@ -3,6 +3,4 @@ bun = "1.4.5"
 cargo-nextest = "0.9.152"
 java = "temurin-17.0.20+8"
 just = "1.58.0"
-# Node runs the Hub's wrangler and vitest (they need >= 22.12); only the hub CI job installs it.
-node = "24.23.0"
 shellcheck = "0.11.0"

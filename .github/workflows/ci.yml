@@ -121,6 +121,8 @@ jobs:
           version: 2026.8.12
           sha256: f2092b1e67f0abc8803d3be120dd2bc5b656dd99680ba3159f710e149da10d05
           cache: false
+          # hub/mise.toml adds the Node pin on top of the root tools.
+          working_directory: hub
           install_args: bun just node
 
       - name: Run Hub checks
