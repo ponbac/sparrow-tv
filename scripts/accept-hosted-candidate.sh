@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 bun_path="$(mise which bun)"
 bun_path="$(readlink -f "$bun_path")"
-[[ "$bun_path" == */.local/share/mise/installs/bun/1.4.0/bin/bun && "$(sha256sum "$bun_path" | cut -d' ' -f1)" == "33d56b070be6a9e3da0ab013038b43d1645d0534ca811ecdba4472599117eb4b" ]] || { echo "the pinned Bun runtime is unavailable or altered" >&2; exit 2; }
+[[ "$bun_path" == */.local/share/mise/installs/bun/1.4.5/bin/bun && "$(sha256sum "$bun_path" | cut -d' ' -f1)" == "f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083" ]] || { echo "the pinned Bun runtime is unavailable or altered" >&2; exit 2; }
 readonly bun_path
 export PATH=/usr/bin:/bin
 for ambient in DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_CONFIG DOCKER_CLI_PLUGIN_EXTRA_DIRS; do

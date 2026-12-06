@@ -8,7 +8,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 RUN cargo build --release --locked -p sparrow-server --bin sparrow-server
 
-FROM oven/bun:1.4.0@sha256:18639686662e5cd8a963ffb967dd130034a2a2d076a52e65dfd4fe18f75cc038 AS app-builder
+FROM oven/bun:1.4.5@sha256:7c8e62d7fb0b0b5178cc4396ed24f026591ddbff6ce654ff1022acf195bb581b AS app-builder
 WORKDIR /workspace/app
 
 COPY app/package.json app/bun.lockb ./
