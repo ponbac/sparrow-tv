@@ -32,7 +32,10 @@ export const SPORTS = {
   not_sport: 'Not a sports broadcast: news, film, series, entertainment or a studio show',
 } as const satisfies Record<string, string>
 
-/** A Sport id; the wire, the cache and the decision model share this closed set. */
+/**
+ * A Sport id; the wire, the cache and the decision model share this closed set. A client
+ * reads an id it does not know as `other_sport`, so adding a Sport breaks no client.
+ */
 export type SportId = keyof typeof SPORTS
 
 /** All Sport ids in declaration order. */

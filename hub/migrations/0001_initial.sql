@@ -2,9 +2,11 @@
 -- The Hub never stores Playback Sources, source locations, provider URLs or credentials.
 -- Sport ids are not constrained here: the wire and row parsers own that set, and
 -- SQLite cannot change a CHECK without rebuilding the table.
+-- Nothing prunes these tables yet: enrichment rows are about 200 bytes and Follows a
+-- small set, far inside D1 Free's 500 MB; Watch History grows with viewing.
 
 -- One row per cache key: SHA-256 hex of the model's cache identity (model id and the
--- exact question) and the exact classifier input (see README "Cache key"). A row
+-- exact question) and the exact classifier input (see `cacheKeyOf`). A row
 -- exists only for a completed classification; model errors are never cached as
 -- answers. A key keeps the most confident answer ever stored for it (on equal
 -- confidence the lower Sport id) and the latest classification time, which schedules

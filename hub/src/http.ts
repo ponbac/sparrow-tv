@@ -5,7 +5,10 @@
 import type { z } from 'zod'
 import { err, ok, type Result } from './result'
 
-/** Largest accepted request body, in bytes. */
+/**
+ * Largest accepted request body, in bytes. Workers Free accepts up to 100 MB; this cap
+ * bounds what is buffered and parsed before a route's item and text limits apply.
+ */
 const MAX_BODY_BYTES = 256 * 1024
 
 /** Every stable error `code` the Hub returns. */
