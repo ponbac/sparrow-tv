@@ -3,6 +3,11 @@
 //! The owner emits ordered, timestamped viewing signals where it already
 //! changes state. A pure recorder turns them into checkpoints and
 //! closed records, and one driver task applies those to the private store.
+//!
+//! The signals come from the owner rather than from its snapshots because it
+//! drains several commands before it publishes one: an observer of snapshots
+//! can miss a stop followed by a tune, and would have to guess meaning from
+//! a snapshot's shape.
 
 mod driver;
 mod recorder;
@@ -81,6 +86,10 @@ pub struct WatchPolicy {
 }
 
 impl WatchPolicy {
+    /// A minute keeps a Channel zapped past out of the history. Five minutes
+    /// bounds the playing time lost when the process dies while playing.
+    /// Thirty minutes is how long a pause or standby may last and still be
+    /// the same viewing.
     pub const STANDARD: Self = Self {
         minimum: Duration::from_secs(60),
         checkpoint_interval: Duration::from_secs(5 * 60),

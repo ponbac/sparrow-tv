@@ -22,7 +22,9 @@ pub(crate) struct Moment {
 pub(crate) struct Opening {
     pub(crate) id: WatchRecordId,
     pub(crate) channel: WatchedChannel,
-    /// The catalog's own family of the Channel, captured now.
+    /// The catalog's own family of the Channel, captured now. It is the
+    /// guide row, never a comparison of names: a family folds case and
+    /// spacing, and two Channels with one name can be two families.
     pub(crate) family: Box<[ChannelId]>,
 }
 
@@ -139,7 +141,8 @@ impl Recorder {
     }
 
     /// Leaving `Playing` writes anything unsaved, so the checkpoint is
-    /// current before the app can be hidden.
+    /// current before the app can be hidden. Android has no exit hook, so
+    /// that checkpoint may be the viewing's last.
     pub(crate) fn picture_lost(&mut self, moment: Moment) -> Option<RecorderEffect> {
         self.open.as_mut()?.stop_playing(moment);
         let open = self.open.as_ref()?;

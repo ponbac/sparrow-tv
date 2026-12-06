@@ -5,7 +5,9 @@
 //! records and is rewritten only when a viewing closes. `watch-open-v1.json`
 //! checkpoints the one viewing still open. Closing writes the history before
 //! it removes the checkpoint, so a close interrupted between the two is
-//! finished at the next load without a duplicate. A file this build cannot
+//! finished at the next load without a duplicate. The open viewing has a
+//! small file of its own so that checkpointing it every few minutes never
+//! rewrites a history of thousands of records. A file this build cannot
 //! read as version 1 is never overwritten: recording is off for the run.
 
 use std::{
@@ -471,7 +473,9 @@ fn remove_checkpoint(root: &Path) -> Result<(), WatchHistoryError> {
 }
 
 /// The one text projection every Watch History field passes through when a
-/// record is created. `None` refuses text holding `://`. Whitespace and the
+/// record is created. Records are uploaded as they are, and one field an
+/// upload refuses would fail its whole batch, so text is made safe once,
+/// here. `None` refuses text holding `://`. Whitespace and the
 /// byte order mark, which JavaScript's `trim()` also removes, are trimmed
 /// after the cut, so projecting the result again changes nothing.
 fn project_text(text: &str, max_bytes: usize) -> Option<String> {
@@ -501,7 +505,8 @@ enum Stored<T> {
 
 /// Establishes the version before anything else, without rejecting unknown
 /// fields. Anything but version 1, or a version that cannot be established,
-/// is unreadable and must be left untouched.
+/// is unreadable and must be left untouched: it may be a newer build's
+/// history, which running an older build must not destroy.
 fn read_version_1<T: DeserializeOwned>(
     root: &Path,
     name: &str,
@@ -561,7 +566,8 @@ struct HistoryFile<'a> {
 
 impl HistoryFile<'_> {
     /// Drops only the records this build could not have written, and keeps
-    /// the newest [`MAX_WATCH_RECORDS`] of the rest.
+    /// the newest [`MAX_WATCH_RECORDS`] of the rest. Each record is checked
+    /// on its own, so one bad record costs only itself.
     fn into_records(self) -> Vec<WatchRecord> {
         let mut records: Vec<WatchRecord> = self
             .records
