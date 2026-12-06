@@ -17,7 +17,7 @@ use sparrow_tv_guide::{
     setup::{CatalogProgress, DraftView, SetupField, SetupMessage},
 };
 
-use super::{GuideSurface, hub_flow::HubDraft};
+use super::{GuideSurface, HubDiagnostics, hub_flow::HubDraft};
 use sparrow_hub_client::{HubRevision, HubState};
 use sparrow_installed_catalog::{SavedSourceLocations, WatchHistoryState};
 
@@ -64,7 +64,7 @@ pub(super) struct SourceFlow {
     /// An edit or a clear the Activity has yet to report on, in either draft.
     pub(super) request: Option<FieldRequest>,
     refreshing: bool,
-    diagnostics: Option<String>,
+    pub(super) diagnostics: Option<String>,
     copy_attempt: u64,
     copy: DiagnosticCopy,
     /// What the sheet reports. Only its methods change it.
@@ -1129,6 +1129,7 @@ impl GuideSurface {
                                 status,
                                 self.screen.families().len(),
                                 self.screen.group_roster().len(),
+                                self.catalog.hub_diagnostics(),
                             )
                         })
                     };
@@ -1470,7 +1471,12 @@ fn next_source_focus(
 // The `sparrow-safe-diagnostics/v1` status projection, with counts of the rows
 // loaded by this Guide.
 // The sheet displays and copies one snapshot captured when Diagnostics opens.
-fn safe_source_diagnostics(status: &CatalogStatus, families: usize, groups: usize) -> String {
+fn safe_source_diagnostics(
+    status: &CatalogStatus,
+    families: usize,
+    groups: usize,
+    hub: HubDiagnostics,
+) -> String {
     let configuration = status.configuration();
     let configured = |present| if present { "configured" } else { "absent" };
     let mut lines = vec![
@@ -1496,6 +1502,8 @@ fn safe_source_diagnostics(status: &CatalogStatus, families: usize, groups: usiz
     }
     lines.push(format!("guide.loaded-families={families}"));
     lines.push(format!("guide.loaded-groups={groups}"));
+    lines.push(format!("hub.state={}", hub.state));
+    lines.push(format!("hub.contact-age-seconds={}", hub.age()));
     lines.join("\n")
 }
 

@@ -76,6 +76,36 @@ pub struct GuideDiagnostics {
     pub page_status: Option<PageStatus>,
 }
 
+/// How the connection to the Hub stands, for diagnostics: the status's name
+/// and how long ago a check last succeeded. Never the address or the token.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HubDiagnostics {
+    /// [`sparrow_hub_client::HubStatus::name`].
+    pub state: &'static str,
+    /// Whole seconds since the last successful check in this run.
+    pub contact_age_seconds: Option<u64>,
+}
+
+impl HubDiagnostics {
+    pub(crate) fn of(state: &HubState) -> Self {
+        Self {
+            state: state.status().name(),
+            contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
+        }
+    }
+
+    /// The contact age as Copy diagnostics and the Activity dump write it.
+    fn age(self) -> String {
+        self.contact_age_seconds
+            .map_or_else(|| "none".to_owned(), |age| age.to_string())
+    }
+
+    /// The Hub fields of the Shield Activity dump.
+    pub fn hub_fields(&self) -> String {
+        format!("hub={} hub_age={}", self.state, self.age())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct WorkflowDiagnostics {
     pub search: SearchView,

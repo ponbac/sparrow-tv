@@ -27,7 +27,7 @@ use sparrow_installed_playback::{
     watch_history::{WatchPolicy, record_watch_history},
 };
 
-use crate::{GuideDiagnostics, PlaybackHost, WorkflowDiagnostics};
+use crate::{GuideDiagnostics, HubDiagnostics, PlaybackHost, WorkflowDiagnostics};
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::search::{SearchCompletion, SearchRead};
 use tokio::{
@@ -336,6 +336,11 @@ impl Catalog {
 
     pub fn guide_diagnostics(&self) -> (GuideDiagnostics, WorkflowDiagnostics) {
         (*self.guide.lock().unwrap(), *self.workflows.lock().unwrap())
+    }
+
+    /// How the Hub connection stands now, for every diagnostic that names it.
+    pub fn hub_diagnostics(&self) -> HubDiagnostics {
+        HubDiagnostics::of(&self.state.hub_state.borrow())
     }
 
     fn ensure_worker(&self) -> Option<&Worker> {

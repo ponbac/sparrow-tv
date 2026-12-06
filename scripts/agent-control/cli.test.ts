@@ -163,6 +163,7 @@ describe("Agent Control CLI real Unix sockets", () => {
     response.result.diagnostics.extra = token;
     response.result.diagnostics.media.extra = token;
     response.result.guide.extra = token;
+    response.result.guide.hub.extra = token;
     const result = await withSocket(
       (socket) => socket.end(JSON.stringify(response) + "\n"),
       ["snapshot"],
@@ -257,6 +258,31 @@ describe("Agent Control CLI real Unix sockets", () => {
     }, waitArgs);
     expect(result.code).toBe(0);
     expect(sample).toBe(2);
+  });
+
+  test("snapshots carry how long ago the Hub last answered", async () => {
+    const response = JSON.parse(snapshot(100, 10));
+    response.result.guide.hub = { state: "ok", contactAgeSeconds: 180 };
+    const result = await withSocket(
+      (socket) => socket.end(JSON.stringify(response) + "\n"),
+      ["snapshot"],
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout).result.guide.hub).toEqual({
+      state: "ok",
+      contactAgeSeconds: 180,
+    });
+  });
+
+  test("an app from before the Hub still answers snapshot", async () => {
+    const response = JSON.parse(snapshot(100, 10));
+    delete response.result.guide.hub;
+    const result = await withSocket(
+      (socket) => socket.end(JSON.stringify(response) + "\n"),
+      ["snapshot"],
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(response);
   });
 
   test("an app from before guide still answers snapshot and wait", async () => {

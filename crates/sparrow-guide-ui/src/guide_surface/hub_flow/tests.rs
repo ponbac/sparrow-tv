@@ -48,6 +48,8 @@ struct Calls {
     closed_editors: Vec<u64>,
     /// Presses that ended the open editor as a press elsewhere does.
     cancelled: usize,
+    /// What Copy diagnostics put on the clipboard.
+    copied: Vec<String>,
 }
 
 struct HubTestHost {
@@ -125,8 +127,9 @@ impl GuideHost for HubTestHost {
         self.form_factor
     }
     fn finish(&self, _: &mut Window) {}
-    fn copy_diagnostics(&self, _: ClipboardTarget, _: &str, _: &mut App) -> bool {
-        false
+    fn copy_diagnostics(&self, _: ClipboardTarget, text: &str, _: &mut App) -> bool {
+        self.calls.borrow_mut().copied.push(text.to_owned());
+        true
     }
 }
 
@@ -923,6 +926,57 @@ fn test_connection_checks_the_saved_hub_and_remove_needs_a_second_press(cx: &mut
         "a fresh Hub draft"
     );
     assert_eq!(fake.requests().len(), 1, "a removal makes no request");
+}
+
+#[gpui::test]
+fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestAppContext) {
+    const ALLOWED: &str = r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#;
+    let fake = Fake::start("405 Method Not Allowed", "Allow: POST\r\n", ALLOWED);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+    // What Copy diagnostics put on the clipboard, the Activity dump's Hub
+    // fields and the Hub diagnostics themselves, as text.
+    let report = |cx: &mut TestAppContext| {
+        world.activate(cx, SourceFocus::Diagnostics);
+        let shown = world
+            .view(cx, |view| view.source.as_ref()?.diagnostics.clone())
+            .expect("Diagnostics opened");
+        world.activate(cx, SourceFocus::CopyDiagnostics);
+        let copied = world.host.calls.borrow().copied.last().cloned();
+        assert_eq!(copied.as_ref(), Some(&shown), "Copy copies what is shown");
+        world.activate(cx, SourceFocus::Diagnostics);
+        let hub = world.catalog.hub_diagnostics();
+        let text = format!("{shown}\n{}\n{hub:?}", hub.hub_fields());
+        for private in [fake.host(), "127.0.0.1", TOKEN] {
+            assert!(!text.contains(private), "{text}");
+        }
+        (shown, hub.hub_fields())
+    };
+
+    let (copied, dump) = report(cx);
+    let lines: Vec<_> = copied.lines().collect();
+    assert_eq!(
+        lines[lines.len() - 2..],
+        ["hub.state=unchecked", "hub.contact-age-seconds=none"]
+    );
+    assert_eq!(dump, "hub=unchecked hub_age=none");
+
+    world
+        .window
+        .update(cx, |view, _, _| view.focus_source(SourceFocus::HubTest))
+        .unwrap();
+    world.press(cx, ScreenKey::Activate);
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Connected);
+    let (copied, dump) = report(cx);
+    let lines: Vec<_> = copied.lines().collect();
+    assert_eq!(lines[lines.len() - 2], "hub.state=ok");
+    // The age is the real time since the check, so only its form is fixed.
+    let age = |text: &str, prefix: &str| {
+        text.strip_prefix(prefix)
+            .and_then(|age| age.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("{text}"))
+    };
+    assert!(age(lines[lines.len() - 1], "hub.contact-age-seconds=") < 60);
+    assert!(age(&dump, "hub=ok hub_age=") < 60);
 }
 
 /// The Hub's answer to a check it accepts.

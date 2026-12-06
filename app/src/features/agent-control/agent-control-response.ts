@@ -53,6 +53,25 @@ const guide = z.object({
     later: count,
   }),
   history: z.enum(["loading", "ready", "off"]),
+  // Optional so the CLI still reads an installed app from before the Hub.
+  // Never the Hub's address or token.
+  hub: z
+    .object({
+      state: z.enum([
+        "loading",
+        "off",
+        "unchecked",
+        "checking",
+        "removing",
+        "ok",
+        "unreachable",
+        "refused",
+        "misconfigured",
+        "unexpected",
+      ]),
+      contactAgeSeconds: count.nullable(),
+    })
+    .optional(),
 });
 const snapshot = z.object({
   _tag: z.literal("snapshot"),
