@@ -31,6 +31,7 @@ struct Engine {
     transport_open: bool,
     picture_open: bool,
     retained_picture: Option<TvPresentationKey>,
+    presented: Option<TvPresentationKey>,
     fail_start_picture: bool,
     fail_open: VecDeque<PlaybackAccessError>,
     blocked_open: Option<oneshot::Receiver<()>>,
@@ -170,7 +171,7 @@ impl TvPresentation for Fixture {
 
     fn start(
         &self,
-        _: TvPresentationKey,
+        key: TvPresentationKey,
         _: AndroidPlaybackViewport,
         _: AndroidPlaybackControls,
     ) -> TvPresentationFuture<()> {
@@ -183,6 +184,7 @@ impl TvPresentation for Fixture {
                 return Err(AndroidPlaybackError);
             }
             engine.retained_picture = None;
+            engine.presented = Some(key);
             engine.picture_open = true;
             Ok(())
         })
@@ -712,6 +714,7 @@ async fn viewport_bursts_leave_the_command_queue_available() {
         commands,
         pending_viewports: Arc::clone(&owner.pending_viewports),
         snapshot: owner.published.subscribe(),
+        viewings: None,
     };
     for left in 0..100 {
         let dock = AndroidPlaybackViewport::parse(left, 0, 100, 100, false).unwrap();
@@ -729,6 +732,7 @@ async fn source_change_confirms_release_and_fences_tune_until_the_guard_drops() 
         pending_viewports: Arc::clone(&owner.pending_viewports),
         commands: commands.clone(),
         snapshot,
+        viewings: None,
     };
     let owner_task = tokio::spawn(owner.run(inbox));
     runner.host_visibility(1, true).await.unwrap();
@@ -1345,5 +1349,597 @@ async fn generic_presentation_ack_errors_use_the_recovery_budget_without_downgra
             "{operation}"
         );
         assert!(!fixture.0.lock().unwrap().transport_open);
+    }
+}
+
+mod viewing_signals {
+    use crate::{
+        AudioTrack, AudioTrackId,
+        selected_transport_stream::AudioCodec,
+        watch_history::{ViewingMessage, ViewingReporter, ViewingSignal},
+    };
+    use chrono::{DateTime, Utc};
+    use sparrow_core::{Clock, SystemClock};
+
+    use super::*;
+
+    use ViewingSignal::{PictureConfirmed, PictureLost, SessionEnded};
+
+    fn recorded() -> (Arc<Fixture>, Owner, mpsc::UnboundedReceiver<ViewingMessage>) {
+        recorded_with(Arc::new(SystemClock))
+    }
+
+    fn recorded_with(
+        wall: Arc<dyn Clock>,
+    ) -> (Arc<Fixture>, Owner, mpsc::UnboundedReceiver<ViewingMessage>) {
+        let fixture = Arc::new(Fixture::default());
+        let (viewings, signals) = mpsc::unbounded_channel();
+        let owner = fixture
+            .owner()
+            .with_viewing_signals(ViewingReporter::new(viewings, wall));
+        (fixture, owner, signals)
+    }
+
+    /// A wall clock the test sets by hand.
+    struct SetClock(Mutex<DateTime<Utc>>);
+
+    #[async_trait::async_trait]
+    impl Clock for SetClock {
+        fn now(&self) -> DateTime<Utc> {
+            *self.0.lock().unwrap()
+        }
+
+        async fn wait_until(&self, _: DateTime<Utc>) {}
+    }
+
+    /// The signals sent since the last call, checking that time never runs
+    /// backwards.
+    fn take(signals: &mut mpsc::UnboundedReceiver<ViewingMessage>) -> Vec<ViewingSignal> {
+        let mut taken = Vec::new();
+        let mut last = None;
+        while let Ok(message) = signals.try_recv() {
+            let ViewingMessage::Signal { at, signal, .. } = message else {
+                panic!("the owner sends only signals");
+            };
+            assert!(last.is_none_or(|last| last <= at));
+            last = Some(at);
+            taken.push(signal);
+        }
+        taken
+    }
+
+    fn confirmed(number: u32) -> ViewingSignal {
+        PictureConfirmed(target(number).channel)
+    }
+
+    /// A visible host and a confirmed picture of Channel 1.
+    async fn playing() -> (
+        Arc<Fixture>,
+        Owner,
+        mpsc::UnboundedReceiver<ViewingMessage>,
+        TvPresentationKey,
+    ) {
+        let (fixture, mut owner, mut signals) = recorded();
+        visible(&mut owner, 1).await;
+        let key = tune(&mut owner, target(1)).await;
+        assert_eq!(take(&mut signals), [confirmed(1)]);
+        (fixture, owner, signals, key)
+    }
+
+    /// Tunes while a session is still open: the old one is released first.
+    async fn retune(owner: &mut Owner, target: TvTuneTarget) {
+        owner
+            .command(Command::Tune {
+                target,
+                repeat: false,
+            })
+            .await;
+        assert!(owner.drive().await);
+        open(owner).await;
+        assert!(owner.drive().await);
+        let key = owner.current_picture().unwrap().clone();
+        owner
+            .presentation_event(&key, TvPresentationEvent::FirstFrame, Instant::now())
+            .await;
+        assert_eq!(owner.snapshot.phase, Phase::Playing);
+    }
+
+    #[tokio::test]
+    async fn a_signal_carries_the_wall_clock_read_at_its_transition() {
+        let noon = DateTime::parse_from_rfc3339("2026-12-05T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let wall = Arc::new(SetClock(Mutex::new(noon)));
+        let (_, mut owner, mut signals) = recorded_with(wall.clone());
+        visible(&mut owner, 1).await;
+        tune(&mut owner, target(1)).await;
+        owner.command(Command::Pause).await;
+        // The clock moves on before the queue is read.
+        *wall.0.lock().unwrap() = noon + Duration::from_secs(3_600);
+        let walls: Vec<DateTime<Utc>> = std::iter::from_fn(|| signals.try_recv().ok())
+            .map(|message| match message {
+                ViewingMessage::Signal { wall, .. } => wall,
+                ViewingMessage::Flush(_) => panic!("the owner sends only signals"),
+            })
+            .collect();
+        assert_eq!(walls, [noon, noon]);
+    }
+
+    /// A status poll hands the owner the instant the poll began; the picture
+    /// is confirmed only after the host has acknowledged, and the viewing
+    /// starts there, on both clocks.
+    #[tokio::test]
+    async fn a_picture_is_confirmed_when_the_transition_happens_not_when_its_poll_began() {
+        let (_, mut owner, mut signals) = recorded();
+        visible(&mut owner, 1).await;
+        owner
+            .command(Command::Tune {
+                target: target(1),
+                repeat: false,
+            })
+            .await;
+        open(&mut owner).await;
+        assert!(owner.drive().await);
+        let key = owner.current_picture().unwrap().clone();
+        let poll_began = Instant::now();
+        let transition_after = std::time::Instant::now();
+        owner
+            .presentation_event(&key, TvPresentationEvent::FirstFrame, poll_began)
+            .await;
+        let Ok(ViewingMessage::Signal { at, signal, .. }) = signals.try_recv() else {
+            panic!("the first picture is reported");
+        };
+        assert_eq!(signal, confirmed(1));
+        assert!(at >= transition_after);
+    }
+
+    #[tokio::test]
+    async fn stopping_ends_the_session_once() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        owner.command(Command::Stop).await;
+        assert!(owner.drive().await);
+        assert_eq!(owner.snapshot.phase, Phase::Idle);
+        assert_eq!(take(&mut signals), [PictureLost, SessionEnded]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_then_a_tune_to_the_same_channel_ends_between_two_pictures() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        owner.command(Command::Stop).await;
+        retune(&mut owner, target(1)).await;
+        assert_eq!(
+            take(&mut signals),
+            [PictureLost, SessionEnded, confirmed(1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retune_or_quality_switch_does_not_end_the_session() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        retune(&mut owner, target(2)).await;
+        assert_eq!(take(&mut signals), [PictureLost, confirmed(2)]);
+    }
+
+    #[tokio::test]
+    async fn an_early_stall_falls_back_to_the_lower_variant_without_ending() {
+        let (_, mut owner, mut signals) = recorded();
+        visible(&mut owner, 1).await;
+        let high = TvTuneTarget {
+            quality: Some(ChannelQuality::Fhd),
+            lower: Some(TvQualityVariant {
+                channel: target(2).channel,
+                quality: ChannelQuality::Hd,
+            }),
+            ..target(1)
+        };
+        let key = tune(&mut owner, high).await;
+        owner
+            .command(Command::PresentationEvent {
+                key,
+                event: TvPresentationEvent::StreamInterrupted,
+            })
+            .await;
+        assert_eq!(
+            owner.snapshot.quality_fallback.map(|(_, to)| to),
+            Some(ChannelQuality::Hd)
+        );
+        open(&mut owner).await;
+        assert!(owner.drive().await);
+        let key = owner.current_picture().unwrap().clone();
+        owner
+            .presentation_event(&key, TvPresentationEvent::FirstFrame, Instant::now())
+            .await;
+        assert_eq!(
+            take(&mut signals),
+            [confirmed(1), PictureLost, confirmed(2)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_user_pause_loses_the_picture_and_hiding_reports_nothing_more() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        owner.command(Command::Pause).await;
+        assert_eq!(take(&mut signals), [PictureLost]);
+        owner.host_stopped(1, false, false).await.unwrap();
+        assert_eq!(owner.snapshot.phase, Phase::Paused(TvPauseCause::User));
+        visible(&mut owner, 2).await;
+        assert_eq!(take(&mut signals), []);
+    }
+
+    #[tokio::test]
+    async fn hiding_a_playing_picture_loses_it() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        owner.host_stopped(1, false, false).await.unwrap();
+        assert_eq!(
+            owner.snapshot.phase,
+            Phase::Paused(TvPauseCause::Visibility)
+        );
+        assert_eq!(take(&mut signals), [PictureLost]);
+    }
+
+    #[tokio::test]
+    async fn a_handoff_between_visible_hosts_is_not_a_departure() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        visible(&mut owner, 2).await;
+        open(&mut owner).await;
+        assert!(owner.drive().await);
+        let key = owner.current_picture().unwrap().clone();
+        owner
+            .presentation_event(&key, TvPresentationEvent::FirstFrame, Instant::now())
+            .await;
+        owner.host_stopped(1, false, false).await.unwrap();
+        assert_eq!(take(&mut signals), [PictureLost, confirmed(1)]);
+    }
+
+    #[tokio::test]
+    async fn finishing_the_activity_ends_the_session() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        owner.command(Command::HostFinished(1)).await;
+        assert_eq!(take(&mut signals), [PictureLost, SessionEnded]);
+    }
+
+    #[tokio::test]
+    async fn recovery_and_restart_lose_the_picture_without_ending() {
+        let (_, mut owner, mut signals, key) = playing().await;
+        owner
+            .presentation_event(&key, TvPresentationEvent::StreamInterrupted, Instant::now())
+            .await;
+        assert!(matches!(owner.snapshot.phase, Phase::Recovering { .. }));
+        assert_eq!(take(&mut signals), [PictureLost]);
+
+        let (_, mut owner, mut signals, _) = playing().await;
+        owner.command(Command::Restart).await;
+        assert_eq!(owner.snapshot.phase, Phase::Starting);
+        assert_eq!(take(&mut signals), [PictureLost]);
+    }
+
+    #[tokio::test]
+    async fn replacing_the_audio_track_loses_the_picture_without_ending() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        let track = AudioTrackId::parse(format!("atrk1_{:032x}", 7)).unwrap();
+        owner.snapshot.audio = Some(TvPlaybackAudio {
+            tracks: vec![AudioTrack::fixture(
+                track.clone(),
+                None,
+                None,
+                AudioCodec::AacAdts,
+                false,
+            )],
+            selection: AudioSelection::None,
+            preference_status: None,
+        });
+        let token = owner.snapshot.transport_token.unwrap();
+        owner.command(Command::SelectAudio { token, track }).await;
+        assert_eq!(owner.snapshot.phase, Phase::ReplacingAudio);
+        assert_eq!(take(&mut signals), [PictureLost]);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_failure_ends_the_session() {
+        let (_, mut owner, mut signals, key) = playing().await;
+        owner
+            .presentation_event(&key, TvPresentationEvent::Ended, Instant::now())
+            .await;
+        assert!(matches!(owner.snapshot.phase, Phase::Failed { .. }));
+        assert_eq!(take(&mut signals), [PictureLost, SessionEnded]);
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_cleanup_ends_the_session() {
+        let (fixture, mut owner, mut signals, _) = playing().await;
+        fixture.0.lock().unwrap().fail_release = true;
+        owner
+            .command(Command::Tune {
+                target: target(2),
+                repeat: false,
+            })
+            .await;
+        assert!(owner.drive().await);
+        assert!(owner.cleanup_is_blocked());
+        assert_eq!(take(&mut signals), [PictureLost, SessionEnded]);
+    }
+
+    #[tokio::test]
+    async fn a_source_change_ends_the_session() {
+        let (_, mut owner, mut signals, _) = playing().await;
+        let (released, _confirmation) = oneshot::channel();
+        let (_guard, resume) = oneshot::channel();
+        owner
+            .command(Command::StopForSourceChange { released, resume })
+            .await;
+        assert_eq!(owner.snapshot.phase, Phase::Idle);
+        assert_eq!(take(&mut signals), [PictureLost, SessionEnded]);
+    }
+
+    #[tokio::test]
+    async fn closing_the_command_queue_ends_the_session() {
+        let (_, owner, mut signals, _) = playing().await;
+        let (commands, inbox) = mpsc::channel(1);
+        drop(commands);
+        owner.run(inbox).await;
+        assert_eq!(take(&mut signals), [PictureLost, SessionEnded]);
+    }
+}
+
+mod watch_history_end_to_end {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    use sparrow_core::{ChannelQuery, PageLimit, PageRequest};
+    use sparrow_installed_catalog::{InstalledCatalog, SourceConfigurationUpdate};
+
+    use futures_util::FutureExt;
+    use sparrow_core::ChannelSummary;
+
+    use crate::{
+        tv::TvPlaybackRunner,
+        watch_history::{
+            ViewingMessage, ViewingSignal, ViewingSignals, WatchPolicy, record_watch_history,
+        },
+    };
+
+    use super::*;
+
+    /// Serves one invented playlist once on loopback.
+    fn serve_playlist(body: &'static [u8]) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        });
+        (format!("http://{address}/catalog.m3u"), server)
+    }
+
+    /// An installed catalog of one invented Channel, `Fjord Sport HD`.
+    async fn fjord_catalog(data: &std::path::Path) -> (Arc<InstalledCatalog>, ChannelSummary) {
+        let catalog = InstalledCatalog::prepare(data)
+            .unwrap()
+            .finish_open()
+            .await
+            .unwrap();
+        let (location, server) = serve_playlist(
+            b"#EXTM3U\n#EXTINF:-1 group-title=\"Fjordline\",Fjord Sport HD\nhttps://media.fixture.invalid/fjord-sport\n",
+        );
+        catalog
+            .replace_configuration(SourceConfigurationUpdate::parse(location, None).unwrap())
+            .await
+            .unwrap();
+        server.join().unwrap();
+        let channel = catalog
+            .core()
+            .list_channels(ChannelQuery::all(PageRequest::first(
+                PageLimit::new(1).unwrap(),
+            )))
+            .unwrap()
+            .items()[0]
+            .clone();
+        (catalog, channel)
+    }
+
+    fn noon() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339("2026-12-05T12:00:00Z")
+            .unwrap()
+            .to_utc()
+    }
+
+    fn read_json(path: &std::path::Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_viewing_from_first_frame_to_stop_is_on_disk_after_the_flush() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+
+        let fixture = Arc::new(Fixture::default());
+        let (viewings, signals) = mpsc::unbounded_channel();
+        let runner = TvPlaybackRunner::launch(
+            &tokio::runtime::Handle::current(),
+            fixture.owner(),
+            Some(viewings),
+        );
+        let recording = tokio::spawn(record_watch_history(
+            Arc::clone(&catalog),
+            Some(ViewingSignals(signals)),
+            WatchPolicy {
+                minimum: Duration::ZERO,
+                ..WatchPolicy::STANDARD
+            },
+        ));
+        let commands = runner.commands();
+
+        runner.host_visibility(1, true).await.unwrap();
+        commands
+            .send(Command::SetViewports {
+                host: 1,
+                docked: AndroidPlaybackViewport::parse(40, 24, 640, 360, false).ok(),
+                fullscreen: None,
+            })
+            .await
+            .unwrap();
+        commands
+            .send(Command::Tune {
+                target: TvTuneTarget::new(channel.id().clone(), channel.number()),
+                repeat: false,
+            })
+            .await
+            .unwrap();
+        let mut updates = runner.subscribe();
+        updates
+            .wait_for(|state| state.transport_token.is_some())
+            .await
+            .unwrap();
+        let key = fixture.0.lock().unwrap().presented.clone().unwrap();
+        commands
+            .send(Command::PresentationEvent {
+                key,
+                event: TvPresentationEvent::FirstFrame,
+            })
+            .await
+            .unwrap();
+        updates
+            .wait_for(|state| state.phase == Phase::Playing)
+            .await
+            .unwrap();
+        runner.stop().await.unwrap();
+        runner.flush_watch_history().await;
+
+        let root = catalog.private_root();
+        let stored = read_json(&root.join("watch-history-v1.json"));
+        let records = stored["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["channelName"], "Fjord Sport");
+        assert_eq!(records[0]["group"], "Fjordline");
+        assert_eq!(records[0].get("subject"), None);
+        assert!(!root.join("watch-open-v1.json").exists());
+        assert_eq!(catalog.watch_history().records().len(), 1);
+
+        // The recorder ends once the runner and its owner are gone.
+        drop(runner);
+        drop(commands);
+        assert_eq!(recording.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_flush_without_a_recorder_returns_at_once() {
+        let fixture = Arc::new(Fixture::default());
+        let runner =
+            TvPlaybackRunner::launch(&tokio::runtime::Handle::current(), fixture.owner(), None);
+        assert_eq!(runner.flush_watch_history().now_or_never(), Some(()));
+    }
+
+    /// A first picture and a picture loss 70 s later, both queued while the
+    /// five-minute checkpoint is overdue: the loss is applied first, so no
+    /// checkpoint counts the 290 s after it.
+    #[tokio::test]
+    async fn queued_signals_are_applied_before_an_overdue_checkpoint() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let first = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(360))
+            .expect("the monotonic clock has run six minutes");
+        let wall = noon();
+        let (viewings, signals) = mpsc::unbounded_channel();
+        let (flushed, acknowledgement) = oneshot::channel();
+        for message in [
+            ViewingMessage::Signal {
+                at: first,
+                wall,
+                signal: ViewingSignal::PictureConfirmed(channel.id().clone()),
+            },
+            ViewingMessage::Signal {
+                at: first + Duration::from_secs(70),
+                wall: wall + Duration::from_secs(70),
+                signal: ViewingSignal::PictureLost,
+            },
+            ViewingMessage::Flush(flushed),
+        ] {
+            viewings.send(message).unwrap();
+        }
+        let recording = tokio::spawn(record_watch_history(
+            Arc::clone(&catalog),
+            Some(ViewingSignals(signals)),
+            WatchPolicy::STANDARD,
+        ));
+        acknowledgement.await.unwrap();
+
+        let root = catalog.private_root();
+        let viewing = &read_json(&root.join("watch-open-v1.json"))["viewing"];
+        assert_eq!(viewing["watchedSeconds"], 70);
+        assert_eq!(viewing["startedAt"], "2026-12-05T12:00:00.000Z");
+        assert_eq!(viewing["endedAt"], "2026-12-05T12:01:10.000Z");
+
+        drop(viewings);
+        assert_eq!(recording.await.unwrap(), Ok(()));
+        let records = read_json(&root.join("watch-history-v1.json"))["records"].clone();
+        assert_eq!(records.as_array().unwrap().len(), 1);
+        assert_eq!(records[0]["watchedSeconds"], 70);
+        assert!(!root.join("watch-open-v1.json").exists());
+    }
+
+    /// The owner confirmed a picture and lost it 100 s later. The loss sat in
+    /// the queue while the device slept an hour, during which the monotonic
+    /// clock stood still, and the next picture came a second after waking.
+    #[tokio::test]
+    async fn a_loss_delivered_after_a_standby_keeps_the_gap() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let now = std::time::Instant::now();
+        let at = |seconds_ago: u64| {
+            now.checked_sub(Duration::from_secs(seconds_ago))
+                .expect("the monotonic clock has run two minutes")
+        };
+        let wall = noon();
+        let (viewings, signals) = mpsc::unbounded_channel();
+        let (flushed, acknowledgement) = oneshot::channel();
+        for message in [
+            ViewingMessage::Signal {
+                at: at(102),
+                wall,
+                signal: ViewingSignal::PictureConfirmed(channel.id().clone()),
+            },
+            ViewingMessage::Signal {
+                at: at(2),
+                wall: wall + Duration::from_secs(100),
+                signal: ViewingSignal::PictureLost,
+            },
+            ViewingMessage::Signal {
+                at: at(1),
+                wall: wall + Duration::from_secs(3_600 + 101),
+                signal: ViewingSignal::PictureConfirmed(channel.id().clone()),
+            },
+            ViewingMessage::Flush(flushed),
+        ] {
+            viewings.send(message).unwrap();
+        }
+        let recording = tokio::spawn(record_watch_history(
+            Arc::clone(&catalog),
+            Some(ViewingSignals(signals)),
+            WatchPolicy {
+                minimum: Duration::ZERO,
+                ..WatchPolicy::STANDARD
+            },
+        ));
+        acknowledgement.await.unwrap();
+        drop(viewings);
+        assert_eq!(recording.await.unwrap(), Ok(()));
+
+        let stored = read_json(&catalog.private_root().join("watch-history-v1.json"));
+        let records = stored["records"].as_array().unwrap();
+        assert_eq!(records.len(), 2, "more than 30 minutes apart on the wall");
+        assert_eq!(records[0]["startedAt"], "2026-12-05T12:00:00.000Z");
+        assert_eq!(records[0]["endedAt"], "2026-12-05T12:01:40.000Z");
+        assert_eq!(records[0]["watchedSeconds"], 100);
+        assert_eq!(records[1]["startedAt"], "2026-12-05T13:01:41.000Z");
     }
 }
