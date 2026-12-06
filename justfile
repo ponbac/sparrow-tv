@@ -16,6 +16,8 @@ check-app:
     cd app && bun run lint
     cd app && bun run test
     bun test scripts/agent-control/cli.test.ts
+    bun test scripts/check-doc-references.test.ts
+    bun scripts/check-doc-references.ts
     cd app && bun run build
 
 [positional-arguments]
