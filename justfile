@@ -6,10 +6,24 @@ check-rust: check-rust-lint check-rust-test
 
 check-rust-lint:
     cargo fmt --all --check
+    just check-workspace-boundaries
     cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::debug_assert_with_mut_call
+    just check-rust-members
+
+check-workspace-boundaries:
+    python3 scripts/check_workspace_boundaries.py
+
+check-rust-members:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    members=$(cargo metadata --offline --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(*(package["name"] for package in json.load(sys.stdin)["packages"]), sep="\n")')
+    while IFS= read -r member; do
+        cargo check --locked -p "$member" --all-targets
+    done <<< "$members"
 
 check-rust-test:
     cargo nextest run --workspace --all-targets --locked
+    cargo test --doc --workspace --locked
 
 check-app:
     cd app && bun install --frozen-lockfile
