@@ -76,6 +76,10 @@ pub(crate) enum PlaybackStage {
     Failed,
 }
 
+/// The debug selector of the volume slider's steps. A control made by
+/// `clickable` is selected by its [`PlayerClick`]'s debug form.
+pub(crate) const VOLUME_STEP: &str = "player-volume-step";
+
 /// What a pointer press on the fullscreen band asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PlayerClick {
@@ -101,6 +105,7 @@ fn clickable(element: Div, pointer: Option<&PlayerPointer>, click: PlayerClick) 
     };
     let pointer = Rc::clone(pointer);
     element
+        .debug_selector(|| format!("{click:?}"))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
@@ -926,6 +931,7 @@ fn volume_slider(
                     let press = Rc::clone(pointer);
                     let drag = Rc::clone(pointer);
                     div()
+                        .debug_selector(|| VOLUME_STEP.into())
                         .w(layout.px(step))
                         .h_full()
                         .cursor_pointer()

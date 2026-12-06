@@ -1758,6 +1758,9 @@ impl Render for GuideSurface {
                     inline_search: self.search.state().view() == SearchView::Inline,
                     band_focus,
                     hover: match self.pointer.hover {
+                        Some(pointer_ui::HitTarget::Toolbar(control)) => {
+                            ScreenFocus::Toolbar(control)
+                        }
                         Some(pointer_ui::HitTarget::Screen(focus)) => focus,
                         _ => ScreenFocus::None,
                     },

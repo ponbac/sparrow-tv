@@ -1,8 +1,9 @@
 //! Who takes input on the Guide surface.
 //!
 //! The layers' modal precedence is decided here once. Keys, Back and media
-//! keys go to the topmost open layer ([`GuideSurface::top_layer`]). Inside
-//! that layer the keyboard focus and the pointer's target are resolved
+//! keys go to the topmost open layer ([`GuideSurface::top_layer`]) and
+//! pointer presses to the topmost drawn one ([`GuideSurface::pointer_layer`]).
+//! Inside that layer the keyboard focus and the pointer's target are resolved
 //! separately: while the shown screen owns the layer the dock can hold the
 //! keyboard focus, and a press on a visible card takes it back.
 //!
@@ -78,6 +79,18 @@ impl GuideSurface {
         }
     }
 
+    /// The topmost drawn layer. It takes pointer presses. It differs from
+    /// [`Self::top_layer`] only when fullscreen arrives over an open sheet:
+    /// the picture hides the sheet and takes presses while the sheet keeps
+    /// the keys. That case is a known defect; when fullscreen closes or
+    /// takes the sheet's keys, this goes away.
+    pub(super) fn pointer_layer(&self) -> Layer {
+        match self.top_layer() {
+            layer if layer.is_sheet() && self.playback.fullscreen() => Layer::Fullscreen,
+            layer => layer,
+        }
+    }
+
     /// The shown screen's focused toolbar control.
     pub(super) fn toolbar_focus(&self) -> Option<ToolbarFocus> {
         match self.screen.focus() {
@@ -103,27 +116,39 @@ impl GuideSurface {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{rc::Rc, sync::Arc};
 
-    use gpui::{TestAppContext, WindowHandle, px, size};
+    use gpui::{
+        AppContext, Bounds, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
+        Point, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
+    };
     use sparrow_core::ChannelDirection;
+    use sparrow_installed_catalog::{InstalledCatalog, SourceConfigurationUpdate};
     use sparrow_installed_playback::tv::{TvPlaybackCommand as Command, TvPlaybackPhase};
     use sparrow_tv_guide::{
         group_chooser::GroupChooserFocus,
-        guide_screen::{LaneFocus, ScreenFocus, ToolbarFocus},
+        guide_screen::{GuideRead, GuideScreen, LaneFocus, ScreenFocus, ToolbarFocus},
+        now_focus::NowFocus,
     };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::Layer;
     use crate::{
         Catalog, FormFactor, GuideHost, GuideSurface, HostEvent, HostKey,
-        guide_surface::playback_ui::tests::{RecordingHost, playing_snapshot},
-        guide_view::SourceFocus,
+        guide_surface::{
+            playback_ui::tests::{RecordingHost, playing_snapshot},
+            pointer_ui::HitTarget,
+        },
+        guide_view::{
+            PocketTool, SourceFocus,
+            playback::{PlaybackControl, PlayerClick},
+        },
         search_flow::SearchFocus,
     };
 
     /// A Guide with an activated catalog and nothing loaded.
-    fn surface(
+    pub(in crate::guide_surface) fn surface(
         cx: &mut TestAppContext,
         form_factor: FormFactor,
         size: (f32, f32),
@@ -198,6 +223,134 @@ mod tests {
             .unwrap();
         remote(cx, window, HostKey::Activate);
         assert_eq!(layer(cx, window), sheet);
+    }
+
+    /// A window position whose hit `wanted` accepts, found on a grid.
+    pub(in crate::guide_surface) fn find(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        wanted: impl Fn(Option<HitTarget>) -> bool,
+    ) -> Point<Pixels> {
+        window
+            .update(cx, |view, window, _| {
+                let viewport = window.viewport_size();
+                let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+                (0..(height / 6.) as usize)
+                    .flat_map(|row| {
+                        (0..(width / 6.) as usize)
+                            .map(move |column| point(px(column as f32 * 6.), px(row as f32 * 6.)))
+                    })
+                    .find(|&at| wanted(view.hit_test(window, at)))
+                    .expect("a position with the wanted hit")
+            })
+            .unwrap()
+    }
+
+    fn click(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, position: Point<Pixels>) {
+        for event in [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+        ] {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    /// Loads `channels` invented Channels, spread over `groups` Channel
+    /// Groups, into the Guide from a loopback M3U. The surface's own catalog
+    /// stays empty, so a tune reports that playback is unavailable.
+    pub(in crate::guide_surface) fn load_channels(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        channels: usize,
+        groups: usize,
+    ) -> tempfile::TempDir {
+        let mut m3u = String::from("#EXTM3U\n");
+        for index in 0..channels {
+            m3u.push_str(&format!(
+                "#EXTINF:-1 group-title=\"Group {:02}\",Fjord {index}\n\
+                 https://fixture.invalid/{index}.ts\n",
+                index % groups
+            ));
+        }
+        let directory = tempfile::TempDir::new().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let catalog = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let location = format!("http://{}/catalog.m3u", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 1024]).await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m3u}",
+                    m3u.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            });
+            let catalog = InstalledCatalog::prepare(directory.path())
+                .unwrap()
+                .finish_open()
+                .await
+                .unwrap();
+            let change = SourceConfigurationUpdate::parse(location, None).unwrap();
+            let status = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                catalog.replace_configuration(change),
+            )
+            .await
+            .expect("the fixture catalog saves")
+            .unwrap();
+            assert!(status.generation().is_some());
+            server.await.unwrap();
+            catalog
+        });
+        let core = catalog.core();
+        window
+            .update(cx, |view, _, cx| {
+                let now = view.now;
+                let mut screen = GuideScreen::new(now.to_utc(), *now.offset(), Default::default());
+                screen.set_board_metrics(view.screen.board_metrics());
+                screen.catalog_status(&core.status());
+                loop {
+                    let reads = screen.take_reads();
+                    if reads.is_empty() {
+                        break;
+                    }
+                    for read in reads {
+                        match read {
+                            GuideRead::Status => screen.catalog_status(&core.status()),
+                            GuideRead::Groups(request) => {
+                                let result = core.list_groups(request.query().clone());
+                                screen.groups_completed(request, result);
+                            }
+                            GuideRead::Guide(request) => {
+                                let result = core.guide_window(request.query().clone());
+                                screen.guide_completed(request, result);
+                            }
+                        }
+                    }
+                }
+                assert_eq!(screen.groups().len(), groups);
+                view.screen = screen;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        directory
     }
 
     #[gpui::test]
@@ -302,6 +455,17 @@ mod tests {
             })
             .unwrap();
 
+        // A press lands on the picture that is drawn.
+        let picture = find(cx, window, |hit| hit == Some(HitTarget::Picture));
+        click(cx, window, picture);
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.pointer_layer(), Layer::Fullscreen);
+                assert!(view.playback.controls_visible(), "the press shows the band");
+                assert_eq!(view.top_layer(), Layer::Sources);
+            })
+            .unwrap();
+
         // Back closes the hidden sheet first, then leaves fullscreen.
         host_event(cx, window, HostEvent::Back);
         assert_eq!(layer(cx, window), Layer::Fullscreen);
@@ -393,5 +557,183 @@ mod tests {
         host_event(cx, window, HostEvent::Back);
         assert_eq!(step(cx), Some(SetupStep::Channels));
         assert_eq!(host.finishes(), 0, "Back while settling is ignored");
+    }
+
+    #[gpui::test]
+    fn the_dock_takes_keys_from_the_toolbar_and_a_card_click_takes_them_back(
+        cx: &mut TestAppContext,
+    ) {
+        let window = docked(cx, FormFactor::Desktop);
+        let _catalog = load_channels(cx, window, 6, 1);
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.set_toolbar_focus(ToolbarFocus::Search))
+            })
+            .unwrap();
+        let focused = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |view, _, _| {
+                    (view.playback.dock_focused(), view.screen.focus())
+                })
+                .unwrap()
+        };
+        let search = ScreenFocus::Toolbar(ToolbarFocus::Search);
+
+        // Left from the toolbar's leftmost control enters the dock.
+        cx.simulate_keystrokes(window.into(), "right");
+        assert_eq!(
+            focused(cx),
+            (false, ScreenFocus::Toolbar(ToolbarFocus::Sources))
+        );
+        cx.simulate_keystrokes(window.into(), "left");
+        assert_eq!(focused(cx), (false, search));
+        cx.simulate_keystrokes(window.into(), "left");
+        assert_eq!(focused(cx), (true, search));
+
+        // With the dock focused an arrow belongs to the player: it leaves
+        // the dock without moving the Guide.
+        cx.simulate_keystrokes(window.into(), "down");
+        assert_eq!(focused(cx), (false, search));
+        cx.simulate_keystrokes(window.into(), "left enter");
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.playback.attempted(&Command::Fullscreen));
+                assert!(view.feedback.is_none());
+            })
+            .unwrap();
+
+        // A click on a visible card takes focus from the dock and tunes it.
+        cx.simulate_keystrokes(window.into(), "left");
+        assert_eq!(focused(cx), (true, search));
+        let card = ScreenFocus::Board(NowFocus::Channel(1));
+        let at = find(cx, window, |hit| hit == Some(HitTarget::Screen(card)));
+        click(cx, window, at);
+        assert_eq!(focused(cx), (false, card));
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.feedback, Some("Playback is unavailable."));
+            })
+            .unwrap();
+    }
+
+    /// The fullscreen band's controls take presses on their own elements and
+    /// stop them before the root listener, which takes the presses between.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "finds the controls by debug selector, which GPUI records only with debug assertions"
+    )]
+    fn a_press_on_a_player_control_stays_with_the_player(cx: &mut TestAppContext) {
+        use crate::guide_view::playback::VOLUME_STEP;
+
+        // A control's selector is its click's debug form.
+        let pause = "Control(Pause)";
+        assert_eq!(
+            format!("{:?}", PlayerClick::Control(PlaybackControl::Pause)),
+            pause
+        );
+        // Each press on a fresh band: the target, whether the root sees it,
+        // and the command the player sends.
+        type Gap = fn(Bounds<Pixels>) -> Point<Pixels>;
+        let presses: [(&'static str, Gap, bool, Command); 3] = [
+            (pause, |pause| pause.center(), false, Command::Pause),
+            (
+                VOLUME_STEP,
+                |step| step.center(),
+                false,
+                Command::SetVolume(0.),
+            ),
+            (
+                pause,
+                |pause| point(pause.right() + px(2.), pause.center().y),
+                true,
+                Command::Pause,
+            ),
+        ];
+        for (selector, at, root_sees, command) in presses {
+            let window = surface(cx, FormFactor::Desktop, (1280., 720.));
+            window
+                .update(cx, |view, _, cx| {
+                    view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+                    view.reveal_player_controls(cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let bounds = VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"));
+            let at = at(bounds);
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: at,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |view, window, _| {
+                    assert_eq!(
+                        view.hit_test(window, at),
+                        Some(HitTarget::Band),
+                        "{selector}"
+                    );
+                    assert_eq!(
+                        view.pointer.last_press.is_some(),
+                        root_sees,
+                        "{selector}: the root sees the press"
+                    );
+                    assert_eq!(
+                        view.playback.attempted(&command),
+                        !root_sees,
+                        "{selector}: the player acts"
+                    );
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn compact_pocket_tools_open_their_layer_and_clear_dock_focus(cx: &mut TestAppContext) {
+        for (tool, opens) in [
+            (PocketTool::Search, Layer::Search),
+            (PocketTool::Groups, Layer::Groups),
+            (PocketTool::Sources, Layer::Sources),
+            (PocketTool::Appearance, Layer::Sources),
+        ] {
+            let window = surface(cx, FormFactor::Handheld, (412., 915.));
+            window
+                .update(cx, |view, _, cx| {
+                    view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                    assert!(view.set_toolbar_focus(ToolbarFocus::Search));
+                })
+                .unwrap();
+            remote(
+                cx,
+                window,
+                HostKey::Arrow(sparrow_tv_guide::now_focus::Direction::Left),
+            );
+            window
+                .update(cx, |view, _, _| assert!(view.playback.dock_focused()))
+                .unwrap();
+
+            let at = find(cx, window, |hit| hit == Some(HitTarget::Tool(tool)));
+            click(cx, window, at);
+            window
+                .update(cx, |view, _, _| {
+                    assert_eq!(view.top_layer(), opens, "{tool:?}");
+                    assert!(!view.playback.dock_focused(), "{tool:?}");
+                    if tool == PocketTool::Appearance {
+                        assert_eq!(view.source_focus(), Some(SourceFocus::Backdrop));
+                    }
+                })
+                .unwrap();
+        }
     }
 }
