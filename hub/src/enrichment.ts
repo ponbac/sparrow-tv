@@ -75,8 +75,11 @@ export interface StoredAnswer {
   readonly key: CacheKey
   readonly sport: SportId
   readonly confidence: number
-  /** Canonical UTC timestamp of the classification. */
-  readonly classifiedAt: string
+  /**
+   * Canonical UTC timestamp of the latest classification of this key, whichever
+   * answer it gave. It schedules the retry of an answer below the threshold.
+   */
+  readonly lastClassifiedAt: string
 }
 
 /** Consecutive model failures for a key since its last answer. */
@@ -97,17 +100,17 @@ export interface EnrichmentCache {
   /** Reads answers and failure records for `keys` in one round trip. */
   lookup(keys: readonly CacheKey[]): Promise<CacheSnapshot>
   /**
-   * Records outcomes in one atomic round trip and returns the answer stored for each
-   * key of `answers` afterwards, which may be another request's. Upserts `answers`
-   * and clears their failure records, and adds one failure at `failedAt` for each of
-   * `failed`. A stored answer is replaced only by a higher-confidence one at or above
-   * `confidenceThreshold`, or, when both are below it, by a later one.
+   * Records outcomes in one atomic round trip and returns the answer stored afterwards
+   * for each key of `attempted`, which may be another request's. Merges `answers` and
+   * clears their failure records, and adds one failure at `failedAt` for each of
+   * `failed`. A key keeps the most confident answer ever stored for it (on equal
+   * confidence the lower Sport id), and `lastClassifiedAt` keeps the latest time.
    */
   record(outcome: {
     readonly answers: readonly StoredAnswer[]
     readonly failed: readonly CacheKey[]
     readonly failedAt: string
-    readonly confidenceThreshold: number
+    readonly attempted: readonly CacheKey[]
   }): Promise<ReadonlyMap<CacheKey, StoredAnswer>>
 }
 
@@ -207,8 +210,10 @@ function failureKind(error: DecisionModelError): string {
  * A stored answer at or above the threshold is a hit; one below it is a hit for
  * `unknownTtlMs`. A key whose recent attempts failed is skipped until its backoff ends,
  * and keys with fewer recorded failures are attempted first, so a persistently failing
- * input cannot starve the others. Answers are reported as stored, so devices racing on
- * one input get the same answer. Persistence failures are defects and reject.
+ * input cannot starve the others. Every key this request tried is reported as stored at
+ * its commit, so an answer another device committed first wins over a local failure or
+ * a less confident local answer. Once the model is known to be unavailable, no pending
+ * item gets less than the long hint. Persistence failures are defects and reject.
  */
 export async function enrichEvents(
   items: readonly ScreenedEvent[],
@@ -234,16 +239,18 @@ export async function enrichEvents(
     }
   }
 
+  /** A stored answer is used at or above the threshold, and below it until it is due for a retry. */
+  const usable = (answer: StoredAnswer | undefined): answer is StoredAnswer =>
+    answer !== undefined &&
+    (answer.confidence >= confidenceThreshold ||
+      now.getTime() - Date.parse(answer.lastClassifiedAt) < policy.unknownTtlMs)
+
   const snapshot = await deps.cache.lookup([...inputs.keys()])
   const outcomes = new Map<CacheKey, Outcome>()
   const misses: Miss[] = []
   for (const [key, input] of inputs) {
     const answer = snapshot.answers.get(key)
-    if (
-      answer !== undefined &&
-      (answer.confidence >= confidenceThreshold ||
-        now.getTime() - Date.parse(answer.classifiedAt) < policy.unknownTtlMs)
-    ) {
+    if (usable(answer)) {
       outcomes.set(key, { kind: 'answer', answer })
       continue
     }
@@ -282,6 +289,7 @@ export async function enrichEvents(
   )
 
   const answers: StoredAnswer[] = []
+  const attempted: CacheKey[] = []
   const failed = new Set<CacheKey>()
   const failures: Record<string, number> = {}
   attempts.forEach((attempt, index) => {
@@ -289,8 +297,9 @@ export async function enrichEvents(
     if (miss === undefined || attempt.kind === 'skipped') {
       return
     }
+    attempted.push(miss.key)
     if (attempt.kind === 'answered') {
-      answers.push({ key: miss.key, ...attempt.verdict, classifiedAt: now.toISOString() })
+      answers.push({ key: miss.key, ...attempt.verdict, lastClassifiedAt: now.toISOString() })
       return
     }
     const kind = failureKind(attempt.error)
@@ -300,14 +309,14 @@ export async function enrichEvents(
     }
   })
   const stored =
-    answers.length > 0 || failed.size > 0
-      ? await deps.cache.record({ answers, failed: [...failed], failedAt: now.toISOString(), confidenceThreshold })
+    attempted.length > 0
+      ? await deps.cache.record({ answers, failed: [...failed], failedAt: now.toISOString(), attempted })
       : new Map<CacheKey, StoredAnswer>()
 
   // The one place each miss's outcome is decided.
   for (const miss of misses) {
     const answer = stored.get(miss.key)
-    if (answer !== undefined) {
+    if (usable(answer)) {
       outcomes.set(miss.key, { kind: 'answer', answer })
     } else if (failed.has(miss.key)) {
       const retryAfterMs = backoffMs(miss.failures + 1, policy)
@@ -327,7 +336,11 @@ export async function enrichEvents(
       throw new Error('an enrich item has no outcome')
     }
     if (outcome.kind === 'pending') {
-      return { key: item.key, state: 'pending', retryAfterSeconds: outcome.retryAfterSeconds }
+      // An unavailable model never gets a short hint, not even for an input in backoff.
+      const retryAfterSeconds = unavailable
+        ? Math.max(outcome.retryAfterSeconds, policy.retryAfterSeconds.modelUnavailable)
+        : outcome.retryAfterSeconds
+      return { key: item.key, state: 'pending', retryAfterSeconds }
     }
     const { sport, confidence } = outcome.answer
     return confidence >= confidenceThreshold

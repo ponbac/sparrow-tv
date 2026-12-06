@@ -12,7 +12,6 @@ import { enrichRequestSchema } from './event'
 import { listFollows, mergeFollows, postFollowsSchema } from './follows'
 import {
   HISTORY_LIMITS,
-  HISTORY_START,
   appendHistory,
   decodeCursor,
   encodeCursor,
@@ -152,13 +151,14 @@ async function getHistory(_request: Request, url: URL, deps: HubDeps): Promise<R
   if (!query.success || new Set(params.map(([name]) => name)).size !== params.length) {
     return errorResponse(400, 'invalid_request', 'query must be at most one after and one limit')
   }
-  const after = query.data.after === undefined ? HISTORY_START : decodeCursor(query.data.after)
+  const limit = query.data.limit ?? HISTORY_LIMITS.defaultPage
+  const after = query.data.after === undefined ? undefined : decodeCursor(query.data.after)
   const page =
-    after === undefined
+    query.data.after !== undefined && after === undefined
       ? undefined
-      : await readHistory(deps.db, after, query.data.limit ?? HISTORY_LIMITS.defaultPage)
+      : await readHistory(deps.db, after, limit)
   if (page === undefined) {
-    return errorResponse(400, 'invalid_request', 'after is not a cursor this Hub issued')
+    return errorResponse(400, 'invalid_request', 'after is not a cursor this database issued; read again without it')
   }
   return json({ records: page.records, cursor: encodeCursor(page.cursor), hasMore: page.hasMore })
 }

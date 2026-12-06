@@ -7,6 +7,7 @@ import {
   DecisionModelRefused,
   DecisionModelRejected,
   DecisionModelTimeout,
+  type SportVerdict,
 } from '../src/decision-model'
 import {
   cacheKeyOf,
@@ -231,6 +232,52 @@ describe('POST /v1/events/enrich', () => {
     expect(model.seen).toHaveLength(0)
   })
 
+  it('never lets a less confident answer replace a stored one while the threshold changes', async () => {
+    let now = FIXED_NOW
+    let answer: SportVerdict = { sport: 'football', confidence: 0.7 }
+    const model = fakeModel(() => ok(answer))
+    const current = hub(model, { now: () => now })
+    const stricter = hub(model, { config: { ...testConfig(), confidenceThreshold: 0.8 }, now: () => now })
+    expect(await results(await enrich(current, [event('k')]))).toMatchObject([{ state: 'ready', sport: 'football' }])
+
+    // At the stricter threshold the stored 0.7 is due for a retry after a day, which answers 0.2.
+    now = new Date(FIXED_NOW.getTime() + ENRICHMENT_POLICY.unknownTtlMs)
+    answer = { sport: 'handball', confidence: 0.2 }
+    expect(await results(await enrich(stricter, [event('k')]))).toEqual([{ key: 'k', state: 'unknown' }])
+    expect(model.seen).toHaveLength(2)
+    expect(await body(await enrich(current, [event('k')]))).toEqual({
+      results: [{ key: 'k', state: 'ready', sport: 'football', confidence: 0.7 }],
+    })
+    // The retry still counts as the latest classification, so the next one waits a day.
+    await enrich(stricter, [event('k')])
+    expect(model.seen).toHaveLength(2)
+  })
+
+  it('never gives a short hint once it knows the model has no key, even to an input in backoff', async () => {
+    const failing = fakeModel(() => err(new DecisionModelTimeout(4000)))
+    expect(await results(await enrich(hub(failing), [event('backing-off')]))).toEqual([
+      { key: 'backing-off', state: 'pending', retryAfterSeconds: 60 },
+    ])
+    const keyless = { ...fakeModel(() => ok({ sport: 'golf', confidence: 1 })), available: false }
+    expect(await results(await enrich(hub(keyless), [event('backing-off'), event('fresh')]))).toEqual([
+      { key: 'backing-off', state: 'pending', retryAfterSeconds: 3600 },
+      { key: 'fresh', state: 'pending', retryAfterSeconds: 3600 },
+    ])
+  })
+
+  it('gives every pending item the long hint when a refusal and an input failure meet', async () => {
+    const model = fakeModel((input) =>
+      input.includes('slow') ? err(new DecisionModelTimeout(4000)) : err(new DecisionModelRefused(429)),
+    )
+    expect(await results(await enrich(hub(model), [event('slow'), event('other')]))).toEqual([
+      { key: 'slow', state: 'pending', retryAfterSeconds: 3600 },
+      { key: 'other', state: 'pending', retryAfterSeconds: 3600 },
+    ])
+    // The input's own failure is still recorded; the refusal is not.
+    const { results: rows } = await env.DB.prepare('SELECT failures FROM enrichment_failure').run()
+    expect(rows).toEqual([{ failures: 1 }])
+  })
+
   it('treats a refusal of the Hub as the model being unavailable, not as a bad input', async () => {
     let refusing = true
     const model = fakeModel(() =>
@@ -395,28 +442,35 @@ describe('enrichment cache races', () => {
     key: await keyOf('A ‧ B'),
     sport: 'football',
     confidence: 0.3,
-    classifiedAt: '2026-12-05T18:00:00.000Z',
+    lastClassifiedAt: '2026-12-05T18:00:00.000Z',
     ...overrides,
   })
   const record = (cache: EnrichmentCache, answers: StoredAnswer[]) =>
-    cache.record({ answers, failed: [], failedAt: '2026-12-05T18:00:00.000Z', confidenceThreshold: 0.6 })
+    cache.record({
+      answers,
+      failed: [],
+      failedAt: '2026-12-05T18:00:00.000Z',
+      attempted: answers.map(({ key }) => key),
+    })
   const storedValues = async (cache: EnrichmentCache, key: StoredAnswer['key']) =>
     [...(await cache.lookup([key])).answers.values()]
+  const item = { kind: 'event', key: 'mine', text: { title: 'A ‧ B', group: 'XYZ' } } as const
 
-  it('reports the stored answer when another request stored a better one first', async () => {
+  /** A cache where `other` is committed after this request's lookup and before its record. */
+  const racingWith = (cache: EnrichmentCache, other: StoredAnswer): EnrichmentCache => ({
+    async lookup(keys) {
+      const snapshot = await cache.lookup(keys)
+      await record(cache, [other])
+      return snapshot
+    },
+    record: (outcome) => cache.record(outcome),
+  })
+
+  it('reports the stored answer when another request stored a more confident one first', async () => {
     const cache = createD1EnrichmentCache(env.DB)
     const winner = await answer({ sport: 'ice_hockey', confidence: 0.95 })
-    // The other device writes after this request looked up and before it records.
-    const racing: EnrichmentCache = {
-      async lookup(keys) {
-        const snapshot = await cache.lookup(keys)
-        await record(cache, [winner])
-        return snapshot
-      },
-      record: (outcome) => cache.record(outcome),
-    }
-    const { results } = await enrichEvents([{ kind: 'event', key: 'mine', text: { title: 'A ‧ B', group: 'XYZ' } }], {
-      cache: racing,
+    const { results } = await enrichEvents([item], {
+      cache: racingWith(cache, winner),
       model: fakeModel(() => ok({ sport: 'football', confidence: 0.7 })),
       confidenceThreshold: 0.6,
       now: () => FIXED_NOW,
@@ -425,29 +479,46 @@ describe('enrichment cache races', () => {
     expect(results).toEqual([{ key: 'mine', state: 'ready', sport: 'ice_hockey', confidence: 0.95 }])
   })
 
-  it('never replaces a higher-confidence answer with a lower one, whichever device writes last', async () => {
+  it('reports an answer another device committed when this request’s attempt failed', async () => {
     const cache = createD1EnrichmentCache(env.DB)
-    const confident = await answer({ confidence: 0.95 })
-    await record(cache, [confident])
-    const later = await answer({ sport: 'handball', confidence: 0.8, classifiedAt: '2026-12-05T18:00:01.000Z' })
-    expect([...(await record(cache, [later])).values()]).toEqual([confident])
-    expect(await storedValues(cache, confident.key)).toEqual([confident])
+    const winner = await answer({ sport: 'bandy', confidence: 0.9 })
+    const { results } = await enrichEvents([item], {
+      cache: racingWith(cache, winner),
+      model: fakeModel(() => err(new DecisionModelTimeout(4000))),
+      confidenceThreshold: 0.6,
+      now: () => FIXED_NOW,
+      policy: ENRICHMENT_POLICY,
+    })
+    expect(results).toEqual([{ key: 'mine', state: 'ready', sport: 'bandy', confidence: 0.9 }])
   })
 
-  it('replaces a low answer with a confident one', async () => {
-    const cache = createD1EnrichmentCache(env.DB)
-    await record(cache, [await answer()])
-    const confident = await answer({ sport: 'bandy', confidence: 0.9 })
-    await record(cache, [confident])
-    expect(await storedValues(cache, confident.key)).toEqual([confident])
+  it('keeps the most confident answer ever stored and the latest time, in either write order', async () => {
+    const confident = { sport: 'football', confidence: 0.7, lastClassifiedAt: '2026-12-05T18:00:00.000Z' } as const
+    const weaker = { sport: 'handball', confidence: 0.2, lastClassifiedAt: '2026-12-06T18:00:00.000Z' } as const
+    const expected = { sport: 'football', confidence: 0.7, lastClassifiedAt: '2026-12-06T18:00:00.000Z' }
+    for (const [title, order] of [
+      ['A', [confident, weaker]],
+      ['B', [weaker, confident]],
+    ] as const) {
+      const cache = createD1EnrichmentCache(env.DB)
+      const key = await keyOf(title)
+      for (const write of order) {
+        await record(cache, [{ key, ...write }])
+      }
+      expect(await storedValues(cache, key)).toEqual([{ key, ...expected }])
+    }
   })
 
-  it('keeps the later of two low answers, so an unknown answer never expires early', async () => {
-    const cache = createD1EnrichmentCache(env.DB)
-    const later = await answer({ confidence: 0.2, classifiedAt: '2026-12-06T18:00:00.000Z' })
-    await record(cache, [await answer({ confidence: 0.5 })])
-    await record(cache, [later])
-    await record(cache, [await answer({ confidence: 0.4, classifiedAt: '2026-12-06T12:00:00.000Z' })])
-    expect(await storedValues(cache, later.key)).toEqual([later])
+  it('breaks a confidence tie by the lower Sport id, in either write order', async () => {
+    for (const [title, first, second] of [
+      ['A', 'tennis', 'golf'],
+      ['B', 'golf', 'tennis'],
+    ] as const) {
+      const cache = createD1EnrichmentCache(env.DB)
+      const key = await keyOf(title)
+      await record(cache, [await answer({ key, sport: first, confidence: 0.8 })])
+      const [stored] = (await record(cache, [await answer({ key, sport: second, confidence: 0.8 })])).values()
+      expect(stored?.sport).toBe('golf')
+    }
   })
 })

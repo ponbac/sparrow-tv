@@ -1,3 +1,4 @@
+import { applyD1Migrations } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { ok } from '../src/result'
@@ -84,6 +85,29 @@ describe('/v1/history', () => {
     const response = await send(`/v1/history?after=${caughtUp.cursor}`)
     expect(response.status).toBe(400)
     expect(await body(response)).toMatchObject({ error: { code: 'invalid_request' } })
+  })
+
+  it('refuses a cursor from before the database was recreated, though its position is reused', async () => {
+    await post([record(1)])
+    const kept = await page()
+    expect(kept.records).toEqual([stored(1)])
+
+    // Recreate the database from scratch, sequence counter included, as a new D1 would be.
+    const { results: tables } = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`,
+    ).run<{ name: string }>()
+    await env.DB.batch([
+      ...tables.map(({ name }) => env.DB.prepare(`DROP TABLE "${name}"`)),
+      env.DB.prepare('DELETE FROM sqlite_sequence'),
+    ])
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS)
+    await post([record(2), record(3)])
+
+    // Position 1 exists again, but it is record 2 in a new generation.
+    const response = await send(`/v1/history?after=${kept.cursor}`)
+    expect(response.status).toBe(400)
+    expect(await body(response)).toMatchObject({ error: { code: 'invalid_request' } })
+    expect((await page()).records).toEqual([stored(2), stored(3)])
   })
 
   it('pages with an opaque cursor that a device can keep to pull only new records', async () => {

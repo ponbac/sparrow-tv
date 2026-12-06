@@ -6,13 +6,15 @@
 -- One row per cache key: SHA-256 hex of the model's cache identity (model id and the
 -- exact question) and the exact classifier input (see README "Cache key"). A row
 -- exists only for a completed classification; model errors are never cached as
--- answers. Whether an answer is `ready` or `unknown` is decided when answering, from
--- `confidence` and the configured threshold.
+-- answers. A key keeps the most confident answer ever stored for it (on equal
+-- confidence the lower Sport id) and the latest classification time, which schedules
+-- the retry of an answer below the threshold. Whether an answer is `ready` or
+-- `unknown` is decided when answering, from `confidence` and the configured threshold.
 CREATE TABLE event_enrichment (
   cache_key TEXT PRIMARY KEY NOT NULL CHECK (length(cache_key) = 64),
   sport TEXT NOT NULL,
   confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
-  classified_at TEXT NOT NULL
+  last_classified_at TEXT NOT NULL
 ) STRICT;
 
 -- Consecutive model failures per cache key since its last answer; drives the backoff
@@ -37,6 +39,14 @@ CREATE TABLE follows (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (kind, channel_group, value_key)
 ) STRICT;
+
+-- This database's generation, random per creation. History cursors carry it, so a
+-- cursor from before the database was recreated is refused rather than reused.
+CREATE TABLE hub_generation (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  generation TEXT NOT NULL CHECK (length(generation) = 16)
+) STRICT;
+INSERT INTO hub_generation (id, generation) VALUES (1, lower(hex(randomblob(8))));
 
 -- Watch History in insertion order. `seq` backs the opaque cursor, so a record
 -- uploaded late is still read by a device whose cursor is ahead in time.
