@@ -16,8 +16,8 @@ const EVENT_KEY_PREFIX: &str = "ev1_";
 ///
 /// Each Event in a catalog has its own key. A refresh keeps an Event's key
 /// while the listings that make up that Event, and those of the other Events
-/// with its sides (or title) on its day, are unchanged; other listings may
-/// come and go. Listing order never matters. A key identifies an Event on
+/// that share its first side words (or title) on its day, are unchanged;
+/// other listings may come and go. Listing order never matters. A key identifies an Event on
 /// this device only: it promises nothing about another device's catalog, and
 /// it holds no source data.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]

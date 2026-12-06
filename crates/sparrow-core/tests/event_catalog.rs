@@ -288,11 +288,12 @@ async fn different_fixtures_stay_apart() {
 }
 
 #[tokio::test]
-async fn a_merged_event_never_spans_more_than_its_tolerance() {
+async fn a_merged_event_never_spans_more_than_its_bound() {
+    // 12:08 is within the bound of both 12:00 and 12:16, which are not within
+    // the bound of each other: the Event stops at 12:08 instead of chaining.
     let title = |start: &str| format!("{start} Chain Cup Stream SE 5/12 XYZSE");
     let sided = |start: &str| format!("{start} Alpha \u{2027} Beta Stream SE 5/12 XYZSE");
-
-    let with_middle = events_core(
+    let core = events_core(
         &playlist(&[
             ("Stream XYZ SE", &title("12:00")),
             ("Stream XYZ SE", &title("12:08")),
@@ -304,31 +305,8 @@ async fn a_merged_event_never_spans_more_than_its_tolerance() {
         VALIDATED_AT,
     )
     .await;
-    let without_middle = events_core(
-        &playlist(&[
-            ("Stream XYZ SE", &title("12:00")),
-            ("Stream XYZ SE", &title("12:16")),
-            ("Stream XYZ SE", &sided("18:00")),
-            ("Stream XYZ SE", &sided("19:20")),
-        ]),
-        VALIDATED_AT,
-    )
-    .await;
-
-    let shape = |core: &SparrowCore| -> Vec<Vec<String>> {
-        all_events(core)
-            .iter()
-            .map(|event| {
-                event
-                    .carriers()
-                    .iter()
-                    .map(|carrier| carrier.channel().name()[..5].to_owned())
-                    .collect()
-            })
-            .collect()
-    };
     assert_eq!(
-        shape(&with_middle),
+        carrier_names(&core, |name| name[..5].to_owned()),
         [
             vec!["12:00", "12:08"],
             vec!["12:16"],
@@ -336,9 +314,48 @@ async fn a_merged_event_never_spans_more_than_its_tolerance() {
             vec!["19:20"],
         ]
     );
+}
+
+#[tokio::test]
+async fn a_short_form_of_both_sides_names_the_same_fixture() {
+    let row = |listing: &str| format!("{listing} Stream SE 5/12 XYZSE");
+    let core = events_core(
+        &playlist(&[
+            (
+                "Stream XYZ SE",
+                &row("15:00 Bayside FC \u{2027} Le Moulin AC"),
+            ),
+            ("Stream XYZ SE", &row("15:30 Bayside \u{2027} Le Moulin")),
+            // Another club of the same town: only the town agrees.
+            (
+                "Stream XYZ SE",
+                &row("15:00 Bayside United \u{2027} Le Moulin AC"),
+            ),
+            // The short form again, but beyond the bound of the first.
+            ("Stream XYZ SE", &row("16:00 Bayside \u{2027} Le Moulin")),
+            // One shared leading word is not the same team.
+            ("Stream XYZ SE", &row("17:00 IF Alpha \u{2027} Beta")),
+            ("Stream XYZ SE", &row("17:00 IF Gamma \u{2027} Beta")),
+        ]),
+        VALIDATED_AT,
+    )
+    .await;
+    let mut events = carrier_names(&core, |name| {
+        name.trim_end_matches(" Stream SE 5/12 XYZSE").to_owned()
+    });
+    events.sort();
     assert_eq!(
-        shape(&without_middle),
-        [vec!["12:00"], vec!["12:16"], vec!["18:00"], vec!["19:20"]]
+        events,
+        [
+            vec![
+                "15:00 Bayside FC \u{2027} Le Moulin AC",
+                "15:30 Bayside \u{2027} Le Moulin"
+            ],
+            vec!["15:00 Bayside United \u{2027} Le Moulin AC"],
+            vec!["16:00 Bayside \u{2027} Le Moulin"],
+            vec!["17:00 IF Alpha \u{2027} Beta"],
+            vec!["17:00 IF Gamma \u{2027} Beta"],
+        ]
     );
 }
 
@@ -1044,6 +1061,20 @@ fn carriers(event: &EventSummary) -> Vec<(&str, &str, Option<&str>, DateTime<Utc
                 carrier.service(),
                 carrier.starts_at(),
             )
+        })
+        .collect()
+}
+
+/// The names of each Event's carriers, shortened by `short`, by Event.
+fn carrier_names(core: &SparrowCore, short: impl Fn(&str) -> String) -> Vec<Vec<String>> {
+    all_events(core)
+        .iter()
+        .map(|event| {
+            event
+                .carriers()
+                .iter()
+                .map(|carrier| short(carrier.channel().name()))
+                .collect()
         })
         .collect()
 }

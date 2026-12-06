@@ -160,9 +160,11 @@ struct Candidate {
     title: String,
     service: Option<String>,
     sides: Option<(String, String)>,
-    /// The normalized home side, or the normalized title without sides.
-    match_key: String,
+    /// The normalized words of each side, for matching; empty without sides.
+    home_tokens: Vec<String>,
     away_tokens: Vec<String>,
+    /// The normalized title, which listings without sides match on.
+    title_key: String,
 }
 
 impl Candidate {
@@ -186,24 +188,47 @@ impl Candidate {
                 kept.clone(),
             )
         });
-        let (match_key, away_tokens) = match &sides {
-            Some((home, away)) => (
-                normalize_identity_field(home),
-                normalize_identity_field(without_trailing_notes(away))
-                    .split(' ')
-                    .map(str::to_owned)
-                    .collect(),
-            ),
-            None => (normalize_identity_field(&title), Vec::new()),
+        let tokens = |side: &str| -> Vec<String> {
+            normalize_identity_field(without_trailing_notes(side))
+                .split(' ')
+                .map(str::to_owned)
+                .collect()
         };
+        let (home_tokens, away_tokens) = sides
+            .as_ref()
+            .map(|(home, away)| (tokens(home), tokens(away)))
+            .unwrap_or_default();
         Self {
             channel_index,
             starts_at,
+            title_key: normalize_identity_field(&title),
             title,
             service,
             sides,
-            match_key,
+            home_tokens,
             away_tokens,
+        }
+    }
+
+    /// The listings that may merge with this one share this: the first word
+    /// of the home side, or the whole title without sides.
+    fn bucket(&self) -> (bool, &str) {
+        match self.home_tokens.first() {
+            Some(home) => (true, home),
+            None => (false, &self.title_key),
+        }
+    }
+
+    /// Whether two listings name one fixture: home and away sides that each
+    /// name the same team (see [`compatible_names`]), or the same title.
+    fn names_match(&self, other: &Self) -> bool {
+        match (self.sides.is_some(), other.sides.is_some()) {
+            (true, true) => {
+                compatible_names(&self.home_tokens, &other.home_tokens)
+                    && compatible_names(&self.away_tokens, &other.away_tokens)
+            }
+            (false, false) => self.title_key == other.title_key,
+            _ => false,
         }
     }
 
@@ -216,35 +241,35 @@ impl Candidate {
         } else {
             TITLE_START_SPREAD
         };
-        self.match_key == earliest.match_key
-            && self.sides.is_some() == earliest.sides.is_some()
-            && (self.starts_at - earliest.starts_at).abs() <= spread
+        (self.starts_at - earliest.starts_at).abs() <= spread
     }
 
     /// Orders listings by their content alone, never by their position in
-    /// the playlist: start, then away side, title and service. Listings equal
+    /// the playlist: start, then sides, title and service. Listings equal
     /// under this order are interchangeable for merging.
     fn content_order(&self, other: &Self) -> Ordering {
         (
             self.starts_at,
+            &self.home_tokens,
             &self.away_tokens,
             &self.title,
             &self.service,
         )
             .cmp(&(
                 other.starts_at,
+                &other.home_tokens,
                 &other.away_tokens,
                 &other.title,
                 &other.service,
             ))
     }
 
-    /// What every listing of one Event shares: its home side and the first
-    /// word of its away side, or its title.
+    /// What every listing of one Event shares: the first word of each side,
+    /// or its title.
     fn key_seed(&self) -> String {
-        match self.away_tokens.first() {
-            Some(away) => format!("2\0{}\0{away}", self.match_key),
-            None => format!("1\0{}", self.match_key),
+        match (self.home_tokens.first(), self.away_tokens.first()) {
+            (Some(home), Some(away)) => format!("2\0{home}\0{away}"),
+            _ => format!("1\0{}", self.title_key),
         }
     }
 }
@@ -259,10 +284,11 @@ fn without_trailing_notes(side: &str) -> &str {
     side
 }
 
-/// Away sides name the same opponent when one is a word-prefix of the other,
-/// as when only one listing keeps a competition name, or when they agree on
-/// at least their first two words, as when services spell a round differently.
-fn compatible_away_sides(left: &[String], right: &[String]) -> bool {
+/// Two spellings of a side name the same team when one is a word-prefix of
+/// the other, as when one service writes a club's short name or keeps a
+/// competition name after the away side, or when they agree on at least their
+/// first two words, as when services spell a round differently.
+fn compatible_names(left: &[String], right: &[String]) -> bool {
     let common = left
         .iter()
         .zip(right)
@@ -344,7 +370,7 @@ fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
     let mut buckets: BTreeMap<(bool, &str), Vec<usize>> = BTreeMap::new();
     for (position, candidate) in candidates.iter().enumerate() {
         buckets
-            .entry((candidate.sides.is_some(), candidate.match_key.as_str()))
+            .entry(candidate.bucket())
             .or_default()
             .push(position);
     }
@@ -353,12 +379,12 @@ fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
         members.sort_by(|left, right| candidates[*left].content_order(&candidates[*right]));
         // Listings arrive in content order, so each Event's first listing is
         // its earliest. A listing joins the first Event it keeps within the
-        // spread bound and whose every listing names a compatible away side;
+        // spread bound and whose every listing names the same fixture;
         // otherwise it starts a new one. So:
         // - an Event's latest start is never more than the bound after its
         //   earliest, and a chain of small differences cannot join fixtures;
         // - a listing that fits two Events joins the one created first: the
-        //   earlier start, then the smaller away side in content order;
+        //   earlier start, then the smaller sides in content order;
         // - since the order depends on content only, so does the result:
         //   reordering the playlist changes no Event.
         let first_cluster = clusters.len();
@@ -366,12 +392,9 @@ fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
             let candidate = &candidates[position];
             match clusters[first_cluster..].iter_mut().find(|cluster| {
                 candidate.within_spread_of(&candidates[cluster[0]])
-                    && cluster.iter().all(|member| {
-                        compatible_away_sides(
-                            &candidates[*member].away_tokens,
-                            &candidate.away_tokens,
-                        )
-                    })
+                    && cluster
+                        .iter()
+                        .all(|member| candidate.names_match(&candidates[*member]))
             }) {
                 Some(cluster) => cluster.push(position),
                 None => clusters.push(vec![position]),
@@ -475,8 +498,8 @@ impl PendingEvent {
     }
 }
 
-/// An Event key hashes what its listings share (home side and first away
-/// word, or title), its day and its occurrence among Events sharing both, so
+/// An Event key hashes what all its listings share (the first word of each
+/// side, or the title), its day and its occurrence among Events sharing both, so
 /// it survives refreshes that keep those listings. It is not scoped to a
 /// Source Configuration and is promised only within one device's catalog.
 fn event_key(seed: &str, day: NaiveDate, occurrence: u32) -> EventKey {
