@@ -78,6 +78,7 @@ else
   fi
   escaped="${password//\\/\\\\}"
   escaped="${escaped//\"/\\\"}"
+  # Replacement deployments must use the default Basic auth username, sparrow, for these checks.
   printf 'user = "sparrow:%s"\n' "$escaped" > "$work/auth.conf"
   printf 'user = "sparrow:wrong-verifier-credential"\n' > "$work/wrong.conf"
   auth_curl() { safe_curl --config "$work/auth.conf" "$@"; }
