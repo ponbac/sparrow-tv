@@ -1537,7 +1537,7 @@ mod tests {
         ];
         assert_eq!(actual_items, expected_items);
         // The flat bytes embed the catalog generation, which binds the M3U
-        // acquisition time (the Unix epoch here) since ADR 0013.
+        // acquisition time (the Unix epoch here).
         assert_eq!(
             blake3::hash(catalog.as_bytes()).to_hex().as_str(),
             "2a1ba1abdb2cabd4f8ddf6313c1224b87756f5566d26f049633315fe68b75e91"
