@@ -506,7 +506,7 @@ jobs:
           RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: just release-verify-candidate
 
-      - name: Show exact-byte manual gate
+      - name: Show candidate hashes and device checklist
         run: cat "$RUNNER_TEMP/candidate/CANDIDATE-ACCEPTANCE.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload candidate acceptance bundle
@@ -525,7 +525,7 @@ jobs:
             echo "Candidate artifact ID: \`${{ steps.upload.outputs.artifact-id }}\`"
             echo "Candidate artifact SHA-256: \`${{ steps.upload.outputs.artifact-digest }}\`"
             echo "Candidate manifest SHA-256: \`${{ steps.assemble.outputs.manifest_digest }}\`"
-            echo "A blank environment approval is rejected. Follow docs/release/personal-acceptance.md."
+            echo "Publication waits for device acceptance only when the release-publish environment has a required reviewer. Device checks: docs/release/personal-acceptance.md."
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
@@ -562,14 +562,14 @@ jobs:
           --repository "$GITHUB_REPOSITORY"
           --environment release-publish
 
-      - name: Download only the approved candidate artifact ID
+      - name: Download only this run's candidate artifact ID
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           artifact-ids: ${{ needs.candidate.outputs.artifact-id }}
           path: ${{ runner.temp }}/candidate
           merge-multiple: true
 
-      - name: Reverify exact bytes and provenance after approval
+      - name: Reverify exact bytes and provenance before publication
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.check.outputs.version }}

@@ -809,7 +809,7 @@ export function formatWorkflowRunArtifactsEndpoint(
   );
 }
 
-/** Renders the exact-byte manual gates shown alongside the waiting environment job. */
+/** Renders the candidate's hashes and device checklist shown in the candidate job summary. */
 export function formatAcceptanceManifest(manifest: CandidateManifest): string {
   return (
     `# Sparrow ${manifest.version} candidate acceptance\n\n` +
@@ -821,7 +821,7 @@ export function formatAcceptanceManifest(manifest: CandidateManifest): string {
     `(version code \`${manifest.android.versionCode}\`)  \n` +
     `Android certificate SHA-256: \`${manifest.android.certificateSha256}\`  \n` +
     `Universal APK ABIs: \`${manifest.android.abis.join("`, `")}\`\n\n` +
-    `Approval is valid only for these hashes and this workflow attempt. A rerun requires new acceptance.\n\n` +
+    `This checklist covers only these hashes and this workflow attempt. A rerun produces a new candidate.\n\n` +
     `Do not edit this candidate bundle or this file. From the tagged checkout, set ` +
     `\`RELEASE_CANDIDATE\` and \`RELEASE_ACCEPTANCE_OUTPUT\`, then run ` +
     `\`just release-acceptance-prepare\` to create separate ` +
@@ -838,10 +838,11 @@ export function formatAcceptanceManifest(manifest: CandidateManifest): string {
     `## Android key continuity\n\n` +
     `- [ ] The physical Realme accepted the older signed APK followed by this APK as an in-place update\n` +
     `- [ ] Application ID, signing certificate, UID, first-install identity, and retained app state match\n\n` +
-    `Seal the completed evidence with \`just release-acceptance-seal\`. A blank or ordinary UI ` +
-    `approval is rejected. Submit only the generated receipt to the protected ` +
-    `\`release-publish\` environment with ` +
-    `\`just release-acceptance-approve\`; it authorizes this attempt and candidate artifact only.\n`
+    `Publication does not wait for this checklist unless the \`release-publish\` environment ` +
+    `has a required reviewer. Seal the completed evidence with \`just release-acceptance-seal\`. ` +
+    `When a reviewer gate holds the publish job, release it with ` +
+    `\`just release-acceptance-approve\`, which submits the sealed receipt for this attempt ` +
+    `and candidate artifact only.\n`
   );
 }
 
