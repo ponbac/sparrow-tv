@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-check: check-rust check-app
+check: check-rust check-app check-hub
 
 check-rust: check-rust-lint check-rust-test
 
@@ -34,6 +34,13 @@ check-app:
     bun test scripts/check-doc-references.test.ts
     bun scripts/check-doc-references.ts
     cd app && bun run build
+
+# Sparrow Hub Worker: generated runtime types, typecheck, lint, and tests against a local D1.
+check-hub:
+    cd hub && bun install --frozen-lockfile
+    cd hub && WRANGLER_SEND_METRICS=false bun run typecheck
+    cd hub && bun run lint
+    cd hub && bun run test
 
 [positional-arguments]
 run-desktop *args:
