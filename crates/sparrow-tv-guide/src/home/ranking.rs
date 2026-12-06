@@ -1,0 +1,503 @@
+//! What Watch History says about the owner's taste, and how Home's rows
+//! choose and order their Events from it.
+
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    fmt::{self, Debug, Formatter},
+    sync::Arc,
+};
+
+use chrono::{DateTime, TimeDelta, Utc};
+
+use super::{
+    HomeRow,
+    entries::EventCard,
+    follow_text,
+    policy::{
+        FADE_HALF_LIFE, FOR_YOU_CAP, LATER_CAP, LATER_WITHIN, NEXT_UP_CAP, NEXT_UP_WITHIN,
+        SIDE_MIN_EVENTS, STARTED_CAP, TITLE_MIN_EVENTS, VIEWING_CAP,
+    },
+};
+
+/// The Event a viewing watched, as Watch History recorded it.
+#[derive(Clone)]
+pub struct ViewedSubject {
+    pub title: String,
+    pub sides: Option<(String, String)>,
+    pub label: Option<String>,
+    pub starts_at: DateTime<Utc>,
+}
+
+/// One Watch History record, reduced to what Home ranks with.
+#[derive(Clone)]
+pub struct Viewed {
+    pub ended_at: DateTime<Utc>,
+    pub watched_seconds: u32,
+    /// The exact Channel Group, empty when the Channel had none.
+    pub group: String,
+    pub subject: Option<ViewedSubject>,
+}
+
+impl Debug for Viewed {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Viewed")
+            .field("watched_seconds", &self.watched_seconds)
+            .field("subject", &self.subject.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Watch History as Home sees it.
+#[derive(Clone, Default)]
+pub enum HomeHistory {
+    /// Not read yet. Home does not wait for it.
+    #[default]
+    Loading,
+    Ready(Arc<[Viewed]>),
+    /// This build cannot read the history: For you stays empty.
+    Off,
+}
+
+impl HomeHistory {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Ready(_) => "ready",
+            Self::Off => "off",
+        }
+    }
+
+    fn records(&self) -> &[Viewed] {
+        match self {
+            Self::Ready(records) => records,
+            Self::Loading | Self::Off => &[],
+        }
+    }
+}
+
+/// Names the state only: even the number of records says something about
+/// the owner's viewing.
+impl Debug for HomeHistory {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+/// How much a counted side, title or service has been watched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Weight {
+    pub(crate) score: f64,
+    /// The end of the latest viewing that contributed.
+    pub(crate) last: DateTime<Utc>,
+}
+
+impl Weight {
+    fn add(&mut self, other: Self) {
+        self.score += other.score;
+        self.last = self.last.max(other.last);
+    }
+}
+
+/// A viewing's weight: its minutes, capped, halved for every half-life it
+/// ended before `newest`, the end of the latest viewing.
+///
+/// Fading from the latest viewing rather than from the clock scales every
+/// weight by the same factor a clock reading would, so the order weights
+/// and their sums give is the order at any clock, including one stepped
+/// back past a viewing. Scores therefore stay valid between rebuilds as
+/// the clock moves, and only a new history recomputes them.
+fn weight(viewed: &Viewed, newest: DateTime<Utc>) -> f64 {
+    let seconds = f64::from(viewed.watched_seconds).min(VIEWING_CAP.as_seconds_f64());
+    let age = newest - viewed.ended_at;
+    seconds / 60. * 0.5_f64.powf(age.as_seconds_f64() / FADE_HALF_LIFE.as_seconds_f64())
+}
+
+/// A watched Event: its sides or title, normalized, and its start.
+#[derive(Eq, Hash, PartialEq)]
+enum Watched {
+    Sides(String, String, DateTime<Utc>),
+    Title(String, DateTime<Utc>),
+}
+
+/// The sides and titles the owner watches, and the services they watch on.
+#[derive(Default)]
+pub(crate) struct Affinity {
+    sides: HashMap<String, Weight>,
+    titles: HashMap<String, Weight>,
+    services: HashMap<(String, Option<String>), f64>,
+}
+
+impl Affinity {
+    pub(crate) fn new(history: &HomeHistory) -> Self {
+        #[derive(Default)]
+        struct Tally {
+            events: HashSet<Watched>,
+            weight: Option<Weight>,
+        }
+        impl Tally {
+            fn add(&mut self, event: Watched, weight: Weight) {
+                self.events.insert(event);
+                match &mut self.weight {
+                    Some(total) => total.add(weight),
+                    None => self.weight = Some(weight),
+                }
+            }
+        }
+        let mut sides: HashMap<String, Tally> = HashMap::new();
+        let mut titles: HashMap<String, Tally> = HashMap::new();
+        let mut services = HashMap::new();
+        let Some(newest) = history
+            .records()
+            .iter()
+            .filter(|viewed| viewed.subject.is_some() && viewed.watched_seconds > 0)
+            .map(|viewed| viewed.ended_at)
+            .max()
+        else {
+            return Self::default();
+        };
+        for viewed in history.records() {
+            let Some(subject) = &viewed.subject else {
+                continue;
+            };
+            let record = Weight {
+                score: weight(viewed, newest),
+                last: viewed.ended_at,
+            };
+            // A viewing that weighs nothing was not watched: it neither
+            // counts as a watched Event nor becomes the latest viewing.
+            if !(record.score.is_finite() && record.score > 0.) {
+                continue;
+            }
+            *services
+                .entry((
+                    viewed.group.clone(),
+                    subject.label.as_deref().map(follow_text),
+                ))
+                .or_insert(0.) += record.score;
+            match &subject.sides {
+                Some((home, away)) => {
+                    let (home, away) = (follow_text(home), follow_text(away));
+                    let event = || Watched::Sides(home.clone(), away.clone(), subject.starts_at);
+                    sides.entry(home.clone()).or_default().add(event(), record);
+                    if away != home {
+                        sides.entry(away.clone()).or_default().add(event(), record);
+                    }
+                }
+                None => {
+                    let title = follow_text(&subject.title);
+                    let event = Watched::Title(title.clone(), subject.starts_at);
+                    titles.entry(title).or_default().add(event, record);
+                }
+            }
+        }
+        let counted = |tallies: HashMap<String, Tally>, minimum: usize| {
+            tallies
+                .into_iter()
+                .filter(|(_, tally)| tally.events.len() >= minimum)
+                .filter_map(|(key, tally)| Some((key, tally.weight?)))
+                .collect()
+        };
+        Self {
+            sides: counted(sides, SIDE_MIN_EVENTS),
+            titles: counted(titles, TITLE_MIN_EVENTS),
+            services,
+        }
+    }
+
+    /// The summed weight of an Event's counted sides, or of its counted
+    /// title when it has no sides. Sides never match titles.
+    pub(crate) fn score(&self, sides: Option<(&str, &str)>, title: &str) -> Option<Weight> {
+        match sides {
+            Some((home, away)) => {
+                let (home, away) = (follow_text(home), follow_text(away));
+                let mut total: Option<Weight> = None;
+                let away = (away != home).then_some(away);
+                for side in std::iter::once(home).chain(away) {
+                    if let Some(weight) = self.sides.get(&side) {
+                        match &mut total {
+                            Some(total) => total.add(*weight),
+                            None => total = Some(*weight),
+                        }
+                    }
+                }
+                total
+            }
+            None => self.titles.get(&follow_text(title)).copied(),
+        }
+    }
+
+    /// How much was watched on a service: a Channel Group, with its Service
+    /// Label normalized by `follow_text` or none.
+    pub(crate) fn service(&self, group: &str, label: Option<&str>) -> f64 {
+        self.services
+            .get(&(group.to_owned(), label.map(str::to_owned)))
+            .copied()
+            .unwrap_or(0.)
+    }
+}
+
+/// How long an Event stays on Home after its start.
+fn shown_for(card: &EventCard) -> TimeDelta {
+    if card.sides().is_some() {
+        super::policy::SIDED_SHOWN_FOR
+    } else {
+        super::policy::TITLED_SHOWN_FOR
+    }
+}
+
+/// Chooses each row's Events and orders them for display. Returns, for
+/// each non-empty row in drawing order, indices into `cards`.
+pub(crate) fn rows(
+    cards: &[EventCard],
+    affinity: &Affinity,
+    now: DateTime<Utc>,
+) -> Vec<(HomeRow, Vec<usize>)> {
+    let mut rows = Vec::new();
+    rows.push((HomeRow::ForYou, for_you(cards, affinity, now)));
+    for (row, cap) in [
+        (HomeRow::StartedRecently, STARTED_CAP),
+        (HomeRow::NextUp, NEXT_UP_CAP),
+        (HomeRow::Later, LATER_CAP),
+    ] {
+        let mut chosen: Vec<usize> = (0..cards.len())
+            .filter(|&index| time_row(&cards[index], now) == Some(row))
+            .collect();
+        if chosen.len() > cap {
+            chosen.sort_by(|&a, &b| keep_order(&cards[a], &cards[b], affinity, now));
+            chosen.truncate(cap);
+        }
+        chosen.sort_by(|&a, &b| {
+            let (a, b) = (&cards[a], &cards[b]);
+            let by_start = a.starts_at().cmp(&b.starts_at());
+            match row {
+                HomeRow::StartedRecently => by_start.reverse(),
+                _ => by_start,
+            }
+            .then_with(|| a.key().cmp(b.key()))
+        });
+        rows.push((row, chosen));
+    }
+    rows.retain(|(_, cards)| !cards.is_empty());
+    rows
+}
+
+/// The time row an Event belongs to, by its earliest visible start.
+fn time_row(card: &EventCard, now: DateTime<Utc>) -> Option<HomeRow> {
+    let start = card.starts_at();
+    if start <= now {
+        (now < start + shown_for(card)).then_some(HomeRow::StartedRecently)
+    } else if start <= now + NEXT_UP_WITHIN {
+        Some(HomeRow::NextUp)
+    } else if start <= now + LATER_WITHIN {
+        Some(HomeRow::Later)
+    } else {
+        None
+    }
+}
+
+/// For you: Events with a score, what can be watched now first, then by
+/// score, the latest contributing viewing, start and key.
+fn for_you(cards: &[EventCard], affinity: &Affinity, now: DateTime<Utc>) -> Vec<usize> {
+    let mut scored: Vec<(usize, Weight)> = cards
+        .iter()
+        .enumerate()
+        .filter(|(_, card)| {
+            now < card.starts_at() + shown_for(card)
+                && card.starts_at() < now + super::policy::EVENT_HORIZON
+        })
+        .filter_map(|(index, card)| {
+            Some((
+                index,
+                affinity
+                    .score(card.sides(), card.title())
+                    .filter(|weight| weight.score > 0.)?,
+            ))
+        })
+        .collect();
+    scored.sort_by(|(a, a_weight), (b, b_weight)| {
+        for_you_order((&cards[*a], *a_weight), (&cards[*b], *b_weight), now)
+    });
+    scored.truncate(FOR_YOU_CAP);
+    scored.into_iter().map(|(index, _)| index).collect()
+}
+
+/// The one comparator For you uses: tier, score, most recent contributing
+/// viewing, start ascending, Event key. Text never decides.
+pub(crate) fn for_you_order(
+    (a, a_weight): (&EventCard, Weight),
+    (b, b_weight): (&EventCard, Weight),
+    now: DateTime<Utc>,
+) -> Ordering {
+    let later = |card: &EventCard| card.starts_at() > now + NEXT_UP_WITHIN;
+    later(a)
+        .cmp(&later(b))
+        .then_with(|| b_weight.score.total_cmp(&a_weight.score))
+        .then_with(|| b_weight.last.cmp(&a_weight.last))
+        .then_with(|| a.starts_at().cmp(&b.starts_at()))
+        .then_with(|| a.key().cmp(b.key()))
+}
+
+/// Which Events a time row over its cap keeps: one on a watched service,
+/// then more Carriers, then a start closer to now, then the key.
+fn keep_order(a: &EventCard, b: &EventCard, affinity: &Affinity, now: DateTime<Utc>) -> Ordering {
+    let watched = |card: &EventCard| {
+        card.entries()
+            .iter()
+            .any(|entry| affinity.service(entry.group(), entry.label_key()) > 0.)
+    };
+    let distance = |card: &EventCard| (card.starts_at() - now).abs();
+    watched(b)
+        .cmp(&watched(a))
+        .then_with(|| b.carriers().cmp(&a.carriers()))
+        .then_with(|| distance(a).cmp(&distance(b)))
+        .then_with(|| a.key().cmp(b.key()))
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{DateTime, TimeDelta, Utc};
+
+    use super::{Affinity, HomeHistory, Viewed, ViewedSubject, weight};
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-06T18:00:00Z".parse().unwrap()
+    }
+
+    fn viewed(minutes: u32, ended: TimeDelta, subject: Option<ViewedSubject>) -> Viewed {
+        Viewed {
+            ended_at: now() - ended,
+            watched_seconds: minutes * 60,
+            group: "Orbit Play XYZ SE".into(),
+            subject,
+        }
+    }
+
+    fn match_of(home: &str, away: &str, days_ago: i64) -> Option<ViewedSubject> {
+        Some(ViewedSubject {
+            title: format!("{home} - {away}"),
+            sides: Some((home.into(), away.into())),
+            label: Some("Orbit Play".into()),
+            starts_at: now() - TimeDelta::days(days_ago),
+        })
+    }
+
+    fn affinity(records: Vec<Viewed>) -> Affinity {
+        Affinity::new(&HomeHistory::Ready(records.into()))
+    }
+
+    #[test]
+    fn a_viewing_counts_ninety_minutes_at_most_and_halves_each_thirty_days() {
+        assert_eq!(weight(&viewed(120, TimeDelta::zero(), None), now()), 90.);
+        assert_eq!(weight(&viewed(40, TimeDelta::zero(), None), now()), 40.);
+        let faded = weight(&viewed(60, TimeDelta::days(30), None), now());
+        assert!((faded - 30.).abs() < 1e-9, "{faded}");
+        let twice = weight(&viewed(60, TimeDelta::days(60), None), now());
+        assert!((twice - 15.).abs() < 1e-9, "{twice}");
+    }
+
+    #[test]
+    fn a_side_counts_from_its_second_watched_event() {
+        let once = affinity(vec![viewed(
+            60,
+            TimeDelta::days(1),
+            match_of("Alpha FC", "Beta FC", 1),
+        )]);
+        assert_eq!(once.score(Some(("Alpha FC", "Gamma FC")), "x"), None);
+
+        let twice = affinity(vec![
+            viewed(60, TimeDelta::days(1), match_of("Alpha FC", "Beta FC", 1)),
+            viewed(30, TimeDelta::days(2), match_of("Delta FC", "ALPHA fc", 2)),
+        ]);
+        let weight = twice.score(Some(("Alpha FC", "Gamma FC")), "x").unwrap();
+        assert!(weight.score > 0.);
+        assert_eq!(weight.last, now() - TimeDelta::days(1));
+        // Beta and Delta each appear once.
+        assert_eq!(twice.score(Some(("Beta FC", "Delta FC")), "x"), None);
+    }
+
+    #[test]
+    fn a_viewing_that_weighs_nothing_neither_counts_nor_is_the_latest() {
+        let empty = affinity(vec![
+            viewed(60, TimeDelta::days(2), match_of("Alpha FC", "Beta FC", 2)),
+            viewed(0, TimeDelta::days(1), match_of("Delta FC", "Alpha FC", 1)),
+        ]);
+        assert_eq!(empty.score(Some(("Alpha FC", "Gamma FC")), "x"), None);
+
+        let later = affinity(vec![
+            viewed(60, TimeDelta::days(3), match_of("Alpha FC", "Beta FC", 3)),
+            viewed(60, TimeDelta::days(2), match_of("Delta FC", "Alpha FC", 2)),
+            viewed(0, TimeDelta::days(1), match_of("Alpha FC", "Omega FC", 1)),
+        ]);
+        let weight = later.score(Some(("Alpha FC", "Gamma FC")), "x").unwrap();
+        assert_eq!(weight.last, now() - TimeDelta::days(2));
+
+        // Nor do the others fade from it: from a clock read a century
+        // ahead, every real viewing would weigh nothing.
+        let ahead = affinity(vec![
+            viewed(60, TimeDelta::days(3), match_of("Alpha FC", "Beta FC", 3)),
+            viewed(60, TimeDelta::days(2), match_of("Delta FC", "Alpha FC", 2)),
+            viewed(
+                0,
+                -TimeDelta::days(36_500),
+                match_of("Alpha FC", "Omega FC", 1),
+            ),
+        ]);
+        assert!(ahead.score(Some(("Alpha FC", "Gamma FC")), "x").is_some());
+    }
+
+    #[test]
+    fn several_records_of_one_broadcast_are_one_watched_event() {
+        let restarted = affinity(vec![
+            viewed(20, TimeDelta::hours(30), match_of("Alpha FC", "Beta FC", 1)),
+            viewed(20, TimeDelta::hours(29), match_of("Alpha FC", "Beta FC", 1)),
+            viewed(20, TimeDelta::hours(28), match_of("Alpha FC", "Beta FC", 1)),
+        ]);
+        assert_eq!(restarted.score(Some(("Alpha FC", "Gamma FC")), "x"), None);
+    }
+
+    #[test]
+    fn a_title_counts_from_one_viewing_and_never_matches_sides() {
+        let subject = ViewedSubject {
+            title: "Grand Prix".into(),
+            sides: None,
+            label: None,
+            starts_at: now() - TimeDelta::days(3),
+        };
+        let watched = affinity(vec![viewed(45, TimeDelta::days(3), Some(subject))]);
+        assert!(watched.score(None, "GRAND  prix").is_some());
+        assert_eq!(
+            watched.score(Some(("Grand Prix", "Other")), "Grand Prix"),
+            None
+        );
+    }
+
+    #[test]
+    fn service_affinity_is_keyed_by_group_and_label_even_without_one() {
+        let mut unlabelled = match_of("Alpha FC", "Beta FC", 1);
+        if let Some(subject) = &mut unlabelled {
+            subject.label = None;
+        }
+        let watched = affinity(vec![
+            viewed(60, TimeDelta::days(1), match_of("Alpha FC", "Beta FC", 1)),
+            viewed(60, TimeDelta::days(1), unlabelled),
+            // A linear viewing has no subject and says nothing of services.
+            viewed(60, TimeDelta::days(1), None),
+        ]);
+        assert!(watched.service("Orbit Play XYZ SE", Some("orbit play")) > 0.);
+        assert!(watched.service("Orbit Play XYZ SE", None) > 0.);
+        assert_eq!(watched.service("Tidecast XYZ SE", Some("orbit play")), 0.);
+    }
+
+    #[test]
+    fn debug_shows_no_text() {
+        let record = viewed(60, TimeDelta::days(1), match_of("Marker FC", "Beta FC", 1));
+        let shown = format!(
+            "{record:?} {:?}",
+            HomeHistory::Ready(vec![record.clone()].into())
+        );
+        assert!(!shown.contains("Marker"), "{shown}");
+        assert!(!shown.contains("Orbit"), "{shown}");
+    }
+}

@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use sparrow_core::CatalogAccess;
+use sparrow_core::{CatalogAccess, SourceState};
 use sparrow_installed_catalog::{InstalledCatalog, SourceConfigurationUpdate};
 use tempfile::TempDir;
 use tokio::{
@@ -108,5 +108,39 @@ pub async fn open_unreachable() -> Fixture {
         status.generation().is_none(),
         "nothing loads from a closed port"
     );
+    fixture
+}
+
+/// A catalog whose first M3U Source load is still running: the server
+/// accepts the request and never answers.
+#[allow(dead_code, reason = "only the Home tests need a load in progress")]
+pub async fn open_loading() -> Fixture {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let fixture = open_unconfigured().await;
+    let change = SourceConfigurationUpdate::parse(format!("{origin}/catalog.m3u"), None).unwrap();
+    let catalog = Arc::clone(&fixture.catalog);
+    tokio::spawn(async move {
+        let _ = catalog.replace_configuration(change).await;
+    });
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let status = fixture.core().status();
+            if status.configuration().is_configured()
+                && matches!(status.m3u(), SourceState::Refreshing { .. })
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first load starts");
     fixture
 }

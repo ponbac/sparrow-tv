@@ -745,6 +745,18 @@ pub enum ChannelQuality {
     Uhd,
 }
 
+impl ChannelQuality {
+    /// The label every screen shows for the quality.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sd => "SD",
+            Self::Hd => "HD",
+            Self::Fhd => "FHD",
+            Self::Uhd => "UHD",
+        }
+    }
+}
+
 /// What makes a Channel a Quality Variant: its picture quality and the name it
 /// shares with the other Quality Variants on its guide row.
 #[derive(Clone, Debug, Eq, PartialEq)]
