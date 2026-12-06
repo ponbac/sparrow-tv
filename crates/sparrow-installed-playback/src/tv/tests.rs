@@ -276,6 +276,28 @@ fn target(number: u32) -> TvTuneTarget {
     )
 }
 
+fn fhd_with_hd_lower() -> TvTuneTarget {
+    TvTuneTarget {
+        quality: Some(ChannelQuality::Fhd),
+        lower: Some(TvQualityVariant {
+            channel: target(2).channel,
+            quality: ChannelQuality::Hd,
+        }),
+        ..target(1)
+    }
+}
+
+fn opens(fixture: &Fixture) -> Vec<ChannelId> {
+    fixture
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::Open(channel) => Some(channel),
+            _ => None,
+        })
+        .collect()
+}
+
 async fn visible(owner: &mut Owner, host: TvHostId) {
     owner.host_started(host).await.unwrap();
     owner
@@ -433,15 +455,9 @@ async fn an_initial_timeout_uses_one_lower_variant_before_the_finite_recovery_bu
         .unwrap()
         .fail_open
         .extend([PlaybackAccessError::TimedOut; 5]);
-    let mut high = target(1);
-    high.quality = Some(ChannelQuality::Fhd);
-    high.lower = Some(TvQualityVariant {
-        channel: target(2).channel,
-        quality: ChannelQuality::Hd,
-    });
     owner
         .command(Command::Tune {
-            target: high,
+            target: fhd_with_hd_lower(),
             repeat: false,
         })
         .await;
@@ -484,6 +500,82 @@ async fn an_initial_timeout_uses_one_lower_variant_before_the_finite_recovery_bu
     );
     assert_eq!(owner.snapshot.recovery_attempts, 3);
     assert!(owner.session.is_none());
+}
+
+#[tokio::test]
+async fn an_initial_rejection_plays_the_lower_variant() {
+    let (fixture, mut owner) = setup();
+    visible(&mut owner, 1).await;
+    fixture
+        .0
+        .lock()
+        .unwrap()
+        .fail_open
+        .push_back(PlaybackAccessError::Rejected);
+    owner
+        .command(Command::Tune {
+            target: fhd_with_hd_lower(),
+            repeat: false,
+        })
+        .await;
+    open(&mut owner).await;
+    assert_eq!(
+        owner.snapshot.quality_fallback,
+        Some((ChannelQuality::Fhd, ChannelQuality::Hd))
+    );
+
+    open(&mut owner).await;
+    assert!(owner.drive().await);
+    let key = owner.current_picture().unwrap().clone();
+    owner
+        .presentation_event(&key, TvPresentationEvent::FirstFrame, Instant::now())
+        .await;
+    assert_eq!(owner.snapshot.phase, Phase::Playing);
+    assert_eq!(
+        owner.snapshot.selected.as_ref().unwrap().channel,
+        target(2).channel
+    );
+    assert_eq!(opens(&fixture), [target(1).channel, target(2).channel]);
+}
+
+#[tokio::test]
+async fn a_rejection_is_final_once_no_lower_variant_is_left() {
+    for (tuned, rejections, expected_opens) in [
+        (target(1), 1, vec![target(1).channel]),
+        (
+            fhd_with_hd_lower(),
+            2,
+            vec![target(1).channel, target(2).channel],
+        ),
+    ] {
+        let (fixture, mut owner) = setup();
+        visible(&mut owner, 1).await;
+        fixture
+            .0
+            .lock()
+            .unwrap()
+            .fail_open
+            .extend(vec![PlaybackAccessError::Rejected; rejections]);
+        owner
+            .command(Command::Tune {
+                target: tuned,
+                repeat: false,
+            })
+            .await;
+        for _ in 0..rejections {
+            open(&mut owner).await;
+        }
+        assert_eq!(
+            owner.snapshot.phase,
+            Phase::Failed {
+                failure: Failure::SourceRejected,
+                can_restart: true,
+            }
+        );
+        assert_eq!(owner.snapshot.recovery_attempts, 0);
+        assert!(!owner.drive().await);
+        assert_eq!(opens(&fixture), expected_opens);
+    }
 }
 
 #[tokio::test]
@@ -825,14 +917,7 @@ async fn sampled_failure_does_not_override_the_exact_presentation_event() {
     ] {
         let (fixture, mut owner) = setup();
         visible(&mut owner, 1).await;
-        let high = TvTuneTarget {
-            quality: Some(ChannelQuality::Fhd),
-            lower: Some(TvQualityVariant {
-                channel: target(2).channel,
-                quality: ChannelQuality::Hd,
-            }),
-            ..target(1)
-        };
+        let high = fhd_with_hd_lower();
         let key = tune(&mut owner, high.clone()).await;
         fixture.0.lock().unwrap().status_state = Some(sample);
         owner.on_deadline(owner.status_at.unwrap()).await;
@@ -1296,14 +1381,7 @@ async fn generic_presentation_ack_errors_use_the_recovery_budget_without_downgra
     for operation in ["start", "status", "controls", "viewport"] {
         let (fixture, mut owner) = setup();
         visible(&mut owner, 1).await;
-        let high = TvTuneTarget {
-            quality: Some(ChannelQuality::Fhd),
-            lower: Some(TvQualityVariant {
-                channel: target(2).channel,
-                quality: ChannelQuality::Hd,
-            }),
-            ..target(1)
-        };
+        let high = fhd_with_hd_lower();
         if operation == "start" {
             fixture.0.lock().unwrap().fail_start_picture = true;
             owner
