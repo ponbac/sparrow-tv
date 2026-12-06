@@ -325,6 +325,37 @@ pub struct TvSourceChange {
     _resume: oneshot::Sender<()>,
 }
 
+/// Sends the viewing signals of a runner without an owner.
+#[cfg(feature = "test-support")]
+pub struct ViewingFeed(mpsc::UnboundedSender<ViewingMessage>);
+
+#[cfg(feature = "test-support")]
+impl ViewingFeed {
+    /// The picture of `channel` was confirmed `ago`, and is still playing.
+    pub fn picture_confirmed(&self, channel: ChannelId, ago: std::time::Duration) {
+        self.send(
+            ago,
+            crate::watch_history::ViewingSignal::PictureConfirmed(channel),
+        );
+    }
+
+    /// The Playback Session ended now.
+    pub fn session_ended(&self) {
+        self.send(
+            std::time::Duration::ZERO,
+            crate::watch_history::ViewingSignal::SessionEnded,
+        );
+    }
+
+    fn send(&self, ago: std::time::Duration, signal: crate::watch_history::ViewingSignal) {
+        let _ = self.0.send(ViewingMessage::Signal {
+            at: std::time::Instant::now() - ago,
+            wall: chrono::Utc::now() - ago,
+            signal,
+        });
+    }
+}
+
 #[derive(Clone)]
 pub struct TvPlaybackRunner {
     pending_viewports: Arc<owner::PendingViewports>,
@@ -401,6 +432,20 @@ impl TvPlaybackRunner {
             pending_viewports,
             viewings,
         }
+    }
+
+    /// A runner with no playback owner, whose viewing signals the returned
+    /// [`ViewingFeed`] sends, for testing what consumes them.
+    #[cfg(feature = "test-support")]
+    pub fn recording_without_owner() -> (Self, ViewingSignals, ViewingFeed) {
+        let (viewings, signals) = mpsc::unbounded_channel();
+        let runner = Self {
+            pending_viewports: Arc::default(),
+            commands: mpsc::channel(1).0,
+            snapshot: watch::channel(TvPlaybackSnapshot::default()).1,
+            viewings: Some(viewings.clone()),
+        };
+        (runner, ViewingSignals(signals), ViewingFeed(viewings))
     }
 
     /// Waits until the recorder has applied every viewing signal the owner

@@ -205,8 +205,21 @@ pub(super) const fn setup_field(index: i32) -> Option<SetupField> {
     }
 }
 
-pub(super) const fn host_key(code: i32) -> HostKey {
+/// Android's `KeyEvent.META_MODIFIER_MASK`: Shift, Alt, Ctrl, Meta, Sym and
+/// Function with their left and right bits. The lock keys are not in it.
+const MODIFIERS: i32 = 0x770ff;
+
+/// Android's `META_ALT_ON`, `META_CTRL_ON` and `META_META_ON`.
+const ALT_CTRL_META: i32 = 0x02 | 0x1000 | 0x10000;
+
+pub(super) const fn host_key(code: i32, modifiers: i32) -> HostKey {
     match code {
+        // A Guide shortcut navigates nothing here. It is still another key,
+        // so it ends a first press that waits for its confirmation.
+        19..=22 if modifiers & ALT_CTRL_META != 0 => HostKey::Other,
+        // Only a plain Enter is the remote's OK. A modified one must not arm
+        // or confirm anything, as on the desktop.
+        66 if modifiers & MODIFIERS != 0 => HostKey::Other,
         19 => HostKey::Arrow(Direction::Up),
         20 => HostKey::Arrow(Direction::Down),
         21 => HostKey::Arrow(Direction::Left),
