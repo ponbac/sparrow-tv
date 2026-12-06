@@ -106,14 +106,14 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         // without contacting its Playback Source.
         timeout(Duration::from_secs(2), updates.wait_for(|state| state.selected.is_some()))
             .await.unwrap().unwrap();
+        // The CLI test parses this same file, so the CLI schema and this
+        // producer cannot drift apart.
         let snapshot = rpc(&socket, TOKEN, json!({"_tag": "snapshot"})).await;
-        assert_eq!(snapshot, json!({"ok": true, "result": {
-            "_tag": "snapshot", "channelName": "Coral Sound", "diagnostics": {
-                "engine": "embedded-libmpv", "version": 2, "phase": "paused",
-                "recoveryCount": 0, "media": null,
-                "controls": {"volumePercent": 100.0, "fullscreen": false, "muted": false}
-            }
-        }}));
+        let expected: Value = serde_json::from_str(include_str!(
+            "../../../../../app/src/features/agent-control/agent-control-snapshot.json"
+        ))
+        .unwrap();
+        assert_eq!(snapshot, expected);
         assert!(!snapshot.to_string().contains("private-playback-source"));
         assert!(!snapshot.to_string().contains(&base));
 

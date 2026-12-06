@@ -1,70 +1,39 @@
 import { z } from "zod";
 
+// The only producer is crates/sparrow-desktop/src/linux/agent_control.rs. Its
+// socket test and cli.test.ts both check agent-control-snapshot.json, so a
+// field the producer adds or drops fails one of them.
+
 const count = z.number().finite().nonnegative();
 const label = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const phase = z.enum([
   "idle",
   "starting",
   "playing",
-  "autoplay-blocked",
-  "replacing-audio",
   "suspending",
   "paused",
+  "replacing-audio",
   "recovering",
-  "failed",
   "stopping",
+  "failed",
 ]);
 const media = z.object({
   paused: z.boolean(),
   currentTimeMs: count,
   presentedFrames: count,
-  readyState: count.optional(),
-  seeking: z.boolean().optional(),
-  bufferAheadMs: count.optional(),
-  bufferedRangeCount: count.optional(),
-  waiting: count.optional(),
-  stalledEvents: count.optional(),
-  seekingEvents: count.optional(),
-  seeked: count.optional(),
-  standstills: count.optional(),
-  msSinceTimeAdvance: count.optional(),
-  width: count.optional(),
-  height: count.optional(),
-  totalVideoFrames: count.optional(),
-  droppedVideoFrames: count.optional(),
+  droppedVideoFrames: count,
 });
-const quality = z.enum(["sd", "hd", "fhd", "uhd"]);
 const diagnostics = z.object({
+  version: z.literal(2),
   phase,
-  version: z.literal(2).optional(),
-  engine: label.optional(),
-  intent: label.optional(),
-  transport: label.optional(),
-  failure: label.nullable().optional(),
-  recoveryCount: count.optional(),
-  qualityFallback: z.object({ from: quality, to: quality }).optional(),
-  playingDurationMs: count.optional(),
-  controls: z
-    .object({
-      volumePercent: count,
-      muted: z.boolean(),
-      fullscreen: z.boolean(),
-    })
-    .optional(),
-  audio: z
-    .object({
-      trackCount: count,
-      selection: label,
-      preferenceStatus: label,
-      codec: label.optional(),
-      output: label.optional(),
-    })
-    .optional(),
-  media: media.nullable().optional(),
-  transitions: z
-    .array(z.object({ from: phase, to: phase }))
-    .max(20)
-    .optional(),
+  engine: label,
+  recoveryCount: count,
+  media: media.nullable(),
+  controls: z.object({
+    volumePercent: count,
+    muted: z.boolean(),
+    fullscreen: z.boolean(),
+  }),
 });
 const snapshot = z.object({
   _tag: z.literal("snapshot"),
@@ -83,23 +52,22 @@ const success = z.discriminatedUnion("_tag", [
   snapshot,
   z.object({ _tag: z.literal("stopped") }),
 ]);
+const plainError = z.enum([
+  "invalid-request",
+  "unavailable",
+  "unauthenticated",
+  "catalog-not-ready",
+  "channel-not-found",
+  "search-incomplete",
+  "timeout",
+  "cleanup-failed",
+]);
 const response = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), result: success }),
   z.object({
     ok: z.literal(false),
     error: z.union([
-      z.object({
-        _tag: z.enum([
-          "invalid-request",
-          "unavailable",
-          "unauthenticated",
-          "catalog-not-ready",
-          "channel-not-found",
-          "search-incomplete",
-          "timeout",
-          "cleanup-failed",
-        ]),
-      }),
+      z.object({ _tag: plainError }),
       z.object({
         _tag: z.literal("ambiguous-channel"),
         names: z.array(z.string()).max(40),
@@ -112,6 +80,18 @@ const response = z.discriminatedUnion("ok", [
 export type AgentWireResponse = z.output<typeof response>;
 /** A fresh socket snapshot usable as a media progression baseline. */
 export type AgentSnapshot = z.output<typeof snapshot>;
+/** A Playback Session phase as the socket names it. */
+export type AgentPhase = z.output<typeof phase>;
+/** An error tag the app can return in an error envelope. */
+export type AgentErrorTag = z.output<typeof plainError> | "ambiguous-channel";
+
+/** Every phase the socket can report. */
+export const agentPhases: readonly AgentPhase[] = phase.options;
+/** Every error tag the app can return. */
+export const agentErrorTags: readonly AgentErrorTag[] = [
+  ...plainError.options,
+  "ambiguous-channel",
+];
 
 /** Parses socket JSON and projects only protocol fields; malformed input returns null. */
 export function parseAgentWireResponse(
@@ -134,8 +114,8 @@ export function agentMediaAdvanced(
     current.channelName !== null &&
     before?.phase === "playing" &&
     after?.phase === "playing" &&
-    before.media != null &&
-    after.media != null &&
+    before.media !== null &&
+    after.media !== null &&
     !before.media.paused &&
     !after.media.paused &&
     before.recoveryCount === after.recoveryCount &&
