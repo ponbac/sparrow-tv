@@ -190,6 +190,11 @@ async fn headers_idle_slots_linear_channels_and_urls_never_become_events() {
             ("XYZ Stream SE", "21:30 TBD Stream SE 5/12 XYZSE"),
             ("XYZ Stream SE", "12:00 TBD 05/12 - SLSE 1"),
             ("XYZ Stream SE", "12:00 TBD - TBA 05/12 - SLSE 2"),
+            ("XYZ Stream SE", "12:00 TBD at TBA 05/12 - SLSE 3"),
+            (
+                "XYZ Stream SE",
+                "22:00 TBD VS TBA VS TBC Stream SE 5/12 XYZSE",
+            ),
             (
                 "XYZ Stream SE",
                 "LIVE | TBC VS X | Sat 05 Dec 12:25 CET (SE) | PPV 1",
@@ -672,6 +677,101 @@ async fn a_multi_service_group_lists_one_contest_once_per_service() {
         .collect();
     services.sort_unstable();
     assert_eq!(services, [Some("Brava"), Some("Corsa"), Some("Stream SE")]);
+}
+
+#[tokio::test]
+async fn no_text_can_imitate_the_boundary_between_sides() {
+    // The M3U reader keeps an embedded NUL. Moving it across the separator
+    // names other sides, and a title is never a pair.
+    let core = events_core(
+        &playlist(&[
+            (
+                "Slotline XYZ SE",
+                "12:00 Alpha\u{0}Beta VS Gamma 05/12 - SLSE 1",
+            ),
+            (
+                "Slotline XYZ SE",
+                "12:00 Alpha VS Beta\u{0}Gamma 05/12 - SLSE 2",
+            ),
+            ("Slotline XYZ SE", "12:00 Delta\u{0}Echo 05/12 - SLSE 3"),
+            ("Slotline XYZ SE", "12:00 Delta VS Echo 05/12 - SLSE 4"),
+        ]),
+        VALIDATED_AT,
+    )
+    .await;
+    let events = all_events(&core);
+    assert_eq!(events.len(), 4);
+    assert!(events.iter().all(|event| event.carriers().len() == 1));
+    let mut keys: Vec<&str> = events.iter().map(|event| event.key().as_str()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), 4);
+}
+
+#[tokio::test]
+async fn a_group_name_reads_a_bar_as_a_separator_with_or_without_spaces() {
+    let core = events_core(
+        &playlist(&[
+            // `Play` is the word before the country code, written against `|`.
+            ("Brand Orbit Play|SE", "10:00 Alpine Relay Play 5/12 XYZSE"),
+            ("XYZ Stream SE", "10:00 Alpine Relay Stream SE 5/12 XYZSE"),
+            // A slot-suffixed listing finds its zone after `|`.
+            ("Orbit|SE", "12:00 Harbour Cup 05/12 - SLSE 1"),
+        ]),
+        VALIDATED_AT,
+    )
+    .await;
+    let events = all_events(&core);
+    let relay = only(&events, "Alpine Relay");
+    assert_eq!(relay.carriers().len(), 2);
+    assert_eq!(
+        only(&events, "Harbour Cup").starts_at(),
+        utc("2026-12-05T11:00:00Z")
+    );
+}
+
+#[tokio::test]
+async fn separators_count_as_words_and_connectors_only_join_placeholders() {
+    let core = events_core(
+        &playlist(&[
+            // Two adjacent separators are two: no sides.
+            ("Slotline XYZ SE", "12:00 Alpha VS VS Beta 05/12 - SLSE 1"),
+            (
+                "XYZ Stream SE",
+                "20:00 Alpha VS VS Beta Stream SE 5/12 XYZSE",
+            ),
+            (
+                "XYZ Stream SE",
+                "20:00 Alpha ‧ VS Beta Stream SE 5/12 XYZSE",
+            ),
+            // `At` before a placeholder is part of a title, not a connector.
+            ("Slotline SE", "12:00 At X 05/12 - Slot"),
+        ]),
+        VALIDATED_AT,
+    )
+    .await;
+    let events = all_events(&core);
+    let slot = events
+        .iter()
+        .find(|event| {
+            event.title() == "Alpha VS VS Beta" && event.starts_at() == utc("2026-12-05T11:00:00Z")
+        })
+        .expect("the slot listing is an Event");
+    assert_eq!(slot.sides(), None);
+    let doubled = events
+        .iter()
+        .find(|event| {
+            event.title() == "Alpha VS VS Beta" && event.starts_at() == utc("2026-12-05T19:00:00Z")
+        })
+        .expect("the time-first listing is an Event");
+    assert_eq!(doubled.sides(), None);
+    assert_eq!(doubled.carriers().len(), 1);
+    assert_eq!(
+        sides(only(&events, "Alpha ‧ VS Beta")),
+        Some(("Alpha", "VS Beta"))
+    );
+    assert_eq!(only(&events, "At X").sides(), None);
+    assert_eq!(events.len(), 4);
 }
 
 #[tokio::test]
