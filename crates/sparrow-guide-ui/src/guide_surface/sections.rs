@@ -62,7 +62,12 @@ impl Render for SectionView {
                                 .key
                                 .as_ref()
                                 .and_then(|key| key.preview.as_ref()),
-                            description: owner.description.as_ref(),
+                            description: owner
+                                .sections
+                                .band
+                                .key
+                                .as_ref()
+                                .and_then(|key| key.description.as_ref()),
                             docked: frame.docked,
                             inline_search: frame.inline_search,
                             focus: frame.band_focus,
@@ -412,6 +417,11 @@ impl Sections {
         let now = minute.now.timestamp();
         let viewing = screen.viewing_instant().map(|instant| instant.timestamp());
         let shown_home = frame.shown == Shown::Home;
+        // The band previews Home's focused card, except on a compact phone,
+        // whose band is the toolbar alone.
+        let home_card = home
+            .focused_card()
+            .filter(|_| shown_home && !layout.compact_pocket());
         let band = self.band.element(
             BandInputs {
                 area: area(layout),
@@ -420,7 +430,16 @@ impl Sections {
                 docked,
                 inline_search,
                 translucent,
-                preview: preview.cloned().filter(|_| !shown_home),
+                preview: if shown_home {
+                    home_card.and_then(HomeCard::channel).map(|card| {
+                        guide_view::PreviewSelection::from_family(
+                            card.family(),
+                            home.variant_preferences(),
+                        )
+                    })
+                } else {
+                    preview.cloned()
+                },
                 description: description.cloned().filter(|_| !shown_home),
                 now,
                 icons: icons.revision(),
@@ -428,10 +447,8 @@ impl Sections {
                 update_badge: frame.update_badge,
                 refresh: frame.refresh,
                 shown: frame.shown,
-                event: home
-                    .focused_card()
+                event: home_card
                     .and_then(HomeCard::event)
-                    .filter(|_| shown_home && !layout.compact_pocket())
                     .map(|card| EventPreview::new(card, minute.now.to_utc())),
             },
             arriving || ticking,

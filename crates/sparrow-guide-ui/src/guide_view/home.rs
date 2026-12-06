@@ -1,17 +1,21 @@
-//! Home: rows of Event cards under the band, the notices that stand in for
-//! them, and the hit test that mirrors the drawing.
+//! Home: rows of Event and Channel cards under the band, the notices that
+//! stand in for them, and the hit test that mirrors the drawing.
 
 use chrono::{DateTime, Local, Utc};
 use gpui::{Div, div, prelude::*, rgb, rgba};
 use sparrow_core::ChannelIcon;
-use sparrow_tv_guide::home::{
-    Entry, EventCard, HomeCard, HomeFocus, HomeMetrics, HomeRow, HomeScreen, HomeState,
+use sparrow_tv_guide::{
+    home::{
+        ChannelCard, Entry, EventCard, HomeCard, HomeFocus, HomeMetrics, HomeRow, HomeScreen,
+        HomeState,
+    },
+    time::elapsed_fraction,
 };
 
 use super::{
-    CARD_GAP, CELL, DIM, ICE, Layout, MUTE, ON_ICE, ON_ICE_DIM, PLATE, POCKET_GUTTER, SAIRA,
-    SAIRA_TITLE, TEXT,
-    channel_icon::{Plate, plate},
+    CARD_GAP, CELL, CELL_ELAPSED, DIM, ICE, ICE_ELAPSED, Layout, MUTE, ON_ICE, ON_ICE_DIM, PLATE,
+    POCKET_GUTTER, SAIRA, SAIRA_TITLE, TEXT,
+    channel_icon::{Plate, family_icon, plate},
     clock_time, hover_rim,
     playing_marker::PlayingMarker,
 };
@@ -119,9 +123,17 @@ pub(crate) fn visible_icons<'a>(
     visible(layout, home).flat_map(move |(position, cards)| {
         home.rows()[position].cards[cards]
             .iter()
-            .filter_map(HomeCard::event)
-            .filter_map(|card| card.shown_member().channel().icon())
+            .filter_map(card_icon)
     })
+}
+
+/// The icon a card shows: its shown member's, or its family's as the
+/// Guide shows it.
+pub(crate) fn card_icon(card: &HomeCard) -> Option<&ChannelIcon> {
+    match card {
+        HomeCard::Event(card) => card.shown_member().channel().icon(),
+        HomeCard::Channel(card) => family_icon(card.family()),
+    }
 }
 
 /// When a card starts, as its time line reads, and whether it has started.
@@ -245,8 +257,7 @@ pub(crate) fn render(layout: Layout, view: HomeView<'_>, icons: &ChannelIcons) -
                                 .child(row.kind.title()),
                         ),
                 )
-                .children(cards.filter_map(|index| {
-                    let event = row.cards[index].event()?;
+                .children(cards.map(|index| {
                     let [x, y, width, height] = card_rect(layout, home, position, index);
                     let at = |focus: Option<HomeFocus>| match focus {
                         Some(HomeFocus::Card {
@@ -259,20 +270,21 @@ pub(crate) fn render(layout: Layout, view: HomeView<'_>, icons: &ChannelIcons) -
                         }) if kind == row.kind && i == index => Some(true),
                         _ => None,
                     };
-                    Some(card(
-                        layout,
-                        layout
-                            .rect(x, y, width, height)
-                            .debug_selector(move || card_selector(position, index)),
-                        event,
-                        CardState {
-                            focus: at(Some(view.focus)),
-                            hover: at(view.hover),
-                            marker: view.marker,
-                            now: view.now,
-                        },
-                        icons,
-                    ))
+                    let rect = layout
+                        .rect(x, y, width, height)
+                        .debug_selector(move || card_selector(position, index));
+                    let state = CardState {
+                        focus: at(Some(view.focus)),
+                        hover: at(view.hover),
+                        marker: view.marker,
+                        now: view.now,
+                    };
+                    match &row.cards[index] {
+                        HomeCard::Event(event) => card(layout, rect, event, state, icons),
+                        HomeCard::Channel(channel) => {
+                            channel_card(layout, rect, home, channel, state, icons)
+                        }
+                    }
                 }))
         }))
 }
@@ -439,6 +451,127 @@ fn card(
             layout
                 .rect(CARD_PADDING, 84., width - 2. * CARD_PADDING, 68.)
                 .child(layout.text(SAIRA_TITLE, 26., 32., 700.).child(title)),
+        )
+}
+
+/// The debug selector of the elapsed part of the Channel card numbered
+/// `number`.
+pub(crate) fn elapsed_selector(number: u32) -> String {
+    format!("home-elapsed-{number}")
+}
+
+/// A Watched before card: the Channel's plate and name, and the Programme
+/// airing on it with its elapsed part filled, as the Guide's Now board
+/// shows a Channel. Between Programmes it names none.
+fn channel_card(
+    layout: Layout,
+    rect: Div,
+    home: &HomeScreen,
+    card: &ChannelCard,
+    state: CardState<'_>,
+    icons: &ChannelIcons,
+) -> Div {
+    let width = card_width(layout);
+    let focused = state.focus == Some(false);
+    let family = card.family();
+    let tint = state.marker.and_then(|marker| marker.family_tint(family));
+    let ink = if focused { rgb(ON_ICE) } else { rgb(TEXT) };
+    let secondary = if focused {
+        rgba(ON_ICE_DIM)
+    } else {
+        layout.secondary(DIM)
+    };
+    let (fill, elapsed_fill) = match (focused, tint) {
+        (true, _) => (rgb(ICE), rgb(ICE_ELAPSED)),
+        (false, Some(tint)) => (rgb(tint.base), rgb(tint.elapsed)),
+        (false, None) => (layout.surface(CELL), layout.surface(CELL_ELAPSED)),
+    };
+    let programme = card.programme_at(home.variant_preferences(), state.now);
+    let elapsed = programme
+        .map(|programme| width * elapsed_fraction(programme, state.now) as f32)
+        .filter(|elapsed| *elapsed > 0.)
+        .map(|elapsed| {
+            let number = family.number();
+            layout
+                .rect(0., 0., elapsed, CARD_HEIGHT)
+                .debug_selector(move || elapsed_selector(number))
+                .bg(elapsed_fill)
+        });
+    let until = programme.map(|programme| format!("Until {}", clock_time(programme.ends_at())));
+    let title = match programme {
+        Some(programme) => super::programme_title(programme),
+        None => "No guide data".into(),
+    };
+    let text_left = CARD_PADDING + 72. + 16.;
+    rect.rounded(layout.px(8.))
+        .overflow_hidden()
+        .bg(fill)
+        .text_color(ink)
+        .children(elapsed)
+        .when_some(tint.filter(|_| focused), |card, tint| {
+            card.child(tint.edge(layout, CARD_HEIGHT))
+        })
+        .when(!focused && state.hover == Some(false), |card| {
+            card.child(hover_rim(layout, 8.))
+        })
+        .child(
+            plate(
+                layout,
+                Plate::Now,
+                family.number(),
+                focused,
+                family_icon(family).and_then(|icon| icons.get(icon)),
+            )
+            .absolute()
+            .left(layout.px(CARD_PADDING))
+            .top(layout.px(CARD_PADDING)),
+        )
+        .child(
+            layout
+                .rect(
+                    text_left,
+                    CARD_PADDING,
+                    width - text_left - CARD_PADDING,
+                    26.,
+                )
+                .child(
+                    layout
+                        .text(SAIRA, 19., 26., 600.)
+                        .truncate()
+                        .text_color(secondary)
+                        .children(until),
+                ),
+        )
+        .child(
+            layout
+                .rect(
+                    text_left,
+                    CARD_PADDING + 30.,
+                    width - text_left - CARD_PADDING,
+                    24.,
+                )
+                .child(
+                    layout
+                        .text(SAIRA, 17., 24., 500.)
+                        .truncate()
+                        .text_color(if focused {
+                            rgba(ON_ICE_DIM)
+                        } else {
+                            layout.secondary(MUTE)
+                        })
+                        .child(family.title().to_owned()),
+                ),
+        )
+        .child(
+            layout
+                .rect(CARD_PADDING, 84., width - 2. * CARD_PADDING, 68.)
+                .child(
+                    layout
+                        .text(SAIRA_TITLE, 26., 32., 700.)
+                        .whitespace_normal()
+                        .line_clamp(2)
+                        .child(title),
+                ),
         )
 }
 

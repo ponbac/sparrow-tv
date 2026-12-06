@@ -15,7 +15,7 @@ use sparrow_tv_guide::{
         GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GroupVisibilityChange, GuideMode, GuideRead,
         GuideScreen, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ScreenNotice, ToolbarFocus,
     },
-    home::{HomeCard, HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState},
+    home::{HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState},
     now_focus::{Direction, NowFocus},
     preview::{DescriptionPage, PreviewProgramme},
     search::{SearchDebounce, SearchView},
@@ -1659,8 +1659,7 @@ impl GuideSurface {
         let preview = if home {
             self.home
                 .focused_card()
-                .and_then(HomeCard::event)
-                .and_then(|card| card.shown_member().channel().icon())
+                .and_then(guide_view::home::card_icon)
         } else {
             self.presented_preview
                 .as_ref()
@@ -1896,8 +1895,7 @@ impl Render for GuideSurface {
         } else if self.shown == Shown::Home {
             self.home
                 .focused_card()
-                .and_then(HomeCard::event)
-                .and_then(|card| card.shown_member().channel().icon())
+                .and_then(guide_view::home::card_icon)
         } else {
             self.presented_preview
                 .as_ref()

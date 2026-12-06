@@ -153,6 +153,16 @@ impl PreviewSelection {
         })
     }
 
+    /// The focused Home Channel card's family, previewed as the Guide
+    /// previews it: its live or next Programme.
+    pub(super) fn from_family(family: &GuideFamily, preferences: &Arc<VariantPreferences>) -> Self {
+        Self {
+            family: family.clone(),
+            cell: None,
+            preferences: Arc::clone(preferences),
+        }
+    }
+
     pub(super) fn preferred_variant(&self) -> &GuideWindowChannel {
         self.family.preferred_variant(&self.preferences)
     }

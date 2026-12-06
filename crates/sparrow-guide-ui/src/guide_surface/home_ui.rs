@@ -62,9 +62,7 @@ pub(super) fn toolbar_controls(
     .collect()
 }
 
-/// Watch History as Home ranks it. The text stays in memory only. Home
-/// is handed only Event viewings until it draws Watched before, the row
-/// the others fill.
+/// Watch History as Home ranks it. The text stays in memory only.
 pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
     match state {
         WatchHistoryState::Loading => HomeHistory::Loading,
@@ -73,7 +71,6 @@ pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
             history
                 .records()
                 .iter()
-                .filter(|record| record.channel().subject().is_some())
                 .map(|record| {
                     let channel = record.channel();
                     Viewed {
@@ -287,7 +284,8 @@ pub(super) mod tests {
         AppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
         TestAppContext, WindowHandle, point, px,
     };
-    use sparrow_core::{ChannelDirection, ChannelId};
+    use sparrow_core::{ChannelDirection, ChannelId, ChannelQuality};
+    use sparrow_installed_catalog::{InstalledCatalog, WatchRecord, WatchRecordId, WatchedChannel};
     use std::sync::Arc;
 
     use sparrow_installed_playback::tv::{
@@ -295,7 +293,8 @@ pub(super) mod tests {
     };
     use sparrow_tv_guide::{
         guide_screen::{ScreenFocus, ScreenKey, ToolbarFocus},
-        home::{HomeCard, HomeFocus, HomeRow, HomeState},
+        home::{HomeCard, HomeFocus, HomeHistory, HomeRow, HomeState, Viewed},
+        normalize_preference_title,
         now_focus::Direction,
     };
 
@@ -305,8 +304,8 @@ pub(super) mod tests {
         guide_surface::{
             GuideSurface, Layer,
             input::tests::{
-                click, docked, find, fixture_catalog, host_event, launch, launch_on, layer,
-                load_m3u, remote, show_catalog, surface,
+                click, docked, find, fixture_catalog, fixture_catalog_with_guide, host_event,
+                launch, launch_on, layer, load_m3u, remote, show_catalog, surface,
             },
             playback_ui::tests::{RecordingHost, playing_snapshot},
             pointer_ui::HitTarget,
@@ -449,7 +448,7 @@ pub(super) mod tests {
     }
 
     /// The Shield dump's Home fields name what is shown and hold no Event,
-    /// service or Channel text.
+    /// service, Channel or Watch History text.
     #[gpui::test]
     fn the_dump_reports_home_by_name_only(cx: &mut TestAppContext) {
         let window = launch(
@@ -466,37 +465,39 @@ pub(super) mod tests {
                 "Marker Play XYZ SE",
                 event("Markerthird FC", "Markerfourth FC", 10),
             ),
+            ("Marker Linear XYZ SE", "Markerlinear One".to_owned()),
         ]
         .map(|(group, name)| (group.to_owned(), name));
-        let _catalog = load_m3u(cx, window, &channels, true);
-        let (diagnostics, number) = window
-            .update(cx, |view, _, cx| {
-                cx.notify();
-                let number = view
-                    .home
-                    .card(HomeRow::NextUp, 0)
-                    .and_then(HomeCard::event)
-                    .unwrap()
-                    .entries()[0]
-                    .members()[0]
-                    .channel()
-                    .number();
-                (view.catalog.clone(), number)
+        let (_directory, catalog) = fixture_catalog(&channels);
+        window
+            .update(cx, |view, _, _| {
+                view.home
+                    .set_history(viewed("Marker Linear XYZ SE", "Markerlinear One"));
             })
             .unwrap();
-        cx.run_until_parked();
+        show_catalog(cx, window, &catalog, true);
+        let (diagnostics, number) = window
+            .update(cx, |view, _, _| {
+                let card = view
+                    .home
+                    .card(HomeRow::Watched, 0)
+                    .and_then(HomeCard::channel);
+                (view.catalog.clone(), card.unwrap().family().number())
+            })
+            .unwrap();
         let (guide, _) = diagnostics.guide_diagnostics();
-        assert_eq!(guide.focus_name(), "home:nextUp:0");
+        assert_eq!(guide.focus_name(), "home:watched:0");
         assert_eq!(guide.channel, Some(number));
         let fields = guide.home_fields();
         assert_eq!(
             fields,
             format!(
-                "screen=home home_state=ready home_rows=0,0,0,2,0 home_focus=home:nextUp:0 history={}",
+                "screen=home home_state=ready home_rows=0,1,0,2,0 home_focus=home:watched:0 history={}",
                 guide.home.history
             )
         );
-        assert!(!fields.to_lowercase().contains("marker"), "{fields}");
+        let shown = format!("{fields} {}", guide.focus_name());
+        assert!(!shown.to_lowercase().contains("marker"), "{shown}");
     }
 
     /// The Guide's open row of hours stays with the Guide.
@@ -2083,5 +2084,343 @@ pub(super) mod tests {
                 assert!(view.home.offers_open_guide());
             })
             .unwrap();
+    }
+
+    const LINEAR: &str = "XYZ SE";
+
+    /// [`events`], and an ordinary Channel in two Quality Variants.
+    fn with_watched_channel() -> Vec<(String, String)> {
+        let mut channels = events().to_vec();
+        channels.extend(
+            [(LINEAR, "Orbit One HD"), (LINEAR, "Orbit One 4K")]
+                .map(|(group, name)| (group.to_owned(), name.to_owned())),
+        );
+        channels
+    }
+
+    /// A viewing of the ordinary Channel `name` in `group`.
+    fn viewed(group: &str, name: &str) -> HomeHistory {
+        HomeHistory::Ready(
+            vec![Viewed {
+                ended_at: Utc::now(),
+                watched_seconds: 1_800,
+                group: group.to_owned(),
+                name: name.to_owned(),
+                subject: None,
+            }]
+            .into(),
+        )
+    }
+
+    /// Watch History names the ordinary Channel; waits for Watched before
+    /// to find it through the catalog worker. Its card is drawn by the
+    /// surface's own repaint.
+    fn watch_orbit(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+        window
+            .update(cx, |view, _, cx| {
+                view.home.set_history(viewed(LINEAR, "Orbit One"));
+                view.dispatch_home_reads(cx);
+            })
+            .unwrap();
+        wait_for(cx, window, "Watched before finds the Channel", |view| {
+            view.home.card(HomeRow::Watched, 0).is_some()
+        });
+    }
+
+    /// Waits for work on the catalog worker until `done`.
+    fn wait_for(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        what: &str,
+        done: impl Fn(&GuideSurface) -> bool,
+    ) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if window.read_with(cx, |view, _| done(view)).unwrap() {
+                cx.run_until_parked();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("{what}");
+    }
+
+    const WATCHED: HomeFocus = HomeFocus::Card {
+        row: HomeRow::Watched,
+        index: 0,
+    };
+
+    /// Where Watched before is drawn, and its card's family number.
+    fn watched_row(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> (usize, u32) {
+        window
+            .update(cx, |view, _, _| {
+                let position = view
+                    .home
+                    .rows()
+                    .iter()
+                    .position(|row| row.kind == HomeRow::Watched)
+                    .unwrap();
+                let card = view.home.card(HomeRow::Watched, 0).unwrap();
+                (position, card.channel().unwrap().family().number())
+            })
+            .unwrap()
+    }
+
+    /// Without Events, Watched before is Home's only row, so the first
+    /// card drawn is the Channel's own, painted once it is found.
+    #[gpui::test]
+    fn a_click_on_a_watched_channel_tunes_the_variant_the_guide_would(cx: &mut TestAppContext) {
+        let channels = with_watched_channel()[events().len()..].to_vec();
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes_on(cx, FormFactor::Desktop, (1280., 720.), &channels);
+        let rows = window
+            .update(cx, |view, _, _| view.home.rows().len())
+            .unwrap();
+        assert_eq!(rows, 0, "nothing is drawn before the Channel is found");
+        watch_orbit(cx, window);
+        let (position, _) = watched_row(cx, window);
+        assert_eq!(position, 0);
+        let uhd = window
+            .update(cx, |view, _, _| {
+                let card = view.home.card(HomeRow::Watched, 0).unwrap();
+                card.channel()
+                    .unwrap()
+                    .family()
+                    .variants()
+                    .iter()
+                    .find(|row| row.channel().name().ends_with("4K"))
+                    .unwrap()
+                    .channel()
+                    .id()
+                    .clone()
+            })
+            .unwrap();
+        let Some(bounds) = painted_bounds(
+            cx,
+            window,
+            crate::guide_view::home::card_selector(position, 0),
+        ) else {
+            return;
+        };
+        click(
+            cx,
+            window,
+            point(bounds.origin.x + bounds.size.width / 4., bounds.center().y),
+        );
+        assert_eq!(
+            sent_tunes(cx, &mut commands, true),
+            [uhd],
+            "the highest quality"
+        );
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, WATCHED);
+    }
+
+    #[gpui::test]
+    fn the_band_previews_a_focused_watched_channel_as_the_guide_does(cx: &mut TestAppContext) {
+        let (window, _catalog, _commands) = surface_taking_tunes_on(
+            cx,
+            FormFactor::Desktop,
+            (1280., 720.),
+            &with_watched_channel(),
+        );
+        watch_orbit(cx, window);
+        let (_, number) = watched_row(cx, window);
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.home.set_focus(WATCHED));
+                view.sync_view(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let selector = crate::guide_view::band::preview_selector(number);
+        let Some(_) = painted_bounds(cx, window, selector.clone()) else {
+            return;
+        };
+
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.home.set_focus(FIRST));
+                view.sync_view(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let bounds =
+            gpui::VisualTestContext::from_window(window.into(), cx).debug_bounds(selector.leak());
+        assert!(bounds.is_none(), "an Event card has its own preview");
+    }
+
+    /// A card kept from the previous catalog generation, until the new
+    /// one's reads, answers a press as unavailable and tunes nothing.
+    #[gpui::test]
+    fn a_channel_card_of_an_older_generation_is_unavailable(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) = surface_taking_tunes_on(
+            cx,
+            FormFactor::Desktop,
+            (1280., 720.),
+            &with_watched_channel(),
+        );
+        watch_orbit(cx, window);
+        let (_directory, newer) = fixture_catalog(&with_watched_channel());
+        window
+            .update(cx, |view, window, cx| {
+                view.home.catalog_status(&newer.core().status());
+                assert!(view.home.set_focus(WATCHED));
+                view.home_key(ScreenKey::Activate, window, cx);
+            })
+            .unwrap();
+        assert_eq!(feedback(cx, window), Some("This action is unavailable."));
+        assert!(sent_tunes(cx, &mut commands, false).is_empty());
+    }
+
+    /// Different Programmes on the two Quality Variants: the HD one ten
+    /// minutes in, the 4K one fifty.
+    fn variant_guide() -> String {
+        let now = Utc::now();
+        let stamp = |minutes: i64| {
+            (now + TimeDelta::minutes(minutes))
+                .format("%Y%m%d%H%M%S +0000")
+                .to_string()
+        };
+        format!(
+            r#"<tv>
+    <channel id="hd"><display-name>Orbit One HD</display-name></channel>
+    <channel id="uhd"><display-name>Orbit One 4K</display-name></channel>
+    <programme start="{}" stop="{}" channel="hd"><title>Harbour Desk</title><desc>Markerdesc harbour.</desc></programme>
+    <programme start="{}" stop="{}" channel="uhd"><title>Summit Live</title><desc>Markerdesc summit.</desc></programme>
+</tv>"#,
+            stamp(-10),
+            stamp(50),
+            stamp(-50),
+            stamp(10),
+        )
+    }
+
+    /// A Home surface on [`with_watched_channel`] and [`variant_guide`],
+    /// with the ordinary Channel found.
+    fn surface_with_guide(
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<GuideSurface>, tempfile::TempDir) {
+        cx.executor().allow_parking();
+        let (directory, installed) =
+            fixture_catalog_with_guide(&with_watched_channel(), Some(&variant_guide()));
+        let (runner, _commands) = TvPlaybackRunner::taking_commands();
+        let catalog = Arc::new(Catalog::attached(Arc::clone(&installed), runner));
+        let window = launch_on(
+            cx,
+            RecordingHost::new(FormFactor::Desktop),
+            (1280., 720.),
+            catalog,
+        );
+        show_catalog(cx, window, &installed, true);
+        watch_orbit(cx, window);
+        (window, directory)
+    }
+
+    /// The width of the focused Channel card's elapsed part, as painted.
+    fn elapsed_width(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        number: u32,
+    ) -> Option<f32> {
+        let selector = crate::guide_view::home::elapsed_selector(number);
+        painted_bounds(cx, window, selector).map(|bounds| f32::from(bounds.size.width))
+    }
+
+    /// A Quality Variant choice reaches the drawn card through the
+    /// catalog's preference writer and feed: the card shows that variant's
+    /// Programme.
+    #[gpui::test]
+    fn a_quality_variant_choice_redraws_the_channel_card(cx: &mut TestAppContext) {
+        // The catalog worker runs on its own runtime and wakes the
+        // surface's tasks from its threads.
+        cx.executor().allow_parking();
+        let (directory, installed) =
+            fixture_catalog_with_guide(&with_watched_channel(), Some(&variant_guide()));
+        drop(installed);
+        // A viewing of the ordinary Channel, as the recorder closes one.
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let installed = InstalledCatalog::prepare(directory.path())
+                .unwrap()
+                .finish_open()
+                .await
+                .unwrap();
+            installed.load_watch_history().await.unwrap();
+            let ended = Utc::now();
+            let channel = WatchedChannel::new("Orbit One", LINEAR, None).unwrap();
+            let record = WatchRecord::new(
+                WatchRecordId::random(),
+                ended - TimeDelta::minutes(30),
+                ended,
+                1_800,
+                channel,
+            );
+            installed.close_viewing(record).await.unwrap();
+        });
+        let catalog = Arc::new(Catalog::new(None));
+        catalog.start(directory.path().to_path_buf());
+        let host = RecordingHost::new(FormFactor::Desktop);
+        catalog.set_active(crate::GuideHost::id(&*host), true);
+        let window = launch_on(cx, host, (1280., 720.), Arc::clone(&catalog));
+        wait_for(cx, window, "Watched before finds the Channel", |view| {
+            view.home.card(HomeRow::Watched, 0).is_some()
+        });
+        let (_, number) = watched_row(cx, window);
+        let Some(highest) = elapsed_width(cx, window, number) else {
+            return;
+        };
+
+        let saved = catalog
+            .prefer_variant(
+                LINEAR.to_owned(),
+                normalize_preference_title("Orbit One"),
+                ChannelQuality::Hd,
+            )
+            .expect("the catalog takes the choice");
+        // The feed hands the Guide and Home the same choice at once.
+        wait_for(cx, window, "the feed carries the choice", |view| {
+            view.screen
+                .variant_preferences()
+                .quality(LINEAR, "Orbit One")
+                .is_some()
+        });
+        assert_eq!(saved.blocking_recv(), Ok(true));
+        let chosen = elapsed_width(cx, window, number).unwrap();
+        // The 4K Programme is five sixths through, the HD one a sixth.
+        assert!(chosen * 3. < highest, "{chosen} {highest}");
+    }
+
+    /// The band's description belongs to the Guide Programme it was read
+    /// for: Home's Channel card, with a Programme of its own, shows none.
+    #[gpui::test]
+    fn home_shows_no_description_read_on_the_guide(cx: &mut TestAppContext) {
+        let (window, _catalog) = surface_with_guide(cx);
+        let (_, number) = watched_row(cx, window);
+        // As a dwell on a Guide Programme leaves it. The dwell, and the
+        // Guide's own preview, start from a frame callback, which a test
+        // window does not run.
+        window
+            .update(cx, |view, _, cx| {
+                view.show(Shown::Guide, cx);
+                view.description = Some("Markerdesc of the Guide.".into());
+                view.sync_view(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        switch_to_home(cx, window);
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.home.set_focus(WATCHED));
+                view.sync_view(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let preview = crate::guide_view::band::preview_selector(number);
+        let Some(_) = painted_bounds(cx, window, preview) else {
+            return;
+        };
+        let shown = gpui::VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds(crate::guide_view::band::DESCRIPTION_SELECTOR);
+        assert!(shown.is_none(), "the Guide Programme's description");
     }
 }

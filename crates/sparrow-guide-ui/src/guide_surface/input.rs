@@ -398,6 +398,15 @@ pub(super) mod tests {
     pub(in crate::guide_surface) fn fixture_catalog(
         channels: &[(String, String)],
     ) -> (tempfile::TempDir, Arc<InstalledCatalog>) {
+        fixture_catalog_with_guide(channels, None)
+    }
+
+    /// [`fixture_catalog`] with an XMLTV `guide`, whose Channels match by
+    /// display name.
+    pub(in crate::guide_surface) fn fixture_catalog_with_guide(
+        channels: &[(String, String)],
+        guide: Option<&str>,
+    ) -> (tempfile::TempDir, Arc<InstalledCatalog>) {
         let mut m3u = String::from("#EXTM3U\n");
         for (index, (group, name)) in channels.iter().enumerate() {
             m3u.push_str(&format!(
@@ -405,35 +414,48 @@ pub(super) mod tests {
                  https://fixture.invalid/{index}.ts\n"
             ));
         }
+        let guide = guide.map(str::to_owned);
+        let requests = if guide.is_some() { 2 } else { 1 };
         let directory = tempfile::TempDir::new().unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let catalog = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let location = format!("http://{}/catalog.m3u", listener.local_addr().unwrap());
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let epg = guide.is_some().then(|| format!("{origin}/guide.xml"));
             let server = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let _ = stream.read(&mut [0; 1024]).await;
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m3u}",
-                    m3u.len()
-                );
-                stream.write_all(reply.as_bytes()).await.unwrap();
+                for _ in 0..requests {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut request = [0; 1024];
+                    let read = stream.read(&mut request).await.unwrap();
+                    let wants_guide = String::from_utf8_lossy(&request[..read]).contains("guide");
+                    let body = match &guide {
+                        Some(guide) if wants_guide => guide,
+                        _ => &m3u,
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                }
             });
             let catalog = InstalledCatalog::prepare(directory.path())
                 .unwrap()
                 .finish_open()
                 .await
                 .unwrap();
-            let change = SourceConfigurationUpdate::parse(location, None).unwrap();
-            let status = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                catalog.replace_configuration(change),
-            )
+            let change =
+                SourceConfigurationUpdate::parse(format!("{origin}/catalog.m3u"), epg).unwrap();
+            // The catalog fetches each source the fixture serves, or the
+            // wait reports the request that never came.
+            let status = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let status = catalog.replace_configuration(change).await.unwrap();
+                server.await.unwrap();
+                status
+            })
             .await
-            .expect("the fixture catalog saves")
-            .unwrap();
+            .expect("the fixture catalog saves and fetches every source");
             assert!(status.generation().is_some());
-            server.await.unwrap();
             catalog
         });
         (directory, catalog)
