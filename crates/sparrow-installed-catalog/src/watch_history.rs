@@ -1,5 +1,5 @@
 //! Watch History: the device's private, append-only record of what the owner
-//! watched, one immutable entry per viewing (see CONTEXT.md).
+//! watched, one immutable entry per viewing.
 //!
 //! Two private files hold it. `watch-history-v1.json` lists the closed
 //! records and is rewritten only when a viewing closes. `watch-open-v1.json`
