@@ -35,7 +35,8 @@ pub(super) enum Layer {
     Groups,
     /// The fullscreen picture with its band and menus.
     Fullscreen,
-    /// A portrait phone's Watch screen, drawn in place of the Guide.
+    /// A portrait phone's Watch screen, drawn in place of the Guide. It has
+    /// no keyboard focus, so it takes keys without acting on them.
     Watch,
     /// The shown screen with its toolbar, the time chip's row of hours and
     /// the docked picture.
@@ -120,8 +121,9 @@ pub(super) mod tests {
     use std::{rc::Rc, sync::Arc};
 
     use gpui::{
-        AppContext, Bounds, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
-        Point, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
+        AppContext, Bounds, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+        MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext, VisualTestContext,
+        WindowHandle, point, px, size,
     };
     use sparrow_core::ChannelDirection;
     use sparrow_installed_catalog::{InstalledCatalog, SourceConfigurationUpdate};
@@ -735,5 +737,233 @@ pub(super) mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    /// A portrait phone playing the first of six Channels, with the Guide
+    /// on screen.
+    fn portrait_phone(cx: &mut TestAppContext) -> (WindowHandle<GuideSurface>, tempfile::TempDir) {
+        let window = surface(cx, FormFactor::Handheld, (412., 915.));
+        let directory = load_channels(cx, window, 6, 1);
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(layer(cx, window), Layer::Screen);
+        (window, directory)
+    }
+
+    /// Whether a key reaching the window goes on past the Guide.
+    fn key_propagates(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        key: &str,
+        shift: bool,
+    ) -> bool {
+        let result = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: Keystroke {
+                            key: key.into(),
+                            key_char: None,
+                            modifiers: Modifiers {
+                                shift,
+                                ..Default::default()
+                            },
+                        },
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                )
+            })
+            .unwrap();
+        cx.run_until_parked();
+        result.propagate
+    }
+
+    /// A portrait phone's Watch screen is drawn in place of the Guide. Keys
+    /// from an attached keyboard or remote must not move the Guide under it.
+    #[gpui::test]
+    fn keys_on_the_watch_screen_leave_the_guide_under_it_alone(cx: &mut TestAppContext) {
+        let (window, _directory) = portrait_phone(cx);
+        let card = ScreenFocus::Board(NowFocus::Channel(2));
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.screen.set_focus(card));
+                view.pocket.show_watch();
+                assert_eq!(view.top_layer(), Layer::Watch);
+            })
+            .unwrap();
+        let focus =
+            |cx: &mut TestAppContext| window.update(cx, |view, _, _| view.screen.focus()).unwrap();
+
+        // Watch takes the Guide's Desktop shortcuts, so they reach neither
+        // the Guide nor the host.
+        for (key, shift) in [
+            ("tab", false),
+            ("tab", true),
+            ("home", false),
+            ("end", false),
+            ("pageup", false),
+            ("pagedown", false),
+        ] {
+            assert!(!key_propagates(cx, window, key, shift), "{key}");
+            assert_eq!(focus(cx), card, "{key}");
+        }
+        cx.simulate_keystrokes(window.into(), "right down left enter");
+        remote(
+            cx,
+            window,
+            HostKey::Arrow(sparrow_tv_guide::now_focus::Direction::Left),
+        );
+        remote(cx, window, HostKey::Activate);
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.top_layer(), Layer::Watch);
+                assert_eq!(view.screen.focus(), card);
+                assert!(!view.playback.dock_focused());
+                assert!(!view.playback.attempted(&Command::Fullscreen));
+            })
+            .unwrap();
+
+        // Search still opens over Watch, and Back returns to it.
+        cx.simulate_keystrokes(window.into(), "/");
+        assert_eq!(layer(cx, window), Layer::Search);
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(layer(cx, window), Layer::Watch);
+        // Back from Watch shows the Guide.
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(layer(cx, window), Layer::Screen);
+    }
+
+    /// The dock can hold the keys on the Guide. A tap that opens Watch
+    /// leaves them with nobody, so the Guide that returns does not hand
+    /// Enter to the player.
+    #[gpui::test]
+    fn opening_watch_from_a_focused_dock_lets_go_of_the_keys(cx: &mut TestAppContext) {
+        let (window, _directory) = portrait_phone(cx);
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.set_toolbar_focus(ToolbarFocus::Search))
+            })
+            .unwrap();
+        remote(
+            cx,
+            window,
+            HostKey::Arrow(sparrow_tv_guide::now_focus::Direction::Left),
+        );
+        window
+            .update(cx, |view, _, _| assert!(view.playback.dock_focused()))
+            .unwrap();
+
+        let dock = find(cx, window, |hit| hit == Some(HitTarget::Dock));
+        click(cx, window, dock);
+        assert_eq!(layer(cx, window), Layer::Watch);
+        window
+            .update(cx, |view, _, _| assert!(!view.playback.dock_focused()))
+            .unwrap();
+
+        cx.simulate_keystrokes(window.into(), "/");
+        assert_eq!(layer(cx, window), Layer::Search);
+        host_event(cx, window, HostEvent::Back);
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(layer(cx, window), Layer::Screen);
+        remote(cx, window, HostKey::Activate);
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.playback.attempted(&Command::Fullscreen));
+            })
+            .unwrap();
+    }
+
+    /// On Desktop the docked picture's caption sends the player's Watch
+    /// control, but no Watch screen opens, so a dock that held the keys
+    /// keeps them.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "finds the caption by debug selector, which GPUI records only with debug assertions"
+    )]
+    fn a_click_on_the_desktop_dock_caption_leaves_the_dock_its_keys(cx: &mut TestAppContext) {
+        let window = surface(cx, FormFactor::Desktop, (520., 850.));
+        let _directory = load_channels(cx, window, 6, 1);
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                assert!(view.set_toolbar_focus(ToolbarFocus::Search));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "left");
+        window
+            .update(cx, |view, _, _| assert!(view.playback.dock_focused()))
+            .unwrap();
+
+        let caption = VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds("Watch")
+            .expect("the dock's caption is drawn");
+        click(cx, window, caption.center());
+        assert_eq!(layer(cx, window), Layer::Screen);
+        cx.simulate_keystrokes(window.into(), "enter");
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.playback.attempted(&Command::Fullscreen));
+            })
+            .unwrap();
+    }
+
+    /// Turning a phone upright can bring Watch back without a tap. The dock
+    /// lets go of the keys then too.
+    #[gpui::test]
+    fn turning_a_phone_upright_into_watch_lets_go_of_the_dock(cx: &mut TestAppContext) {
+        use sparrow_installed_playback::tv::TvPauseCause;
+
+        let window = surface(cx, FormFactor::Handheld, (412., 915.));
+        let _directory = load_channels(cx, window, 6, 1);
+        window
+            .update(cx, |view, _, cx| {
+                let paused = TvPlaybackPhase::Paused(TvPauseCause::User);
+                view.playback_update(playing_snapshot(false, paused), cx);
+                view.pocket.show_watch();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(layer(cx, window), Layer::Watch);
+
+        // Paused, so turning sideways shows the Guide, not fullscreen.
+        cx.simulate_window_resize(window.into(), size(px(915.), px(412.)));
+        cx.run_until_parked();
+        assert_eq!(layer(cx, window), Layer::Screen);
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.set_toolbar_focus(ToolbarFocus::Search))
+            })
+            .unwrap();
+        remote(
+            cx,
+            window,
+            HostKey::Arrow(sparrow_tv_guide::now_focus::Direction::Left),
+        );
+        window
+            .update(cx, |view, _, _| assert!(view.playback.dock_focused()))
+            .unwrap();
+
+        cx.simulate_window_resize(window.into(), size(px(412.), px(915.)));
+        cx.run_until_parked();
+        assert_eq!(layer(cx, window), Layer::Watch);
+        window
+            .update(cx, |view, _, _| assert!(!view.playback.dock_focused()))
+            .unwrap();
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(layer(cx, window), Layer::Screen);
+        remote(cx, window, HostKey::Activate);
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.playback.attempted(&Command::Fullscreen));
+            })
+            .unwrap();
     }
 }

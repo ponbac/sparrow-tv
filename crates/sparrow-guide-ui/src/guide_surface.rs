@@ -833,9 +833,12 @@ impl GuideSurface {
                 return self.search_effect(effect, Some((window, repeat)), cx);
             }
             Layer::Fullscreen => return self.fullscreen_key(key, repeat, cx),
+            // Watch has no keyboard focus of its own, and the Guide it is
+            // drawn in place of must not move.
+            Layer::Watch => return,
             // `GuideScreen` moves focus in its own Choose groups sheet.
             Layer::Groups => {}
-            Layer::Watch | Layer::Screen => {
+            Layer::Screen => {
                 if self.dock_key(key, cx) || self.screen_activate(key, repeat, window, cx) {
                     return;
                 }
@@ -900,16 +903,18 @@ impl GuideSurface {
             return true;
         }
         match self.toolbar_focus() {
-            Some(ToolbarFocus::Search) => {
-                let timer = self.search.open_inline();
-                self.schedule_search(timer, cx);
-                self.search_effect(SearchEffect::Edit, Some((window, repeat)), cx);
-            }
+            Some(ToolbarFocus::Search) => self.open_inline_search(repeat, window, cx),
             Some(ToolbarFocus::Update) => self.open_sources_on_update(cx),
             Some(ToolbarFocus::Sources) => self.open_sources(cx),
             None => return false,
         }
         true
+    }
+
+    fn open_inline_search(&mut self, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let timer = self.search.open_inline();
+        self.schedule_search(timer, cx);
+        self.search_effect(SearchEffect::Edit, Some((window, repeat)), cx);
     }
 
     fn open_group_filter(&mut self, window: &Window) -> bool {
@@ -1553,6 +1558,11 @@ impl Render for GuideSurface {
             } else if self.playback.fullscreen() {
                 self.arm_fullscreen_idle(cx, false);
             }
+        }
+        // Watch takes no keys, so a dock that held them lets go once Watch is
+        // shown, however it came: a tap, a tune, or a phone turned upright.
+        if self.pocket_mode() == guide_view::PocketMode::Watch {
+            self.clear_dock_focus();
         }
         let layout = self.layout(window);
         self.sync_update_state(window, layout);

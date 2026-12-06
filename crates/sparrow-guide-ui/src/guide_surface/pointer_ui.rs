@@ -371,7 +371,7 @@ impl GuideSurface {
             // A release the window could not see, or a layer or mode that
             // took the lane away, ends the press.
             if event.pressed_button != Some(MouseButton::Left)
-                || !matches!(self.pointer_layer(), Layer::Watch | Layer::Screen)
+                || self.pointer_layer() != Layer::Screen
                 || self.screen.mode() != GuideMode::Now
                 || self.hours_shown(window)
             {
@@ -737,7 +737,7 @@ impl GuideSurface {
     /// scroll through, gaps and padding included.
     fn over_lane_groups(&self, window: &Window, position: Point<Pixels>) -> bool {
         if self.screen.mode() != GuideMode::Now
-            || !matches!(self.pointer_layer(), Layer::Watch | Layer::Screen)
+            || self.pointer_layer() != Layer::Screen
             || self.hours_shown(window)
         {
             return false;
@@ -779,6 +779,8 @@ impl GuideSurface {
             return false;
         }
         let sheet = layer.is_sheet();
+        // Shortcuts that move the Guide's own focus.
+        let guide_keys = layer == Layer::Screen;
         match key {
             "escape" if !event.is_held => {
                 self.close_top_layer(window, cx);
@@ -790,7 +792,12 @@ impl GuideSurface {
                     let effect = self.search.activate(SearchFocus::Field);
                     self.search_effect(effect, Some((window, false)), cx);
                 } else if !sheet && self.set_toolbar_focus(ToolbarFocus::Search) {
-                    self.press(ScreenKey::Activate, false, window, cx);
+                    if layer == Layer::Watch {
+                        // Search opens over Watch, which takes no keys itself.
+                        self.open_inline_search(false, window, cx);
+                    } else {
+                        self.press(ScreenKey::Activate, false, window, cx);
+                    }
                 }
             }
             "f" if !event.is_held && !sheet => {
@@ -808,7 +815,7 @@ impl GuideSurface {
                 self.set_volume_step(if key == "-" { -0.05 } else { 0.05 });
                 self.reveal_player_controls(cx);
             }
-            "pageup" | "pagedown" if !sheet && !self.playback.fullscreen() => {
+            "pageup" | "pagedown" if guide_keys => {
                 let metrics = self.screen.board_metrics();
                 let geometry = metrics.board(self.screen.mode());
                 let rows = (metrics.surface_height - geometry.top) / geometry.pitch;
@@ -821,7 +828,7 @@ impl GuideSurface {
                     self.press(ScreenKey::Arrow(direction), false, window, cx);
                 }
             }
-            "home" | "end" if !sheet && !self.playback.fullscreen() => {
+            "home" | "end" if guide_keys => {
                 let last = self.screen.families().len().checked_sub(1);
                 let family = if key == "home" { Some(0) } else { last };
                 let focus = family.map(|family| match self.screen.mode() {
@@ -838,7 +845,9 @@ impl GuideSurface {
                     self.sync_view(cx);
                 }
             }
-            "tab" if !sheet && !self.playback.fullscreen() => self.next_region(modifiers.shift, cx),
+            "tab" if guide_keys => self.next_region(modifiers.shift, cx),
+            // Watch takes them so they reach neither the hidden Guide nor the host.
+            "pageup" | "pagedown" | "home" | "end" | "tab" if layer == Layer::Watch => {}
             "up" | "down" if modifiers.control && !self.playback.fullscreen() => {
                 let direction = if key == "up" {
                     ChannelDirection::Previous
@@ -1243,6 +1252,56 @@ mod tests {
     fn a_finger_drags_the_channel_group_lane_and_a_tap_selects(cx: &mut TestAppContext) {
         let (window, _directory) = crowded_lane(cx, FormFactor::Handheld, (412., 915.));
         drag_and_press(cx, window, touches);
+    }
+
+    /// The Watch screen is drawn in place of the Guide. A press beside the
+    /// Watch picture, where the hidden Guide's Channel Group lane would be,
+    /// does not hold that lane for a drag.
+    #[gpui::test]
+    fn a_press_beside_the_watch_picture_leaves_the_hidden_lane_alone(cx: &mut TestAppContext) {
+        use sparrow_installed_playback::tv::TvPlaybackPhase;
+
+        use crate::guide_surface::playback_ui::tests::playing_snapshot;
+
+        let (window, _directory) = crowded_lane(cx, FormFactor::Handheld, (580., 582.));
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                view.pocket.show_watch();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let at = point(px(562.), px(174.));
+        window
+            .update(cx, |view, window, _| {
+                assert_eq!(view.top_layer(), Layer::Watch);
+                assert_eq!(view.hit_test(window, at), None);
+                view.pocket.leave_watch(PocketMode::Watch);
+                assert!(
+                    view.over_lane_groups(window, at),
+                    "the hidden lane lies under the press"
+                );
+                view.pocket.show_watch();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        send(
+            cx,
+            window,
+            vec![PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            })],
+        );
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.top_layer(), Layer::Watch);
+                assert!(view.pointer.lane_press.is_none());
+            })
+            .unwrap();
     }
 
     #[test]
