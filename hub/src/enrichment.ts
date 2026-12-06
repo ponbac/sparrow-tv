@@ -100,8 +100,9 @@ export interface EnrichmentCache {
   /** Reads answers and failure records for `keys` in one round trip. */
   lookup(keys: readonly CacheKey[]): Promise<CacheSnapshot>
   /**
-   * Records outcomes in one atomic round trip and returns the answer stored afterwards
-   * for each key of `attempted`, which may be another request's. Merges `answers` and
+   * Records outcomes in one atomic round trip and returns what is stored afterwards for
+   * each key of `attempted`, answers and failure records alike, which may include
+   * other requests' writes. Merges `answers` and
    * clears their failure records, and adds one failure at `failedAt` for each of
    * `failed`. A key keeps the most confident answer ever stored for it (on equal
    * confidence the lower Sport id), and `lastClassifiedAt` keeps the latest time.
@@ -111,7 +112,7 @@ export interface EnrichmentCache {
     readonly failed: readonly CacheKey[]
     readonly failedAt: string
     readonly attempted: readonly CacheKey[]
-  }): Promise<ReadonlyMap<CacheKey, StoredAnswer>>
+  }): Promise<CacheSnapshot>
 }
 
 /** The enrichment of one requested item, echoing the client's `key`. */
@@ -239,6 +240,13 @@ export async function enrichEvents(
     }
   }
 
+  /** Seconds left in a key's failure backoff, or `undefined` when it may be attempted now. */
+  const backoffLeftSeconds = (failure: FailureRecord | undefined): number | undefined => {
+    const waitUntil =
+      failure === undefined ? 0 : Date.parse(failure.lastFailedAt) + backoffMs(failure.failures, policy)
+    return waitUntil > now.getTime() ? Math.ceil((waitUntil - now.getTime()) / 1000) : undefined
+  }
+
   /** A stored answer is used at or above the threshold, and below it until it is due for a retry. */
   const usable = (answer: StoredAnswer | undefined): answer is StoredAnswer =>
     answer !== undefined &&
@@ -255,10 +263,9 @@ export async function enrichEvents(
       continue
     }
     const failure = snapshot.failures.get(key)
-    const waitUntil =
-      failure === undefined ? 0 : Date.parse(failure.lastFailedAt) + backoffMs(failure.failures, policy)
-    if (waitUntil > now.getTime()) {
-      outcomes.set(key, { kind: 'pending', retryAfterSeconds: Math.ceil((waitUntil - now.getTime()) / 1000) })
+    const waiting = backoffLeftSeconds(failure)
+    if (waiting !== undefined) {
+      outcomes.set(key, { kind: 'pending', retryAfterSeconds: waiting })
       continue
     }
     misses.push({ key, input, failures: failure?.failures ?? 0 })
@@ -311,16 +318,17 @@ export async function enrichEvents(
   const stored =
     attempted.length > 0
       ? await deps.cache.record({ answers, failed: [...failed], failedAt: now.toISOString(), attempted })
-      : new Map<CacheKey, StoredAnswer>()
+      : { answers: new Map<CacheKey, StoredAnswer>(), failures: new Map<CacheKey, FailureRecord>() }
 
-  // The one place each miss's outcome is decided.
+  // The one place each miss's outcome is decided, from what is committed: a hint for a
+  // failed input is the backoff D1 now enforces, which counts other devices' failures.
   for (const miss of misses) {
-    const answer = stored.get(miss.key)
+    const answer = stored.answers.get(miss.key)
+    const waiting = backoffLeftSeconds(stored.failures.get(miss.key))
     if (usable(answer)) {
       outcomes.set(miss.key, { kind: 'answer', answer })
-    } else if (failed.has(miss.key)) {
-      const retryAfterMs = backoffMs(miss.failures + 1, policy)
-      outcomes.set(miss.key, { kind: 'pending', retryAfterSeconds: Math.ceil(retryAfterMs / 1000) })
+    } else if (waiting !== undefined) {
+      outcomes.set(miss.key, { kind: 'pending', retryAfterSeconds: waiting })
     } else {
       const { budget, modelUnavailable } = policy.retryAfterSeconds
       outcomes.set(miss.key, { kind: 'pending', retryAfterSeconds: unavailable ? modelUnavailable : budget })

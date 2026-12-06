@@ -2,7 +2,11 @@
  * Sport: the closed set of sport labels the Hub assigns to Events.
  *
  * The wire values and the choices offered to the decision model derive from
- * {@link SPORTS}; the D1 `CHECK` constraints in `migrations/` mirror it.
+ * {@link SPORTS}, and so does validation: the parsers of model answers (`decision-model.ts`),
+ * sport Follows and watch-record subjects, and the stored-row parsers in `d1-enrichment-cache.ts`
+ * and `history.ts` all use {@link SPORT_IDS}. D1 has no constraint on Sport ids, so
+ * adding a Sport means adding it here; the decision model's cache identity changes with
+ * it, so no cached answer to the old question is reused.
  */
 
 /** Every Sport id with the description the decision model sees for it. */

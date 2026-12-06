@@ -492,6 +492,38 @@ describe('enrichment cache races', () => {
     expect(results).toEqual([{ key: 'mine', state: 'ready', sport: 'bandy', confidence: 0.9 }])
   })
 
+  it('hints the backoff D1 enforces after two requests time out on one key at once', async () => {
+    const cache = createD1EnrichmentCache(env.DB)
+    const key = await keyOf('A ‧ B')
+    // The other device's timeout is committed after this request's lookup.
+    const racing: EnrichmentCache = {
+      async lookup(keys) {
+        const snapshot = await cache.lookup(keys)
+        await cache.record({ answers: [], failed: [key], failedAt: FIXED_NOW.toISOString(), attempted: [key] })
+        return snapshot
+      },
+      record: (outcome) => cache.record(outcome),
+    }
+    const timingOut = fakeModel(() => err(new DecisionModelTimeout(4000)))
+    const deps = (overrides: { cache: EnrichmentCache; now: Date }) => ({
+      cache: overrides.cache,
+      model: timingOut,
+      confidenceThreshold: 0.6,
+      now: () => overrides.now,
+      policy: ENRICHMENT_POLICY,
+    })
+    const second = await enrichEvents([item], deps({ cache: racing, now: FIXED_NOW }))
+    // Two consecutive failures: the second backoff step, 120 s.
+    expect(second.results).toEqual([{ key: 'mine', state: 'pending', retryAfterSeconds: 120 }])
+
+    // A device that waits exactly that long is attempted; one second sooner it is held.
+    const held = await enrichEvents([item], deps({ cache, now: new Date(FIXED_NOW.getTime() + 119_000) }))
+    expect(held.results).toEqual([{ key: 'mine', state: 'pending', retryAfterSeconds: 1 }])
+    expect(timingOut.seen).toHaveLength(1)
+    await enrichEvents([item], deps({ cache, now: new Date(FIXED_NOW.getTime() + 120_000) }))
+    expect(timingOut.seen).toHaveLength(2)
+  })
+
   it('keeps the most confident answer ever stored and the latest time, in either write order', async () => {
     const confident = { sport: 'football', confidence: 0.7, lastClassifiedAt: '2026-12-05T18:00:00.000Z' } as const
     const weaker = { sport: 'handball', confidence: 0.2, lastClassifiedAt: '2026-12-06T18:00:00.000Z' } as const
@@ -517,7 +549,7 @@ describe('enrichment cache races', () => {
       const cache = createD1EnrichmentCache(env.DB)
       const key = await keyOf(title)
       await record(cache, [await answer({ key, sport: first, confidence: 0.8 })])
-      const [stored] = (await record(cache, [await answer({ key, sport: second, confidence: 0.8 })])).values()
+      const [stored] = (await record(cache, [await answer({ key, sport: second, confidence: 0.8 })])).answers.values()
       expect(stored?.sport).toBe('golf')
     }
   })

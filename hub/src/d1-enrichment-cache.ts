@@ -1,6 +1,6 @@
 /** D1 adapter for the enrichment cache (`event_enrichment`, `enrichment_failure`). */
 import { z } from 'zod'
-import type { CacheKey, EnrichmentCache, FailureRecord, StoredAnswer } from './enrichment'
+import type { CacheKey, CacheSnapshot, EnrichmentCache, FailureRecord, StoredAnswer } from './enrichment'
 import { SPORT_IDS } from './sport'
 
 const answerRowSchema = z.object({
@@ -35,34 +35,46 @@ function answersOf(rows: readonly unknown[] | undefined): Map<CacheKey, StoredAn
   return answers
 }
 
+function failuresOf(rows: readonly unknown[] | undefined): Map<CacheKey, FailureRecord> {
+  const failures = new Map<CacheKey, FailureRecord>()
+  for (const raw of rows ?? []) {
+    const row = failureRowSchema.parse(raw)
+    // SAFETY: rows are written only by `record`, which receives CacheKey values.
+    failures.set(row.cache_key as CacheKey, { failures: row.failures, lastFailedAt: row.last_failed_at })
+  }
+  return failures
+}
+
+function snapshotOf(answerRows: readonly unknown[] | undefined, failureRows: readonly unknown[] | undefined): CacheSnapshot {
+  return { answers: answersOf(answerRows), failures: failuresOf(failureRows) }
+}
+
 /**
  * Creates the D1-backed {@link EnrichmentCache}. A lookup is one batch of two
  * queries and a record is one batch, whatever their size; key lists bind as one JSON
  * array expanded with `json_each`, well under D1's 100 bound parameters per statement.
  */
 export function createD1EnrichmentCache(db: D1Database): EnrichmentCache {
+  /** The two queries that read answers and failure records for `keys`, answers first. */
+  const selectSnapshot = (keys: readonly CacheKey[]) => {
+    const json = JSON.stringify(keys)
+    return [
+      db.prepare(SELECT_ANSWERS).bind(json),
+      db
+        .prepare(
+          `SELECT cache_key, failures, last_failed_at
+           FROM enrichment_failure WHERE cache_key IN (SELECT value FROM json_each(?1))`,
+        )
+        .bind(json),
+    ]
+  }
   return {
     async lookup(keys) {
       if (keys.length === 0) {
         return { answers: new Map(), failures: new Map() }
       }
-      const json = JSON.stringify(keys)
-      const [answerRows, failureRows] = await db.batch([
-        db.prepare(SELECT_ANSWERS).bind(json),
-        db
-          .prepare(
-            `SELECT cache_key, failures, last_failed_at
-             FROM enrichment_failure WHERE cache_key IN (SELECT value FROM json_each(?1))`,
-          )
-          .bind(json),
-      ])
-      const failures = new Map<CacheKey, FailureRecord>()
-      for (const raw of failureRows?.results ?? []) {
-        const row = failureRowSchema.parse(raw)
-        // SAFETY: rows are written only by `record`, which receives CacheKey values.
-        failures.set(row.cache_key as CacheKey, { failures: row.failures, lastFailedAt: row.last_failed_at })
-      }
-      return { answers: answersOf(answerRows?.results), failures }
+      const [answerRows, failureRows] = await db.batch(selectSnapshot(keys))
+      return snapshotOf(answerRows?.results, failureRows?.results)
     },
     async record({ answers, failed, failedAt, attempted }) {
       // The rule: a key keeps the most confident answer ever stored for it (on equal
@@ -103,11 +115,12 @@ export function createD1EnrichmentCache(db: D1Database): EnrichmentCache {
             .bind(JSON.stringify(failed), failedAt),
         )
       }
-      // Read back every attempted key in the same batch, failed ones included: the
-      // response reports what is stored at this commit, which may be another device's.
-      statements.push(db.prepare(SELECT_ANSWERS).bind(JSON.stringify(attempted)))
+      // Read back answers and failure records of every attempted key in the same batch:
+      // the response reports what is stored at this commit, other devices' writes
+      // included, so a retry hint is the backoff D1 actually enforces.
+      statements.push(...selectSnapshot(attempted))
       const results = await db.batch(statements)
-      return answersOf(results.at(-1)?.results)
+      return snapshotOf(results.at(-2)?.results, results.at(-1)?.results)
     },
   }
 }
