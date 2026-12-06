@@ -34,7 +34,7 @@ describe("Agent Control CLI help", () => {
 describe("Agent Control snapshot fixture", () => {
   test("the schema keeps every field the producer sends", () => {
     // The Rust socket test asserts its real snapshot equals this file.
-    expect(parseAgentWireResponse(fixture)).toEqual(fixture);
+    expect<unknown>(parseAgentWireResponse(fixture)).toEqual(fixture);
   });
 });
 
@@ -94,7 +94,7 @@ describe("Agent Control CLI failures name the fix", () => {
     },
   );
 
-  test.each(agentErrorTags)("app error %s prints its hint", async (tag) => {
+  test.each([...agentErrorTags])("app error %s prints its hint", async (tag) => {
     const envelope = {
       ok: false,
       error:

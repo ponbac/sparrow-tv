@@ -29,6 +29,7 @@ check-app:
     cd app && bun install --frozen-lockfile
     cd app && bun run lint
     cd app && bun run test
+    cd app && bun run typecheck:scripts
     bun test scripts/agent-control/cli.test.ts
     bun test scripts/check-doc-references.test.ts
     bun scripts/check-doc-references.ts
