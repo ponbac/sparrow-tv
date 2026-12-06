@@ -18,6 +18,15 @@ pub(super) enum Shown {
     Guide,
 }
 
+impl Shown {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Guide => "guide",
+        }
+    }
+}
+
 /// The screen the surface opens on, and that Back returns to.
 pub(super) const START: Shown = Shown::Home;
 
@@ -409,6 +418,51 @@ pub(super) mod tests {
         host_event(cx, window, HostEvent::Back);
         assert_eq!(shown(cx, window), Shown::Home);
         assert_eq!(host.finishes(), 1);
+    }
+
+    /// The Shield dump's Home fields name what is shown and hold no Event,
+    /// service or Channel text.
+    #[gpui::test]
+    fn the_dump_reports_home_by_name_only(cx: &mut TestAppContext) {
+        let window = launch(
+            cx,
+            RecordingHost::new(FormFactor::Television),
+            (1920., 1080.),
+        );
+        let channels = [
+            (
+                "Marker Play XYZ SE",
+                event("Markerhome FC", "Markeraway FC", 5),
+            ),
+            (
+                "Marker Play XYZ SE",
+                event("Markerthird FC", "Markerfourth FC", 10),
+            ),
+        ]
+        .map(|(group, name)| (group.to_owned(), name));
+        let _catalog = load_m3u(cx, window, &channels, true);
+        let (diagnostics, number) = window
+            .update(cx, |view, _, cx| {
+                cx.notify();
+                let number = view.home.card(HomeRow::NextUp, 0).unwrap().entries()[0].members()[0]
+                    .channel()
+                    .number();
+                (view.catalog.clone(), number)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (guide, _) = diagnostics.guide_diagnostics();
+        assert_eq!(guide.focus_name(), "home:nextUp:0");
+        assert_eq!(guide.channel, Some(number));
+        let fields = guide.home_fields();
+        assert_eq!(
+            fields,
+            format!(
+                "screen=home home_state=ready home_rows=0,0,2,0 home_focus=home:nextUp:0 history={}",
+                guide.home.history
+            )
+        );
+        assert!(!fields.to_lowercase().contains("marker"), "{fields}");
     }
 
     /// The Guide's open row of hours stays with the Guide.
@@ -1816,7 +1870,7 @@ pub(super) mod tests {
     fn open_the_guide_works_before_activation_after_a_failed_start(cx: &mut TestAppContext) {
         let host = RecordingHost::new(FormFactor::Desktop);
         let window = failed_before_activation(cx, host.clone());
-        assert_eq!(shown(cx, window), Shown::Home);
+        assert_eq!(drawn(cx, window), "home");
         host_event(
             cx,
             window,
@@ -1825,22 +1879,29 @@ pub(super) mod tests {
                 held: false,
             },
         );
-        assert_eq!(shown(cx, window), Shown::Guide);
+        assert_eq!(drawn(cx, window), "guide");
         escape(cx, window);
-        assert_eq!(shown(cx, window), Shown::Home);
+        assert_eq!(drawn(cx, window), "home");
 
         let button = painted(cx, window, |layout, home| {
             crate::guide_view::home::button_bounds(layout, home).unwrap()
         });
         click(cx, window, button);
-        assert_eq!(shown(cx, window), Shown::Guide);
+        assert_eq!(drawn(cx, window), "guide");
         host_event(cx, window, HostEvent::Back);
-        assert_eq!(shown(cx, window), Shown::Home);
+        assert_eq!(drawn(cx, window), "home");
         escape(cx, window);
-        assert_eq!(shown(cx, window), Shown::Home);
+        assert_eq!(drawn(cx, window), "home");
         assert_eq!(host.finishes(), 0, "Escape does not leave the app");
         host_event(cx, window, HostEvent::Back);
         assert_eq!(host.finishes(), 1);
+    }
+
+    /// The screen the surface last drew.
+    fn drawn(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> &'static str {
+        window
+            .update(cx, |view, _, _| view.catalog.guide.lock().unwrap().screen)
+            .unwrap()
     }
 
     fn escape(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {

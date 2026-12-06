@@ -1,3 +1,4 @@
+use sparrow_tv_guide::home::{HomeDiagnostics, HomeFocus, HomeRow, HomeState};
 use tokio::{io::AsyncBufReadExt, net::TcpListener};
 
 use super::*;
@@ -116,6 +117,7 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         assert_eq!(snapshot, expected);
         assert!(!snapshot.to_string().contains("private-playback-source"));
         assert!(!snapshot.to_string().contains(&base));
+        assert!(!snapshot["result"]["guide"].to_string().contains("Coral"));
 
         let tune = start_rpc(&socket, TOKEN, json!({"_tag": "tune", "term": "Coral Sound Plus"})).await;
         let superseded = accept(&mut intents).await;
@@ -125,7 +127,8 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         assert_eq!(response(stop).await, json!({"ok": true, "result": {"_tag": "stopped"}}));
         assert_eq!(response(tune).await, json!({"ok": false, "error": {"_tag": "timeout"}}));
         assert_eq!(rpc(&socket, TOKEN, json!({"_tag": "snapshot"})).await,
-            json!({"ok": true, "result": {"_tag": "snapshot", "channelName": null, "diagnostics": null}}));
+            json!({"ok": true, "result": {"_tag": "snapshot", "channelName": null,
+                "diagnostics": null, "guide": expected["result"]["guide"]}}));
 
         shutdown.send(()).unwrap();
         server.await.unwrap().unwrap();
@@ -133,6 +136,50 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         fixture.abort();
         let _ = fixture.await;
     });
+}
+
+#[test]
+fn the_guide_object_names_home_and_its_focus() {
+    let home = GuideDiagnostics {
+        screen: "home",
+        home: HomeDiagnostics {
+            state: HomeState::Ready,
+            rows: [1, 0, 3, 2],
+            focus: HomeFocus::More {
+                row: HomeRow::NextUp,
+                index: 2,
+            },
+            carriers: None,
+            history: "ready",
+            channel: Some(7),
+        },
+        focus: None,
+        channel: Some(7),
+        ..GuideDiagnostics::default()
+    };
+    assert_eq!(
+        guide_json(&home),
+        json!({
+            "screen": "home", "homeState": "ready", "focus": "home:nextUp:2:more", "channel": 7,
+            "rows": {"forYou": 1, "startedRecently": 0, "nextUp": 3, "later": 2},
+            "history": "ready",
+        })
+    );
+    let sheet = GuideDiagnostics {
+        home: HomeDiagnostics {
+            carriers: Some(Some((1, 0))),
+            ..home.home
+        },
+        ..home
+    };
+    assert_eq!(guide_json(&sheet)["focus"], "home:carriers:1:0");
+    let guide = GuideDiagnostics {
+        screen: "guide",
+        focus: Some("Channel"),
+        channel: Some(4),
+        ..home
+    };
+    assert_eq!(guide_json(&guide)["focus"], "Channel");
 }
 
 async fn accept(intents: &mut mpsc::Receiver<Intent>) -> Intent {

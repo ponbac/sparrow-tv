@@ -35,10 +35,28 @@ const diagnostics = z.object({
     fullscreen: z.boolean(),
   }),
 });
+// Names and counts only: the producer never puts Event, service, Channel or
+// Watch History text here.
+const guide = z.object({
+  screen: z.enum(["home", "guide"]),
+  homeState: z.enum(["loading", "ready", "empty", "readFailed"]),
+  focus: z.string().regex(/^(?:[A-Za-z]{1,32}|home:[A-Za-z0-9:]{1,48})$/),
+  channel: count.nullable(),
+  rows: z.object({
+    forYou: count,
+    startedRecently: count,
+    nextUp: count,
+    later: count,
+  }),
+  history: z.enum(["loading", "ready", "off"]),
+});
 const snapshot = z.object({
   _tag: z.literal("snapshot"),
   channelName: z.string().nullable(),
   diagnostics: diagnostics.nullable(),
+  // Optional so the CLI still reads an installed app from before guide; the
+  // producer always sends it, and its socket test holds it to the fixture.
+  guide: guide.optional(),
 });
 const success = z.discriminatedUnion("_tag", [
   z.object({ _tag: z.literal("pong"), ready: z.boolean() }),
