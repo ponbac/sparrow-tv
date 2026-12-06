@@ -34,9 +34,60 @@ const CACHED_GROUPS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ToolbarFocus {
+    /// Shows the other screen: Home from the Guide, the Guide from Home.
+    Switch,
     Search,
     Update,
     Sources,
+}
+
+/// The toolbar's keyboard-reachable controls, left to right as the shown
+/// screen's toolbar draws them. Home and the Guide each step along their
+/// own with Left and Right; Down is each screen's own.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ToolbarControls(Vec<ToolbarFocus>);
+
+impl ToolbarControls {
+    /// `controls` must hold Search, which every toolbar draws.
+    pub fn new(controls: &[ToolbarFocus]) -> Self {
+        debug_assert!(controls.contains(&ToolbarFocus::Search));
+        Self(controls.to_vec())
+    }
+
+    /// The leftmost control, which Left leaves for the dock.
+    pub fn first(&self) -> ToolbarFocus {
+        self.0.first().copied().unwrap_or(ToolbarFocus::Search)
+    }
+
+    pub fn contains(&self, control: ToolbarFocus) -> bool {
+        self.0.contains(&control)
+    }
+
+    /// The control Left or Right of `from`, if there is one.
+    pub(crate) fn step(&self, from: ToolbarFocus, direction: Direction) -> Option<ToolbarFocus> {
+        let position = self.0.iter().position(|control| *control == from)?;
+        match direction {
+            Direction::Left => position.checked_sub(1).map(|left| self.0[left]),
+            Direction::Right => self.0.get(position + 1).copied(),
+            Direction::Up | Direction::Down => None,
+        }
+    }
+
+    /// Where focus on `control` goes when the toolbar stops drawing it:
+    /// Update gives way to Sources beside it, anything else to Search.
+    pub(crate) fn replacement(&self, control: ToolbarFocus) -> ToolbarFocus {
+        if control == ToolbarFocus::Update && self.contains(ToolbarFocus::Sources) {
+            ToolbarFocus::Sources
+        } else {
+            ToolbarFocus::Search
+        }
+    }
+}
+
+impl Default for ToolbarControls {
+    fn default() -> Self {
+        Self(vec![ToolbarFocus::Search, ToolbarFocus::Sources])
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -275,7 +326,7 @@ pub struct GuideScreen {
     metrics: BoardMetrics,
     /// Arrow keys reveal focus; pointer scrolling owns the offset until the next one.
     follow_focus: bool,
-    update_toolbar_visible: bool,
+    toolbar: ToolbarControls,
     reads: Vec<GuideRead>,
 }
 
@@ -309,16 +360,24 @@ impl GuideScreen {
             viewport: VerticalViewport::default(),
             metrics: BoardMetrics::tv(0.),
             follow_focus: true,
-            update_toolbar_visible: false,
+            toolbar: ToolbarControls::default(),
             reads: Vec::new(),
         }
     }
 
-    pub fn set_update_toolbar_visible(&mut self, visible: bool) {
-        self.update_toolbar_visible = visible;
-        if !visible && self.focus() == ScreenFocus::Toolbar(ToolbarFocus::Update) {
-            self.move_focus(ScreenFocus::Toolbar(ToolbarFocus::Sources));
+    /// The toolbar controls the band draws. Focus on one it stops drawing
+    /// moves to its replacement; a newly drawn one never takes focus.
+    pub fn set_toolbar(&mut self, controls: &[ToolbarFocus]) {
+        self.toolbar = ToolbarControls::new(controls);
+        if let ScreenFocus::Toolbar(control) = self.focus()
+            && !self.toolbar.contains(control)
+        {
+            self.move_focus(ScreenFocus::Toolbar(self.toolbar.replacement(control)));
         }
+    }
+
+    pub fn toolbar(&self) -> &ToolbarControls {
+        &self.toolbar
     }
 
     /// Changes when catalog data displayed by the Guide may have changed.
@@ -969,27 +1028,13 @@ impl GuideScreen {
                     return;
                 }
                 let focus = match (toolbar, direction) {
-                    (ToolbarFocus::Search, Direction::Right) => {
-                        if self.update_toolbar_visible {
-                            ScreenFocus::Toolbar(ToolbarFocus::Update)
-                        } else {
-                            ScreenFocus::Toolbar(ToolbarFocus::Sources)
+                    (_, Direction::Left | Direction::Right) => {
+                        match self.toolbar.step(toolbar, direction) {
+                            Some(control) => ScreenFocus::Toolbar(control),
+                            None => return,
                         }
                     }
-                    (ToolbarFocus::Update, Direction::Left) => {
-                        ScreenFocus::Toolbar(ToolbarFocus::Search)
-                    }
-                    (ToolbarFocus::Update, Direction::Right) => {
-                        ScreenFocus::Toolbar(ToolbarFocus::Sources)
-                    }
-                    (ToolbarFocus::Sources, Direction::Left) => {
-                        if self.update_toolbar_visible {
-                            ScreenFocus::Toolbar(ToolbarFocus::Update)
-                        } else {
-                            ScreenFocus::Toolbar(ToolbarFocus::Search)
-                        }
-                    }
-                    (ToolbarFocus::Search, Direction::Down) => {
+                    (ToolbarFocus::Switch | ToolbarFocus::Search, Direction::Down) => {
                         ScreenFocus::GroupLane(self.lane_return())
                     }
                     (ToolbarFocus::Update | ToolbarFocus::Sources, Direction::Down) => {
@@ -1917,8 +1962,7 @@ impl GuideScreen {
         let families = self.families().len();
         let available = match focus {
             ScreenFocus::None => false,
-            ScreenFocus::Toolbar(ToolbarFocus::Update) => self.update_toolbar_visible,
-            ScreenFocus::Toolbar(_) => true,
+            ScreenFocus::Toolbar(control) => self.toolbar.contains(control),
             ScreenFocus::GroupLane(LaneFocus::Group(index)) => index < self.visible_groups.len(),
             ScreenFocus::GroupLane(_) => true,
             ScreenFocus::Board(target) => {

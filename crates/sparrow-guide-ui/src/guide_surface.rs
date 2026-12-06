@@ -249,9 +249,9 @@ impl GuideSurface {
         let initial_layout =
             guide_view::Layout::placed(profile, viewport, insets, Default::default());
         screen.set_board_metrics(initial_layout.m.board);
-        screen.set_update_toolbar_visible(
+        screen.set_toolbar(guide_toolbar(
             update.shows_indicator() && guide_view::band::fits_update_pill(initial_layout, false),
-        );
+        ));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut playback = PlaybackUi::default();
@@ -906,7 +906,8 @@ impl GuideSurface {
             Some(ToolbarFocus::Search) => self.open_inline_search(repeat, window, cx),
             Some(ToolbarFocus::Update) => self.open_sources_on_update(cx),
             Some(ToolbarFocus::Sources) => self.open_sources(cx),
-            None => return false,
+            // No toolbar draws Switch until the surface has a second screen.
+            Some(ToolbarFocus::Switch) | None => return false,
         }
         true
     }
@@ -1257,6 +1258,17 @@ const fn control_name(control: SetupControl) -> &'static str {
     }
 }
 
+/// The Guide's toolbar controls, left to right: Update among them while its
+/// pill shows.
+fn guide_toolbar(update_pill: bool) -> &'static [ToolbarFocus] {
+    use ToolbarFocus::*;
+    if update_pill {
+        &[Search, Update, Sources]
+    } else {
+        &[Search, Sources]
+    }
+}
+
 fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDiagnostics {
     let chooser_focus = screen.group_chooser().map(|chooser| match chooser.focus() {
         GroupChooserFocus::Close => ("GroupClose", None),
@@ -1267,6 +1279,7 @@ fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDi
     });
     let (focus, family, group_index, chip_index, programme_index) = match screen.focus() {
         ScreenFocus::None => ("None", None, None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Switch) => ("Switch", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None, None),
@@ -1339,7 +1352,7 @@ impl GuideSurface {
 
     fn sync_update_state(&mut self, window: &Window, layout: guide_view::Layout) {
         let pill_visible = self.band_update_pill_visible(layout);
-        self.screen.set_update_toolbar_visible(pill_visible);
+        self.screen.set_toolbar(guide_toolbar(pill_visible));
         if let Some(editor) = self.active_editor.as_mut()
             && editor.target == TextTarget::Search
             && self.search.state().view() == SearchView::Inline
