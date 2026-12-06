@@ -1459,7 +1459,9 @@ mod viewing_signals {
         let walls: Vec<DateTime<Utc>> = std::iter::from_fn(|| signals.try_recv().ok())
             .map(|message| match message {
                 ViewingMessage::Signal { wall, .. } => wall,
-                ViewingMessage::Flush(_) => panic!("the owner sends only signals"),
+                ViewingMessage::Flush(_) | ViewingMessage::Clear(_) => {
+                    panic!("the owner sends only signals")
+                }
             })
             .collect();
         assert_eq!(walls, [noon, noon]);
@@ -1688,7 +1690,9 @@ mod watch_history_end_to_end {
     };
 
     use sparrow_core::{ChannelQuery, PageLimit, PageRequest};
-    use sparrow_installed_catalog::{InstalledCatalog, SourceConfigurationUpdate};
+    use sparrow_installed_catalog::{
+        CatalogStartupError, InstalledCatalog, SourceConfigurationUpdate,
+    };
 
     use futures_util::FutureExt;
     use sparrow_core::ChannelSummary;
@@ -1756,11 +1760,15 @@ mod watch_history_end_to_end {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
-    #[tokio::test]
-    async fn a_viewing_from_first_frame_to_stop_is_on_disk_after_the_flush() {
-        let data = tempfile::TempDir::new().unwrap();
-        let (catalog, channel) = fjord_catalog(data.path()).await;
-
+    /// A recording runner whose recorder counts a viewing from its first
+    /// picture, playing `channel` once its first frame is presented.
+    async fn playing(
+        catalog: &Arc<InstalledCatalog>,
+        channel: &ChannelSummary,
+    ) -> (
+        TvPlaybackRunner,
+        tokio::task::JoinHandle<Result<(), sparrow_installed_catalog::WatchHistoryError>>,
+    ) {
         let fixture = Arc::new(Fixture::default());
         let (viewings, signals) = mpsc::unbounded_channel();
         let runner = TvPlaybackRunner::launch(
@@ -1769,7 +1777,7 @@ mod watch_history_end_to_end {
             Some(viewings),
         );
         let recording = tokio::spawn(record_watch_history(
-            Arc::clone(&catalog),
+            Arc::clone(catalog),
             Some(ViewingSignals(signals)),
             WatchPolicy {
                 minimum: Duration::ZERO,
@@ -1811,6 +1819,14 @@ mod watch_history_end_to_end {
             .wait_for(|state| state.phase == Phase::Playing)
             .await
             .unwrap();
+        (runner, recording)
+    }
+
+    #[tokio::test]
+    async fn a_viewing_from_first_frame_to_stop_is_on_disk_after_the_flush() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let (runner, recording) = playing(&catalog, &channel).await;
         runner.stop().await.unwrap();
         runner.flush_watch_history().await;
 
@@ -1826,7 +1842,28 @@ mod watch_history_end_to_end {
 
         // The recorder ends once the runner and its owner are gone.
         drop(runner);
-        drop(commands);
+        assert_eq!(recording.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_clear_then_a_stop_then_a_flush_are_each_acknowledged() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let (runner, recording) = playing(&catalog, &channel).await;
+
+        let cleared = runner.clear_watch_history();
+        runner.stop().await.unwrap();
+        runner.flush_watch_history().await;
+        assert_eq!(cleared.await, Some(Ok(())));
+
+        let root = catalog.private_root();
+        assert_eq!(
+            read_json(&root.join("watch-history-v1.json"))["records"],
+            serde_json::json!([]),
+            "the stop's close of the forgotten viewing never lands"
+        );
+        assert!(!root.join("watch-open-v1.json").exists());
+        drop(runner);
         assert_eq!(recording.await.unwrap(), Ok(()));
     }
 
@@ -1836,6 +1873,312 @@ mod watch_history_end_to_end {
         let runner =
             TvPlaybackRunner::launch(&tokio::runtime::Handle::current(), fixture.owner(), None);
         assert_eq!(runner.flush_watch_history().now_or_never(), Some(()));
+    }
+
+    #[tokio::test]
+    async fn a_clear_without_a_recorder_is_not_handled() {
+        let fixture = Arc::new(Fixture::default());
+        let runner =
+            TvPlaybackRunner::launch(&tokio::runtime::Handle::current(), fixture.owner(), None);
+        assert_eq!(runner.clear_watch_history().now_or_never(), Some(None));
+    }
+
+    /// Sends `messages` to a recorder on `catalog` and returns its task.
+    fn record(
+        catalog: &Arc<InstalledCatalog>,
+        messages: impl IntoIterator<Item = ViewingMessage>,
+    ) -> (
+        mpsc::UnboundedSender<ViewingMessage>,
+        tokio::task::JoinHandle<Result<(), sparrow_installed_catalog::WatchHistoryError>>,
+    ) {
+        let (viewings, signals) = mpsc::unbounded_channel();
+        for message in messages {
+            viewings.send(message).unwrap();
+        }
+        let recording = tokio::spawn(record_watch_history(
+            Arc::clone(catalog),
+            Some(ViewingSignals(signals)),
+            WatchPolicy::STANDARD,
+        ));
+        (viewings, recording)
+    }
+
+    /// A viewing that played 70 s from `first` and was checkpointed when
+    /// its picture was lost.
+    fn checkpointed_viewing(
+        channel: &ChannelSummary,
+        first: std::time::Instant,
+    ) -> [ViewingMessage; 2] {
+        [
+            ViewingMessage::Signal {
+                at: first,
+                wall: noon(),
+                signal: ViewingSignal::PictureConfirmed(channel.id().clone()),
+            },
+            ViewingMessage::Signal {
+                at: first + Duration::from_secs(70),
+                wall: noon() + Duration::from_secs(70),
+                signal: ViewingSignal::PictureLost,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_clear_forgets_the_checkpointed_open_viewing() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let first = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .expect("the monotonic clock has run two minutes");
+        let (flushed, acknowledgement) = oneshot::channel();
+        let (viewings, recording) = record(
+            &catalog,
+            checkpointed_viewing(&channel, first)
+                .into_iter()
+                .chain([ViewingMessage::Flush(flushed)]),
+        );
+        acknowledgement.await.unwrap();
+        let root = catalog.private_root();
+        assert!(root.join("watch-open-v1.json").exists());
+
+        let (cleared, acknowledgement) = oneshot::channel();
+        viewings.send(ViewingMessage::Clear(cleared)).unwrap();
+        viewings
+            .send(ViewingMessage::Signal {
+                at: first + Duration::from_secs(80),
+                wall: noon() + Duration::from_secs(80),
+                signal: ViewingSignal::SessionEnded,
+            })
+            .unwrap();
+        assert_eq!(acknowledgement.await.unwrap(), Ok(()));
+        drop(viewings);
+        assert_eq!(recording.await.unwrap(), Ok(()));
+
+        assert!(catalog.watch_history().records().is_empty());
+        assert_eq!(
+            read_json(&root.join("watch-history-v1.json"))["records"],
+            serde_json::json!([])
+        );
+        assert!(!root.join("watch-open-v1.json").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_clear_keeps_the_viewing_and_puts_its_checkpoint_back() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let first = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .expect("the monotonic clock has run two minutes");
+        let (flushed, acknowledgement) = oneshot::channel();
+        let (viewings, recording) = record(
+            &catalog,
+            checkpointed_viewing(&channel, first)
+                .into_iter()
+                .chain([ViewingMessage::Flush(flushed)]),
+        );
+        acknowledgement.await.unwrap();
+        let root = catalog.private_root().to_path_buf();
+        let checkpoint = root.join("watch-open-v1.json");
+        let id = read_json(&checkpoint)["viewing"]["id"].clone();
+        // The clear removes the checkpoint, then fails to empty the history.
+        let blocker = root.join(".watch-history-v1.pending");
+        std::os::unix::fs::symlink(data.path(), &blocker).unwrap();
+
+        let (cleared, acknowledgement) = oneshot::channel();
+        viewings.send(ViewingMessage::Clear(cleared)).unwrap();
+        assert!(acknowledgement.await.unwrap().is_err());
+        assert_eq!(read_json(&checkpoint)["viewing"]["id"], id);
+
+        let (flushed, acknowledgement) = oneshot::channel();
+        for message in [
+            ViewingMessage::Signal {
+                at: first + Duration::from_secs(80),
+                wall: noon() + Duration::from_secs(80),
+                signal: ViewingSignal::PictureConfirmed(channel.id().clone()),
+            },
+            ViewingMessage::Signal {
+                at: first + Duration::from_secs(90),
+                wall: noon() + Duration::from_secs(90),
+                signal: ViewingSignal::PictureLost,
+            },
+            ViewingMessage::Flush(flushed),
+        ] {
+            viewings.send(message).unwrap();
+        }
+        acknowledgement.await.unwrap();
+        let viewing = &read_json(&checkpoint)["viewing"];
+        assert_eq!(viewing["id"], id, "the same viewing, still recording");
+        assert_eq!(viewing["watchedSeconds"], 80);
+
+        std::fs::remove_file(&blocker).unwrap();
+        drop(viewings);
+        assert_eq!(recording.await.unwrap(), Ok(()));
+        let records = read_json(&root.join("watch-history-v1.json"))["records"].clone();
+        assert_eq!(records.as_array().unwrap().len(), 1);
+        assert_eq!(records[0]["id"], id);
+        assert_eq!(records[0]["watchedSeconds"], 80);
+    }
+
+    /// Opens the catalog again once the one before has let go of it.
+    async fn reopen(data: &std::path::Path) -> Arc<InstalledCatalog> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match InstalledCatalog::prepare(data) {
+                Ok(prepared) => return prepared.finish_open().await.unwrap(),
+                Err(CatalogStartupError::AlreadyRunning) => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the catalog is still open"
+                ),
+                Err(error) => panic!("the catalog did not open: {error:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn signal(at: std::time::Instant, after: u64, signal: ViewingSignal) -> ViewingMessage {
+        ViewingMessage::Signal {
+            at: at + Duration::from_secs(after),
+            wall: noon() + Duration::from_secs(after),
+            signal,
+        }
+    }
+
+    /// Blocks the history's pending file, so a clear removes the checkpoint
+    /// and then fails to empty the history.
+    fn fail_the_next_clear(
+        catalog: &InstalledCatalog,
+        data: &std::path::Path,
+    ) -> std::path::PathBuf {
+        let blocker = catalog.private_root().join(".watch-history-v1.pending");
+        std::os::unix::fs::symlink(data, &blocker).unwrap();
+        blocker
+    }
+
+    /// The clear was queued before a loss at 59 s and failed 65 s after the
+    /// first picture: nothing may count the time after the loss.
+    #[tokio::test]
+    async fn a_failed_clear_writes_no_checkpoint_the_viewing_never_had() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let first = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(65))
+            .expect("the monotonic clock has run a minute");
+        let blocker = fail_the_next_clear(&catalog, data.path());
+        let (cleared, acknowledgement) = oneshot::channel();
+        let (flushed, applied) = oneshot::channel();
+        let (viewings, recording) = record(
+            &catalog,
+            [
+                signal(
+                    first,
+                    0,
+                    ViewingSignal::PictureConfirmed(channel.id().clone()),
+                ),
+                ViewingMessage::Clear(cleared),
+                signal(first, 59, ViewingSignal::PictureLost),
+                ViewingMessage::Flush(flushed),
+            ],
+        );
+        assert!(acknowledgement.await.unwrap().is_err());
+        applied.await.unwrap();
+        let root = catalog.private_root().to_path_buf();
+        assert!(!root.join("watch-open-v1.json").exists());
+
+        std::fs::remove_file(&blocker).unwrap();
+        drop(viewings);
+        assert_eq!(recording.await.unwrap(), Ok(()));
+        drop(catalog);
+        let reopened = reopen(data.path()).await;
+        assert!(
+            reopened
+                .load_watch_history()
+                .await
+                .unwrap()
+                .records()
+                .is_empty()
+        );
+        assert!(!root.join("watch-open-v1.json").exists());
+    }
+
+    /// Checkpointed at 90 seconds, playing again, and a clear failing at two
+    /// minutes: the 90 second checkpoint comes back as it was. Playing time
+    /// stays under five minutes, so no tick writes a newer one meanwhile.
+    #[tokio::test]
+    async fn a_failed_clear_puts_back_the_last_checkpoint_as_it_was() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let first = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .expect("the monotonic clock has run two minutes");
+        let (flushed, applied) = oneshot::channel();
+        let (viewings, recording) = record(
+            &catalog,
+            [
+                signal(
+                    first,
+                    0,
+                    ViewingSignal::PictureConfirmed(channel.id().clone()),
+                ),
+                signal(first, 90, ViewingSignal::PictureLost),
+                signal(
+                    first,
+                    91,
+                    ViewingSignal::PictureConfirmed(channel.id().clone()),
+                ),
+                ViewingMessage::Flush(flushed),
+            ],
+        );
+        applied.await.unwrap();
+        let checkpoint = catalog.private_root().join("watch-open-v1.json");
+        let written = read_json(&checkpoint);
+        assert_eq!(written["viewing"]["watchedSeconds"], 90);
+        fail_the_next_clear(&catalog, data.path());
+
+        let (cleared, acknowledgement) = oneshot::channel();
+        viewings.send(ViewingMessage::Clear(cleared)).unwrap();
+        assert!(acknowledgement.await.unwrap().is_err());
+        assert_eq!(read_json(&checkpoint), written);
+        recording.abort();
+    }
+
+    /// The process is killed right after a failed clear, with the viewing
+    /// paused, so no later signal could have written its checkpoint.
+    #[tokio::test]
+    async fn a_paused_viewing_survives_a_failed_clear_and_a_kill() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (catalog, channel) = fjord_catalog(data.path()).await;
+        let first = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .expect("the monotonic clock has run two minutes");
+        let (cleared, acknowledgement) = oneshot::channel();
+        let (flushed, checkpointed) = oneshot::channel();
+        let (viewings, recording) = record(
+            &catalog,
+            checkpointed_viewing(&channel, first)
+                .into_iter()
+                .chain([ViewingMessage::Flush(flushed)]),
+        );
+        checkpointed.await.unwrap();
+        let root = catalog.private_root().to_path_buf();
+        let id = read_json(&root.join("watch-open-v1.json"))["viewing"]["id"].clone();
+        let blocker = root.join(".watch-history-v1.pending");
+        std::os::unix::fs::symlink(data.path(), &blocker).unwrap();
+        viewings.send(ViewingMessage::Clear(cleared)).unwrap();
+        assert!(acknowledgement.await.unwrap().is_err());
+
+        recording.abort();
+        assert!(recording.await.unwrap_err().is_cancelled());
+        drop(viewings);
+        drop(catalog);
+        std::fs::remove_file(&blocker).unwrap();
+
+        let reopened = reopen(data.path()).await;
+        let history = reopened.load_watch_history().await.unwrap();
+        let [recovered] = history.records() else {
+            panic!("one record, got {}", history.records().len());
+        };
+        assert_eq!(recovered.id().as_str(), id);
+        assert_eq!(recovered.watched_seconds(), 70);
     }
 
     /// A first picture and a picture loss 70 s later, both queued while the
