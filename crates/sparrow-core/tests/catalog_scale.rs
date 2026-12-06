@@ -10,9 +10,10 @@ use std::{
 };
 
 use bytes::Bytes;
+use chrono::{Duration, Utc};
 use sparrow_core::{
     ChannelQuery, CoreAdapters, PageLimit, PageRequest, SearchRequest, SearchTerm,
-    SourceConfigurationInput, SparrowCore,
+    SourceConfigurationInput, SparrowCore, WatchedChannelKey, WatchedFamilyQuery,
 };
 use support::{FixedClock, MemorySnapshotStore, ScriptedSource};
 
@@ -31,6 +32,9 @@ const MAX_RETAINED_PAGE_BYTES: usize = 10_252;
 static LIVE_ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PEAK_LIVE_ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATION_OPERATIONS: AtomicUsize = AtomicUsize::new(0);
+/// The counters are process-wide: each test holds this while it counts,
+/// so a runner that shares one process between tests cannot mix them.
+static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct CountingAllocator;
 
@@ -80,6 +84,7 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 #[tokio::test]
 async fn generated_catalog_has_bounded_retained_ownership_and_page_projection() {
+    let _counting = COUNTING.lock().await;
     let snapshots = MemorySnapshotStore::default();
     let source = ScriptedSource::from_bytes(Bytes::from(generated_m3u()))
         .with_epg_bytes(Bytes::from(generated_epg()));
@@ -181,6 +186,66 @@ async fn generated_catalog_has_bounded_retained_ownership_and_page_projection() 
     assert!(
         retained_page_bytes <= MAX_RETAINED_PAGE_BYTES,
         "one bounded page retained {retained_page_bytes} bytes"
+    );
+}
+
+/// A Watched before read walks a group once however many keys name it:
+/// another key costs a few allocations of its own, not one per Channel of
+/// its group, as a walk per key would.
+#[tokio::test]
+async fn watched_keys_in_one_group_cost_allocations_by_key_not_by_channel() {
+    const GROUP_CHANNELS: usize = 1_000;
+    const MAX_ALLOCATIONS_PER_KEY: usize = 16;
+    let _counting = COUNTING.lock().await;
+    let mut m3u = String::from("#EXTM3U\n");
+    for channel in 0..GROUP_CHANNELS {
+        writeln!(
+            m3u,
+            "#EXTINF:-1 group-title=\"Scale Group\",Scale Channel {channel:04}\nhttps://media.fixture.invalid/channel/{channel}"
+        )
+        .expect("writing to a String succeeds");
+    }
+    let core = SparrowCore::bootstrap(
+        Some(
+            SparrowCore::parse_source_configuration(SourceConfigurationInput::new(
+                "https://catalog-scale.fixture.invalid/channels.m3u",
+                None::<String>,
+            ))
+            .expect("the generated Source Configuration is valid"),
+        ),
+        CoreAdapters::new(
+            Arc::new(ScriptedSource::from_bytes(Bytes::from(m3u))),
+            Arc::new(MemorySnapshotStore::default()),
+            Arc::new(FixedClock::default()),
+        ),
+    )
+    .await
+    .expect("the generated M3U seeds a catalog");
+    let generation = core.status().generation().expect("a catalog is published");
+    let allocations = |count: usize| {
+        let mut keys: Vec<_> = (0..count)
+            .map(|key| WatchedChannelKey::new("Scale Group", &format!("Retired {key}")))
+            .collect();
+        keys.push(WatchedChannelKey::new("Scale Group", "Scale Channel 0999"));
+        let starts = Utc::now();
+        let query = WatchedFamilyQuery::new(keys, 12, starts, starts + Duration::hours(3))
+            .expect("the fixture query is valid");
+        let baseline = ALLOCATION_OPERATIONS.load(Ordering::SeqCst);
+        let found = core
+            .find_watched_families(generation, &query)
+            .expect("the generation is current");
+        let used = ALLOCATION_OPERATIONS
+            .load(Ordering::SeqCst)
+            .saturating_sub(baseline);
+        assert_eq!(found.len(), 1, "the last key's Channel is found");
+        used
+    };
+    let fewer = allocations(500);
+    let more = allocations(1_000);
+    assert!(
+        more.saturating_sub(fewer) <= 500 * MAX_ALLOCATIONS_PER_KEY,
+        "500 more keys used {} more allocation operations ({fewer} for 500)",
+        more.saturating_sub(fewer)
     );
 }
 

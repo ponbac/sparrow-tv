@@ -23,6 +23,10 @@ use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, DeserializeOwned, IgnoredAny, MapAccess, Visitor},
 };
+use sparrow_core::{
+    WATCH_HISTORY_GROUP_BYTES, WATCH_HISTORY_NAME_BYTES, WatchedFamilyQuery, watch_history_group,
+    watch_history_name, watch_history_text,
+};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
@@ -39,10 +43,18 @@ const VERSION: u64 = 1;
 
 /// Watch History keeps the newest records in append order.
 const MAX_WATCH_RECORDS: usize = 5_000;
-/// UTF-8 byte limits of the text fields: the Channel name and an Event title…
+// Home looks up every Channel the records name in one query.
+const _: () = assert!(MAX_WATCH_RECORDS <= WatchedFamilyQuery::MAX_KEYS);
+/// UTF-8 byte limits of the Event's text: its title…
 const LONG_TEXT_BYTES: usize = 300;
-/// …and the Channel Group, the sides and the Service Label.
+/// …and the sides and the Service Label.
 const SHORT_TEXT_BYTES: usize = 150;
+// The Channel's name and group are stored through `sparrow_core`, which
+// holds their limits; the encoded size below counts them as long and short
+// text.
+const _: () = assert!(
+    WATCH_HISTORY_NAME_BYTES == LONG_TEXT_BYTES && WATCH_HISTORY_GROUP_BYTES == SHORT_TEXT_BYTES
+);
 
 /// The largest encoding of one record, with the comma that separates it from
 /// the next. Control characters are removed from text, so the worst JSON
@@ -121,17 +133,20 @@ pub struct WatchSubject {
 impl WatchSubject {
     /// Any field holding `://` means no subject; an empty title too.
     fn project(text: SubjectText<'_>) -> Option<Self> {
-        let title = project_text(text.title, LONG_TEXT_BYTES).filter(|title| !title.is_empty())?;
+        let title =
+            watch_history_text(text.title, LONG_TEXT_BYTES).filter(|title| !title.is_empty())?;
         let sides = match text.sides {
             Some((home, away)) => {
-                let home = project_text(home, SHORT_TEXT_BYTES)?;
-                let away = project_text(away, SHORT_TEXT_BYTES)?;
+                let home = watch_history_text(home, SHORT_TEXT_BYTES)?;
+                let away = watch_history_text(away, SHORT_TEXT_BYTES)?;
                 (!home.is_empty() && !away.is_empty()).then_some((home, away))
             }
             None => None,
         };
         let label = match text.label {
-            Some(label) => Some(project_text(label, SHORT_TEXT_BYTES)?).filter(|l| !l.is_empty()),
+            Some(label) => {
+                Some(watch_history_text(label, SHORT_TEXT_BYTES)?).filter(|l| !l.is_empty())
+            }
             None => None,
         };
         Some(Self {
@@ -192,13 +207,16 @@ pub struct WatchedChannel {
 impl WatchedChannel {
     /// Projects Channel and Event text: control characters are removed,
     /// the text is cut on a character boundary to its byte limit, and
-    /// surrounding whitespace is trimmed. A name or group holding `://`, or an
-    /// empty name, makes no record; a subject field holding `://` makes no
+    /// surrounding whitespace is trimmed, by [`watch_history_text`]. The
+    /// name and group are stored, or refused, by [`watch_history_name`] and
+    /// [`watch_history_group`], so the catalog lookup finds every Channel
+    /// that would store alike. A name or group holding `://`, or an empty
+    /// name, makes no record; a subject field holding `://` makes no
     /// subject.
     pub fn new(name: &str, group: &str, subject: Option<SubjectText<'_>>) -> Option<Self> {
         Some(Self {
-            name: project_text(name, LONG_TEXT_BYTES).filter(|name| !name.is_empty())?,
-            group: project_text(group, SHORT_TEXT_BYTES)?,
+            name: watch_history_name(name)?,
+            group: watch_history_group(group)?,
             subject: subject.and_then(WatchSubject::project),
         })
     }
@@ -208,7 +226,7 @@ impl WatchedChannel {
         &self.name
     }
 
-    /// The exact Channel Group, empty when the Channel has none.
+    /// The Channel Group as stored, empty when the Channel has none.
     pub fn group(&self) -> &str {
         &self.group
     }
@@ -540,25 +558,6 @@ impl WatchHistoryStore {
 
 fn remove_checkpoint(root: &Path) -> Result<(), WatchHistoryError> {
     Ok(remove_private_file(root, OPEN_FILE)?)
-}
-
-/// The one text projection every Watch History field passes through when a
-/// record is created. Records are uploaded as they are, and one field an
-/// upload refuses would fail its whole batch, so text is made safe once,
-/// here. `None` refuses text holding `://`. Whitespace and the
-/// byte order mark, which JavaScript's `trim()` also removes, are trimmed
-/// after the cut, so projecting the result again changes nothing.
-fn project_text(text: &str, max_bytes: usize) -> Option<String> {
-    let visible: String = text.chars().filter(|c| !c.is_control()).collect();
-    if visible.contains("://") {
-        return None;
-    }
-    let mut end = visible.len().min(max_bytes);
-    while !visible.is_char_boundary(end) {
-        end -= 1;
-    }
-    let trimmed = visible[..end].trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-    Some(trimmed.to_owned())
 }
 
 fn to_millis(instant: DateTime<Utc>) -> DateTime<Utc> {

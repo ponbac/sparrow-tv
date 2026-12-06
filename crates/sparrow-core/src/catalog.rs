@@ -1,4 +1,8 @@
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 use url::Url;
@@ -12,8 +16,11 @@ use crate::{
         PageLimit, PageRequest, PageTextArena, ProgrammeSearchHit, ProgrammeSummary,
         ResolvedPlaybackSource, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
         SecretPlaybackLocation, SelectionPrefix, SharedText, SourceConfiguration, TextSlot,
+        WatchedChannelKey, WatchedFamily, WatchedFamilyQuery, watch_history_group,
+        watch_history_name,
     },
     events::{ChannelName, EventIndex},
+    identity::normalize_identity_field,
     m3u::ParsedPlaylist,
     ports::{CatalogCacheMapping, SnapshotCandidate, SnapshotStore},
     xmltv::ParsedGuide,
@@ -222,6 +229,134 @@ impl ChannelCatalog {
         )
     }
 
+    /// The first `limit` distinct families the keys name, in the order of
+    /// each family's best-ranked key, each with every key that names it
+    /// once and its Programmes in the query's window.
+    ///
+    /// A key names the one family that recording one of its Channels
+    /// would store as the key: the Channel Group through
+    /// [`watch_history_group`] and a Channel's base name through
+    /// [`watch_history_name`], limits and refusals included, equal the
+    /// key's, the base name then also normalized as Channel identity and EPG
+    /// name matching normalize it, so a provider changing only case or
+    /// spacing keeps the match. A key that is not itself stored text names
+    /// nothing. Every Quality Variant of a family is compared, since
+    /// variants of one family can store different names past the cut, and
+    /// a family counts once however many of them match. Every family that
+    /// matches counts, across every group that stores as the key's group:
+    /// two answer nothing, since either could be a dead backup feed or the
+    /// Channel whose longer text the recorder cut, and one with an Event
+    /// Channel among its Channels answers nothing, since Watch History
+    /// records an Event Channel without its Event when the Event's text was
+    /// refused, and such a record must not find one.
+    ///
+    /// The group names are read once and each named group is walked once,
+    /// however many keys name it.
+    pub(crate) fn watched_families(&self, query: &WatchedFamilyQuery) -> Vec<WatchedFamily> {
+        // A key's comparable name, if both its fields are stored text.
+        let names: Vec<Option<String>> = query
+            .keys()
+            .iter()
+            .map(|key| {
+                let stored = watch_history_name(key.name()).is_some_and(|name| name == key.name())
+                    && watch_history_group(key.group()).is_some_and(|group| group == key.group());
+                stored.then(|| normalize_identity_field(key.name()))
+            })
+            .collect();
+        // Each named group's wanted names, with the families that match.
+        let mut wanted: HashMap<&str, HashMap<&str, Vec<Range<usize>>>> = HashMap::new();
+        for (key, name) in query.keys().iter().zip(&names) {
+            if let Some(name) = name {
+                wanted
+                    .entry(key.group())
+                    .or_default()
+                    .entry(name.as_str())
+                    .or_default();
+            }
+        }
+        for (group_index, group) in self.flat.groups().iter().enumerate() {
+            let Some(stored) = watch_history_group(self.flat.group_name(group_index)) else {
+                continue;
+            };
+            let Some(matches) = wanted.get_mut(stored.as_str()) else {
+                continue;
+            };
+            let mut index = group.channel_start.get() as usize;
+            while index < group.channel_end.get() as usize {
+                let family = self.flat.channel_family_range(index);
+                index = family.end;
+                for channel in family.clone() {
+                    let Some(name) = watch_history_name(&self.base_name(channel)) else {
+                        continue;
+                    };
+                    if let Some(found) = matches.get_mut(normalize_identity_field(&name).as_str())
+                        && found.last() != Some(&family)
+                    {
+                        found.push(family.clone());
+                    }
+                }
+            }
+        }
+        let mut carriers: Option<HashSet<usize>> = None;
+        let mut found: Vec<(Range<usize>, Vec<WatchedChannelKey>)> = Vec::new();
+        for (key, name) in query.keys().iter().zip(&names) {
+            let Some(name) = name else {
+                continue;
+            };
+            let [family] = wanted[key.group()][name.as_str()].as_slice() else {
+                continue;
+            };
+            if let Some((_, keys)) = found.iter_mut().find(|(other, _)| other == family) {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+                continue;
+            }
+            if found.len() == query.limit() {
+                continue;
+            }
+            let carriers = carriers.get_or_insert_with(|| {
+                self.events
+                    .iter()
+                    .flat_map(|event| event.carriers.iter())
+                    .map(|carrier| carrier.channel_index)
+                    .collect()
+            });
+            if family.clone().any(|channel| carriers.contains(&channel)) {
+                continue;
+            }
+            found.push((family.clone(), vec![key.clone()]));
+        }
+        found
+            .into_iter()
+            .map(|(family, keys)| {
+                let channels =
+                    self.project_guide_window_range(family, query.starts_at(), query.ends_at());
+                WatchedFamily::new(channels, keys)
+            })
+            .collect()
+    }
+
+    /// A Quality Variant's picture quality and base name, its name without
+    /// the quality token; none for a Channel that is no Quality Variant.
+    /// Every projection and the watched lookup split a name here, so they
+    /// agree on a base name.
+    fn variant(&self, index: usize) -> Option<(ChannelQuality, String)> {
+        let quality = decode_quality(self.flat.channels_hot()[index].quality)
+            .expect("validated channel quality")?;
+        let (_, base) = variants::split(self.flat.channel_name(index))?;
+        Some((quality, base))
+    }
+
+    /// A Channel's base name, or its whole name when it is no Quality
+    /// Variant, as [`ChannelSummary`] projects it.
+    fn base_name(&self, index: usize) -> std::borrow::Cow<'_, str> {
+        match self.variant(index) {
+            Some((_, base)) => base.into(),
+            None => self.flat.channel_name(index).into(),
+        }
+    }
+
     pub(crate) fn channel(&self, id: &ChannelId) -> Result<ChannelDetails, CoreError> {
         let index = self
             .flat
@@ -347,7 +482,7 @@ impl ChannelCatalog {
                 self.channel_range(channels.group()),
                 channels.page(),
                 guide_window_query_hash(query),
-                |range| self.project_guide_window_range(range, query),
+                |range| self.project_guide_window_range(range, query.starts_at(), query.ends_at()),
             );
         };
         let position = self
@@ -361,7 +496,7 @@ impl ChannelCatalog {
             position.saturating_sub(usize::from(limit.get()) / 2),
             limit,
             guide_window_query_hash(query),
-            |range| self.project_guide_window_range(range, query),
+            |range| self.project_guide_window_range(range, query.starts_at(), query.ends_at()),
         ))
     }
 
@@ -600,11 +735,9 @@ impl ChannelCatalog {
             ch.group_index.get(),
             |g_idx| arena.push_str(self.flat.group_name(g_idx as usize)),
         );
-        let quality = decode_quality(ch.quality).expect("validated channel quality");
-        let variant = quality.and_then(|q| {
-            let (_, base_name) = variants::split(name)?;
-            Some((q, arena.push_str(&base_name)))
-        });
+        let variant = self
+            .variant(ch_idx)
+            .map(|(quality, base_name)| (quality, arena.push_str(&base_name)));
         let icon = self
             .flat
             .channel_icon(ch_idx)
@@ -623,8 +756,7 @@ impl ChannelCatalog {
         let ch = &self.flat.channels_hot()[ch_idx];
         let name = self.flat.channel_name(ch_idx);
         let group = self.flat.group_name(ch.group_index.get() as usize);
-        let quality = decode_quality(ch.quality).expect("validated channel quality");
-        let base_name = quality.and_then(|q| variants::split(name).map(|(_, base)| (q, base)));
+        let base_name = self.variant(ch_idx);
         let icon = self.flat.channel_icon(ch_idx);
         let total_bytes = CHANNEL_ID_HEX_LEN
             + name.len()
@@ -820,13 +952,12 @@ impl ChannelCatalog {
     fn project_guide_window_range(
         &self,
         range: Range<usize>,
-        query: &GuideWindowQuery,
+        starts_at: DateTime<Utc>,
+        ends_at: DateTime<Utc>,
     ) -> Arc<[GuideWindowChannel]> {
         if range.is_empty() {
             return Arc::from([]);
         }
-        let starts_at = query.starts_at();
-        let ends_at = query.ends_at();
         let entries = self.flat.schedule_entries();
         let channel_summaries = self.project_channels_range(range.clone());
 

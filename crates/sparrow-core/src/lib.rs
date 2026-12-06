@@ -40,7 +40,9 @@ pub use domain::{
     ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
     SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError,
     SourceAccessFailure, SourceConfiguration, SourceConfigurationInput, SourceKind,
-    SourceReadError, SourceState, StoreError,
+    SourceReadError, SourceState, StoreError, WATCH_HISTORY_GROUP_BYTES, WATCH_HISTORY_NAME_BYTES,
+    WatchedChannelKey, WatchedFamily, WatchedFamilyQuery, watch_history_group, watch_history_name,
+    watch_history_text,
 };
 pub use ports::{
     CatalogCacheMapping, Clock, CoreAdapters, PrepareActivationOutcome, PrivateSourceValidators,
