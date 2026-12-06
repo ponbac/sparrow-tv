@@ -11,6 +11,7 @@ use sparrow_guide_ui::{GuideSurface, HostEvent, PlaybackHost};
 use sparrow_installed_catalog::InstalledCatalog;
 use sparrow_installed_playback::{
     PlaybackManager, ScreenWake, android::AndroidPlaybackViewport, tv::TvPlaybackRunner,
+    watch_history::ViewingSignals,
 };
 use sparrow_mpv_player::{Backend, MpvPresentation};
 use sparrow_source_http::HttpPlaybackAccess;
@@ -35,7 +36,10 @@ impl DesktopPlayback {
 }
 
 impl PlaybackHost for DesktopPlayback {
-    fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner> {
+    fn start(
+        &self,
+        catalog: &InstalledCatalog,
+    ) -> Option<(TvPlaybackRunner, Option<ViewingSignals>)> {
         let core = catalog.core().clone();
         let manager = Arc::new(PlaybackManager::new(
             core.clone(),
@@ -44,11 +48,12 @@ impl PlaybackHost for DesktopPlayback {
             Arc::clone(&self.screen_wake),
         ));
         let player = Arc::new(MpvPresentation::new(&manager, Backend::Software).ok()?);
-        let runner = TvPlaybackRunner::spawn(core, manager, player.clone()).ok()?;
+        let (runner, signals) =
+            TvPlaybackRunner::spawn_recording(core, manager, player.clone()).ok()?;
         player.connect(&runner);
         self.runner.set(runner.clone()).ok()?;
         self.player.send_replace(Some(Arc::downgrade(&player)));
-        Some(runner)
+        Some((runner, Some(signals)))
     }
 
     fn embedded_picture(&self) -> bool {

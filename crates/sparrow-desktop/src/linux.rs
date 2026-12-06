@@ -219,10 +219,13 @@ pub(super) fn run() -> Result<(), &'static str> {
                 if let Some(agent) = agent {
                     agent.shutdown().await;
                 }
-                if let Some(runner) = catalog.runner()
-                    && runner.stop().await.is_err()
-                {
-                    eprintln!("Couldn’t confirm Playback Session cleanup.");
+                if let Some(runner) = catalog.runner() {
+                    if runner.stop().await.is_err() {
+                        eprintln!("Couldn’t confirm Playback Session cleanup.");
+                    }
+                    // The viewing the stop closed is on disk before exit. A
+                    // recorder that is off has already said so.
+                    runner.flush_watch_history().await;
                 }
             })
             .await
