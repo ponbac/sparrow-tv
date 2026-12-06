@@ -379,11 +379,17 @@ pub enum PrivateValidatorError {
 }
 
 /// Safe manifest metadata for one independently recoverable Source Snapshot.
+///
+/// `acquired_at` is when these payload bytes were first acquired. Unlike
+/// `validated_at`, it never moves while the bytes stay the same: a `304`, a
+/// byte-identical `200` and recovery all keep it. A store must persist it
+/// unchanged across [`SnapshotStore::revalidate_candidate`].
 #[derive(Clone, Eq, PartialEq)]
 pub struct SnapshotMetadata {
     source: SnapshotSource,
     decoded_bytes: u64,
     checksum: [u8; 32],
+    acquired_at: DateTime<Utc>,
     validated_at: DateTime<Utc>,
     validators: PrivateSourceValidators,
 }
@@ -393,6 +399,7 @@ impl SnapshotMetadata {
         source: SnapshotSource,
         decoded_bytes: u64,
         checksum: [u8; 32],
+        acquired_at: DateTime<Utc>,
         validated_at: DateTime<Utc>,
         validators: PrivateSourceValidators,
     ) -> Self {
@@ -400,9 +407,17 @@ impl SnapshotMetadata {
             source,
             decoded_bytes,
             checksum,
+            acquired_at,
             validated_at,
             validators,
         }
+    }
+
+    /// When these payload bytes were first acquired. Events derived from an
+    /// M3U snapshot read their year from it, so identical bytes with the same
+    /// acquisition time give identical Events.
+    pub fn acquired_at(&self) -> DateTime<Utc> {
+        self.acquired_at
     }
 
     pub fn source(&self) -> SnapshotSource {
@@ -433,6 +448,7 @@ impl Debug for SnapshotMetadata {
             .field("kind", &self.source.kind())
             .field("decoded_bytes", &self.decoded_bytes)
             .field("checksum", &"<redacted>")
+            .field("acquired_at", &self.acquired_at)
             .field("validated_at", &self.validated_at)
             .field("validators", &self.validators)
             .finish()
@@ -672,6 +688,7 @@ pub struct ValidatedStage {
     stage: SnapshotStage,
     decoded_bytes: u64,
     checksum: [u8; 32],
+    acquired_at: DateTime<Utc>,
     validated_at: DateTime<Utc>,
     validators: PrivateSourceValidators,
 }
@@ -681,6 +698,7 @@ impl ValidatedStage {
         stage: SnapshotStage,
         decoded_bytes: u64,
         checksum: [u8; 32],
+        acquired_at: DateTime<Utc>,
         validated_at: DateTime<Utc>,
         validators: PrivateSourceValidators,
     ) -> Self {
@@ -688,9 +706,14 @@ impl ValidatedStage {
             stage,
             decoded_bytes,
             checksum,
+            acquired_at,
             validated_at,
             validators,
         }
+    }
+
+    pub fn acquired_at(&self) -> DateTime<Utc> {
+        self.acquired_at
     }
 
     pub fn stage(&self) -> &SnapshotStage {
@@ -718,6 +741,7 @@ impl ValidatedStage {
             self.stage.source(),
             self.decoded_bytes,
             self.checksum,
+            self.acquired_at,
             self.validated_at,
             self.validators.clone(),
         )
@@ -735,6 +759,7 @@ impl Debug for ValidatedStage {
             .field("stage", &self.stage)
             .field("decoded_bytes", &self.decoded_bytes)
             .field("checksum", &"<redacted>")
+            .field("acquired_at", &self.acquired_at)
             .field("validated_at", &self.validated_at)
             .field("validators", &self.validators)
             .finish()
@@ -863,8 +888,8 @@ pub trait SnapshotStore: Send + Sync {
 
     /// Atomically touches manifest freshness without replacing payload bytes.
     /// The returned handle must identify the same candidate and preserve its
-    /// source, length, checksum, and adoption state while applying exactly the
-    /// supplied validation time and validators.
+    /// source, length, checksum, acquisition time, and adoption state while
+    /// applying exactly the supplied validation time and validators.
     async fn revalidate_candidate(
         &self,
         _candidate: &SnapshotCandidate,
@@ -1001,6 +1026,9 @@ mod tests {
             source,
             42,
             [0xab; 32],
+            Utc.with_ymd_and_hms(2026, 8, 28, 12, 0, 0)
+                .single()
+                .expect("fixture timestamp is valid"),
             Utc.with_ymd_and_hms(2026, 8, 29, 12, 0, 0)
                 .single()
                 .expect("fixture timestamp is valid"),
