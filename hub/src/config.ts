@@ -17,7 +17,7 @@ export interface HubConfig {
 }
 
 /** Defaults applied when a var is absent. */
-export const CONFIG_DEFAULTS = {
+const CONFIG_DEFAULTS = {
   model: 'openai/gpt-6-luna-decisions',
   endpoint: 'https://ai-gateway.vercel.sh/v1/decisions',
   confidenceThreshold: 0.6,

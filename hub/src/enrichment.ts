@@ -121,8 +121,8 @@ export interface EnrichmentDeps {
   /** Answers below this confidence are cached as `unknown`. */
   readonly confidenceThreshold: number
   readonly now: () => Date
-  /** Defaults to {@link ENRICHMENT_POLICY}. */
-  readonly policy?: EnrichmentPolicy
+  /** Usually {@link ENRICHMENT_POLICY} with the configured classification budget. */
+  readonly policy: EnrichmentPolicy
 }
 
 /** Wait after `failures` consecutive model failures. */
@@ -143,20 +143,24 @@ export async function enrichEvents(
   items: readonly ClassifiedItem[],
   deps: EnrichmentDeps,
 ): Promise<Enrichment[]> {
-  const policy = deps.policy ?? ENRICHMENT_POLICY
+  const { policy } = deps
   const now = deps.now()
-  const inputs = new Map<CacheKey, ClassifierInput>()
   const located = await Promise.all(
     items.map(async (item) => {
       if (item.kind === 'rejected') {
-        return { item, key: undefined }
+        return { item, key: undefined, input: undefined }
       }
       const input = classifierInput(item.text)
-      const key = await cacheKey(input, deps.model)
-      inputs.set(key, input)
-      return { item, key }
+      return { item, key: await cacheKey(input, deps.model), input }
     }),
   )
+  // Filled after hashing so the map keeps request order, which budget and fairness follow.
+  const inputs = new Map<CacheKey, ClassifierInput>()
+  for (const { key, input } of located) {
+    if (key !== undefined && !inputs.has(key)) {
+      inputs.set(key, input)
+    }
+  }
 
   const snapshot = await deps.cache.lookup([...inputs.keys()])
   const known = new Map<CacheKey, CachedEnrichment>()

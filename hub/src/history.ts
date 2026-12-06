@@ -22,7 +22,7 @@ export const HISTORY_LIMITS = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** What was on: Event text a later device can match against its own Events and Follows. */
-export const subjectSchema = z.strictObject({
+const subjectSchema = z.strictObject({
   title: plainText(HISTORY_LIMITS.title),
   home: plainText(HISTORY_LIMITS.side).optional(),
   away: plainText(HISTORY_LIMITS.side).optional(),
@@ -38,7 +38,7 @@ export type Subject = z.output<typeof subjectSchema>
  * One watch record. `id` is a client-generated UUID, stored lowercase.
  * `watchedSeconds` is confirmed playing time and fits within the span.
  */
-export const watchRecordSchema = z
+const watchRecordSchema = z
   .strictObject({
     id: z
       .string()

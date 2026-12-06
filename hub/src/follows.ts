@@ -4,12 +4,11 @@
  * converge per item without trusting device clocks.
  */
 import { z } from 'zod'
-import { normalizeText } from './normalize'
 import { SPORT_IDS } from './sport'
 import { plainText, utcTimestamp } from './wire'
 
 /** Wire limits for Follows; text limits are UTF-8 bytes. */
-export const FOLLOW_LIMITS = { itemsPerPost: 500, value: 300, group: 150 } as const
+const FOLLOW_LIMITS = { itemsPerPost: 500, value: 300, group: 150 } as const
 
 const state = z.enum(['active', 'removed'])
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
@@ -21,7 +20,7 @@ const common = { state, revision, updatedAt: utcTimestamp }
  * Group text; `sport` names a Sport id; `channel` names a Channel by its exact Channel
  * Group and normalized base title. Only `channel` has a `group`.
  */
-export const followSchema = z.discriminatedUnion('kind', [
+const followSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('team'), value: textValue, ...common }),
   z.strictObject({ kind: z.literal('phrase'), value: textValue, ...common }),
   z.strictObject({ kind: z.literal('sport'), value: z.enum(SPORT_IDS), ...common }),
@@ -41,6 +40,22 @@ export const postFollowsSchema = z.strictObject({
   follows: z.array(followSchema).min(1).max(FOLLOW_LIMITS.itemsPerPost),
 })
 
+/**
+ * Normalizes Follow text for identity: Unicode compatibility decomposition,
+ * diacritics removed, lowercase, every run of characters other than letters and
+ * digits collapsed to one space, trimmed. Text with no letters or digits keeps its
+ * lowercase form so it never becomes empty.
+ */
+function normalizeText(text: string): string {
+  const normalized = text
+    .normalize('NFKD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+  return normalized === '' ? text.toLowerCase() : normalized
+}
+
 /** The identity of a Follow: kind, exact Channel Group (`''` when none) and normalized value. */
 interface FollowIdentity {
   readonly kind: Follow['kind']
@@ -49,7 +64,7 @@ interface FollowIdentity {
 }
 
 /** Computes the identity of a Follow. A Sport's value is its id. */
-export function followIdentity(follow: Follow): FollowIdentity {
+function followIdentity(follow: Follow): FollowIdentity {
   return {
     kind: follow.kind,
     groupKey: follow.kind === 'channel' ? follow.group : '',

@@ -96,7 +96,7 @@ const SPORT_QUESTION = 'sport'
  * layout (`classifierInput` in `event.ts`). Bump it whenever any of them changes; it is
  * part of the cache key, so earlier answers stop matching.
  */
-export const SPORT_PROMPT_VERSION = 1
+const SPORT_PROMPT_VERSION = 1
 
 /** Fixed instructions; listing text never enters them (it travels only in `input`). */
 const SPORT_INSTRUCTIONS =
