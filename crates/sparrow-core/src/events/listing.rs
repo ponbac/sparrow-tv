@@ -2,16 +2,15 @@
 //! listings; every other name, including headers and idle slots, is not.
 //!
 //! 1. Time-first: `HH:MM <body> D/M <TAG>`, where `<TAG>` is one token whose
-//!    last two letters are a country code. The body ends with a service label
-//!    that only the other listings of its Channel Group can separate.
+//!    last two letters are a country code. The body usually ends with a
+//!    Service Label, which only its Channel Group's name can separate.
 //! 2. Status-first: `STATUS | A VS B | Sat 05 Dec 12:25 CET (SE) | …`.
 //! 3. Slot-suffixed: `HH:MM <title> DD/MM - <slot label>`, in a Channel Group
 //!    whose name ends with a country code.
 //!
 //! Names arrive as the M3U parser catalogues them, with runs of whitespace
 //! collapsed. A name that contains a URL-like value is never a listing, so no
-//! Event can carry one. Neither is a name whose sides are placeholders, or whose date no
-//! year has.
+//! Event can carry one. Neither is a name whose date no year has.
 
 use chrono::{DateTime, NaiveTime, Utc};
 
@@ -29,9 +28,8 @@ const STATUSES: [&str; 3] = ["LIVE", "NEXT", "ENDED"];
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
-/// First words of the sides a provider lists before the contestants are
-/// known.
-const PLACEHOLDER_WORDS: [&str; 5] = ["unknown", "x", "tba", "tbd", "tbc"];
+/// The picture-quality prefixes a body may start with, followed by `:`. No
+/// other prefix is removed.
 const QUALITY_PREFIXES: [&str; 5] = ["4K", "UHD", "FHD", "HD", "SD"];
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -41,18 +39,17 @@ pub(crate) enum Shape {
     SlotSuffixed,
 }
 
-/// One Event Channel name, read but not yet split from its service label.
+/// One Event Channel name, read but not yet split from its Service Label.
 #[derive(Debug)]
 pub(super) struct Listing<'a> {
     pub(super) shape: Shape,
     pub(super) starts_at: DateTime<Utc>,
     /// The words between the time and the date for a time-first listing, the
     /// sides field of a status-first listing, or the title of a slot-suffixed
-    /// one, without a leading quality marker such as `4K:`. A time-first body
-    /// still ends with its service label.
+    /// one, without a leading quality marker such as `4K:`. It may still end
+    /// with a Service Label.
     pub(super) body: &'a str,
-    /// The home side without a programme label such as `Hockeydag:`, and the
-    /// away side, which ends the body.
+    /// The home side, which starts the body, and the away side, which ends it.
     pub(super) sides: Option<(&'a str, &'a str)>,
 }
 
@@ -84,15 +81,11 @@ impl<'a> Listing<'a> {
         if body.is_empty() {
             return None;
         }
-        let sides = find_sides(body, separators);
-        if sides.is_some_and(|(home, away)| is_placeholder(home) || is_placeholder(away)) {
-            return None;
-        }
         Some(Self {
             shape,
             starts_at,
             body,
-            sides,
+            sides: find_sides(body, separators),
         })
     }
 }
@@ -197,19 +190,11 @@ fn find_sides<'a>(body: &'a str, separators: &[&[&str]]) -> Option<(&'a str, &'a
         if found.next().is_some() {
             return None;
         }
-        let home = strip_label_prefix(&body[..home_end]);
+        let home = body[..home_end].trim();
         let away = body[away_start..].trim();
         return (!home.is_empty() && !away.is_empty()).then_some((home, away));
     }
     None
-}
-
-fn is_placeholder(side: &str) -> bool {
-    side.split_whitespace().next().is_some_and(|first| {
-        PLACEHOLDER_WORDS
-            .iter()
-            .any(|placeholder| first.eq_ignore_ascii_case(placeholder))
-    })
 }
 
 /// Splits `HH:MM ` (or a bare `HH:MM`) off the front of a name.
@@ -262,12 +247,4 @@ fn strip_quality_prefix(body: &str) -> &str {
                 .flatten()
         })
         .map_or(body, str::trim_start)
-}
-
-/// Removes a programme label such as `Hockeydag:` from a home side.
-fn strip_label_prefix(home: &str) -> &str {
-    match home.rsplit_once(": ") {
-        Some((_, side)) if !side.trim().is_empty() => side.trim(),
-        _ => home.trim(),
-    }
 }
