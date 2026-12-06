@@ -17,7 +17,10 @@ use sparrow_tv_guide::{
     timeline_focus::TimelineFocus,
 };
 
-use super::{GuideSurface, Layer, Shown, TextTarget, home_ui};
+use super::{
+    GuideSurface, Layer, Shown, TextTarget, home_ui,
+    source_flow::{FieldRequest, Presentation},
+};
 use crate::{
     FormFactor,
     guide_view::{
@@ -152,7 +155,7 @@ impl GuideSurface {
         self.pointer.window_active = active;
         if !active {
             self.pointer.press = None;
-            self.disarm_clear_history(cx);
+            self.disarm_confirmation(cx);
         }
         if self.playback.fullscreen() {
             self.arm_fullscreen_idle(cx, false);
@@ -191,9 +194,9 @@ impl GuideSurface {
             Some(
                 HitTarget::Search(SearchFocus::Field)
                 | HitTarget::Chooser(GroupChooserFocus::Filter)
-                | HitTarget::Source(SourceFocus::M3u | SourceFocus::Epg)
                 | HitTarget::Setup(SetupControl::Field),
             ) => CursorStyle::IBeam,
+            Some(HitTarget::Source(focus)) if focus.is_field() => CursorStyle::IBeam,
             None | Some(HitTarget::Picture | HitTarget::Band | HitTarget::Scrim) => {
                 CursorStyle::Arrow
             }
@@ -585,7 +588,7 @@ impl GuideSurface {
         let target = self.hit_test(window, event.position);
         // Only a press on a control can confirm a clear.
         if !matches!(target, Some(HitTarget::Source(_))) {
-            self.disarm_clear_history(cx);
+            self.disarm_confirmation(cx);
         }
         let double = self.pointer.double_press(target, event.click_count);
         if target.is_none() && self.pointer_layer() == Layer::Search {
@@ -594,14 +597,19 @@ impl GuideSurface {
         let editing = match self.active_editor.map(|editor| editor.target) {
             Some(TextTarget::Search) => Some(HitTarget::Search(SearchFocus::Field)),
             Some(TextTarget::GroupFilter) => Some(HitTarget::Chooser(GroupChooserFocus::Filter)),
-            None if self.source_editor_open() => target.filter(|target| {
-                matches!(
-                    target,
-                    HitTarget::Setup(SetupControl::Field)
-                        | HitTarget::Source(SourceFocus::M3u | SourceFocus::Epg)
-                )
-            }),
-            None => None,
+            None => match self.source.as_ref() {
+                Some(source) => match source.request {
+                    Some(FieldRequest::Edit(_, field, _)) => target.filter(|target| match target {
+                        HitTarget::Setup(SetupControl::Field) => {
+                            source.presentation == Presentation::Setup
+                        }
+                        HitTarget::Source(focus) => focus.field() == Some(field),
+                        _ => false,
+                    }),
+                    _ => None,
+                },
+                None => None,
+            },
         };
         if editing.is_some() && editing == target {
             return;
@@ -817,7 +825,7 @@ impl GuideSurface {
             }
             Some(HitTarget::Source(_)) | None if layer == Layer::Sources && in_sheet => {
                 // An armed control scrolled out of view must not stay confirmable.
-                self.disarm_clear_history(cx);
+                self.disarm_confirmation(cx);
                 moved = self.scroll_sources(sheet, dy);
             }
             Some(HitTarget::Chooser(_)) | None if layer == Layer::Groups && in_sheet => {

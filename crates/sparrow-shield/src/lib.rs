@@ -622,14 +622,14 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSourc
     _: EnvUnowned,
     _: JObject,
     id: i64,
-    session: i64,
+    sheet: i64,
     attempt: i64,
     copied: jboolean,
 ) {
     enqueue_activity(
         id,
         HostEvent::Source {
-            session: session as u64,
+            session: sheet as u64,
             update: SourceEvent::Copied {
                 attempt: attempt as u64,
                 copied,
@@ -666,7 +666,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSourc
     event: i32,
     has_text: jboolean,
 ) {
-    let Some(field) = activity::setup_field(field) else {
+    let Some(field) = activity::draft_field(field) else {
         return;
     };
     let edit = match event {
@@ -717,6 +717,40 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSaveS
                     attempt: attempt as u64,
                     m3u,
                     epg,
+                },
+            },
+        );
+        Ok(())
+    })
+    .resolve::<LogErrorAndDefault>();
+}
+
+/// The Hub draft's fields. An empty token arrives as null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSaveHubDraft<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    id: i64,
+    session: i64,
+    attempt: i64,
+    address: JString<'local>,
+    token: JString<'local>,
+) {
+    env.with_env_no_catch(|env| -> Result<(), Error> {
+        let address = address.try_to_string(env)?;
+        let token = if token.is_null() {
+            String::new()
+        } else {
+            token.try_to_string(env)?
+        };
+        enqueue_activity(
+            id,
+            HostEvent::Source {
+                session: session as u64,
+                update: SourceEvent::HubSubmit {
+                    attempt: attempt as u64,
+                    address,
+                    token,
                 },
             },
         );

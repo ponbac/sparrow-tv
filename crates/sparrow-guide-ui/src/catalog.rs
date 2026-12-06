@@ -17,6 +17,7 @@ use sparrow_core::{
     CatalogStatus, CoreError, CoreEvent, CoreScheduleIntent, InputField, LifecycleSignal,
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
 };
+use sparrow_hub_client::{Hub, HubState};
 use sparrow_installed_catalog::{
     GuidePreferenceChange, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
     WatchHistoryState,
@@ -34,8 +35,11 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-#[cfg(feature = "fixture")]
 use std::time::Duration;
+
+/// How long the start-up check of a saved Hub waits after the first catalog
+/// generation is published.
+const HUB_CHECK_AFTER_FIRST_GENERATION: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
@@ -133,6 +137,11 @@ struct State {
     variant_preferences: watch::Sender<Arc<VariantPreferences>>,
     /// Follows the installed catalog's Watch History on the foreground path.
     watch_history: watch::Sender<WatchHistoryState>,
+    /// Set once the foreground catalog is open.
+    hub: OnceLock<Hub>,
+    hub_state: watch::Sender<HubState>,
+    /// Set once a Guide surface has presented its first frame.
+    presented: watch::Sender<bool>,
     playback_queries: BoundedBlocking,
     playback_subject_queries: BoundedBlocking,
     schedule_changed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
@@ -266,6 +275,9 @@ impl Catalog {
                 searches: BoundedBlocking::serial(),
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
                 watch_history: watch::channel(WatchHistoryState::Loading).0,
+                hub: OnceLock::new(),
+                hub_state: watch::channel(HubState::LOADING).0,
+                presented: watch::channel(false).0,
                 playback_queries: BoundedBlocking::serial(),
                 playback_subject_queries: BoundedBlocking::serial(),
                 publication: watch::channel(Publication {
@@ -521,6 +533,21 @@ impl Catalog {
     /// Whether Watch History is loading, ready or off.
     pub(super) fn watch_history(&self) -> watch::Receiver<WatchHistoryState> {
         self.state.watch_history.subscribe()
+    }
+
+    /// A Guide surface presented its first frame.
+    pub(super) fn guide_presented(&self) {
+        self.state.presented.send_replace(true);
+    }
+
+    /// How the Hub connection stands.
+    pub(super) fn hub_state(&self) -> watch::Receiver<HubState> {
+        self.state.hub_state.subscribe()
+    }
+
+    /// The Hub connection, once the catalog is open.
+    pub(super) fn hub(&self) -> Option<&Hub> {
+        self.state.hub.get()
     }
 
     /// Clears Watch History, through the recorder when one is running.
@@ -1037,6 +1064,7 @@ impl State {
                 }
             }
         });
+        self.start_hub(&catalog);
 
         loop {
             tokio::select! {
@@ -1075,6 +1103,52 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Reads the Hub settings, and checks a saved Hub once, a while after
+    /// the first frame and the first catalog generation, so the check never
+    /// competes with the first frames, the first tune or the first refresh.
+    /// The Hub's requests run on its own runtime.
+    fn start_hub(self: &Arc<Self>, catalog: &Arc<InstalledCatalog>) {
+        // Its worker holds the catalog, so it runs on the catalog's runtime,
+        // which this runs on, and ends with it.
+        let catalog_runtime = tokio::runtime::Handle::current();
+        let Some(hub) = Hub::start(
+            Arc::clone(catalog),
+            self.hub_state.clone(),
+            &catalog_runtime,
+        ) else {
+            log::warn!("The Hub connection is unavailable for this run.");
+            // As when the settings cannot be read: the sheet offers a Hub,
+            // and a Save says it could not save.
+            self.hub_state.send_replace(HubState::OFF);
+            return;
+        };
+        if self.hub.set(hub).is_err() {
+            return;
+        }
+        let state = Arc::clone(self);
+        let mut presented = self.presented.subscribe();
+        let mut publication = self.publication.subscribe();
+        tokio::spawn(async move {
+            let presented = async { presented.wait_for(|presented| *presented).await.is_ok() };
+            let generated = async {
+                publication
+                    .wait_for(|publication| {
+                        publication
+                            .status
+                            .as_ref()
+                            .is_some_and(|status| status.generation().is_some())
+                    })
+                    .await
+                    .is_ok()
+            };
+            if start_up_check_due(presented, generated).await
+                && let Some(hub) = state.hub.get()
+            {
+                hub.check_at_start_up();
+            }
+        });
     }
 
     /// Queues the clear behind the viewing signals already sent, and awaits
@@ -1288,6 +1362,22 @@ fn fixture_ready(status: &CatalogStatus) -> bool {
         )
 }
 
+/// Whether the start-up check of a saved Hub may run, decided once. The clock
+/// starts when the Guide has drawn its first frame and the first catalog
+/// generation exists, both: a generation read from the cache does not start it
+/// before the window has drawn.
+async fn start_up_check_due(
+    presented: impl Future<Output = bool>,
+    generated: impl Future<Output = bool>,
+) -> bool {
+    let (presented, generated) = tokio::join!(presented, generated);
+    if !(presented && generated) {
+        return false;
+    }
+    tokio::time::sleep(HUB_CHECK_AFTER_FIRST_GENERATION).await;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -1298,7 +1388,54 @@ mod tests {
     use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult};
     use tempfile::TempDir;
 
-    use super::{Catalog, Phase, ScheduleIntent};
+    use super::{
+        Catalog, HUB_CHECK_AFTER_FIRST_GENERATION, Phase, ScheduleIntent, start_up_check_due,
+    };
+
+    /// The start-up check of a saved Hub starts its clock at the later of the
+    /// first frame and the first generation, and is decided once.
+    #[tokio::test(start_paused = true)]
+    async fn the_start_up_check_waits_for_the_first_frame_and_a_generation() {
+        let (frame, mut presented) = tokio::sync::watch::channel(false);
+        let (generation, mut generated) = tokio::sync::watch::channel(0_u32);
+        let due = tokio::spawn(async move {
+            start_up_check_due(
+                async { presented.wait_for(|drawn| *drawn).await.is_ok() },
+                async { generated.wait_for(|count| *count > 0).await.is_ok() },
+            )
+            .await
+        });
+
+        // A generation from the cache, long before the window draws.
+        generation.send_replace(1);
+        tokio::time::sleep(HUB_CHECK_AFTER_FIRST_GENERATION * 3).await;
+        assert!(!due.is_finished(), "a generation alone starts no clock");
+
+        frame.send_replace(true);
+        let drawn = tokio::time::Instant::now();
+        tokio::time::sleep(HUB_CHECK_AFTER_FIRST_GENERATION / 2).await;
+        generation.send_replace(2);
+        assert!(!due.is_finished(), "not before the wait");
+        assert!(due.await.unwrap());
+        assert_eq!(drawn.elapsed(), HUB_CHECK_AFTER_FIRST_GENERATION);
+
+        // A frame alone starts no clock either, and a run that ends first
+        // never checks.
+        let (frame, mut presented) = tokio::sync::watch::channel(true);
+        let (generation, mut generated) = tokio::sync::watch::channel(0_u32);
+        let due = tokio::spawn(async move {
+            start_up_check_due(
+                async { presented.wait_for(|drawn| *drawn).await.is_ok() },
+                async { generated.wait_for(|count| *count > 0).await.is_ok() },
+            )
+            .await
+        });
+        tokio::time::sleep(HUB_CHECK_AFTER_FIRST_GENERATION * 3).await;
+        assert!(!due.is_finished(), "a frame alone starts no clock");
+        drop(generation);
+        assert!(!due.await.unwrap());
+        drop(frame);
+    }
 
     #[test]
     fn headless_open_does_not_activate_foreground_automation_until_foreground_start() {

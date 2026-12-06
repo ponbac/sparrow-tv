@@ -6042,6 +6042,7 @@ dependencies = [
  "sparrow-bounded-blocking",
  "sparrow-channel-icons",
  "sparrow-core",
+ "sparrow-hub-client",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
  "sparrow-tv-guide",

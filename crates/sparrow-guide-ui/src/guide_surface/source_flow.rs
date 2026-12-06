@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use gpui::{Context, Div, Task, Window};
@@ -14,18 +17,20 @@ use sparrow_tv_guide::{
     setup::{CatalogProgress, DraftView, SetupField, SetupMessage},
 };
 
-use super::GuideSurface;
+use super::{GuideSurface, hub_flow::HubDraft};
+use sparrow_hub_client::{HubRevision, HubState};
 use sparrow_installed_catalog::{SavedSourceLocations, WatchHistoryState};
 
 use crate::{
-    ClipboardTarget, DraftStatus, FieldEdit, SourceEvent,
+    ClipboardTarget, DraftField, DraftForm, DraftStatus, FieldEdit, SourceEvent,
     catalog::{self, SourceSaveFailure},
-    guide_view::{self, ClearHistoryControl, SourceFocus, SourcePanel},
+    guide_view::{self, ClearHistoryControl, HubSection, SheetContent, SourceFocus, SourcePanel},
 };
 
 const SOURCE_OPEN_FAILED: &str = "Couldn’t open Source Configuration.";
 const CLEAR_FAILED: &str = "Couldn’t clear watch history.";
-/// How long the first press keeps the Watch history control armed.
+/// How long a first press keeps a control that confirms armed: Clear watch
+/// history or Remove Hub.
 pub(super) const CLEAR_CONFIRM: Duration = Duration::from_secs(4);
 /// Where the draft is shown. Both use one Activity draft session.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -48,44 +53,154 @@ enum Seed {
 }
 
 pub(super) struct SourceFlow {
-    session: u64,
-    presentation: Presentation,
-    seed: Seed,
-    focus: SourceFocus,
+    /// Names the sheet or Setup for the callbacks it starts: its first
+    /// Source draft's session, kept when the draft is renewed.
+    pub(super) sheet: u64,
+    pub(super) presentation: Presentation,
+    pub(super) draft: SourceDraft,
+    pub(super) focus: SourceFocus,
     /// Where the wheel or a drag scrolled the sheet; arrows follow focus again.
-    scroll: Option<f32>,
-    draft_ready: bool,
-    has_m3u: bool,
-    has_epg: bool,
-    /// An edit or a clear the Activity has yet to report on.
-    request: Option<FieldRequest>,
-    next_attempt: u64,
-    pending: Option<SourceSave>,
+    pub(super) scroll: Option<f32>,
+    /// An edit or a clear the Activity has yet to report on, in either draft.
+    pub(super) request: Option<FieldRequest>,
     refreshing: bool,
     diagnostics: Option<String>,
     copy_attempt: u64,
     copy: DiagnosticCopy,
-    feedback: Option<&'static str>,
-    /// When the first press of the Watch history control stops counting,
-    /// and the timer that then returns its label.
-    clear_armed: Option<(Instant, Task<()>)>,
+    /// What the sheet reports. Only its methods change it.
+    feedback: Feedback,
+    /// The control a first press armed.
+    armed: Option<Armed>,
     /// Set while a pointer or touch press on a control is handled.
     pointer_press: bool,
+    /// The Hub revision the sheet last painted. A Save is pressed on the
+    /// settings shown, not on a state that has not reached the screen.
+    pub(super) hub_painted: Cell<HubRevision>,
+    /// Counts Save and Remove presses on the Hub in this sheet, so a
+    /// removal that finishes after a later press leaves that press alone.
+    pub(super) hub_presses: u64,
+    /// The Hub form's own draft. Only the sheet has one.
+    pub(super) hub: HubSlot,
+}
+
+/// Where the sheet keeps its Hub draft. Only [`GuideSurface::set_hub_draft`]
+/// installs or drops one, and focus is reconciled with the section then.
+pub(super) struct HubSlot(Option<HubDraft>);
+
+impl HubSlot {
+    pub(super) const fn get(&self) -> Option<&HubDraft> {
+        self.0.as_ref()
+    }
+
+    pub(super) const fn get_mut(&mut self) -> Option<&mut HubDraft> {
+        self.0.as_mut()
+    }
+}
+
+/// What the sheet reports: one line, with the form whose failure it is,
+/// and apart from it, for each form, that its draft could not be opened.
+/// A line never ends another form's open failure; that ends only when the
+/// form's draft opens, or with the sheet.
+#[derive(Clone, Copy, Default)]
+struct Feedback {
+    line: Option<Line>,
+    /// "Couldn't open …", by [`form_slot`], until that form's draft opens.
+    unopened: [Option<&'static str>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Line {
+    text: &'static str,
+    /// The form whose Save, or the draft it hands over, failed.
+    failed: Option<DraftForm>,
+}
+
+const fn form_slot(form: DraftForm) -> usize {
+    match form {
+        DraftForm::Sources => 0,
+        DraftForm::Hub => 1,
+    }
+}
+
+impl Feedback {
+    /// Whether the line is a Hub Save's failure, drawn in the Hub section.
+    fn line_in_hub_section(&self) -> bool {
+        self.line
+            .is_some_and(|line| line.failed == Some(DraftForm::Hub))
+    }
+
+    fn first_unopened(&self) -> Option<&'static str> {
+        self.unopened.into_iter().flatten().next()
+    }
+
+    /// What a new draft session of the same sheet keeps: the line, with
+    /// its form. Whether a draft opens belongs to the session asking.
+    const fn carried_over(self) -> Self {
+        Self {
+            line: self.line,
+            unopened: [None; 2],
+        }
+    }
+}
+
+/// The Source form's native draft. A Sources save renews this and nothing
+/// else, so the Hub form, an editor open on it and focus stay as they are.
+pub(super) struct SourceDraft {
+    pub(super) session: u64,
+    seed: Seed,
+    ready: bool,
+    has_m3u: bool,
+    has_epg: bool,
+    next_attempt: u64,
+    pending: Option<SourceSave>,
+}
+
+impl SourceDraft {
+    const fn new(session: u64, seed: Seed) -> Self {
+        Self {
+            session,
+            seed,
+            ready: false,
+            has_m3u: false,
+            has_epg: false,
+            next_attempt: 0,
+            pending: None,
+        }
+    }
+}
+
+/// A control that [`SourceFocus::confirms`], after its first press.
+struct Armed {
+    control: SourceFocus,
+    /// When the first press stops counting.
+    deadline: Instant,
+    /// Returns the control's label then.
+    _label: Task<()>,
 }
 
 /// A field operation waiting for the Activity's field event.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum FieldRequest {
-    Edit(u64, SetupField),
-    Clear(u64, SetupField),
+pub(super) enum FieldRequest {
+    /// An open editor, with the field a failed Save points at: an editor
+    /// keeps focus until it closes, and focus moves there then.
+    Edit(u64, DraftField, Option<SourceFocus>),
+    Clear(u64, DraftField),
 }
 
 impl FieldRequest {
-    fn matches(self, generation: u64, field: SetupField) -> bool {
+    pub(super) fn matches(self, generation: u64, field: DraftField) -> bool {
         match self {
-            Self::Edit(pending, requested) | Self::Clear(pending, requested) => {
+            Self::Edit(pending, requested, _) | Self::Clear(pending, requested) => {
                 pending == generation && requested == field
             }
+        }
+    }
+
+    /// The focus waiting for this edit to end.
+    pub(super) const fn waiting(self) -> Option<SourceFocus> {
+        match self {
+            Self::Edit(_, _, waiting) => waiting,
+            Self::Clear(..) => None,
         }
     }
 }
@@ -122,8 +237,136 @@ impl SourceFlow {
         match history {
             WatchHistoryState::Loading => ClearHistoryControl::Loading,
             WatchHistoryState::Off => ClearHistoryControl::Off,
-            WatchHistoryState::Ready(_) if self.clear_armed.is_some() => ClearHistoryControl::Armed,
+            WatchHistoryState::Ready(_) if self.armed(SourceFocus::ClearHistory) => {
+                ClearHistoryControl::Armed
+            }
             WatchHistoryState::Ready(_) => ClearHistoryControl::Ready,
+        }
+    }
+
+    pub(super) fn armed(&self, control: SourceFocus) -> bool {
+        self.armed
+            .as_ref()
+            .is_some_and(|armed| armed.control == control)
+    }
+
+    pub(super) fn editing(&self) -> bool {
+        matches!(self.request, Some(FieldRequest::Edit(..)))
+    }
+
+    /// What sizes the sheet's content.
+    pub(super) fn content<'a>(&'a self, hub: &HubState) -> SheetContent<'a> {
+        SheetContent {
+            diagnostics: self.diagnostics.as_deref(),
+            hub: self.hub_section(hub),
+            hub_failure: self.hub_failure().is_some(),
+        }
+    }
+
+    /// The message the sheet shows, wherever it is drawn: the line, or
+    /// else that a draft could not be opened.
+    #[cfg(test)]
+    pub(super) fn feedback(&self) -> Option<&'static str> {
+        self.feedback
+            .line
+            .map(|line| line.text)
+            .or_else(|| self.feedback.first_unopened())
+    }
+
+    /// The line under the sheet's title. A Hub Save's failure is drawn in
+    /// the Hub section instead; with no line there, a draft that could not
+    /// be opened says so.
+    pub(super) fn subtitle(&self) -> Option<&'static str> {
+        self.feedback
+            .line
+            .filter(|_| !self.feedback.line_in_hub_section())
+            .map(|line| line.text)
+            .or_else(|| self.feedback.first_unopened())
+    }
+
+    /// Why the Hub form's Save failed, drawn in the Hub section.
+    pub(super) fn hub_failure(&self) -> Option<&'static str> {
+        self.feedback
+            .line
+            .filter(|_| self.feedback.line_in_hub_section())
+            .map(|line| line.text)
+    }
+
+    /// Shows a line that reports no form's failure, or none. A draft that
+    /// could not be opened still says so.
+    pub(super) fn say(&mut self, line: Option<&'static str>) {
+        self.feedback.line = line.map(|text| Line { text, failed: None });
+    }
+
+    /// Shows why something asked of `form` failed: its Save, or the draft
+    /// it hands over.
+    pub(super) const fn report_failure(&mut self, form: DraftForm, line: &'static str) {
+        self.feedback.line = Some(Line {
+            text: line,
+            failed: Some(form),
+        });
+    }
+
+    /// Records that the host could not open `form`'s draft, until it opens.
+    /// A notice, a line that reports no form's failure, gives way to it at
+    /// once; a form's failure stays, and the title shows it first.
+    pub(super) fn report_open_failure(&mut self, form: DraftForm, line: &'static str) {
+        self.feedback.unopened[form_slot(form)] = Some(line);
+        if self.feedback.line.is_some_and(|line| line.failed.is_none()) {
+            self.feedback.line = None;
+        }
+    }
+
+    /// Whether `form`'s draft could not be opened, and has not opened since.
+    pub(super) const fn open_failed(&self, form: DraftForm) -> bool {
+        self.feedback.unopened[form_slot(form)].is_some()
+    }
+
+    /// `form`'s draft opened: saying it could not ends.
+    pub(super) const fn draft_opened(&mut self, form: DraftForm) {
+        self.feedback.unopened[form_slot(form)] = None;
+    }
+
+    /// An editor of `form` opened, committed or was cancelled: the line
+    /// goes, unless it reports the other form's failure.
+    pub(super) fn editor_touched(&mut self, form: DraftForm) {
+        if self
+            .feedback
+            .line
+            .is_none_or(|line| line.failed.is_none_or(|failed| failed == form))
+        {
+            self.say(None);
+        }
+    }
+
+    /// A Save in `form` succeeded: focus waiting for one of its fields no
+    /// longer has a failure to show.
+    pub(super) fn drop_waiting_focus(&mut self, form: DraftForm) {
+        if let Some(FieldRequest::Edit(_, _, waiting)) = &mut self.request
+            && waiting
+                .and_then(SourceFocus::field)
+                .is_some_and(|field| field.form() == form)
+        {
+            *waiting = None;
+        }
+    }
+
+    /// What the Hub section shows now.
+    pub(super) fn hub_section(&self, state: &HubState) -> HubSection {
+        let editing = matches!(
+            self.request,
+            Some(FieldRequest::Edit(_, field, _)) if field.form() == DraftForm::Hub
+        );
+        HubDraft::section(self.hub.get(), editing, state)
+    }
+
+    /// The session of a form whose draft takes an edit now.
+    fn editable_session(&self, form: DraftForm) -> Option<u64> {
+        match form {
+            DraftForm::Sources => {
+                (self.draft.ready && self.draft.pending.is_none()).then_some(self.draft.session)
+            }
+            DraftForm::Hub => self.hub.get().and_then(HubDraft::editable_session),
         }
     }
 }
@@ -135,13 +378,77 @@ impl GuideSurface {
             .is_some_and(|source| matches!(source.request, Some(FieldRequest::Edit(..))))
     }
 
+    /// Ends an open editor whose outcome the Guide will not hear, as when
+    /// the layout changes. The host may already hold what was typed into a
+    /// Hub field, so the Hub draft starts over empty: no text stays there
+    /// that the Guide does not account for.
     pub(super) fn retire_source_editor(&mut self) {
-        if let Some(source) = &mut self.source
-            && let Some(FieldRequest::Edit(generation, _)) = source.request
-        {
-            source.request = None;
-            self.host.close_editor(generation);
+        let hub_edit = self.source.as_ref().is_some_and(|source| {
+            matches!(
+                source.request,
+                Some(FieldRequest::Edit(_, field, _)) if field.form() == DraftForm::Hub
+            )
+        });
+        self.close_source_editor(|_| true);
+        if hub_edit {
+            self.restart_hub_draft_after_forced_end();
         }
+    }
+
+    /// Installs or drops the sheet's Hub draft and returns the one it
+    /// replaces. The section can change with it, so focus on a Hub control
+    /// it no longer shows moves to one it does.
+    pub(super) fn set_hub_draft(&mut self, draft: Option<HubDraft>) -> Option<HubDraft> {
+        let source = self.source.as_mut()?;
+        let previous = std::mem::replace(&mut source.hub.0, draft);
+        self.reconcile_hub_focus();
+        previous
+    }
+
+    /// Closes an editor open on a field `closes` picks. Focus waiting for
+    /// it moves now.
+    pub(super) fn close_source_editor(&mut self, closes: impl FnOnce(DraftField) -> bool) {
+        let Some(source) = self.source.as_mut() else {
+            return;
+        };
+        let Some(FieldRequest::Edit(generation, field, waiting)) = source.request else {
+            return;
+        };
+        if !closes(field) {
+            return;
+        }
+        source.request = None;
+        self.host.close_editor(generation);
+        self.field_use_ended(waiting);
+    }
+
+    /// Focuses the field a failed Save points at and brings it into view.
+    /// An open editor keeps focus until it closes.
+    pub(super) fn point_at(&mut self, field: SourceFocus) {
+        let Some(source) = self.source.as_mut() else {
+            return;
+        };
+        if let Some(FieldRequest::Edit(_, _, waiting)) = &mut source.request {
+            *waiting = Some(field);
+        } else {
+            self.field_use_ended(Some(field));
+        }
+    }
+
+    /// Every path that ends an editor or a waiting Save comes here: the
+    /// Hub form may give way once neither keeps it. Focus moves to where a
+    /// failed Save pointed (`waiting`) if the sheet still shows it, and
+    /// focus on a Hub control the section no longer shows moves to one it
+    /// does.
+    pub(super) fn field_use_ended(&mut self, waiting: Option<SourceFocus>) {
+        if let Some(field) = waiting
+            && let Some(source) = self.source.as_mut()
+            && source.hub_section(&self.hub).shows(field)
+        {
+            source.scroll = None;
+            self.focus_source(field);
+        }
+        self.reconcile_hub_focus();
     }
 
     /// An edit or clear is in flight. Back may reach the host before the
@@ -156,9 +463,9 @@ impl GuideSurface {
     pub(super) fn setup_draft_missing(&self) -> bool {
         self.source.as_ref().is_none_or(|source| {
             source.presentation != Presentation::Setup
-                || (!source.draft_ready
-                    && source.seed != Seed::Reading
-                    && source.feedback == Some(SOURCE_OPEN_FAILED))
+                || (!source.draft.ready
+                    && source.draft.seed != Seed::Reading
+                    && source.open_failed(DraftForm::Sources))
         })
     }
 
@@ -185,11 +492,11 @@ impl GuideSurface {
                     ..DraftView::default()
                 },
                 |source| DraftView {
-                    has_m3u: source.has_m3u,
-                    has_epg: source.has_epg,
-                    busy: !source.draft_ready
+                    has_m3u: source.draft.has_m3u,
+                    has_epg: source.draft.has_epg,
+                    busy: !source.draft.ready
                         || source.request.is_some()
-                        || source.pending.is_some(),
+                        || source.draft.pending.is_some(),
                 },
             )
     }
@@ -197,27 +504,32 @@ impl GuideSurface {
     pub(super) fn setup_saving(&self) -> bool {
         self.source.as_ref().is_some_and(|source| {
             source.presentation == Presentation::Setup
-                && matches!(source.pending, Some(SourceSave::Request { .. }))
+                && matches!(source.draft.pending, Some(SourceSave::Request { .. }))
         })
     }
 
     pub(super) fn source_visibility_changed(&mut self, cx: &mut Context<Self>) {
         let renew = self.source.as_ref().and_then(|source| {
-            (self.activation.is_some() && !source.draft_ready && source.pending.is_none())
-                .then_some((source.feedback, source.presentation))
+            (self.activation.is_some() && !source.draft.ready && source.draft.pending.is_none())
+                .then_some((source.feedback.carried_over(), source.presentation))
         });
-        if let Some((feedback, presentation)) = renew {
-            self.begin_source_draft(feedback, presentation, cx);
+        match renew {
+            Some((_, Presentation::Sheet)) => self.renew_source_draft(),
+            Some((kept, Presentation::Setup)) => {
+                self.start_source_draft(kept, Presentation::Setup, cx);
+            }
+            None => {}
         }
+        self.renew_hub_draft();
     }
 
     pub(super) fn open_sources(&mut self, cx: &mut Context<Self>) {
-        self.begin_source_draft(None, Presentation::Sheet, cx);
+        self.begin_source_draft(Presentation::Sheet, cx);
         cx.notify();
     }
 
     pub(super) fn open_sources_on_update(&mut self, cx: &mut Context<Self>) {
-        self.begin_source_draft(None, Presentation::Sheet, cx);
+        self.begin_source_draft(Presentation::Sheet, cx);
         if self.update.enabled()
             && let Some(source) = self.source.as_mut()
         {
@@ -253,18 +565,31 @@ impl GuideSurface {
         }
     }
 
-    /// Reserves a new draft session. Setup reads the saved locations first and
-    /// opens the Activity draft with them, so a correction starts prefilled.
+    /// Opens the sheet or Setup on a new draft session, closing whatever was
+    /// open. Setup reads the saved locations first and opens the Activity
+    /// draft with them, so a correction starts prefilled.
     pub(super) fn begin_source_draft(
         &mut self,
-        feedback: Option<&'static str>,
         presentation: Presentation,
         cx: &mut Context<Self>,
     ) {
-        if let Some(FieldRequest::Edit(generation, _)) =
-            self.source.take().and_then(|previous| previous.request)
-        {
-            self.host.close_editor(generation);
+        self.start_source_draft(Feedback::default(), presentation, cx);
+    }
+
+    /// As [`Self::begin_source_draft`], keeping what `kept` reports.
+    fn start_source_draft(
+        &mut self,
+        kept: Feedback,
+        presentation: Presentation,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(previous) = self.source.take() {
+            if let Some(FieldRequest::Edit(generation, ..)) = previous.request {
+                self.host.close_editor(generation);
+            }
+            if let Some(hub) = previous.hub.0 {
+                self.host.close_draft(hub.session, DraftForm::Hub);
+            }
         }
         self.source_sequence += 1;
         let session = self.source_sequence;
@@ -273,31 +598,53 @@ impl GuideSurface {
             Presentation::Setup => (self.read_source_seed(session, cx), Seed::Reading),
         };
         self.source = Some(SourceFlow {
-            session,
+            sheet: session,
             presentation,
-            seed,
+            draft: SourceDraft::new(session, seed),
             focus: SourceFocus::Close,
             scroll: None,
-            draft_ready: false,
-            has_m3u: false,
-            has_epg: false,
             request: None,
-            next_attempt: 0,
-            pending: None,
             refreshing: false,
             diagnostics: None,
             copy_attempt: 0,
             copy: DiagnosticCopy::Ready,
-            feedback: if requested {
-                feedback
-            } else {
-                Some(SOURCE_OPEN_FAILED)
-            },
-            clear_armed: None,
+            feedback: kept,
+            armed: None,
             pointer_press: false,
+            hub_painted: Cell::new(HubState::LOADING.revision()),
+            hub_presses: 0,
+            hub: HubSlot(None),
         });
+        if !requested && let Some(source) = self.source.as_mut() {
+            source.report_open_failure(DraftForm::Sources, SOURCE_OPEN_FAILED);
+        }
         if !requested && let Some(setup) = self.setup.as_mut() {
             setup.show_message(SetupMessage::DraftUnavailable);
+        }
+        if presentation == Presentation::Sheet {
+            self.begin_hub_draft(false);
+        }
+    }
+
+    /// Replaces the sheet's Source draft with a new session and nothing
+    /// else: the Hub form, an editor open on it, focus and the line shown
+    /// stay.
+    fn renew_source_draft(&mut self) {
+        self.close_source_editor(|field| field.form() == DraftForm::Sources);
+        let Some(source) = self.source.as_mut() else {
+            return;
+        };
+        if let Some(FieldRequest::Clear(_, field)) = source.request
+            && field.form() == DraftForm::Sources
+        {
+            source.request = None;
+        }
+        self.source_sequence += 1;
+        let session = self.source_sequence;
+        let requested = self.host.begin_draft(session, None);
+        source.draft = SourceDraft::new(session, Seed::Off);
+        if !requested {
+            source.report_open_failure(DraftForm::Sources, SOURCE_OPEN_FAILED);
         }
     }
 
@@ -323,7 +670,7 @@ impl GuideSurface {
         let Some(source) = self
             .source
             .as_mut()
-            .filter(|source| source.session == session && source.seed == Seed::Reading)
+            .filter(|source| source.draft.session == session && source.draft.seed == Seed::Reading)
         else {
             return;
         };
@@ -333,12 +680,12 @@ impl GuideSurface {
             }
             None
         });
-        source.seed = Seed::Sent {
+        source.draft.seed = Seed::Sent {
             has_m3u: seed.is_some(),
             has_epg: seed.as_ref().is_some_and(SavedSourceLocations::has_epg),
         };
         if !self.host.begin_draft(session, seed) {
-            source.feedback = Some(SOURCE_OPEN_FAILED);
+            source.report_open_failure(DraftForm::Sources, SOURCE_OPEN_FAILED);
             if let Some(setup) = self.setup.as_mut() {
                 setup.show_message(SetupMessage::DraftUnavailable);
             }
@@ -348,10 +695,14 @@ impl GuideSurface {
 
     pub(super) fn close_sources(&mut self, cx: &mut Context<Self>) {
         if let Some(source) = self.source.take() {
-            if let Some(FieldRequest::Edit(generation, _)) = source.request {
+            if let Some(FieldRequest::Edit(generation, ..)) = source.request {
                 self.host.close_editor(generation);
             }
-            self.host.close_draft(source.session);
+            self.host
+                .close_draft(source.draft.session, DraftForm::Sources);
+            if let Some(hub) = source.hub.0 {
+                self.host.close_draft(hub.session, DraftForm::Hub);
+            }
             self.sync_view(cx);
         }
     }
@@ -371,16 +722,17 @@ impl GuideSurface {
                 clear_control: source.clear_control(&self.watch_history),
                 update: &self.update,
                 focus: source.focus,
-                editing: matches!(source.request, Some(FieldRequest::Edit(..))),
+                editing: source.editing(),
                 scroll: source.scroll,
-                has_m3u: source.has_m3u,
-                has_epg: source.has_epg,
-                saving: source.pending.is_some(),
+                has_m3u: source.draft.has_m3u,
+                has_epg: source.draft.has_epg,
+                saving: source.draft.pending.is_some(),
                 refreshing: source.refreshing,
                 diagnostics: source.diagnostics.as_deref(),
                 copy_label: source.copy.label(),
                 copied: source.copy == DiagnosticCopy::Copied,
-                feedback: source.feedback,
+                feedback: source.subtitle(),
+                hub: HubDraft::panel(source, &self.hub),
             },
         ))
     }
@@ -397,15 +749,12 @@ impl GuideSurface {
             .filter(|source| source.presentation == Presentation::Sheet)?;
         guide_view::source_sheet_hit(
             layout,
-            source.diagnostics.as_deref(),
+            source.content(&self.hub),
             (
                 source.clear_control(&self.watch_history).enabled(),
                 self.update.enabled(),
             ),
-            (
-                source.focus,
-                matches!(source.request, Some(FieldRequest::Edit(..))),
-            ),
+            (source.focus, source.editing()),
             source.scroll,
             point,
         )
@@ -420,14 +769,11 @@ impl GuideSurface {
         else {
             return false;
         };
-        let focus = (
-            source.focus,
-            matches!(source.request, Some(FieldRequest::Edit(..))),
-        );
-        let diagnostics = source.diagnostics.as_deref();
-        let shown = guide_view::scroll_source_sheet(layout, diagnostics, focus, source.scroll, 0.);
+        let focus = (source.focus, source.editing());
+        let content = source.content(&self.hub);
+        let shown = guide_view::scroll_source_sheet(layout, content, focus, source.scroll, 0.);
         let scrolled =
-            guide_view::scroll_source_sheet(layout, diagnostics, focus, source.scroll, travel);
+            guide_view::scroll_source_sheet(layout, content, focus, source.scroll, travel);
         source.scroll = Some(scrolled);
         scrolled != shown
     }
@@ -443,15 +789,18 @@ impl GuideSurface {
     ) {
         let sheet = self.sheet_layout(window);
         if let Some(source) = &mut self.source {
-            let editing = matches!(source.request, Some(FieldRequest::Edit(..)));
             source.scroll = Some(guide_view::scroll_source_sheet(
                 sheet,
-                source.diagnostics.as_deref(),
-                (source.focus, editing),
+                source.content(&self.hub),
+                (source.focus, source.editing()),
                 source.scroll,
                 0.,
             ));
             source.pointer_press = true;
+            // The viewer chose where focus goes.
+            if let Some(FieldRequest::Edit(_, _, waiting)) = &mut source.request {
+                *waiting = None;
+            }
         }
         self.focus_source(focus);
         self.press(ScreenKey::Activate, false, window, cx);
@@ -463,33 +812,37 @@ impl GuideSurface {
     pub(super) fn focus_source(&mut self, focus: SourceFocus) {
         if let Some(source) = &mut self.source {
             if source.focus != focus {
-                source.clear_armed = None;
+                source.armed = None;
             }
             source.focus = focus;
         }
     }
 
     /// Ends a first press, and redraws the label it changed.
-    pub(super) fn disarm_clear_history(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn disarm_confirmation(&mut self, cx: &mut Context<Self>) {
         if let Some(source) = &mut self.source
-            && source.clear_armed.take().is_some()
+            && source.armed.take().is_some()
         {
             cx.notify();
         }
     }
 
-    /// The first press arms the control for [`CLEAR_CONFIRM`]. The second
-    /// press checks the deadline; the timer only returns the label.
-    fn arm_clear_history(&mut self, cx: &Context<Self>) {
+    /// The first press arms the focused control for [`CLEAR_CONFIRM`]. The
+    /// second press checks the deadline; the timer only returns the label.
+    fn arm_confirmation(&mut self, cx: &Context<Self>) {
         let Some(source) = self.source.as_mut() else {
             return;
         };
         let deadline = cx.background_executor().now() + CLEAR_CONFIRM;
         let label = cx.spawn(async move |view, cx| {
             cx.background_executor().timer(CLEAR_CONFIRM).await;
-            let _ = view.update(cx, |view, cx| view.disarm_clear_history(cx));
+            let _ = view.update(cx, |view, cx| view.disarm_confirmation(cx));
         });
-        source.clear_armed = Some((deadline, label));
+        source.armed = Some(Armed {
+            control: source.focus,
+            deadline,
+            _label: label,
+        });
     }
 
     fn clear_watch_history(&mut self, cx: &mut Context<Self>) {
@@ -525,30 +878,39 @@ impl GuideSurface {
     /// Moves the armed control's deadline, leaving its timer pending.
     #[cfg(test)]
     pub(super) fn set_clear_deadline(&mut self, at: Instant) {
-        let armed = self.source.as_mut().and_then(|s| s.clear_armed.as_mut());
-        armed.expect("the control is armed").0 = at;
+        let armed = self.source.as_mut().and_then(|s| s.armed.as_mut());
+        armed.expect("the control is armed").deadline = at;
     }
 
     pub(super) fn source_focus(&self) -> Option<SourceFocus> {
         self.source.as_ref().map(|source| source.focus)
     }
 
-    /// Opens the Activity editor on one field. `false` means it could not open.
-    pub(super) fn edit_source_field(&mut self, field: SetupField, rect: Option<[i32; 4]>) -> bool {
-        let Some(source) = self
-            .source
-            .as_mut()
-            .filter(|source| source.draft_ready && source.pending.is_none())
-        else {
+    /// Opens the Activity editor on one field of either draft. `false` means
+    /// it could not open.
+    pub(super) fn edit_source_field(
+        &mut self,
+        field: impl Into<DraftField>,
+        rect: Option<[i32; 4]>,
+    ) -> bool {
+        let field = field.into();
+        let Some((source, session)) = self.source.as_mut().and_then(|source| {
+            let session = source.editable_session(field.form())?;
+            Some((source, session))
+        }) else {
             return false;
         };
+        if field.form() == DraftForm::Hub {
+            let painted = source.hub_painted.get();
+            if let Some(hub) = source.hub.get_mut() {
+                hub.edit_begins(painted);
+            }
+        }
         self.editor_generation += 1;
         let generation = self.editor_generation;
-        source.request = Some(FieldRequest::Edit(generation, field));
-        let opened = rect.is_some_and(|rect| {
-            self.host
-                .edit_field(source.session, generation, field, rect)
-        });
+        source.request = Some(FieldRequest::Edit(generation, field, None));
+        let opened =
+            rect.is_some_and(|rect| self.host.edit_field(session, generation, field, rect));
         if !opened {
             source.request = None;
         }
@@ -560,14 +922,16 @@ impl GuideSurface {
         let Some(source) = self
             .source
             .as_mut()
-            .filter(|source| source.draft_ready && source.pending.is_none())
+            .filter(|source| source.draft.ready && source.draft.pending.is_none())
         else {
             return false;
         };
         self.editor_generation += 1;
         let generation = self.editor_generation;
-        source.request = Some(FieldRequest::Clear(generation, field));
-        let requested = self.host.clear_field(source.session, generation, field);
+        source.request = Some(FieldRequest::Clear(generation, field.into()));
+        let requested = self
+            .host
+            .clear_field(source.draft.session, generation, field);
         if !requested {
             source.request = None;
         }
@@ -579,18 +943,21 @@ impl GuideSurface {
         let Some(source) = self
             .source
             .as_mut()
-            .filter(|source| source.draft_ready && source.pending.is_none())
+            .filter(|source| source.draft.ready && source.draft.pending.is_none())
         else {
             return false;
         };
-        source.next_attempt += 1;
-        let attempt = source.next_attempt;
-        if self.host.submit_draft(source.session, attempt) {
-            source.pending = Some(SourceSave::Request {
+        source.draft.next_attempt += 1;
+        let attempt = source.draft.next_attempt;
+        if self
+            .host
+            .submit_draft(source.draft.session, attempt, DraftForm::Sources)
+        {
+            source.draft.pending = Some(SourceSave::Request {
                 attempt,
                 include_epg,
             });
-            source.feedback = None;
+            source.say(None);
             true
         } else {
             false
@@ -603,19 +970,18 @@ impl GuideSurface {
             return;
         };
         let Some(saved) = self.catalog.set_ambient_light(enabled) else {
-            source.feedback = Some("Couldn’t save ambient light.");
+            source.say(Some("Couldn’t save ambient light."));
             return;
         };
-        source.feedback = None;
-        let session = source.session;
+        source.say(None);
+        let sheet = source.sheet;
         let task = cx.spawn(async move |view, cx| {
             let success = saved.await.unwrap_or(false);
             let _ = view.update(cx, |view, cx| {
                 view.pending_ambient = None;
-                if !success
-                    && let Some(source) = view.source.as_mut().filter(|s| s.session == session)
+                if !success && let Some(source) = view.source.as_mut().filter(|s| s.sheet == sheet)
                 {
-                    source.feedback = Some("Couldn’t save ambient light.");
+                    source.say(Some("Couldn’t save ambient light."));
                 }
                 cx.notify();
             });
@@ -634,20 +1000,19 @@ impl GuideSurface {
         let Some(source) = self.source.as_mut() else {
             return;
         };
-        source.feedback = None;
-        let session = source.session;
+        source.say(None);
+        let sheet = source.sheet;
         let Some(saved) = self.catalog.save_backdrop(choice) else {
-            source.feedback = Some("Couldn’t save backdrop.");
+            source.say(Some("Couldn’t save backdrop."));
             return;
         };
         let task = cx.spawn(async move |view, cx| {
             let success = saved.await.unwrap_or(false);
             let _ = view.update(cx, |view, cx| {
                 view.pending_backdrop = None;
-                if !success
-                    && let Some(source) = view.source.as_mut().filter(|s| s.session == session)
+                if !success && let Some(source) = view.source.as_mut().filter(|s| s.sheet == sheet)
                 {
-                    source.feedback = Some("Couldn’t save backdrop.");
+                    source.say(Some("Couldn’t save backdrop."));
                 }
                 cx.notify();
             });
@@ -663,32 +1028,30 @@ impl GuideSurface {
         // A key acts on the focused control, so a control the viewer scrolled
         // away comes back into view with it. A pointer press already acts on
         // what is drawn.
-        let focus = (
-            source.focus,
-            matches!(source.request, Some(FieldRequest::Edit(..))),
-        );
-        let shown = |scroll| {
-            guide_view::source_focus_shown(sheet, source.diagnostics.as_deref(), focus, scroll)
+        let focus = (source.focus, source.editing());
+        let shown = |source: &SourceFlow, hub| {
+            guide_view::source_focus_shown(sheet, source.content(hub), focus, source.scroll)
         };
-        if !source.pointer_press && !shown(source.scroll) {
+        if !source.pointer_press && !shown(source, &self.hub) {
             source.scroll = None;
         }
         // A sheet too short for the whole control cannot show a key its
         // confirmation.
-        let confirmable = source.pointer_press || shown(source.scroll);
+        let confirmable = source.pointer_press || shown(source, &self.hub);
         let status = self.catalog.status();
         let configured = status
             .as_ref()
             .is_some_and(|s| s.configuration().is_configured());
         let update_enabled = self.update.enabled();
         let history_enabled = source.clear_control(&self.watch_history).enabled();
-        // Any press ends the first one; only a second press on the control
-        // in time clears.
+        let hub = source.hub_section(&self.hub);
+        // Any press ends the first one; only a second press on the same
+        // control in time acts.
         let now = cx.background_executor().now();
         let armed = source
-            .clear_armed
+            .armed
             .take()
-            .is_some_and(|(deadline, _)| now < deadline);
+            .is_some_and(|armed| armed.control == source.focus && now < armed.deadline);
         let key = match (source.focus, key) {
             (SourceFocus::Ambient, ScreenKey::Arrow(Direction::Left | Direction::Right)) => {
                 ScreenKey::Activate
@@ -703,86 +1066,57 @@ impl GuideSurface {
             }
             ScreenKey::Arrow(direction) => {
                 source.scroll = None;
-                source.focus = match (source.focus, direction) {
-                    (SourceFocus::Close, Direction::Down) => SourceFocus::Backdrop,
-                    (SourceFocus::Backdrop, Direction::Up) => SourceFocus::Close,
-                    (SourceFocus::Backdrop, Direction::Down) => SourceFocus::Ambient,
-                    (SourceFocus::Ambient, Direction::Up) => SourceFocus::Backdrop,
-                    (SourceFocus::Ambient, Direction::Down) if history_enabled => {
-                        SourceFocus::ClearHistory
-                    }
-                    (SourceFocus::ClearHistory, Direction::Up) => SourceFocus::Ambient,
-                    (SourceFocus::Ambient | SourceFocus::ClearHistory, Direction::Down)
-                        if update_enabled =>
-                    {
-                        SourceFocus::Update
-                    }
-                    (SourceFocus::Update, Direction::Up) if history_enabled => {
-                        SourceFocus::ClearHistory
-                    }
-                    (SourceFocus::Update, Direction::Up) => SourceFocus::Ambient,
+                let paired = guide_view::hub_actions_paired(sheet);
+                let rows: [(&[SourceFocus], bool); 18] = [
+                    (&[SourceFocus::Close], true),
+                    (&[SourceFocus::Backdrop], true),
+                    (&[SourceFocus::Ambient], true),
+                    (&[SourceFocus::ClearHistory], history_enabled),
+                    (&[SourceFocus::HubSetUp], hub.shows(SourceFocus::HubSetUp)),
                     (
-                        SourceFocus::Ambient | SourceFocus::ClearHistory | SourceFocus::Update,
-                        Direction::Down,
-                    ) if configured => SourceFocus::Refresh,
+                        if paired {
+                            &[SourceFocus::HubTest, SourceFocus::HubRemove]
+                        } else {
+                            &[SourceFocus::HubTest]
+                        },
+                        hub.shows(SourceFocus::HubTest),
+                    ),
                     (
-                        SourceFocus::Ambient
-                        | SourceFocus::ClearHistory
-                        | SourceFocus::Update
-                        | SourceFocus::Refresh,
-                        Direction::Down,
-                    ) if status.is_some() => SourceFocus::Diagnostics,
+                        &[SourceFocus::HubRemove],
+                        hub.shows(SourceFocus::HubRemove) && !paired,
+                    ),
                     (
-                        SourceFocus::Ambient
-                        | SourceFocus::ClearHistory
-                        | SourceFocus::Update
-                        | SourceFocus::Refresh,
-                        Direction::Down,
-                    ) => SourceFocus::M3u,
-                    (SourceFocus::Diagnostics, Direction::Down) if source.diagnostics.is_some() => {
-                        SourceFocus::DiagnosticText
-                    }
-                    (SourceFocus::DiagnosticText, Direction::Down) => SourceFocus::CopyDiagnostics,
-                    (SourceFocus::Diagnostics | SourceFocus::CopyDiagnostics, Direction::Down) => {
-                        SourceFocus::M3u
-                    }
-                    (SourceFocus::M3u, Direction::Down) => SourceFocus::Epg,
-                    (SourceFocus::Epg, Direction::Down) => SourceFocus::Save,
-                    (SourceFocus::Save, Direction::Up) => SourceFocus::Epg,
-                    (SourceFocus::Epg, Direction::Up) => SourceFocus::M3u,
-                    (SourceFocus::M3u, Direction::Up) if source.diagnostics.is_some() => {
-                        SourceFocus::CopyDiagnostics
-                    }
-                    (SourceFocus::M3u, Direction::Up) if status.is_some() => {
-                        SourceFocus::Diagnostics
-                    }
-                    (SourceFocus::CopyDiagnostics, Direction::Up) => SourceFocus::DiagnosticText,
-                    (SourceFocus::DiagnosticText, Direction::Up) => SourceFocus::Diagnostics,
-                    (SourceFocus::Diagnostics | SourceFocus::M3u, Direction::Up) if configured => {
-                        SourceFocus::Refresh
-                    }
+                        &[SourceFocus::HubAddress],
+                        hub.shows(SourceFocus::HubAddress),
+                    ),
+                    (&[SourceFocus::HubToken], hub.shows(SourceFocus::HubToken)),
+                    (&[SourceFocus::HubSave], hub.shows(SourceFocus::HubSave)),
+                    (&[SourceFocus::Update], update_enabled),
+                    (&[SourceFocus::Refresh], configured),
+                    (&[SourceFocus::Diagnostics], status.is_some()),
+                    (&[SourceFocus::DiagnosticText], source.diagnostics.is_some()),
                     (
-                        SourceFocus::M3u | SourceFocus::Refresh | SourceFocus::Diagnostics,
-                        Direction::Up,
-                    ) if update_enabled => SourceFocus::Update,
-                    (
-                        SourceFocus::M3u | SourceFocus::Refresh | SourceFocus::Diagnostics,
-                        Direction::Up,
-                    ) if history_enabled => SourceFocus::ClearHistory,
-                    (
-                        SourceFocus::M3u | SourceFocus::Refresh | SourceFocus::Diagnostics,
-                        Direction::Up,
-                    ) => SourceFocus::Ambient,
-                    (focus, _) => focus,
-                };
+                        &[SourceFocus::CopyDiagnostics],
+                        source.diagnostics.is_some(),
+                    ),
+                    (&[SourceFocus::M3u], true),
+                    (&[SourceFocus::Epg], true),
+                    (&[SourceFocus::Save], true),
+                ];
+                source.focus = next_source_focus(&rows, source.focus, direction);
             }
             ScreenKey::Activate => match source.focus {
                 SourceFocus::Backdrop => self.step_backdrop(false, cx),
                 SourceFocus::Close => self.close_sources(cx),
                 SourceFocus::Ambient => self.step_ambient(cx),
-                SourceFocus::ClearHistory if !confirmable => {}
+                SourceFocus::ClearHistory | SourceFocus::HubRemove if !confirmable => {}
                 SourceFocus::ClearHistory if armed => self.clear_watch_history(cx),
-                SourceFocus::ClearHistory if history_enabled => self.arm_clear_history(cx),
+                SourceFocus::ClearHistory if history_enabled => self.arm_confirmation(cx),
+                SourceFocus::HubRemove if armed => self.remove_hub(cx),
+                SourceFocus::HubRemove if hub == HubSection::Saved => self.arm_confirmation(cx),
+                SourceFocus::HubSetUp => self.reveal_hub_form(),
+                SourceFocus::HubTest => self.test_hub(),
+                SourceFocus::HubSave => self.submit_hub_draft(),
                 SourceFocus::Update if update_enabled => self.activate_update(),
                 SourceFocus::Refresh if configured => self.request_source_refresh(cx),
 
@@ -808,7 +1142,7 @@ impl GuideSurface {
                         let attempt = source.copy_attempt;
                         source.copy = if self.host.copy_diagnostics(
                             ClipboardTarget::Source {
-                                session: source.session,
+                                sheet: source.sheet,
                                 attempt,
                             },
                             text,
@@ -820,32 +1154,36 @@ impl GuideSurface {
                         };
                     }
                 }
-                focus @ (SourceFocus::M3u | SourceFocus::Epg)
-                    if source.draft_ready && source.pending.is_none() =>
-                {
-                    let field = if focus == SourceFocus::Epg {
-                        SetupField::Epg
-                    } else {
-                        SetupField::M3u
+                focus if focus.is_field() => {
+                    let Some(field) = focus.field() else {
+                        return;
                     };
+                    if source.editable_session(field.form()).is_none() {
+                        cx.notify();
+                        return;
+                    }
                     let sheet = self.sheet_layout(window);
                     let rect = guide_view::source_editor_rect(sheet, window.scale_factor())
                         .map(|rect| sheet.to_window(rect, window.scale_factor()));
                     let opened = self.edit_source_field(field, rect);
                     if let Some(source) = self.source.as_mut() {
-                        source.feedback = (!opened).then_some("Couldn’t open the keyboard.");
+                        if opened {
+                            source.editor_touched(field.form());
+                        } else {
+                            source.say(Some("Couldn’t open the keyboard."));
+                        }
                     }
                 }
-                SourceFocus::Save if source.draft_ready && source.pending.is_none() => {
-                    if source.has_m3u {
+                SourceFocus::Save if source.draft.ready && source.draft.pending.is_none() => {
+                    if source.draft.has_m3u {
                         if !self.submit_source_draft(true)
                             && let Some(source) = self.source.as_mut()
                         {
-                            source.feedback = Some("Couldn’t save sources.");
+                            source.report_failure(DraftForm::Sources, "Couldn’t save sources.");
                         }
                     } else {
                         source.focus = SourceFocus::M3u;
-                        source.feedback = Some("Enter the channel source.");
+                        source.report_failure(DraftForm::Sources, "Enter the channel source.");
                     }
                 }
                 _ => {}
@@ -859,24 +1197,20 @@ impl GuideSurface {
             return;
         };
         let Some(refresh) = self.catalog.refresh_now() else {
-            source.feedback = Some("Couldn’t refresh sources.");
+            source.say(Some("Couldn’t refresh sources."));
             return;
         };
         source.refreshing = true;
-        source.feedback = None;
-        let session = source.session;
+        source.say(None);
+        let sheet = source.sheet;
         cx.spawn(async move |view, cx| {
             let feedback = refresh.await.map_or("Couldn’t refresh sources.", |report| {
                 catalog::refresh_summary(&report)
             });
             let _ = view.update(cx, |view, cx| {
-                if let Some(source) = view
-                    .source
-                    .as_mut()
-                    .filter(|source| source.session == session)
-                {
+                if let Some(source) = view.source.as_mut().filter(|source| source.sheet == sheet) {
                     source.refreshing = false;
-                    source.feedback = Some(feedback);
+                    source.say(Some(feedback));
                     cx.notify();
                 }
             });
@@ -890,10 +1224,32 @@ impl GuideSurface {
         update: SourceEvent,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .source
+            .as_ref()
+            .and_then(|source| source.hub.get())
+            .is_some_and(|hub| hub.session == session)
+        {
+            self.hub_event(session, update, cx);
+            return;
+        }
+        if let SourceEvent::Copied { attempt, copied } = update {
+            if let Some(source) = self.source.as_mut().filter(|source| {
+                source.sheet == session && source.copy == DiagnosticCopy::Pending(attempt)
+            }) {
+                source.copy = if copied {
+                    DiagnosticCopy::Copied
+                } else {
+                    DiagnosticCopy::Failed
+                };
+                cx.notify();
+            }
+            return;
+        }
         let Some(source) = self
             .source
             .as_mut()
-            .filter(|source| source.session == session)
+            .filter(|source| source.draft.session == session)
         else {
             return;
         };
@@ -902,27 +1258,16 @@ impl GuideSurface {
             .as_mut()
             .filter(|_| source.presentation == Presentation::Setup);
         match update {
-            SourceEvent::Copied { attempt, copied }
-                if source.copy == DiagnosticCopy::Pending(attempt) =>
-            {
-                source.copy = if copied {
-                    DiagnosticCopy::Copied
-                } else {
-                    DiagnosticCopy::Failed
-                };
-            }
             SourceEvent::Draft(DraftStatus::Opened) => {
-                source.draft_ready = true;
-                if let Seed::Sent { has_m3u, has_epg } = source.seed {
-                    source.has_m3u = has_m3u;
-                    source.has_epg = has_epg;
+                source.draft.ready = true;
+                if let Seed::Sent { has_m3u, has_epg } = source.draft.seed {
+                    source.draft.has_m3u = has_m3u;
+                    source.draft.has_epg = has_epg;
                 }
-                if source.feedback == Some(SOURCE_OPEN_FAILED) {
-                    source.feedback = None;
-                }
+                source.draft_opened(DraftForm::Sources);
                 let draft = DraftView {
-                    has_m3u: source.has_m3u,
-                    has_epg: source.has_epg,
+                    has_m3u: source.draft.has_m3u,
+                    has_epg: source.draft.has_epg,
                     busy: false,
                 };
                 if let Some(setup) = setup {
@@ -930,19 +1275,19 @@ impl GuideSurface {
                 }
             }
             SourceEvent::Draft(DraftStatus::OpenRejected) => {
-                source.feedback = Some(SOURCE_OPEN_FAILED);
+                source.report_open_failure(DraftForm::Sources, SOURCE_OPEN_FAILED);
                 if let Some(setup) = setup {
                     setup.show_message(SetupMessage::DraftUnavailable);
                 }
             }
             SourceEvent::Draft(DraftStatus::SaveRejected { attempt })
                 if matches!(
-                    source.pending,
+                    source.draft.pending,
                     Some(SourceSave::Request { attempt: pending, .. }) if pending == attempt
                 ) =>
             {
-                source.pending = None;
-                source.feedback = Some("Couldn’t save sources.");
+                source.draft.pending = None;
+                source.report_failure(DraftForm::Sources, "Couldn’t save sources.");
                 if let Some(setup) = setup {
                     setup.show_message(SetupMessage::SaveFailed);
                 }
@@ -959,19 +1304,26 @@ impl GuideSurface {
                 if !request.matches(generation, field) {
                     return;
                 }
+                let field = match field {
+                    DraftField::M3u => SetupField::M3u,
+                    DraftField::Epg => SetupField::Epg,
+                    DraftField::HubAddress | DraftField::HubToken => return,
+                };
                 source.request = None;
                 if matches!(edit, FieldEdit::Committed | FieldEdit::Cleared) {
                     match field {
-                        SetupField::M3u => source.has_m3u = has_text,
-                        SetupField::Epg => source.has_epg = has_text,
+                        SetupField::M3u => source.draft.has_m3u = has_text,
+                        SetupField::Epg => source.draft.has_epg = has_text,
                     }
-                    source.feedback = None;
+                    source.editor_touched(DraftForm::Sources);
                 } else if matches!(edit, FieldEdit::Rejected) {
-                    source.feedback = Some("Couldn’t open the keyboard.");
+                    source.say(Some("Couldn’t open the keyboard."));
+                } else {
+                    source.editor_touched(DraftForm::Sources);
                 }
                 let draft = DraftView {
-                    has_m3u: source.has_m3u,
-                    has_epg: source.has_epg,
+                    has_m3u: source.draft.has_m3u,
+                    has_epg: source.draft.has_epg,
                     busy: false,
                 };
                 if let Some(setup) = setup {
@@ -987,19 +1339,20 @@ impl GuideSurface {
                         _ => setup.reconcile_focus(draft),
                     }
                 }
+                self.field_use_ended(request.waiting());
             }
             SourceEvent::Submit { attempt, m3u, epg } => {
                 let Some(SourceSave::Request {
                     attempt: pending,
                     include_epg,
-                }) = source.pending
+                }) = source.draft.pending
                 else {
                     return;
                 };
                 if pending != attempt {
                     return;
                 }
-                source.pending = Some(SourceSave::Admitted(attempt));
+                source.draft.pending = Some(SourceSave::Admitted(attempt));
                 if let Some(setup) = setup {
                     setup.save_started();
                 }
@@ -1032,13 +1385,15 @@ impl GuideSurface {
             self.screen.clear_group_selection();
         }
         let Some(source) = self.source.as_mut().filter(|source| {
-            source.session == session && source.pending == Some(SourceSave::Admitted(attempt))
+            source.draft.session == session
+                && source.draft.pending == Some(SourceSave::Admitted(attempt))
         }) else {
             self.sync_view(cx);
             return;
         };
-        self.host.finish_save(session, attempt, result.is_ok());
-        source.pending = None;
+        self.host
+            .finish_save(session, attempt, DraftForm::Sources, result.is_ok());
+        source.draft.pending = None;
         if source.presentation == Presentation::Setup {
             if result.is_ok() {
                 // The Activity closed the draft. Setup continues without one.
@@ -1058,26 +1413,58 @@ impl GuideSurface {
             self.sync_view(cx);
             return;
         }
+        if result.is_ok() {
+            source.drop_waiting_focus(DraftForm::Sources);
+        }
         match result {
             Ok(_) if self.activation.is_some() => {
-                self.begin_source_draft(Some("Sources saved."), Presentation::Sheet, cx);
+                source.say(Some("Sources saved."));
+                self.renew_source_draft();
             }
             Ok(_) => {
-                source.draft_ready = false;
-                source.feedback = Some("Sources saved.");
+                source.draft.ready = false;
+                source.say(Some("Sources saved."));
             }
             Err(SourceSaveFailure::M3u) => {
-                source.focus = SourceFocus::M3u;
-                source.feedback = Some("Enter a valid channel source URL.");
+                source.report_failure(DraftForm::Sources, "Enter a valid channel source URL.");
+                self.point_at(SourceFocus::M3u);
             }
             Err(SourceSaveFailure::Epg) => {
-                source.focus = SourceFocus::Epg;
-                source.feedback = Some("Enter a valid Programme Guide URL.");
+                source.report_failure(DraftForm::Sources, "Enter a valid Programme Guide URL.");
+                self.point_at(SourceFocus::Epg);
             }
-            Err(SourceSaveFailure::Unavailable) => source.feedback = Some("Couldn’t save sources."),
+            Err(SourceSaveFailure::Unavailable) => {
+                source.report_failure(DraftForm::Sources, "Couldn’t save sources.");
+            }
         }
         self.sync_view(cx);
     }
+}
+
+/// Where an arrow moves focus. `rows` lists the sheet's rows top to bottom,
+/// each with whether it can take focus now. Up and Down reach the nearest row
+/// that can, at its first control; Left and Right move within a row.
+fn next_source_focus(
+    rows: &[(&[SourceFocus], bool)],
+    focus: SourceFocus,
+    direction: Direction,
+) -> SourceFocus {
+    let Some(index) = rows.iter().position(|(row, _)| row.contains(&focus)) else {
+        return focus;
+    };
+    let row = rows[index].0;
+    let column = row
+        .iter()
+        .position(|&control| control == focus)
+        .unwrap_or(0);
+    let reachable = |(row, enabled): &(&[SourceFocus], bool)| enabled.then(|| row[0]);
+    match direction {
+        Direction::Up => rows[..index].iter().rev().find_map(reachable),
+        Direction::Down => rows[index + 1..].iter().find_map(reachable),
+        Direction::Left => column.checked_sub(1).map(|column| row[column]),
+        Direction::Right => row.get(column + 1).copied(),
+    }
+    .unwrap_or(focus)
 }
 
 // The `sparrow-safe-diagnostics/v1` status projection, with counts of the rows

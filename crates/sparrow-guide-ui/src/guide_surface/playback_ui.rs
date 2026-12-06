@@ -1967,8 +1967,8 @@ pub(super) mod tests {
 
     use super::*;
     use crate::{
-        Catalog, ClipboardTarget, FormFactor, GuideHost, GuideSurface, TextEditorHost,
-        guide_surface::pointer_ui::HitTarget,
+        Catalog, ClipboardTarget, DraftField, DraftForm, FormFactor, GuideHost, GuideSurface,
+        TextEditorHost, guide_surface::pointer_ui::HitTarget,
     };
 
     pub(crate) struct RecordingHost {
@@ -2004,18 +2004,21 @@ pub(super) mod tests {
         fn begin_draft(&self, _: u64, _: Option<SavedSourceLocations>) -> bool {
             false
         }
-        fn close_draft(&self, _: u64) {}
+        fn begin_hub_draft(&self, _: u64) -> bool {
+            true
+        }
+        fn close_draft(&self, _: u64, _: DraftForm) {}
         /// The Activity opens every field editor it is asked for.
-        fn edit_field(&self, _: u64, _: u64, _: SetupField, _: [i32; 4]) -> bool {
+        fn edit_field(&self, _: u64, _: u64, _: DraftField, _: [i32; 4]) -> bool {
             true
         }
         fn clear_field(&self, _: u64, _: u64, _: SetupField) -> bool {
             false
         }
-        fn submit_draft(&self, _: u64, _: u64) -> bool {
+        fn submit_draft(&self, _: u64, _: u64, _: DraftForm) -> bool {
             false
         }
-        fn finish_save(&self, _: u64, _: u64, _: bool) {}
+        fn finish_save(&self, _: u64, _: u64, _: DraftForm, _: bool) {}
         fn cancel_editor(&self) {}
     }
 

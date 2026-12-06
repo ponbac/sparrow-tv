@@ -3,6 +3,7 @@ package xyz.ponbac.sparrow.shield;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -20,6 +21,8 @@ import java.util.concurrent.atomic.AtomicLong;
 final class TvTextEditor {
     static final int QUERY = 0;
     static final int SOURCE_URI = 1;
+    /** Hides what is typed and keeps it out of suggestions and the text classifier. */
+    static final int SECRET = 2;
     static final int CHANGED = 0;
     static final int COMMITTED = 1;
     static final int CANCELED = 2;
@@ -78,7 +81,7 @@ final class TvTextEditor {
                  String initialText, Listener listener) {
         if (nextGeneration <= retiredRequest.get() || nextGeneration < generation
                 || width <= 0 || height <= 0
-                || (mode != QUERY && mode != SOURCE_URI)) {
+                || (mode != QUERY && mode != SOURCE_URI && mode != SECRET)) {
             return false;
         }
         FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(width, height,
@@ -98,12 +101,10 @@ final class TvTextEditor {
         }
         generation = nextGeneration;
         Input field = new Input(mode, listener);
-        field.setInputType(InputType.TYPE_CLASS_TEXT | (mode == SOURCE_URI
-                ? InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : 0));
-        if (mode == SOURCE_URI) {
+        setLineAndInputType(field, mode);
+        if (mode != QUERY) {
             field.setTextClassifier(TextClassifier.NO_OP);
         }
-        field.setSingleLine(true);
         // The Guide draws the field and focus outline around this text area.
         field.setBackground(null);
         field.setPadding(0, 0, 0, 0);
@@ -274,6 +275,24 @@ final class TvTextEditor {
         private boolean isCommitKey(int code) {
             return code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
                     || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        }
+    }
+
+    /**
+     * One line, the keyboard for the mode, and for a secret its dots. The order matters:
+     * setSingleLine installs a single-line transformation that replaces the password one an
+     * earlier password input type set, and an input type set afterwards may replace a
+     * transformation again. So the line comes first, the input type next, and a secret's
+     * password transformation last.
+     */
+    private static void setLineAndInputType(Input field, int mode) {
+        field.setSingleLine(true);
+        int variation = mode == SOURCE_URI ? InputType.TYPE_TEXT_VARIATION_URI
+                : mode == SECRET ? InputType.TYPE_TEXT_VARIATION_PASSWORD : 0;
+        field.setInputType(InputType.TYPE_CLASS_TEXT | variation
+                | (mode == QUERY ? 0 : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
+        if (mode == SECRET) {
+            field.setTransformationMethod(PasswordTransformationMethod.getInstance());
         }
     }
 }
