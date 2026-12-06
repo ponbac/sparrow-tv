@@ -5,13 +5,13 @@ use url::Url;
 
 use crate::{
     domain::{
-        CHANNEL_ID_PREFIX, CatalogGeneration, ChannelDetails, ChannelDirection, ChannelFamily,
-        ChannelGroupView, ChannelIcon, ChannelId, ChannelQuality, ChannelQuery, ChannelSummary,
-        ChannelVariant, CoreError, CursorQueryHash, EventCarrier, EventQuery, EventSummary,
-        GuideProgramme, GuideWindowChannel, GuideWindowQuery, Page, PageLimit, PageRequest,
-        PageTextArena, ProgrammeSearchHit, ProgrammeSummary, ResolvedPlaybackSource, ScheduleQuery,
-        SearchRequest, SearchResults, SearchTerm, SecretPlaybackLocation, SelectionPrefix,
-        SourceConfiguration, TextSlot,
+        CHANNEL_ID_PREFIX, CarriedEvent, CatalogGeneration, ChannelDetails, ChannelDirection,
+        ChannelFamily, ChannelGroupView, ChannelIcon, ChannelId, ChannelProfile, ChannelQuality,
+        ChannelQuery, ChannelSummary, ChannelVariant, CoreError, CursorQueryHash, EventCarrier,
+        EventQuery, EventSummary, GuideProgramme, GuideWindowChannel, GuideWindowQuery, Page,
+        PageLimit, PageRequest, PageTextArena, ProgrammeSearchHit, ProgrammeSummary,
+        ResolvedPlaybackSource, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
+        SecretPlaybackLocation, SelectionPrefix, SharedText, SourceConfiguration, TextSlot,
     },
     events::{ChannelName, EventIndex},
     m3u::ParsedPlaylist,
@@ -228,6 +228,37 @@ impl ChannelCatalog {
             .channel_index_by_digest(&id.digest())
             .ok_or_else(|| CoreError::ChannelNotFound { id: id.clone() })?;
         Ok(self.project_channel_details(index))
+    }
+
+    /// Projects one Channel, its family and its carried Event from this
+    /// publication alone.
+    pub(crate) fn channel_profile(&self, id: &ChannelId) -> Result<ChannelProfile, CoreError> {
+        let index = self
+            .flat
+            .channel_index_by_digest(&id.digest())
+            .ok_or_else(|| CoreError::ChannelNotFound { id: id.clone() })?;
+        let family = self.project_channels_range(self.flat.channel_family_range(index));
+        let channel = family
+            .iter()
+            .find(|channel| channel.id() == id)
+            .expect("a Channel belongs to its own family");
+        let base_name = channel
+            .variant()
+            .map_or(channel.name(), |variant| variant.base_name());
+        let event = self.events.carried_by(index).map(|(event, carrier)| {
+            CarriedEvent::new(
+                event.title.clone(),
+                event.sides.clone(),
+                event.starts_at,
+                carrier.service.clone(),
+            )
+        });
+        Ok(ChannelProfile::new(
+            SharedText::from_owned(base_name.to_owned()),
+            SharedText::from_owned(channel.group().to_owned()),
+            family.iter().map(|channel| channel.id().clone()).collect(),
+            event,
+        ))
     }
 
     pub(crate) fn resolve_playback(
