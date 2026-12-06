@@ -6,31 +6,32 @@
 //! identical Events, offline or not, warm or raw, and whatever order the
 //! playlist lists them in. The rules are recorded in ADR 0013.
 
-use std::{cmp::Ordering, collections::BTreeMap, ops::Range};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use blake3::Hasher;
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 use crate::{
-    domain::{EventKey, SharedText},
+    domain::{EventKey, EventSides, SharedText},
     identity::normalize_identity_field,
 };
 
 mod listing;
 mod zone;
 
+use listing::Listing;
 pub(crate) use listing::Shape;
-use listing::{Listing, strip_label_prefix};
 
-const EVENT_KEY_DOMAIN: &[u8] = b"sparrow-event-key-v1\0";
+const EVENT_KEY_DOMAIN: &[u8] = b"sparrow-event-key-v2\0";
 /// The largest spread, latest start minus earliest, of the listings of one
 /// Event with two sides: services open with studio pre-shows.
 const SIDED_START_SPREAD: Duration = Duration::minutes(45);
 /// A title alone is a weaker signal, so its starts must nearly agree.
 const TITLE_START_SPREAD: Duration = Duration::minutes(10);
-/// The day an Event key names starts at 04:00 UTC, the quietest hour of
-/// Nordic sport listings, so pre-show differences rarely cross it.
-const KEY_DAY_OFFSET: Duration = Duration::hours(4);
 /// A trailing word run is a service label only when this many distinct
 /// listings of a Channel Group end with it…
 const MIN_LABEL_LISTINGS: usize = 2;
@@ -55,7 +56,7 @@ pub(crate) struct EventIndex {
 pub(crate) struct EventRecord {
     pub(crate) key: EventKey,
     pub(crate) title: SharedText,
-    pub(crate) sides: Option<(SharedText, SharedText)>,
+    pub(crate) sides: Option<EventSides>,
     pub(crate) starts_at: DateTime<Utc>,
     /// The Channels that carry the Event, in Channel Catalog order.
     pub(crate) carriers: Box<[CarrierRecord]>,
@@ -63,16 +64,9 @@ pub(crate) struct EventRecord {
 
 pub(crate) struct CarrierRecord {
     pub(crate) channel_index: usize,
+    pub(crate) shape: Shape,
     pub(crate) service: Option<SharedText>,
     pub(crate) starts_at: DateTime<Utc>,
-}
-
-/// An index with what the coverage diagnostic counts: the shape each Channel
-/// parsed as, by Channel position, and the listings that name two sides.
-pub(crate) struct Derivation {
-    pub(crate) index: EventIndex,
-    pub(crate) shapes: Vec<Option<Shape>>,
-    pub(crate) two_sided_listings: usize,
 }
 
 impl EventIndex {
@@ -80,51 +74,21 @@ impl EventIndex {
     /// whose bytes were first acquired at `acquired_at`. Each listing takes
     /// the year that puts its day nearest that time.
     pub(crate) fn derive(channels: &[ChannelName<'_>], acquired_at: DateTime<Utc>) -> Self {
-        Self::derive_with_report(channels, acquired_at).index
-    }
-
-    pub(crate) fn derive_with_report(
-        channels: &[ChannelName<'_>],
-        acquired_at: DateTime<Utc>,
-    ) -> Derivation {
-        let parsed: Vec<(usize, Listing<'_>)> = channels
+        let listings: Vec<(usize, Listing<'_>)> = channels
             .iter()
             .enumerate()
             .filter_map(|(index, channel)| {
-                Listing::parse(channel.name, channel.group_name).map(|listing| (index, listing))
+                Listing::parse(channel.name, channel.group_name, acquired_at)
+                    .map(|listing| (index, listing))
             })
             .collect();
-        let (listings, starts): (Vec<_>, Vec<_>) = parsed
-            .into_iter()
-            .filter_map(|(index, listing)| {
-                let starts_at = listing.listed.resolve(acquired_at)?;
-                Some(((index, listing), starts_at))
-            })
-            .unzip();
-        let mut shapes = vec![None; channels.len()];
-        for (index, listing) in &listings {
-            shapes[*index] = Some(listing.shape);
-        }
-        let label_lengths = service_label_lengths(channels, &listings);
         let candidates: Vec<Candidate> = listings
             .iter()
-            .zip(label_lengths)
-            .zip(starts)
-            .map(|(((index, listing), label_len), starts_at)| {
-                Candidate::new(*index, listing, label_len, starts_at)
-            })
+            .zip(service_label_lengths(channels, &listings))
+            .filter_map(|((index, listing), label_len)| Candidate::new(*index, listing, label_len))
             .collect();
-        let two_sided_listings = candidates
-            .iter()
-            .filter(|candidate| candidate.sides.is_some())
-            .count();
-        let index = Self {
+        Self {
             events: assemble(&candidates).into_boxed_slice(),
-        };
-        Derivation {
-            index,
-            shapes,
-            two_sided_listings,
         }
     }
 
@@ -134,6 +98,10 @@ impl EventIndex {
 
     pub(crate) fn get(&self, index: usize) -> &EventRecord {
         &self.events[index]
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &EventRecord> {
+        self.events.iter()
     }
 
     /// The Events whose start falls in `[starts_at, ends_at)`.
@@ -152,130 +120,150 @@ impl EventIndex {
     }
 }
 
-/// One listing ready to merge: its display text, its matching keys and the
-/// service label split off its end.
+/// One listing ready to merge: its display text, what it is matched on, and
+/// the service label split off its end.
 struct Candidate {
     channel_index: usize,
+    shape: Shape,
     starts_at: DateTime<Utc>,
     title: String,
     service: Option<String>,
-    sides: Option<(String, String)>,
-    /// The normalized words of each side, for matching; empty without sides.
-    home_tokens: Vec<String>,
-    away_tokens: Vec<String>,
-    /// The normalized title, which listings without sides match on.
-    title_key: String,
+    naming: Naming,
+}
+
+/// What a listing names, which is what it is matched on.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum Naming {
+    Sides {
+        home: Side,
+        away: Side,
+    },
+    /// The normalized title of a listing without sides.
+    Title {
+        key: String,
+    },
+}
+
+/// One side as displayed, and its normalized words for matching, without
+/// trailing notes such as a commentary language, `(ENG)`. Never empty.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct Side {
+    words: Vec<String>,
+    text: String,
+}
+
+impl Side {
+    fn new(text: &str) -> Option<Self> {
+        let words: Vec<String> = normalize_identity_field(without_trailing_notes(text))
+            .split(' ')
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect();
+        (!words.is_empty()).then(|| Self {
+            words,
+            text: text.to_owned(),
+        })
+    }
+
+    /// Two spellings of a side name the same team only when one is a
+    /// word-prefix of the other: one service writes a club's short name, or
+    /// keeps a competition name after the away side. Words that differ, such
+    /// as `U17` and `U19`, always mean another team.
+    fn same_team(&self, other: &Self) -> bool {
+        self.words.starts_with(&other.words) || other.words.starts_with(&self.words)
+    }
 }
 
 impl Candidate {
-    fn new(
-        channel_index: usize,
-        listing: &Listing<'_>,
-        label_len: usize,
-        starts_at: DateTime<Utc>,
-    ) -> Self {
-        let body = listing.body;
-        let tail_start = listing.sides.map_or(0, |(_, away_start)| away_start);
-        let tail: Vec<&str> = body[tail_start..].split_whitespace().collect();
-        let label_len = label_len.min(tail.len().saturating_sub(1));
-        let (kept, label) = tail.split_at(tail.len() - label_len);
-        let kept = kept.join(" ");
+    /// `label_len` is the number of words of the service label that ends the
+    /// listing; the label never takes a whole away side or title. A listing
+    /// whose sides or title normalize to nothing is not an Event.
+    fn new(channel_index: usize, listing: &Listing<'_>, label_len: usize) -> Option<Self> {
+        let tail = listing.sides.map_or(listing.body, |(_, away)| away);
+        let tail_words: Vec<&str> = tail.split_whitespace().collect();
+        let label_len = label_len.min(tail_words.len().saturating_sub(1));
+        let (kept_tail, label) = tail_words.split_at(tail_words.len() - label_len);
         let service = (!label.is_empty()).then(|| label.join(" "));
-        let title = format!("{}{kept}", &body[..tail_start]);
-        let sides = listing.sides.map(|(home_end, _)| {
-            (
-                strip_label_prefix(&body[..home_end]).to_owned(),
-                kept.clone(),
-            )
-        });
-        let tokens = |side: &str| -> Vec<String> {
-            normalize_identity_field(without_trailing_notes(side))
-                .split(' ')
-                .map(str::to_owned)
-                .collect()
+        let body_words: Vec<&str> = listing.body.split_whitespace().collect();
+        let title = body_words[..body_words.len() - label_len].join(" ");
+        let naming = match listing.sides {
+            Some((home, _)) => Naming::Sides {
+                home: Side::new(&home.split_whitespace().collect::<Vec<_>>().join(" "))?,
+                away: Side::new(&kept_tail.join(" "))?,
+            },
+            None => Naming::Title {
+                key: Some(normalize_identity_field(&title)).filter(|key| !key.is_empty())?,
+            },
         };
-        let (home_tokens, away_tokens) = sides
-            .as_ref()
-            .map(|(home, away)| (tokens(home), tokens(away)))
-            .unwrap_or_default();
-        Self {
+        Some(Self {
             channel_index,
-            starts_at,
-            title_key: normalize_identity_field(&title),
+            shape: listing.shape,
+            starts_at: listing.starts_at,
             title,
             service,
-            sides,
-            home_tokens,
-            away_tokens,
-        }
+            naming,
+        })
     }
 
     /// The listings that may merge with this one share this: the first word
     /// of the home side, or the whole title without sides.
     fn bucket(&self) -> (bool, &str) {
-        match self.home_tokens.first() {
-            Some(home) => (true, home),
-            None => (false, &self.title_key),
+        match &self.naming {
+            Naming::Sides { home, .. } => (true, &home.words[0]),
+            Naming::Title { key } => (false, key),
         }
     }
 
-    /// Whether two listings name one fixture: home and away sides that each
-    /// name the same team (see [`compatible_names`]), or the same title.
+    /// Whether two listings name one Contest: home and away sides that each
+    /// name the same team, or the same title.
     fn names_match(&self, other: &Self) -> bool {
-        match (self.sides.is_some(), other.sides.is_some()) {
-            (true, true) => {
-                compatible_names(&self.home_tokens, &other.home_tokens)
-                    && compatible_names(&self.away_tokens, &other.away_tokens)
-            }
-            (false, false) => self.title_key == other.title_key,
+        match (&self.naming, &other.naming) {
+            (
+                Naming::Sides { home, away },
+                Naming::Sides {
+                    home: other_home,
+                    away: other_away,
+                },
+            ) => home.same_team(other_home) && away.same_team(other_away),
+            (Naming::Title { key }, Naming::Title { key: other_key }) => key == other_key,
             _ => false,
         }
     }
 
-    /// Whether `self` keeps an Event's spread, latest start minus earliest,
-    /// within bounds when the Event's earliest listing is `earliest`. Starts
-    /// are UTC instants, so listings in different zones compare correctly.
-    fn within_spread_of(&self, earliest: &Self) -> bool {
-        let spread = if self.sides.is_some() {
-            SIDED_START_SPREAD
-        } else {
-            TITLE_START_SPREAD
-        };
-        (self.starts_at - earliest.starts_at).abs() <= spread
+    /// The largest spread of an Event this listing belongs to. Every listing
+    /// of one bucket has the same.
+    fn spread(&self) -> Duration {
+        match self.naming {
+            Naming::Sides { .. } => SIDED_START_SPREAD,
+            Naming::Title { .. } => TITLE_START_SPREAD,
+        }
     }
 
     /// Orders listings by their content alone, never by their position in
-    /// the playlist: start, then sides, title and service. Listings equal
-    /// under this order are interchangeable for merging.
+    /// the playlist: start, then home side, away side, title and service.
+    /// Listings equal under this order are interchangeable for merging.
     fn content_order(&self, other: &Self) -> Ordering {
-        (
-            self.starts_at,
-            &self.home_tokens,
-            &self.away_tokens,
-            &self.title,
-            &self.service,
-        )
-            .cmp(&(
-                other.starts_at,
-                &other.home_tokens,
-                &other.away_tokens,
-                &other.title,
-                &other.service,
-            ))
+        (self.starts_at, &self.naming, &self.title, &self.service).cmp(&(
+            other.starts_at,
+            &other.naming,
+            &other.title,
+            &other.service,
+        ))
     }
 
-    /// What every listing of one Event shares: the first word of each side,
-    /// or its title.
-    fn key_seed(&self) -> String {
-        match (self.home_tokens.first(), self.away_tokens.first()) {
-            (Some(home), Some(away)) => format!("2\0{home}\0{away}"),
-            _ => format!("1\0{}", self.title_key),
+    /// The text an Event key hashes: the normalized sides, or the title.
+    fn key_text(&self) -> String {
+        match &self.naming {
+            Naming::Sides { home, away } => {
+                format!("2\0{}\0{}", home.words.join(" "), away.words.join(" "))
+            }
+            Naming::Title { key } => format!("1\0{key}"),
         }
     }
 }
 
 /// Drops trailing parenthesised notes such as a commentary language, `(ENG)`,
-/// which tell two Channels of one fixture apart rather than two fixtures.
+/// which tell two Channels of one Contest apart rather than two Contests.
 fn without_trailing_notes(side: &str) -> &str {
     let mut side = side.trim();
     while let Some(open) = side.strip_suffix(')').and_then(|inner| inner.rfind(" (")) {
@@ -284,25 +272,16 @@ fn without_trailing_notes(side: &str) -> &str {
     side
 }
 
-/// Two spellings of a side name the same team when one is a word-prefix of
-/// the other, as when one service writes a club's short name or keeps a
-/// competition name after the away side, or when they agree on at least their
-/// first two words, as when services spell a round differently.
-fn compatible_names(left: &[String], right: &[String]) -> bool {
-    let common = left
-        .iter()
-        .zip(right)
-        .take_while(|(left, right)| left == right)
-        .count();
-    common == left.len().min(right.len()) || common >= 2
-}
-
-/// Finds each time-first listing's service label: the trailing word run that
-/// recurs across the listings of its Channel Group. Other shapes have none.
+/// Finds each time-first listing's service label. Other shapes have none.
 ///
-/// Identical bodies count once, so the copies of one fixture a group lists
-/// (a `4K:` copy beside the plain one) cannot make the away side's last word
-/// look like part of the label.
+/// A candidate label is the trailing word run that recurs across the
+/// listings of a Channel Group. Identical bodies count once, so the copies
+/// of one Contest a group lists (a `4K:` copy beside the plain one) cannot
+/// make the away side's last word look like part of the label. Only the part
+/// of that run the Channel Group's own name confirms is a label: when every
+/// listing of a group ends `Women Stream SE` and the group is `Stream XYZ SE`,
+/// the label is `Stream SE` and `Women` stays in the text the listing is
+/// matched on.
 fn service_label_lengths(
     channels: &[ChannelName<'_>],
     listings: &[(usize, Listing<'_>)],
@@ -356,9 +335,25 @@ fn service_label_lengths(
                 depth += 1;
             }
         }
-        for (positions, length) in bodies.values().zip(body_lengths) {
+        let first_position = bodies
+            .values()
+            .next()
+            .and_then(|positions| positions.first());
+        let Some(&first_position) = first_position else {
+            continue;
+        };
+        let group_words: Vec<String> = channels[listings[first_position].0]
+            .group_name
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        for ((positions, length), words) in bodies.values().zip(body_lengths).zip(&reversed) {
+            let confirmed = words[..length]
+                .iter()
+                .take_while(|word| group_words.contains(&word.to_lowercase()))
+                .count();
             for position in positions {
-                lengths[*position] = length;
+                lengths[*position] = confirmed;
             }
         }
     }
@@ -377,125 +372,190 @@ fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
     let mut clusters: Vec<Vec<usize>> = Vec::new();
     for mut members in buckets.into_values() {
         members.sort_by(|left, right| candidates[*left].content_order(&candidates[*right]));
-        // Listings arrive in content order, so each Event's first listing is
-        // its earliest. A listing joins the first Event it keeps within the
-        // spread bound and whose every listing names the same fixture;
-        // otherwise it starts a new one. So:
-        // - an Event's latest start is never more than the bound after its
-        //   earliest, and a chain of small differences cannot join fixtures;
-        // - a listing that fits two Events joins the one created first: the
-        //   earlier start, then the smaller sides in content order;
-        // - since the order depends on content only, so does the result:
-        //   reordering the playlist changes no Event.
-        let first_cluster = clusters.len();
-        for position in members {
-            let candidate = &candidates[position];
-            match clusters[first_cluster..].iter_mut().find(|cluster| {
-                candidate.within_spread_of(&candidates[cluster[0]])
-                    && cluster
-                        .iter()
-                        .all(|member| candidate.names_match(&candidates[*member]))
-            }) {
-                Some(cluster) => cluster.push(position),
-                None => clusters.push(vec![position]),
-            }
-        }
+        clusters.extend(cluster_bucket(candidates, &members));
     }
 
-    // Listings joined clusters in content order, so each cluster's first
-    // listing is its earliest, and every listing of a cluster shares its seed.
-    let mut keyed: Vec<(String, NaiveDate, Vec<usize>)> = clusters
+    // Each Event's key hashes its own start and text, so another Event can
+    // never take it over. Events that share both are told apart by the
+    // content order of their earliest listings.
+    let mut keyed: Vec<(DateTime<Utc>, String, Vec<usize>)> = clusters
         .into_iter()
         .map(|cluster| {
             let first = &candidates[cluster[0]];
-            let day = (first.starts_at - KEY_DAY_OFFSET).date_naive();
-            (first.key_seed(), day, cluster)
+            let text = candidates[representative(candidates, &cluster)].key_text();
+            (first.starts_at, text, cluster)
         })
         .collect();
-    // Two Events with one seed on one day (heats, double headers) are told
-    // apart by the content order of their earliest listings. No two Events
-    // share an earliest listing's content: a listing equal to one already in
-    // an Event is compatible with all of it and would have joined it.
     keyed.sort_by(|left, right| {
-        (&left.0, left.1)
-            .cmp(&(&right.0, right.1))
+        (left.0, &left.1)
+            .cmp(&(right.0, &right.1))
             .then_with(|| candidates[left.2[0]].content_order(&candidates[right.2[0]]))
     });
     let mut records = Vec::with_capacity(keyed.len());
-    let mut previous: Option<(String, NaiveDate)> = None;
     let mut occurrence = 0_u32;
-    for (seed, day, cluster) in keyed {
-        occurrence = match &previous {
-            Some((previous_seed, previous_day))
-                if *previous_seed == seed && *previous_day == day =>
+    for index in 0..keyed.len() {
+        let (starts_at, text, _) = &keyed[index];
+        occurrence = match index.checked_sub(1).map(|previous| &keyed[previous]) {
+            Some((previous_start, previous_text, _))
+                if previous_start == starts_at && previous_text == text =>
             {
                 occurrence + 1
             }
             _ => 0,
         };
-        records.push(event_record(
-            candidates,
-            cluster,
-            event_key(&seed, day, occurrence),
-        ));
-        previous = Some((seed, day));
+        let key = event_key(*starts_at, text, occurrence);
+        records.push(event_record(candidates, &keyed[index].2, key));
     }
     records.sort_by(|left, right| (left.starts_at, &left.key).cmp(&(right.starts_at, &right.key)));
     records
 }
 
-/// Builds one Event from its listings, the earliest first. Its start is the
-/// earliest; its title and sides are those of the shortest listing title.
-fn event_record(candidates: &[Candidate], mut cluster: Vec<usize>, key: EventKey) -> EventRecord {
-    let starts_at = candidates[cluster[0]].starts_at;
-    let representative = cluster
+/// Merges the listings of one bucket, given in content order, into Events,
+/// each a list of listings in content order, so its first is its earliest.
+///
+/// A listing joins the first Event it keeps within the spread bound and whose
+/// every listing names the same Contest; otherwise it starts a new one. So an
+/// Event's latest start is never more than the bound after its earliest, and
+/// a chain of small differences cannot join Contests. Events are created in
+/// start order, so those whose earliest start is already beyond the bound are
+/// skipped.
+///
+/// A listing that would also fit another Event, as `North Harbor` fits both
+/// `North Harbor U17` and `North Harbor U19`, could be either; it is taken out
+/// of its Event and stands apart, with any listings identical to it. Since
+/// every step depends on content only, so does the result: reordering the
+/// playlist changes no Event.
+fn cluster_bucket(candidates: &[Candidate], members: &[usize]) -> Vec<Vec<usize>> {
+    let Some(&first) = members.first() else {
+        return Vec::new();
+    };
+    let spread = candidates[first].spread();
+    let earliest = |cluster: &Vec<usize>| candidates[cluster[0]].starts_at;
+    let fits = |position: usize, cluster: &Vec<usize>| {
+        let candidate = &candidates[position];
+        let latest = cluster
+            .last()
+            .map_or(candidate.starts_at, |last| candidates[*last].starts_at);
+        candidate.starts_at.max(latest) - candidate.starts_at.min(earliest(cluster)) <= spread
+            && cluster
+                .iter()
+                .all(|member| candidate.names_match(&candidates[*member]))
+    };
+
+    let mut clusters: Vec<Vec<usize>> = Vec::new();
+    let mut open = 0;
+    for &position in members {
+        let starts_at = candidates[position].starts_at;
+        while open < clusters.len() && starts_at - earliest(&clusters[open]) > spread {
+            open += 1;
+        }
+        match clusters[open..]
+            .iter_mut()
+            .find(|cluster| fits(position, cluster))
+        {
+            Some(cluster) => cluster.push(position),
+            None => clusters.push(vec![position]),
+        }
+    }
+
+    let mut ambiguous: BTreeSet<usize> = BTreeSet::new();
+    for (own, cluster) in clusters.iter().enumerate() {
+        if cluster.len() < 2 {
+            continue;
+        }
+        for &position in cluster {
+            let starts_at = candidates[position].starts_at;
+            let from = clusters.partition_point(|other| earliest(other) < starts_at - spread);
+            let to = clusters.partition_point(|other| earliest(other) <= starts_at + spread);
+            if (from..to).any(|other| other != own && fits(position, &clusters[other])) {
+                ambiguous.insert(position);
+            }
+        }
+    }
+    if ambiguous.is_empty() {
+        return clusters;
+    }
+    for cluster in &mut clusters {
+        cluster.retain(|position| !ambiguous.contains(position));
+    }
+    clusters.retain(|cluster| !cluster.is_empty());
+    let mut ambiguous: Vec<usize> = ambiguous.into_iter().collect();
+    ambiguous.sort_by(|left, right| candidates[*left].content_order(&candidates[*right]));
+    let mut apart: Vec<Vec<usize>> = Vec::new();
+    for position in ambiguous {
+        let candidate = &candidates[position];
+        match apart.last_mut() {
+            Some(group)
+                if candidates[group[0]].starts_at == candidate.starts_at
+                    && candidates[group[0]].naming == candidate.naming =>
+            {
+                group.push(position);
+            }
+            _ => apart.push(vec![position]),
+        }
+    }
+    clusters.extend(apart);
+    clusters
+}
+
+/// The listing an Event shows: the one with the shortest title.
+fn representative(candidates: &[Candidate], cluster: &[usize]) -> usize {
+    *cluster
         .iter()
-        .map(|position| &candidates[*position])
         .min_by(|left, right| {
+            let (left, right) = (&candidates[**left], &candidates[**right]);
             left.title
                 .chars()
                 .count()
                 .cmp(&right.title.chars().count())
                 .then_with(|| left.content_order(right))
         })
-        .expect("a cluster has at least one listing");
-    let title = SharedText::from_owned(representative.title.clone());
-    let sides = representative.sides.as_ref().map(|(home, away)| {
-        (
-            SharedText::from_owned(home.clone()),
-            SharedText::from_owned(away.clone()),
-        )
-    });
-    cluster.sort_by_key(|position| candidates[*position].channel_index);
+        .expect("a cluster has at least one listing")
+}
+
+/// Builds one Event from its listings, the earliest first. Its start is the
+/// earliest; its title and sides are those of its representative listing.
+fn event_record(candidates: &[Candidate], cluster: &[usize], key: EventKey) -> EventRecord {
+    let representative = &candidates[representative(candidates, cluster)];
+    let sides = match &representative.naming {
+        Naming::Sides { home, away } => Some(EventSides::new(
+            SharedText::from_owned(home.text.clone()),
+            SharedText::from_owned(away.text.clone()),
+        )),
+        Naming::Title { .. } => None,
+    };
+    let mut carriers: Vec<CarrierRecord> = cluster
+        .iter()
+        .map(|position| {
+            let candidate = &candidates[*position];
+            CarrierRecord {
+                channel_index: candidate.channel_index,
+                shape: candidate.shape,
+                service: candidate.service.clone().map(SharedText::from_owned),
+                starts_at: candidate.starts_at,
+            }
+        })
+        .collect();
+    carriers.sort_by_key(|carrier| carrier.channel_index);
     EventRecord {
         key,
-        title,
+        title: SharedText::from_owned(representative.title.clone()),
         sides,
-        starts_at,
-        carriers: cluster
-            .iter()
-            .map(|position| {
-                let candidate = &candidates[*position];
-                CarrierRecord {
-                    channel_index: candidate.channel_index,
-                    service: candidate.service.clone().map(SharedText::from_owned),
-                    starts_at: candidate.starts_at,
-                }
-            })
-            .collect(),
+        starts_at: candidates[cluster[0]].starts_at,
+        carriers: carriers.into_boxed_slice(),
     }
 }
 
-/// An Event key hashes what all its listings share (the first word of each
-/// side, or the title), its day and its occurrence among Events sharing both, so
-/// it survives refreshes that keep those listings. It is not scoped to a
-/// Source Configuration and is promised only within one device's catalog.
-fn event_key(seed: &str, day: NaiveDate, occurrence: u32) -> EventKey {
+/// An Event key hashes the Event's own start and text (its normalized sides,
+/// or its title), and an occurrence only among Events equal in both. Other
+/// Events coming and going never move it. It is not scoped to a Source
+/// Configuration and is promised only within one device's catalog.
+fn event_key(starts_at: DateTime<Utc>, text: &str, occurrence: u32) -> EventKey {
     let mut hasher = Hasher::new();
     hasher.update(EVENT_KEY_DOMAIN);
-    hasher.update(&(seed.len() as u64).to_le_bytes());
-    hasher.update(seed.as_bytes());
-    hasher.update(day.format("%Y-%m-%d").to_string().as_bytes());
+    hasher.update(&starts_at.timestamp().to_le_bytes());
+    hasher.update(&(text.len() as u64).to_le_bytes());
+    hasher.update(text.as_bytes());
     hasher.update(&occurrence.to_le_bytes());
     EventKey::from_digest(hasher.finalize().as_bytes())
 }

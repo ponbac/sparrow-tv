@@ -21,7 +21,7 @@ use crate::{
     },
     identity,
     m3u::ParsedPlaylist,
-    ports::{CatalogCacheMapping, SnapshotCandidate, SnapshotMetadata, SnapshotStore},
+    ports::{CatalogCacheMapping, SnapshotCandidate, SnapshotStore},
     xmltv::ParsedGuide,
 };
 
@@ -38,31 +38,23 @@ pub(super) const UNMATCHED_PROG_BIT: u32 = 0x8000_0000;
 const PARALLEL_CHANNEL_THRESHOLD: usize = 1_024;
 const PARALLEL_BUILD_THRESHOLD: usize = 512;
 
-/// Private derived storage key binding configuration, source checksums, the
-/// M3U acquisition time, format version, and core build fingerprint
-/// (`SPARROW_CATALOG_BUILD`).
-///
-/// The published catalog is a function of exactly these: Events read their
-/// year from the M3U acquisition time. That time does not move on
-/// revalidation, so a `304` keeps the warm cache, and it is in the key so a
-/// cache can never serve another acquisition's catalog. Validation time is
-/// deliberately not part of the key.
+/// Private derived storage key binding configuration, source checksums, format
+/// version, and core build fingerprint (`SPARROW_CATALOG_BUILD`). It does not
+/// bind the M3U acquisition time: the cached bytes record the catalog
+/// generation, which does, and opening them rejects another generation.
 pub(crate) fn cache_key(
     configuration: &SourceConfiguration,
-    m3u: &SnapshotMetadata,
-    epg: Option<&SnapshotMetadata>,
+    m3u: &[u8; 32],
+    epg: Option<&[u8; 32]>,
 ) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(CACHE_KEY_DOMAIN);
     hash.update(env!("SPARROW_CATALOG_BUILD").as_bytes());
     hash.update(configuration.fingerprint.as_bytes());
-    hash.update(m3u.checksum());
-    let acquired_at = m3u.acquired_at();
-    hash.update(&acquired_at.timestamp().to_le_bytes());
-    hash.update(&acquired_at.timestamp_subsec_nanos().to_le_bytes());
+    hash.update(m3u);
     hash.update(&[u8::from(epg.is_some())]);
     if let Some(epg) = epg {
-        hash.update(epg.checksum());
+        hash.update(epg);
     }
     *hash.finalize().as_bytes()
 }

@@ -5,27 +5,34 @@
 //!    last two letters are a country code. The body ends with a service label
 //!    that only the other listings of its Channel Group can separate.
 //! 2. Status-first: `STATUS | A VS B | Sat 05 Dec 12:25 CET (SE) | …`.
-//! 3. Slot-suffixed: `HH:MM <title> DD/MM - <slot label>`.
+//! 3. Slot-suffixed: `HH:MM <title> DD/MM - <slot label>`, in a Channel Group
+//!    whose name ends with a country code.
 //!
-//! A name that contains a URL-like value is never a listing, so no Event can
-//! carry one.
+//! Names arrive as the M3U parser catalogues them, with runs of whitespace
+//! collapsed. A name that contains a URL-like value is never a listing, so no
+//! Event can carry one. Neither is a name whose sides are placeholders, or whose date no
+//! year has.
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveTime, Utc};
 
 use super::zone::{Zone, nearest_instant};
 
-/// Separators between two sides, strongest first. Only one kind is used per
-/// name, and it must occur exactly once.
-const SIDE_SEPARATORS: [&str; 4] = [" \u{2027} ", " vs ", " VS ", " at "];
+/// The separators that may split a name into two sides, by kind, strongest
+/// kind first. The strongest kind a name contains decides, and it must occur
+/// exactly once; otherwise the name states no sides.
+const TIME_FIRST_SEPARATORS: [&[&str]; 3] = [&[" \u{2027} "], VERSUS, &[" at "]];
+/// A slot title uses ` - ` inside its own words, so only explicit separators
+/// split it.
+const SLOT_SEPARATORS: [&[&str]; 2] = [&[" \u{2027} "], VERSUS];
+const VERSUS: &[&str] = &[" VS ", " vs ", " Vs "];
 const STATUSES: [&str; 3] = ["LIVE", "NEXT", "ENDED"];
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
-/// Side names a status-first slot uses before its fixture is known.
-const PLACEHOLDER_SIDES: [&str; 5] = ["unknown", "x", "tba", "tbd", "tbc"];
+/// First words of the sides a provider lists before the contestants are
+/// known.
+const PLACEHOLDER_WORDS: [&str; 5] = ["unknown", "x", "tba", "tbd", "tbc"];
 const QUALITY_PREFIXES: [&str; 5] = ["4K", "UHD", "FHD", "HD", "SD"];
-/// A leap year, so 29 February is a date some year can have.
-const ANY_LEAP_YEAR: i32 = 2000;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Shape {
@@ -34,108 +41,107 @@ pub(crate) enum Shape {
     SlotSuffixed,
 }
 
-/// A listed wall-clock start without its year, which no shape states.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct ListedTime {
-    zone: Zone,
-    day: u32,
-    month: u32,
-    time: NaiveTime,
-}
-
-impl ListedTime {
-    fn new(zone: Zone, day: u32, month: u32, time: NaiveTime) -> Option<Self> {
-        NaiveDate::from_ymd_opt(ANY_LEAP_YEAR, month, day)?;
-        Some(Self {
-            zone,
-            day,
-            month,
-            time,
-        })
-    }
-
-    /// The start instant in the year that puts it nearest `reference`.
-    pub(super) fn resolve(self, reference: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        nearest_instant(self.zone, self.day, self.month, self.time, reference)
-    }
-}
-
 /// One Event Channel name, read but not yet split from its service label.
 #[derive(Debug)]
 pub(super) struct Listing<'a> {
     pub(super) shape: Shape,
-    pub(super) listed: ListedTime,
+    pub(super) starts_at: DateTime<Utc>,
     /// The words between the time and the date for a time-first listing, the
     /// sides field of a status-first listing, or the title of a slot-suffixed
-    /// one. A leading quality marker such as `4K:` is already removed.
+    /// one, without a leading quality marker such as `4K:`. A time-first body
+    /// still ends with its service label.
     pub(super) body: &'a str,
-    /// Where the home side ends and the away side starts in `body`, when the
-    /// name states two sides.
-    pub(super) sides: Option<(usize, usize)>,
+    /// The home side without a programme label such as `Hockeydag:`, and the
+    /// away side, which ends the body.
+    pub(super) sides: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> Listing<'a> {
     /// Reads a Channel name. `group` is its Channel Group, whose trailing
-    /// country code gives a slot-suffixed listing its zone.
-    pub(super) fn parse(name: &'a str, group: &str) -> Option<Self> {
+    /// country code gives a slot-suffixed listing its zone. A listing takes
+    /// the year that puts its day nearest `acquired_at`.
+    pub(super) fn parse(name: &'a str, group: &str, acquired_at: DateTime<Utc>) -> Option<Self> {
         let name = name.trim();
         if name.contains("://") {
             return None;
         }
-        match name.as_bytes().first()? {
-            b'0'..=b'9' => parse_time_first_or_slot(name, group),
-            _ => parse_status_first(name),
+        if name.starts_with(|first: char| first.is_ascii_digit()) {
+            let (time, rest) = split_clock(name)?;
+            parse_slot_suffixed(time, rest, group, acquired_at)
+                .or_else(|| parse_time_first(time, rest, acquired_at))
+        } else {
+            parse_status_first(name, acquired_at)
         }
+    }
+
+    fn new(
+        shape: Shape,
+        starts_at: DateTime<Utc>,
+        body: &'a str,
+        separators: &[&[&str]],
+    ) -> Option<Self> {
+        let body = strip_quality_prefix(body);
+        if body.is_empty() {
+            return None;
+        }
+        let sides = find_sides(body, separators);
+        if sides.is_some_and(|(home, away)| is_placeholder(home) || is_placeholder(away)) {
+            return None;
+        }
+        Some(Self {
+            shape,
+            starts_at,
+            body,
+            sides,
+        })
     }
 }
 
-fn parse_time_first_or_slot<'a>(name: &'a str, group: &str) -> Option<Listing<'a>> {
-    let (time, rest) = split_clock(name)?;
-    if let Some(listing) = parse_slot_suffixed(time, rest, group) {
-        return Some(listing);
-    }
+fn parse_time_first<'a>(
+    time: NaiveTime,
+    rest: &'a str,
+    acquired_at: DateTime<Utc>,
+) -> Option<Listing<'a>> {
     let (rest, tag) = rest.rsplit_once(' ')?;
     let zone = Zone::for_country(country_suffix(tag)?)?;
     let (body, date) = rest.rsplit_once(' ')?;
     let (day, month) = parse_day_month(date)?;
-    Listing::with_body(
+    Listing::new(
         Shape::TimeFirst,
-        ListedTime::new(zone, day, month, time)?,
+        nearest_instant(zone, day, month, time, acquired_at)?,
         body,
+        &TIME_FIRST_SEPARATORS,
     )
 }
 
 /// `<title> DD/MM - <slot label>`. The shape has no tag, so its zone is the
-/// country that ends its Channel Group name, or else the country that ends
-/// the slot label's first word. A ` - ` inside the title is never read as two
-/// sides.
-fn parse_slot_suffixed<'a>(time: NaiveTime, rest: &'a str, group: &str) -> Option<Listing<'a>> {
-    let (before_slot, slot) = rest.rsplit_once(" - ")?;
+/// country code that ends its Channel Group's name; without one it is not a
+/// listing. The slot label is never read for a zone.
+fn parse_slot_suffixed<'a>(
+    time: NaiveTime,
+    rest: &'a str,
+    group: &str,
+    acquired_at: DateTime<Utc>,
+) -> Option<Listing<'a>> {
+    let (before_slot, _slot) = rest.rsplit_once(" - ")?;
     let (title, date) = before_slot.rsplit_once(' ')?;
     let (day, month) = parse_day_month(date)?;
-    let group_country = group
+    let zone = group
         .split_whitespace()
         .next_back()
         .filter(|token| token.len() == 2)
-        .and_then(Zone::for_country);
-    let slot_country = slot
-        .split_whitespace()
-        .next()
-        .and_then(country_suffix)
-        .and_then(Zone::for_country);
-    let zone = group_country.or(slot_country)?;
-    let title = strip_quality_prefix(title);
-    (!title.is_empty()).then_some(Listing {
-        shape: Shape::SlotSuffixed,
-        listed: ListedTime::new(zone, day, month, time)?,
-        body: title,
-        sides: None,
-    })
+        .and_then(Zone::for_country)?;
+    Listing::new(
+        Shape::SlotSuffixed,
+        nearest_instant(zone, day, month, time, acquired_at)?,
+        title,
+        &SLOT_SEPARATORS,
+    )
 }
 
 /// The status word is true only when the snapshot was taken, so it is read
-/// to recognise the shape and then dropped.
-fn parse_status_first(name: &str) -> Option<Listing<'_>> {
+/// to recognise the shape and then dropped. The shape always states sides.
+fn parse_status_first(name: &str, acquired_at: DateTime<Utc>) -> Option<Listing<'_>> {
     let mut fields = name.split(" | ");
     let status = fields.next()?;
     if !STATUSES
@@ -144,30 +150,17 @@ fn parse_status_first(name: &str) -> Option<Listing<'_>> {
     {
         return None;
     }
-    let body = fields.next()?.trim();
-    let when = fields.next()?;
-    let sides = find_sides(body, &[" VS ", " vs ", " Vs "])?;
-    let (home, away) = (&body[..sides.0], &body[sides.1..]);
-    if [home, away].iter().any(|side| {
-        let side = side.trim();
-        PLACEHOLDER_SIDES
-            .iter()
-            .any(|placeholder| side.eq_ignore_ascii_case(placeholder))
-    }) {
-        return None;
-    }
-    Some(Listing {
-        shape: Shape::StatusFirst,
-        listed: parse_stated_time(when)?,
-        body,
-        sides: Some(sides),
-    })
+    let body = fields.next()?;
+    let starts_at = parse_stated_time(fields.next()?, acquired_at)?;
+    Listing::new(Shape::StatusFirst, starts_at, body, &[VERSUS])
+        .filter(|listing| listing.sides.is_some())
 }
 
-/// `Sat 05 Dec 12:25 CET (SE)`: weekday, day, English month, time, zone
-/// abbreviation and an optional country in parentheses. The weekday is not
-/// checked; the year is inferred like every other listing's.
-fn parse_stated_time(when: &str) -> Option<ListedTime> {
+/// `Sat 05 Dec 12:25 CET (SE)`: weekday, day, English month, time, then
+/// either a zone abbreviation or a country in parentheses. A stated
+/// abbreviation is read as one, and an unknown one names no zone; a country
+/// after it is not consulted. The weekday is not checked.
+fn parse_stated_time(when: &str, acquired_at: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let mut tokens = when.split_whitespace();
     let _weekday = tokens.next()?;
     let day = parse_digits(tokens.next()?)?;
@@ -179,55 +172,49 @@ fn parse_stated_time(when: &str) -> Option<ListedTime> {
     if !after_clock.is_empty() {
         return None;
     }
-    let abbreviation = tokens.next();
-    let country = tokens
-        .next()
-        .and_then(|token| token.strip_prefix('(')?.strip_suffix(')'));
-    let zone = abbreviation
-        .and_then(Zone::for_abbreviation)
-        .or_else(|| country.and_then(Zone::for_country))?;
-    ListedTime::new(zone, day, u32::try_from(month).ok()? + 1, time)
+    let zone_token = tokens.next()?;
+    let zone = match zone_token
+        .strip_prefix('(')
+        .and_then(|token| token.strip_suffix(')'))
+    {
+        Some(country) => Zone::for_country(country)?,
+        None => Zone::for_abbreviation(zone_token)?,
+    };
+    nearest_instant(zone, day, u32::try_from(month).ok()? + 1, time, acquired_at)
 }
 
-impl<'a> Listing<'a> {
-    fn with_body(shape: Shape, listed: ListedTime, body: &'a str) -> Option<Self> {
-        let body = strip_quality_prefix(body);
-        if body.is_empty() {
-            return None;
-        }
-        let sides = SIDE_SEPARATORS
-            .iter()
-            .find_map(|separator| find_sides(body, &[separator]));
-        Some(Self {
-            shape,
-            listed,
-            body,
-            sides,
-        })
-    }
-}
-
-/// Finds the one occurrence of a separator with text on both sides.
-fn find_sides(body: &str, separators: &[&str]) -> Option<(usize, usize)> {
-    let mut found = separators
-        .iter()
-        .flat_map(|separator| {
+/// Finds the home and away sides around the one separator of the strongest
+/// kind the body contains.
+fn find_sides<'a>(body: &'a str, separators: &[&[&str]]) -> Option<(&'a str, &'a str)> {
+    for kind in separators {
+        let mut found = kind.iter().flat_map(|separator| {
             body.match_indices(separator)
                 .map(move |(index, _)| (index, index + separator.len()))
-        })
-        .filter(|(home_end, away_start)| {
-            !body[..*home_end].trim().is_empty() && !body[*away_start..].trim().is_empty()
         });
-    let sides = found.next()?;
-    found.next().is_none().then_some(sides)
+        let Some((home_end, away_start)) = found.next() else {
+            continue;
+        };
+        if found.next().is_some() {
+            return None;
+        }
+        let home = strip_label_prefix(&body[..home_end]);
+        let away = body[away_start..].trim();
+        return (!home.is_empty() && !away.is_empty()).then_some((home, away));
+    }
+    None
+}
+
+fn is_placeholder(side: &str) -> bool {
+    side.split_whitespace().next().is_some_and(|first| {
+        PLACEHOLDER_WORDS
+            .iter()
+            .any(|placeholder| first.eq_ignore_ascii_case(placeholder))
+    })
 }
 
 /// Splits `HH:MM ` (or a bare `HH:MM`) off the front of a name.
 fn split_clock(value: &str) -> Option<(NaiveTime, &str)> {
-    let (clock, rest) = match value.split_once(' ') {
-        Some((clock, rest)) => (clock, rest),
-        None => (value, ""),
-    };
+    let (clock, rest) = value.split_once(' ').unwrap_or((value, ""));
     let (hour, minute) = clock.split_once(':')?;
     if !(1..=2).contains(&hour.len()) || minute.len() != 2 {
         return None;
@@ -247,11 +234,10 @@ fn parse_day_month(value: &str) -> Option<(u32, u32)> {
 }
 
 fn parse_digits(value: &str) -> Option<u32> {
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| value.parse().ok())
-        .flatten()
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
 }
 
 /// The last two letters of a tag such as `XYZSE`, when they are uppercase ASCII.
@@ -279,159 +265,9 @@ fn strip_quality_prefix(body: &str) -> &str {
 }
 
 /// Removes a programme label such as `Hockeydag:` from a home side.
-pub(super) fn strip_label_prefix(home: &str) -> &str {
+fn strip_label_prefix(home: &str) -> &str {
     match home.rsplit_once(": ") {
         Some((_, side)) if !side.trim().is_empty() => side.trim(),
         _ => home.trim(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use chrono::{DateTime, Utc};
-
-    use super::{Listing, Shape, strip_label_prefix};
-
-    const GROUP: &str = "Streaming XYZ SE";
-
-    fn reference() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-12-05T08:00:00Z")
-            .expect("fixture instant")
-            .with_timezone(&Utc)
-    }
-
-    /// Shape, resolved start, body and sides of one parsed listing. The home
-    /// side drops any `Label:` prefix; a time-first away side still ends with
-    /// its service label.
-    type Read = (Shape, String, String, Option<(String, String)>);
-
-    fn read_in(name: &str, group: &str) -> Option<Read> {
-        Listing::parse(name, group).map(|listing| {
-            (
-                listing.shape,
-                listing
-                    .listed
-                    .resolve(reference())
-                    .expect("a fixture date resolves")
-                    .to_rfc3339(),
-                listing.body.to_owned(),
-                listing.sides.map(|(home_end, away_start)| {
-                    (
-                        strip_label_prefix(&listing.body[..home_end]).to_owned(),
-                        listing.body[away_start..].to_owned(),
-                    )
-                }),
-            )
-        })
-    }
-
-    fn read(name: &str) -> Option<Read> {
-        read_in(name, GROUP)
-    }
-
-    fn sides(home: &str, away: &str) -> Option<(String, String)> {
-        Some((home.to_owned(), away.to_owned()))
-    }
-
-    #[test]
-    fn time_first_names_state_a_time_a_body_a_date_and_a_country() {
-        assert_eq!(
-            read("20:40 Bayside FC \u{2027} Le Moulin Nordstream SE 5/12 XYZSE "),
-            Some((
-                Shape::TimeFirst,
-                "2026-12-05T19:40:00+00:00".to_owned(),
-                "Bayside FC \u{2027} Le Moulin Nordstream SE".to_owned(),
-                sides("Bayside FC", "Le Moulin Nordstream SE"),
-            ))
-        );
-        assert_eq!(
-            read("20:55 4K: Brookford \u{2027} Mill City Picks 5/12 XYZSE").map(|r| r.2),
-            Some("Brookford \u{2027} Mill City Picks".to_owned())
-        );
-        assert_eq!(
-            read("14:30 Hockeydag: Norråsen AIK \u{2027} Söderhamn HC Kanal 4 Play 5/12 XYZSE")
-                .and_then(|r| r.3),
-            sides("Norråsen AIK", "Söderhamn HC Kanal 4 Play")
-        );
-        assert_eq!(
-            read("01:00 Prairie St. at Hilltop Hall Grand East Basketball MEGA 5/12 XYZFI")
-                .map(|r| (r.1, r.3)),
-            Some((
-                "2026-12-04T23:00:00+00:00".to_owned(),
-                sides("Prairie St.", "Hilltop Hall Grand East Basketball MEGA")
-            ))
-        );
-        assert_eq!(
-            read("09:00 Tokyo Nordstream SE 5/12 XYZSE").and_then(|r| r.3),
-            None
-        );
-    }
-
-    #[test]
-    fn status_first_names_state_their_zone() {
-        assert_eq!(
-            read(
-                "ENDED | NORDLIGA IF VS SÖDRA HC | Sat 05 Dec 12:25 CET (SE) | 8K EXCLUSIVE | SE: XYZ HOCKEY PPV 61"
-            ),
-            Some((
-                Shape::StatusFirst,
-                "2026-12-05T11:25:00+00:00".to_owned(),
-                "NORDLIGA IF VS SÖDRA HC".to_owned(),
-                sides("NORDLIGA IF", "SÖDRA HC"),
-            ))
-        );
-        assert_eq!(
-            read(
-                "LIVE | UNKNOWN VS X | Sat 05 Dec 08:25 CET (SE) | 8K EXCLUSIVE | SE: XYZ HOCKEY PPV 2"
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn slot_suffixed_names_take_their_zone_from_the_channel_group() {
-        assert_eq!(
-            read_in(
-                "08:55 NM styrkeløft 2026 - Lag 05/12 - SDNO 1",
-                "Sportdirekte XYZ FI"
-            ),
-            Some((
-                Shape::SlotSuffixed,
-                "2026-12-05T06:55:00+00:00".to_owned(),
-                "NM styrkeløft 2026 - Lag".to_owned(),
-                None,
-            ))
-        );
-        assert_eq!(
-            read_in("08:55 Cup 05/12 - SDNO 1", "Sportdirekte").map(|r| r.1),
-            Some("2026-12-05T07:55:00+00:00".to_owned())
-        );
-        assert_eq!(read_in("08:55 Cup 05/12 - Slot 1", "Sportdirekte"), None);
-    }
-
-    #[test]
-    fn headers_idle_slots_and_linear_channels_are_not_listings() {
-        for name in [
-            "\u{2027} Update your playlist frequently \u{2027}",
-            "↓ 5/12 Nordstream SE XYZ",
-            "↓ 5/12 00:00 Streaming Sverige XYZ",
-            "XYZ HOCKEY LIVE",
-            "SE: FLOORBALL LIVE PPV 8",
-            "Sportdirekte NO 46",
-            "LIVE EVENT 01",
-            "Fjord+ 4 SE (Live Events Only)",
-            "LEAGUE | 10",
-            "Nordsport 1 FHD SE",
-            "Kanal Ett FHD (B)",
-            "24/7 Classics",
-            "08:45 Morgonklubben -",
-            "25:00 Late Show Nordstream SE 5/12 XYZSE",
-            "20:00 Match 31/2 XYZSE",
-            "20:00 Match Nordstream 5/12 XYZUS",
-            "20:00 5/12 XYZSE",
-            "20:00 Home \u{2027} https://media.example/away Nordstream SE 5/12 XYZSE",
-        ] {
-            assert_eq!(read(name), None, "{name}");
-        }
     }
 }

@@ -5,21 +5,18 @@ use std::{
 
 use chrono::{DateTime, Utc};
 
-use super::{
-    ChannelSummary, CoreError, InputField, InputReason, PageRequest, SharedText,
-    programmes::parse_instant,
-};
+use super::{ChannelSummary, PageRequest, SharedText};
 
 const EVENT_KEY_PREFIX: &str = "ev1_";
 
 /// The opaque key of one Event within one device's Channel Catalog.
 ///
-/// Each Event in a catalog has its own key. A refresh keeps an Event's key
-/// while the listings that make up that Event, and those of the other Events
-/// that share its first side words (or title) on its day, are unchanged;
-/// other listings may come and go. Listing order never matters. A key identifies an Event on
-/// this device only: it promises nothing about another device's catalog, and
-/// it holds no source data.
+/// Each Event in a catalog has its own key, derived from the Event's own
+/// start and text. A refresh keeps it while the Event's earliest start and
+/// the Listing it shows are unchanged; other Events coming and going never
+/// move it, and it never passes to another Contest. Listing order never
+/// matters. A key identifies an Event on this device only: it promises
+/// nothing about another device's catalog, and it holds no source data.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EventKey(SharedText);
 
@@ -60,14 +57,14 @@ impl EventSides {
         self.home.as_str()
     }
 
-    /// The away side. Competition words a listing writes after it may remain;
-    /// only the service label is split off.
+    /// The away side. Competition words a Listing writes after it may remain;
+    /// only a Service Label the Channel Group's name confirms is split off.
     pub fn away(&self) -> &str {
         self.away.as_str()
     }
 }
 
-/// One Channel that carries an Event, with what its listing says.
+/// One Carrier of an Event: a Channel, with what its own Listing says.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventCarrier {
     channel: ChannelSummary,
@@ -88,18 +85,20 @@ impl EventCarrier {
         }
     }
 
-    /// The Channel to tune for this Event.
+    /// The Channel to tune for this Event, as catalogued. Its name is the
+    /// whole name the provider wrote, so it may still hold a status word such
+    /// as `LIVE`; the Event's own fields never do.
     pub const fn channel(&self) -> &ChannelSummary {
         &self.channel
     }
 
-    /// The service the listing names, such as a streaming brand, when the
-    /// other listings of its Channel Group make it separable.
+    /// The Service Label that ends the Listing, when the other Listings of its
+    /// Channel Group and the group's name confirm it.
     pub fn service(&self) -> Option<&str> {
         self.service.as_ref().map(SharedText::as_str)
     }
 
-    /// The start this Channel's listing publishes. Services that open with a
+    /// The start this Channel's Listing publishes. Services that open with a
     /// pre-show publish an earlier start than others.
     pub const fn starts_at(&self) -> DateTime<Utc> {
         self.starts_at
@@ -143,7 +142,8 @@ impl EventSummary {
         &self.key
     }
 
-    /// The listing text without its time, date, tag or service label.
+    /// The text of the Listing with the shortest title, without its time,
+    /// date, tag or Service Label.
     pub fn title(&self) -> &str {
         self.title.as_str()
     }
@@ -175,28 +175,16 @@ impl EventQuery {
     /// The largest window accepted by one query.
     pub const MAX_DAYS: i64 = 14;
 
-    /// Parses two untrusted RFC 3339 instants and validates one window.
-    pub fn parse(starts_at: String, ends_at: String, page: PageRequest) -> Result<Self, CoreError> {
-        let starts_at = parse_instant(starts_at, InputField::EventWindowStartsAt)?;
-        let ends_at = parse_instant(ends_at, InputField::EventWindowEndsAt)?;
-        Self::new(starts_at, ends_at, page)
-    }
-
-    /// Creates a query after enforcing a non-empty, bounded UTC interval.
+    /// Creates a query for a non-empty UTC window of at most
+    /// [`Self::MAX_DAYS`] days, or `None` for any other window.
     pub fn new(
         starts_at: DateTime<Utc>,
         ends_at: DateTime<Utc>,
         page: PageRequest,
-    ) -> Result<Self, CoreError> {
-        if ends_at <= starts_at
-            || ends_at.signed_duration_since(starts_at) > chrono::Duration::days(Self::MAX_DAYS)
-        {
-            return Err(CoreError::InvalidInput {
-                field: InputField::EventWindowEndsAt,
-                reason: InputReason::OutOfRange,
-            });
-        }
-        Ok(Self {
+    ) -> Option<Self> {
+        (starts_at < ends_at
+            && ends_at.signed_duration_since(starts_at) <= chrono::Duration::days(Self::MAX_DAYS))
+        .then_some(Self {
             starts_at,
             ends_at,
             page,

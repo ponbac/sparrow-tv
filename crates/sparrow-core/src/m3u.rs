@@ -1430,7 +1430,8 @@ mod tests {
             None::<String>,
         ))
         .expect("config parses");
-        let generation = config.catalog_generation(&[7; 32], None);
+        let generation =
+            config.catalog_generation(&[7; 32], chrono::DateTime::<chrono::Utc>::UNIX_EPOCH, None);
         let catalog = ChannelCatalog::from_parsed(
             &config,
             &parsed,
@@ -1535,9 +1536,11 @@ mod tests {
             ),
         ];
         assert_eq!(actual_items, expected_items);
+        // The flat bytes embed the catalog generation, which binds the M3U
+        // acquisition time (the Unix epoch here) since ADR 0013.
         assert_eq!(
             blake3::hash(catalog.as_bytes()).to_hex().as_str(),
-            "029b1b15862be2789c5f73cad38f93a5931f211d1ec95a8c439f81e4b55e710a"
+            "2a1ba1abdb2cabd4f8ddf6313c1224b87756f5566d26f049633315fe68b75e91"
         );
     }
 

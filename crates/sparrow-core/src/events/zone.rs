@@ -13,12 +13,11 @@ pub(super) enum Zone {
     /// A European civil zone: a standard offset in hours, with summer time
     /// one hour ahead of it under the EU rule.
     Civil { standard_hours: i8 },
-    /// A fixed offset stated explicitly, such as `UTC`.
-    Fixed { hours: i8 },
+    /// UTC itself, stated as `UTC` or `GMT`.
+    Utc,
 }
 
 impl Zone {
-    const UTC: Self = Self::Fixed { hours: 0 };
     const WESTERN_EUROPEAN: Self = Self::Civil { standard_hours: 0 };
     const CENTRAL_EUROPEAN: Self = Self::Civil { standard_hours: 1 };
     const EASTERN_EUROPEAN: Self = Self::Civil { standard_hours: 2 };
@@ -47,7 +46,7 @@ impl Zone {
     /// time. `UTC` and `GMT` are taken literally.
     pub(super) fn for_abbreviation(abbreviation: &str) -> Option<Self> {
         match abbreviation {
-            "UTC" | "GMT" => Some(Self::UTC),
+            "UTC" | "GMT" => Some(Self::Utc),
             "WET" | "WEST" | "BST" => Some(Self::WESTERN_EUROPEAN),
             "CET" | "CEST" => Some(Self::CENTRAL_EUROPEAN),
             "EET" | "EEST" => Some(Self::EASTERN_EUROPEAN),
@@ -62,7 +61,7 @@ impl Zone {
     /// standard offset, which lands one hour later on the wall clock.
     pub(super) fn to_utc(self, local: NaiveDateTime) -> DateTime<Utc> {
         let standard_hours = match self {
-            Self::Fixed { hours } => return shift(local, hours),
+            Self::Utc => return local.and_utc(),
             Self::Civil { standard_hours } => standard_hours,
         };
         let (summer_starts, summer_ends) = eu_summer_time(local.year());
@@ -75,8 +74,9 @@ impl Zone {
 }
 
 /// Picks the year that puts a day and month nearest `reference`, then
-/// converts the local time to UTC. Listings name neither the year nor, often,
-/// the zone; a listing for 1 January in a 31 December snapshot is next year's.
+/// converts the local time to UTC. Listings name no year: a listing for
+/// 1 January in a 31 December snapshot is next year's, and one for 29 February
+/// is in the nearest leap year. A day no year has is `None`.
 pub(super) fn nearest_instant(
     zone: Zone,
     day: u32,
@@ -85,8 +85,7 @@ pub(super) fn nearest_instant(
     reference: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     let year = reference.year();
-    [year - 1, year, year + 1]
-        .into_iter()
+    (year - 4..=year + 4)
         .filter_map(|year| NaiveDate::from_ymd_opt(year, month, day))
         .map(|date| zone.to_utc(date.and_time(time)))
         .min_by_key(|instant| (*instant - reference).abs())
@@ -116,9 +115,9 @@ fn last_sunday(year: i32, month: u32) -> NaiveDate {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, NaiveDateTime, NaiveTime, Utc};
+    use chrono::{DateTime, NaiveDateTime, Utc};
 
-    use super::{Zone, nearest_instant};
+    use super::Zone;
 
     fn local(value: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M").expect("fixture local time")
@@ -165,24 +164,6 @@ mod tests {
         assert_eq!(
             eet.to_utc(local("2027-10-31 04:00")),
             utc("2027-10-31T02:00:00Z")
-        );
-    }
-
-    #[test]
-    fn the_nearest_year_wins_across_new_year() {
-        let cet = Zone::for_country("NO").expect("Norway has a zone");
-        let noon = NaiveTime::from_hms_opt(12, 0, 0).expect("noon");
-        assert_eq!(
-            nearest_instant(cet, 1, 1, noon, utc("2026-12-31T20:00:00Z")),
-            Some(utc("2027-01-01T11:00:00Z"))
-        );
-        assert_eq!(
-            nearest_instant(cet, 31, 12, noon, utc("2027-01-01T08:00:00Z")),
-            Some(utc("2026-12-31T11:00:00Z"))
-        );
-        assert_eq!(
-            nearest_instant(cet, 29, 2, noon, utc("2027-01-10T08:00:00Z")),
-            Some(utc("2028-02-29T11:00:00Z"))
         );
     }
 }

@@ -4,17 +4,16 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::{
-    diagnostics::EventCoverage,
     domain::{
         CHANNEL_ID_PREFIX, CatalogGeneration, ChannelDetails, ChannelDirection, ChannelFamily,
         ChannelGroupView, ChannelIcon, ChannelId, ChannelQuality, ChannelQuery, ChannelSummary,
-        ChannelVariant, CoreError, CursorQueryHash, EventCarrier, EventQuery, EventSides,
-        EventSummary, GuideProgramme, GuideWindowChannel, GuideWindowQuery, Page, PageLimit,
-        PageRequest, PageTextArena, ProgrammeSearchHit, ProgrammeSummary, ResolvedPlaybackSource,
-        ScheduleQuery, SearchRequest, SearchResults, SearchTerm, SecretPlaybackLocation,
-        SelectionPrefix, SourceConfiguration, TextSlot,
+        ChannelVariant, CoreError, CursorQueryHash, EventCarrier, EventQuery, EventSummary,
+        GuideProgramme, GuideWindowChannel, GuideWindowQuery, Page, PageLimit, PageRequest,
+        PageTextArena, ProgrammeSearchHit, ProgrammeSummary, ResolvedPlaybackSource, ScheduleQuery,
+        SearchRequest, SearchResults, SearchTerm, SecretPlaybackLocation, SelectionPrefix,
+        SourceConfiguration, TextSlot,
     },
-    events::{ChannelName, EventIndex, Shape},
+    events::{ChannelName, EventIndex},
     m3u::ParsedPlaylist,
     ports::{CatalogCacheMapping, SnapshotCandidate, SnapshotStore},
     xmltv::ParsedGuide,
@@ -370,10 +369,7 @@ impl ChannelCatalog {
                 EventSummary::new(
                     event.key.clone(),
                     event.title.clone(),
-                    event
-                        .sides
-                        .as_ref()
-                        .map(|(home, away)| EventSides::new(home.clone(), away.clone())),
+                    event.sides.clone(),
                     event.starts_at,
                     carriers,
                 )
@@ -381,46 +377,13 @@ impl ChannelCatalog {
             .collect()
     }
 
-    /// Measures how many catalogued Channels became Events, through the same
-    /// derivation `events_page` reads.
-    pub(crate) fn event_coverage(&self, m3u_acquired_at: DateTime<Utc>) -> EventCoverage {
-        let inputs = event_inputs(&self.flat);
-        let derivation = EventIndex::derive_with_report(&inputs, m3u_acquired_at);
-        let mut coverage = EventCoverage {
-            live_channels: inputs.len(),
-            events: derivation.index.len(),
-            two_sided_listings: derivation.two_sided_listings,
-            ..EventCoverage::default()
-        };
-        let mut event_groups = HashSet::new();
-        for (input, shape) in inputs.iter().zip(&derivation.shapes) {
-            let Some(shape) = shape else { continue };
-            event_groups.insert(input.group);
-            *match shape {
-                Shape::TimeFirst => &mut coverage.time_first_channels,
-                Shape::StatusFirst => &mut coverage.status_first_channels,
-                Shape::SlotSuffixed => &mut coverage.slot_suffixed_channels,
-            } += 1;
-        }
-        coverage.events_with_several_carriers = (0..derivation.index.len())
-            .filter(|index| derivation.index.get(*index).carriers.len() > 1)
-            .count();
-        for (input, _) in inputs
-            .iter()
-            .zip(&derivation.shapes)
-            .filter(|(input, shape)| shape.is_none() && event_groups.contains(&input.group))
-        {
-            // A name carrying a URL-like value never becomes an Event and is
-            // never shown: it is counted instead.
-            if input.name.contains("://") {
-                coverage.unparsed_with_url_in_event_groups += 1;
-            } else {
-                coverage
-                    .unparsed_in_event_groups
-                    .push(input.name.to_owned());
-            }
-        }
-        coverage
+    /// The Channel names Events are derived from, by Channel position.
+    pub(crate) fn event_channel_names(&self) -> Vec<ChannelName<'_>> {
+        event_inputs(&self.flat)
+    }
+
+    pub(crate) fn events(&self) -> &EventIndex {
+        &self.events
     }
 
     pub(crate) fn search(&self, request: &SearchRequest) -> Result<SearchResults, CoreError> {

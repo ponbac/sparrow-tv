@@ -3,6 +3,7 @@
 //! `event_coverage` example does.
 
 use std::{
+    collections::BTreeSet,
     fmt::{self, Debug, Formatter},
     io::BufRead,
 };
@@ -11,12 +12,11 @@ use chrono::{DateTime, Utc};
 
 use crate::{
     ParseFailure, SafeFailure, SourceConfiguration, SourceConfigurationInput,
-    catalog::ChannelCatalog, m3u,
+    catalog::ChannelCatalog, events::Shape, m3u,
 };
 
-/// How much of a playlist became Events, measured through the same parse and
-/// derivation a published Channel Catalog uses. Its `Debug` output holds
-/// counts only.
+/// How much of a playlist became Events, read from the Events a published
+/// Channel Catalog derives. Its `Debug` output holds counts only.
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct EventCoverage {
     pub live_channels: usize,
@@ -25,9 +25,10 @@ pub struct EventCoverage {
     pub slot_suffixed_channels: usize,
     pub events: usize,
     pub events_with_several_carriers: usize,
+    /// Event Channels whose Event names two sides.
     pub two_sided_listings: usize,
     /// Names of the Channels in Channel Groups that hold Event Channels but
-    /// that did not parse as one: headers, idle slots and misses. Names that
+    /// that are not one: headers, idle slots and misses. Names that
     /// carry a URL-like value are left out and counted below.
     pub unparsed_in_event_groups: Vec<String>,
     /// How many unparsed names in those groups carry a URL-like value.
@@ -84,8 +85,49 @@ pub fn event_coverage(
         None::<String>,
     ))
     .expect("the coverage placeholder location is valid");
-    let generation = configuration.catalog_generation(&[0; 32], None);
+    let generation = configuration.catalog_generation(&[0; 32], acquired_at, None);
     let catalog =
         ChannelCatalog::from_parsed(&configuration, &parsed, None, generation, acquired_at);
-    Ok(catalog.event_coverage(acquired_at))
+    let channels = catalog.event_channel_names();
+    let events = catalog.events();
+
+    let mut coverage = EventCoverage {
+        live_channels: channels.len(),
+        events: events.len(),
+        ..EventCoverage::default()
+    };
+    let mut event_channels = BTreeSet::new();
+    let mut event_groups = BTreeSet::new();
+    for event in events.iter() {
+        if event.carriers.len() > 1 {
+            coverage.events_with_several_carriers += 1;
+        }
+        for carrier in &event.carriers {
+            event_channels.insert(carrier.channel_index);
+            event_groups.insert(channels[carrier.channel_index].group);
+            if event.sides.is_some() {
+                coverage.two_sided_listings += 1;
+            }
+            *match carrier.shape {
+                Shape::TimeFirst => &mut coverage.time_first_channels,
+                Shape::StatusFirst => &mut coverage.status_first_channels,
+                Shape::SlotSuffixed => &mut coverage.slot_suffixed_channels,
+            } += 1;
+        }
+    }
+    for (index, channel) in channels.iter().enumerate() {
+        if event_channels.contains(&index) || !event_groups.contains(&channel.group) {
+            continue;
+        }
+        // A name carrying a URL-like value never becomes an Event and is
+        // never shown: it is counted instead.
+        if channel.name.contains("://") {
+            coverage.unparsed_with_url_in_event_groups += 1;
+        } else {
+            coverage
+                .unparsed_in_event_groups
+                .push(channel.name.to_owned());
+        }
+    }
+    Ok(coverage)
 }
