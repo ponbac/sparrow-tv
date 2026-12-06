@@ -11,12 +11,12 @@ const EVENT_KEY_PREFIX: &str = "ev1_";
 
 /// The opaque key of one Event within one device's Channel Catalog.
 ///
-/// Each Event in a catalog has its own key, derived from the Event's
-/// earliest start and the exact text its Listings share. A refresh keeps it
-/// while both are unchanged, so a Carrier with an earlier start moves it;
-/// other Events coming and going never move it, and it never passes to
-/// another Contest. Listing order never
-/// matters. A key identifies an Event on this device only: it promises
+/// Each Event in a catalog has its own key. The key is a function of the
+/// Event's normalized match text (its sides or title) and its earliest start,
+/// and of nothing else: a refresh keeps it while both are unchanged, a
+/// Carrier with an earlier start moves it, and other Events coming and going
+/// never move it. It identifies text and a start, not a Contest. Listing
+/// order never matters. A key identifies an Event on this device only: it promises
 /// nothing about another device's catalog, and it holds no source data.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EventKey(SharedText);

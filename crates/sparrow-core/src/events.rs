@@ -22,7 +22,7 @@ mod zone;
 use listing::Listing;
 pub(crate) use listing::Shape;
 
-const EVENT_KEY_DOMAIN: &[u8] = b"sparrow-event-key-v3\0";
+const EVENT_KEY_DOMAIN: &[u8] = b"sparrow-event-key-v4\0";
 /// How far after an Event's earliest start a listing with two sides may
 /// start and still join it: services open with studio pre-shows.
 const SIDED_START_SPREAD: Duration = Duration::minutes(45);
@@ -67,15 +67,18 @@ impl EventIndex {
     /// whose bytes were first acquired at `acquired_at`. Each listing takes
     /// the year that puts its day nearest that time.
     pub(crate) fn derive(channels: &[ChannelName<'_>], acquired_at: DateTime<Utc>) -> Self {
-        let listings = channels.iter().enumerate().filter_map(|(index, channel)| {
-            Listing::parse(channel.name, channel.group_name, acquired_at)
-                .map(|listing| (index, listing))
-        });
-        let candidates: Vec<Candidate> = listings
-            .filter_map(|(index, listing)| {
-                Candidate::new(index, &listing, channels[index].group_name)
-            })
-            .collect();
+        let mut groups: BTreeMap<u32, GroupName<'_>> = BTreeMap::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for (index, channel) in channels.iter().enumerate() {
+            let group = groups
+                .entry(channel.group)
+                .or_insert_with(|| GroupName::new(channel.group_name));
+            if let Some(candidate) = Listing::parse(channel.name, group, acquired_at)
+                .and_then(|listing| Candidate::new(index, &listing, group))
+            {
+                candidates.push(candidate);
+            }
+        }
         Self {
             events: assemble(&candidates).into_boxed_slice(),
         }
@@ -114,26 +117,75 @@ struct Candidate {
     channel_index: usize,
     shape: Shape,
     starts_at: DateTime<Utc>,
-    /// Everything two listings must share, exactly, to be one Event: the
-    /// normalized sides, or the normalized title. It depends on this listing
-    /// and its own Channel Group's name only.
-    match_text: String,
+    match_text: MatchText,
     title: String,
     sides: Option<(String, String)>,
     service: Option<String>,
+}
+
+/// Everything two listings must share, exactly, to be one Event: the
+/// normalized sides, or the normalized title. It depends on the listing and
+/// its own Channel Group's name only. The sides are a pair of fields, never
+/// one joined text, so no text can imitate the boundary between them, and a
+/// title never equals a pair.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum MatchText {
+    Title(String),
+    Sides(String, String),
+}
+
+/// A Channel Group's name read once as words, in segments separated by `|`
+/// with or without spaces around it. Both the Service Label and a
+/// slot-suffixed listing's zone read the name through it.
+struct GroupName<'a> {
+    words: Vec<&'a str>,
+    normalized: Vec<String>,
+    /// The index of the first word of each segment.
+    heads: Vec<usize>,
+}
+
+impl<'a> GroupName<'a> {
+    fn new(name: &'a str) -> Self {
+        let mut words = Vec::new();
+        let mut heads = Vec::new();
+        for segment in name.split('|') {
+            let start = words.len();
+            words.extend(segment.split_whitespace());
+            if words.len() > start {
+                heads.push(start);
+            }
+        }
+        let normalized = words
+            .iter()
+            .map(|word| normalize_identity_field(word))
+            .collect();
+        Self {
+            words,
+            normalized,
+            heads,
+        }
+    }
+
+    /// The zone of the country code that ends the name, when it has one.
+    fn trailing_zone(&self) -> Option<zone::Zone> {
+        self.words
+            .last()
+            .filter(|word| word.len() == 2)
+            .and_then(|word| zone::Zone::for_country(word))
+    }
 }
 
 impl Candidate {
     /// Splits the Service Label off the listing and builds its match text.
     /// A listing whose subject is a placeholder, or normalizes to nothing,
     /// is not an Event.
-    fn new(channel_index: usize, listing: &Listing<'_>, group_name: &str) -> Option<Self> {
+    fn new(channel_index: usize, listing: &Listing<'_>, group: &GroupName<'_>) -> Option<Self> {
         let words: Vec<&str> = listing.body.split_whitespace().collect();
         let subject_len = match listing.sides {
             Some((_, away)) => away.split_whitespace().count(),
             None => words.len(),
         };
-        let label_len = service_label_len(&words[words.len() - subject_len..], group_name);
+        let label_len = service_label_len(&words[words.len() - subject_len..], group);
         let (kept, label) = words.split_at(words.len() - label_len);
         let title = kept.join(" ");
         let service = (!label.is_empty()).then(|| label.join(" "));
@@ -152,14 +204,14 @@ impl Candidate {
                 {
                     return None;
                 }
-                (format!("2\0{home_key}\0{away_key}"), Some((home, away)))
+                (MatchText::Sides(home_key, away_key), Some((home, away)))
             }
             None => {
                 let key = normalize_identity_field(&title);
                 if key.is_empty() || is_placeholder_title(&key) {
                     return None;
                 }
-                (format!("1\0{key}"), None)
+                (MatchText::Title(key), None)
             }
         };
         Some(Self {
@@ -196,28 +248,14 @@ impl Candidate {
 /// head of the name or of one of its segments (the service name, said with or
 /// without the country), or ends at its tail: the final word, or, when that
 /// word is a country code with a known zone, the word before it.
-fn service_label_len(subject: &[&str], group_name: &str) -> usize {
-    let mut name: Vec<String> = Vec::new();
-    let mut heads: Vec<usize> = Vec::new();
-    for segment in group_name.split('|') {
-        let words: Vec<String> = segment
-            .split_whitespace()
-            .map(normalize_identity_field)
-            .collect();
-        if !words.is_empty() {
-            heads.push(name.len());
-            name.extend(words);
-        }
-    }
+fn service_label_len(subject: &[&str], group: &GroupName<'_>) -> usize {
+    let name = &group.normalized;
     let subject: Vec<String> = subject
         .iter()
         .map(|word| normalize_identity_field(word))
         .collect();
-    let without_country = group_name
-        .split_whitespace()
-        .next_back()
-        .filter(|last| name.len() > 1 && zone::Zone::for_country(last).is_some())
-        .map(|_| &name[..name.len() - 1]);
+    let without_country =
+        (name.len() > 1 && group.trailing_zone().is_some()).then(|| &name[..name.len() - 1]);
     let at_tail = [Some(&name[..]), without_country]
         .into_iter()
         .flatten()
@@ -230,7 +268,8 @@ fn service_label_len(subject: &[&str], group_name: &str) -> usize {
             let (first, rest) = subject[subject.len() - len..]
                 .split_first()
                 .expect("a run has a word");
-            heads
+            group
+                .heads
                 .iter()
                 .any(|&head| name[head] == *first && is_in_order(rest, &name[head + 1..]))
         })
@@ -278,14 +317,27 @@ fn starts_with_placeholder(side: &str) -> bool {
     side.split(' ').next().is_some_and(is_placeholder_word)
 }
 
-/// A title made only of placeholders, alone or as a pair around a
-/// separator (`TBD`, `TBD - TBA`).
+/// A title made only of placeholders (`TBD`, `TBD TBA`), or of placeholders
+/// joined by connectors (`TBD - TBA`, `TBD VS TBA`). A connector is `vs`,
+/// `at` or a word without letters or digits, and only between two
+/// placeholders: `At X` is a title.
 fn is_placeholder_title(title: &str) -> bool {
-    let mut words = title
-        .split(' ')
-        .filter(|word| !matches!(*word, "vs" | "at") && word.chars().any(char::is_alphanumeric))
-        .peekable();
-    words.peek().is_some() && words.all(is_placeholder_word)
+    let mut after_placeholder = false;
+    let mut after_connector = false;
+    for word in title.split(' ') {
+        if is_placeholder_word(word) {
+            after_placeholder = true;
+            after_connector = false;
+        } else if after_placeholder
+            && !after_connector
+            && (matches!(word, "vs" | "at") || !word.chars().any(char::is_alphanumeric))
+        {
+            after_connector = true;
+        } else {
+            return false;
+        }
+    }
+    after_placeholder && !after_connector
 }
 
 /// Merges listings into Events and gives each its key.
@@ -296,7 +348,7 @@ fn is_placeholder_title(title: &str) -> bool {
 /// equivalence, so a listing can fit only one Event, and the result depends
 /// on content alone, never on playlist order or on other match texts.
 fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
-    let mut by_text: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_text: BTreeMap<&MatchText, Vec<usize>> = BTreeMap::new();
     for (position, candidate) in candidates.iter().enumerate() {
         by_text
             .entry(&candidate.match_text)
@@ -373,15 +425,28 @@ fn event_record(candidates: &[Candidate], cluster: &[usize]) -> EventRecord {
     }
 }
 
-/// An Event key hashes the Event's match text and earliest start, and
-/// nothing about any other Event. Two Events never share both. It is not
-/// scoped to a Source Configuration and is promised only within one device's
-/// catalog.
-fn event_key(starts_at: DateTime<Utc>, match_text: &str) -> EventKey {
+/// An Event key is a function of the Event's match text and earliest start,
+/// and of nothing else, so no other Event can move it. Two Events never share
+/// both. The match text is hashed as its kind and each field length-prefixed,
+/// so no text can imitate a boundary. It is not scoped to a Source
+/// Configuration and is promised only within one device's catalog.
+fn event_key(starts_at: DateTime<Utc>, match_text: &MatchText) -> EventKey {
     let mut hasher = Hasher::new();
     hasher.update(EVENT_KEY_DOMAIN);
     hasher.update(&starts_at.timestamp().to_le_bytes());
-    hasher.update(&(match_text.len() as u64).to_le_bytes());
-    hasher.update(match_text.as_bytes());
+    let fields: &[&String] = match match_text {
+        MatchText::Title(title) => {
+            hasher.update(&[1]);
+            &[title]
+        }
+        MatchText::Sides(home, away) => {
+            hasher.update(&[2]);
+            &[home, away]
+        }
+    };
+    for field in fields {
+        hasher.update(&(field.len() as u64).to_le_bytes());
+        hasher.update(field.as_bytes());
+    }
     EventKey::from_digest(hasher.finalize().as_bytes())
 }

@@ -14,16 +14,19 @@
 
 use chrono::{DateTime, NaiveTime, Utc};
 
-use super::zone::{Zone, nearest_instant};
+use super::{
+    GroupName,
+    zone::{Zone, nearest_instant},
+};
 
-/// The separators that may split a name into two sides, by kind, strongest
-/// kind first. The strongest kind a name contains decides, and it must occur
-/// exactly once; otherwise the name states no sides.
-const TIME_FIRST_SEPARATORS: [&[&str]; 3] = [&[" \u{2027} "], VERSUS, &[" at "]];
+/// The words that may split a name into two sides, by kind, strongest kind
+/// first. The strongest kind a name contains decides, and it must occur
+/// exactly once as a word; otherwise the name states no sides.
+const TIME_FIRST_SEPARATORS: [&[&str]; 3] = [&["\u{2027}"], VERSUS, &["at"]];
 /// A slot title uses ` - ` inside its own words, so only explicit separators
 /// split it.
-const SLOT_SEPARATORS: [&[&str]; 2] = [&[" \u{2027} "], VERSUS];
-const VERSUS: &[&str] = &[" VS ", " vs ", " Vs "];
+const SLOT_SEPARATORS: [&[&str]; 2] = [&["\u{2027}"], VERSUS];
+const VERSUS: &[&str] = &["VS", "vs", "Vs"];
 const STATUSES: [&str; 3] = ["LIVE", "NEXT", "ENDED"];
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -54,10 +57,14 @@ pub(super) struct Listing<'a> {
 }
 
 impl<'a> Listing<'a> {
-    /// Reads a Channel name. `group` is its Channel Group, whose trailing
-    /// country code gives a slot-suffixed listing its zone. A listing takes
-    /// the year that puts its day nearest `acquired_at`.
-    pub(super) fn parse(name: &'a str, group: &str, acquired_at: DateTime<Utc>) -> Option<Self> {
+    /// Reads a Channel name. `group` is its Channel Group's name, whose
+    /// trailing country code gives a slot-suffixed listing its zone. A
+    /// listing takes the year that puts its day nearest `acquired_at`.
+    pub(super) fn parse(
+        name: &'a str,
+        group: &GroupName<'_>,
+        acquired_at: DateTime<Utc>,
+    ) -> Option<Self> {
         let name = name.trim();
         if name.contains("://") {
             return None;
@@ -113,17 +120,13 @@ fn parse_time_first<'a>(
 fn parse_slot_suffixed<'a>(
     time: NaiveTime,
     rest: &'a str,
-    group: &str,
+    group: &GroupName<'_>,
     acquired_at: DateTime<Utc>,
 ) -> Option<Listing<'a>> {
     let (before_slot, _slot) = rest.rsplit_once(" - ")?;
     let (title, date) = before_slot.rsplit_once(' ')?;
     let (day, month) = parse_day_month(date)?;
-    let zone = group
-        .split_whitespace()
-        .next_back()
-        .filter(|token| token.len() == 2)
-        .and_then(Zone::for_country)?;
+    let zone = group.trailing_zone()?;
     Listing::new(
         Shape::SlotSuffixed,
         nearest_instant(zone, day, month, time, acquired_at)?,
@@ -176,22 +179,24 @@ fn parse_stated_time(when: &str, acquired_at: DateTime<Utc>) -> Option<DateTime<
     nearest_instant(zone, day, u32::try_from(month).ok()? + 1, time, acquired_at)
 }
 
-/// Finds the home and away sides around the one separator of the strongest
-/// kind the body contains.
+/// Finds the home and away sides around the one separator word of the
+/// strongest kind the body contains. Separators are counted as words, so two
+/// adjacent ones (`A VS VS B`) are two.
 fn find_sides<'a>(body: &'a str, separators: &[&[&str]]) -> Option<(&'a str, &'a str)> {
+    let words: Vec<(usize, &str)> = body
+        .split_whitespace()
+        .map(|word| (word.as_ptr() as usize - body.as_ptr() as usize, word))
+        .collect();
     for kind in separators {
-        let mut found = kind.iter().flat_map(|separator| {
-            body.match_indices(separator)
-                .map(move |(index, _)| (index, index + separator.len()))
-        });
-        let Some((home_end, away_start)) = found.next() else {
+        let mut found = words.iter().filter(|(_, word)| kind.contains(word));
+        let Some(&(start, separator)) = found.next() else {
             continue;
         };
         if found.next().is_some() {
             return None;
         }
-        let home = body[..home_end].trim();
-        let away = body[away_start..].trim();
+        let home = body[..start].trim();
+        let away = body[start + separator.len()..].trim();
         return (!home.is_empty() && !away.is_empty()).then_some((home, away));
     }
     None
