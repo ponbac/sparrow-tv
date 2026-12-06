@@ -344,7 +344,7 @@ pub enum WatchHistoryState {
     Ready(Arc<WatchHistory>),
     /// This build cannot read the files, or they could not be read safely:
     /// recording is off for the run. A write that fails later leaves the
-    /// state as it is.
+    /// state as it is, so a history that loaded stays clearable.
     Off,
 }
 

@@ -116,6 +116,8 @@ impl DiagnosticCopy {
 }
 
 impl SourceFlow {
+    /// Enabled once Watch History loaded, whatever its record count: an open
+    /// viewing's checkpoint can exist before any record closes.
     pub(super) fn clear_control(&self, history: &WatchHistoryState) -> ClearHistoryControl {
         match history {
             WatchHistoryState::Loading => ClearHistoryControl::Loading,

@@ -164,13 +164,16 @@ impl Recorder {
 
     /// Drops the open viewing after Watch History was cleared: the rest of
     /// its stretch is not recorded, and the next confirmed picture opens a
-    /// new viewing.
+    /// new viewing. A gap in a viewing the owner asked to forget is better
+    /// than a record that mixes cleared and new time.
     pub(crate) fn forget(&mut self) {
         self.open = None;
     }
 
     /// The open viewing's checkpoint may be gone. Returns the last one
     /// written, to write again exactly as it was; nothing when none was.
+    /// It is not computed afresh: the clock could count playing time after a
+    /// picture loss still queued behind the clear.
     /// The viewing is marked unsaved, so the next tick or picture loss
     /// writes a current one.
     pub(crate) fn restore_checkpoint(&mut self) -> Option<RecorderEffect> {
