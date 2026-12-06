@@ -1431,7 +1431,13 @@ mod tests {
         ))
         .expect("config parses");
         let generation = config.catalog_generation(&[7; 32], None);
-        let catalog = ChannelCatalog::from_parsed(&config, &parsed, None, generation);
+        let catalog = ChannelCatalog::from_parsed(
+            &config,
+            &parsed,
+            None,
+            generation,
+            chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        );
         let page = catalog
             .channels_page(&ChannelQuery::all(PageRequest::first(
                 PageLimit::new(50).expect("limit valid"),

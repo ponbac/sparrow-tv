@@ -297,6 +297,7 @@ fn metadata_to_disk(metadata: &SnapshotMetadata) -> DiskMetadata {
         source: source_to_disk(metadata.source()),
         decoded_bytes: metadata.decoded_bytes(),
         checksum: *metadata.checksum(),
+        acquired_at: metadata.acquired_at(),
         validated_at: metadata.validated_at(),
         validators: validators_to_disk(metadata.validators()),
     }
@@ -325,6 +326,7 @@ fn candidate_to_core(
         source,
         candidate.metadata.decoded_bytes,
         candidate.metadata.checksum,
+        candidate.metadata.acquired_at,
         candidate.metadata.validated_at,
         validators,
     );

@@ -7,11 +7,13 @@ use crate::{
     domain::{
         CHANNEL_ID_PREFIX, CatalogGeneration, ChannelDetails, ChannelDirection, ChannelFamily,
         ChannelGroupView, ChannelIcon, ChannelId, ChannelQuality, ChannelQuery, ChannelSummary,
-        ChannelVariant, CoreError, CursorQueryHash, GuideProgramme, GuideWindowChannel,
-        GuideWindowQuery, Page, PageLimit, PageRequest, PageTextArena, ProgrammeSearchHit,
-        ProgrammeSummary, ResolvedPlaybackSource, ScheduleQuery, SearchRequest, SearchResults,
-        SearchTerm, SecretPlaybackLocation, SelectionPrefix, SourceConfiguration, TextSlot,
+        ChannelVariant, CoreError, CursorQueryHash, EventCarrier, EventCoverage, EventQuery,
+        EventSides, EventSummary, GuideProgramme, GuideWindowChannel, GuideWindowQuery, Page,
+        PageLimit, PageRequest, PageTextArena, ProgrammeSearchHit, ProgrammeSummary,
+        ResolvedPlaybackSource, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
+        SecretPlaybackLocation, SelectionPrefix, SourceConfiguration, TextSlot,
     },
+    events::{ChannelName, EventIndex, Shape},
     m3u::ParsedPlaylist,
     ports::{CatalogCacheMapping, SnapshotCandidate, SnapshotStore},
     xmltv::ParsedGuide,
@@ -38,23 +40,32 @@ const SCHEDULE_QUERY_TAG: u8 = 3;
 const CHANNEL_SEARCH_QUERY_TAG: u8 = 4;
 const PROGRAMME_SEARCH_QUERY_TAG: u8 = 5;
 const GUIDE_WINDOW_QUERY_TAG: u8 = 6;
+const EVENTS_QUERY_TAG: u8 = 7;
 const MAX_PAGE_ITEMS: usize = PageLimit::MAX as usize;
 const CHANNEL_ID_HEX_LEN: usize = CHANNEL_ID_PREFIX.len() + 64;
 
 pub(crate) struct ChannelCatalog {
     flat: FlatCatalog,
+    /// Derived from the catalogued Channel names, never from the EPG Source,
+    /// so a guide update keeps them.
+    events: Arc<EventIndex>,
 }
 
 impl ChannelCatalog {
+    /// Builds a catalog from a parsed M3U Source Snapshot. `m3u_acquired_at`
+    /// is when that snapshot's bytes were first acquired; Event listings take
+    /// their year from it.
     pub(crate) fn from_parsed(
         configuration: &SourceConfiguration,
         parsed: &ParsedPlaylist,
         guide: Option<&ParsedGuide>,
         generation: CatalogGeneration,
+        m3u_acquired_at: DateTime<Utc>,
     ) -> Self {
-        Self {
-            flat: FlatCatalog::from_parsed(configuration, parsed, guide, generation),
-        }
+        Self::with_derived_events(
+            FlatCatalog::from_parsed(configuration, parsed, guide, generation),
+            m3u_acquired_at,
+        )
     }
 
     pub(crate) fn from_parsed_with_existing_guide(
@@ -62,15 +73,17 @@ impl ChannelCatalog {
         parsed: &ParsedPlaylist,
         existing: &ChannelCatalog,
         generation: CatalogGeneration,
+        m3u_acquired_at: DateTime<Utc>,
     ) -> Self {
-        Self {
-            flat: FlatCatalog::from_parsed_with_existing_guide(
+        Self::with_derived_events(
+            FlatCatalog::from_parsed_with_existing_guide(
                 configuration,
                 parsed,
                 &existing.flat,
                 generation,
             ),
-        }
+            m3u_acquired_at,
+        )
     }
 
     pub(crate) fn with_updated_guide(
@@ -80,24 +93,37 @@ impl ChannelCatalog {
     ) -> Self {
         Self {
             flat: self.flat.with_updated_guide(guide, generation),
+            events: Arc::clone(&self.events),
         }
     }
 
+    /// Opens a processed catalog copy. Events are not part of that copy; they
+    /// are derived again from its Channel names, which takes milliseconds.
     pub(crate) fn open_from_cache(
         store: &dyn SnapshotStore,
         key: &[u8; 32],
         candidates: &[&SnapshotCandidate],
         generation: CatalogGeneration,
+        m3u_acquired_at: DateTime<Utc>,
         is_cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> Option<Self> {
         FlatCatalog::open_with_store(store, key, candidates, generation, is_cancelled)
-            .map(|flat| Self { flat })
+            .map(|flat| Self::with_derived_events(flat, m3u_acquired_at))
     }
 
     pub(crate) fn promote_to_mapping(&self, mapping: CatalogCacheMapping) -> Option<Self> {
-        self.flat
-            .promote_to_mapping(mapping)
-            .map(|flat| Self { flat })
+        self.flat.promote_to_mapping(mapping).map(|flat| Self {
+            flat,
+            events: Arc::clone(&self.events),
+        })
+    }
+
+    fn with_derived_events(flat: FlatCatalog, m3u_acquired_at: DateTime<Utc>) -> Self {
+        let events = EventIndex::derive(&event_inputs(&flat), m3u_acquired_at);
+        Self {
+            flat,
+            events: Arc::new(events),
+        }
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
@@ -306,6 +332,94 @@ impl ChannelCatalog {
             guide_window_query_hash(query),
             |range| self.project_guide_window_range(range, query),
         ))
+    }
+
+    /// Returns the Events that start within the query's window, by start.
+    pub(crate) fn events_page(&self, query: &EventQuery) -> Result<Page<EventSummary>, CoreError> {
+        Page::from_range_window(
+            self.generation(),
+            self.events
+                .starting_within(query.starts_at(), query.ends_at()),
+            query.page(),
+            events_query_hash(query),
+            |range| self.project_events(range),
+        )
+    }
+
+    fn project_events(&self, range: Range<usize>) -> Arc<[EventSummary]> {
+        range
+            .map(|index| {
+                let event = self.events.get(index);
+                let channel_indices: Vec<usize> = event
+                    .carriers
+                    .iter()
+                    .map(|carrier| carrier.channel_index)
+                    .collect();
+                let channels = channel_indices
+                    .chunks(MAX_PAGE_ITEMS)
+                    .flat_map(|chunk| self.project_channels_indices(chunk).to_vec());
+                let carriers = event
+                    .carriers
+                    .iter()
+                    .zip(channels)
+                    .map(|(carrier, channel)| {
+                        EventCarrier::new(channel, carrier.service.clone(), carrier.starts_at)
+                    })
+                    .collect();
+                EventSummary::new(
+                    event.key.clone(),
+                    event.title.clone(),
+                    event
+                        .sides
+                        .as_ref()
+                        .map(|(home, away)| EventSides::new(home.clone(), away.clone())),
+                    event.starts_at,
+                    carriers,
+                )
+            })
+            .collect()
+    }
+
+    /// Measures how many catalogued Channels became Events, through the same
+    /// derivation `events_page` reads.
+    pub(crate) fn event_coverage(&self, m3u_acquired_at: DateTime<Utc>) -> EventCoverage {
+        let inputs = event_inputs(&self.flat);
+        let derivation = EventIndex::derive_with_report(&inputs, m3u_acquired_at);
+        let mut coverage = EventCoverage {
+            live_channels: inputs.len(),
+            events: derivation.index.len(),
+            two_sided_listings: derivation.two_sided_listings,
+            ..EventCoverage::default()
+        };
+        let mut event_groups = HashSet::new();
+        for (input, shape) in inputs.iter().zip(&derivation.shapes) {
+            let Some(shape) = shape else { continue };
+            event_groups.insert(input.group);
+            *match shape {
+                Shape::TimeFirst => &mut coverage.time_first_channels,
+                Shape::StatusFirst => &mut coverage.status_first_channels,
+                Shape::SlotSuffixed => &mut coverage.slot_suffixed_channels,
+            } += 1;
+        }
+        coverage.events_with_several_carriers = (0..derivation.index.len())
+            .filter(|index| derivation.index.get(*index).carriers.len() > 1)
+            .count();
+        for (input, _) in inputs
+            .iter()
+            .zip(&derivation.shapes)
+            .filter(|(input, shape)| shape.is_none() && event_groups.contains(&input.group))
+        {
+            // A name carrying a URL-like value never becomes an Event and is
+            // never shown: it is counted instead.
+            if input.name.contains("://") {
+                coverage.unparsed_with_url_in_event_groups += 1;
+            } else {
+                coverage
+                    .unparsed_in_event_groups
+                    .push(input.name.to_owned());
+            }
+        }
+        coverage
     }
 
     pub(crate) fn search(&self, request: &SearchRequest) -> Result<SearchResults, CoreError> {
@@ -810,8 +924,21 @@ impl ChannelCatalog {
         mapping: CatalogCacheMapping,
         generation: CatalogGeneration,
     ) -> Option<Self> {
-        FlatCatalog::from_mapping(mapping, generation).map(|flat| Self { flat })
+        FlatCatalog::from_mapping(mapping, generation)
+            .map(|flat| Self::with_derived_events(flat, DateTime::<Utc>::UNIX_EPOCH))
     }
+}
+
+fn event_inputs(flat: &FlatCatalog) -> Vec<ChannelName<'_>> {
+    flat.channels_hot()
+        .iter()
+        .enumerate()
+        .map(|(index, channel)| ChannelName {
+            name: flat.channel_name(index),
+            group: channel.group_index.get(),
+            group_name: flat.group_name(channel.group_index.get() as usize),
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -922,6 +1049,19 @@ fn guide_window_query_hash(query: &GuideWindowQuery) -> CursorQueryHash {
             hasher.update(&[0]);
         }
     }
+    for instant in [query.starts_at(), query.ends_at()] {
+        hasher.update(&instant.timestamp().to_le_bytes());
+        hasher.update(&instant.timestamp_subsec_nanos().to_le_bytes());
+    }
+    CursorQueryHash::new(*hasher.finalize().as_bytes())
+}
+
+/// Scopes an Event cursor to its window, so a continuation cannot be replayed
+/// against another one.
+fn events_query_hash(query: &EventQuery) -> CursorQueryHash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(CURSOR_QUERY_DOMAIN);
+    hasher.update(&[EVENTS_QUERY_TAG]);
     for instant in [query.starts_at(), query.ends_at()] {
         hasher.update(&instant.timestamp().to_le_bytes());
         hasher.update(&instant.timestamp_subsec_nanos().to_le_bytes());

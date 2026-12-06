@@ -389,10 +389,21 @@ fn incremental_epg_and_m3u_rebuilds_are_byte_identical_to_full_from_parsed() {
     let updated_playlist = ParsedPlaylist::from_channels(updated_channels);
 
     // 1. M3U-only -> with_updated_guide must be byte-for-byte identical to full from_parsed.
-    let m3u_only = ChannelCatalog::from_parsed(&config, &initial_playlist, None, generation(1));
+    let m3u_only = ChannelCatalog::from_parsed(
+        &config,
+        &initial_playlist,
+        None,
+        generation(1),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+    );
     let updated_epg = m3u_only.with_updated_guide(&guide, generation(2));
-    let full_initial =
-        ChannelCatalog::from_parsed(&config, &initial_playlist, Some(&guide), generation(2));
+    let full_initial = ChannelCatalog::from_parsed(
+        &config,
+        &initial_playlist,
+        Some(&guide),
+        generation(2),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+    );
     assert_eq!(updated_epg.as_bytes(), full_initial.as_bytes());
 
     // 2. Existing catalog (containing unmatched EPG programmes in cold tables) + new M3U
@@ -402,9 +413,15 @@ fn incremental_epg_and_m3u_rebuilds_are_byte_identical_to_full_from_parsed() {
         &updated_playlist,
         &updated_epg,
         generation(3),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     );
-    let full_updated =
-        ChannelCatalog::from_parsed(&config, &updated_playlist, Some(&guide), generation(3));
+    let full_updated = ChannelCatalog::from_parsed(
+        &config,
+        &updated_playlist,
+        Some(&guide),
+        generation(3),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+    );
     assert_eq!(rematched.as_bytes(), full_updated.as_bytes());
 }
 
@@ -434,6 +451,7 @@ fn equal_ranked_programme_search_hits_follow_channel_id_order_across_page_bounda
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     );
     let catalog_order_ids = cat.channel_ids_in_order();
     let mut id_sorted = catalog_order_ids.clone();
@@ -486,6 +504,7 @@ fn standalone_programme_search_deduplicates_shared_long_descriptions_in_page_are
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     );
     let page = cat
         .search_programmes(
@@ -560,6 +579,7 @@ fn compact_programme_projections_bound_ascii_and_multibyte_utf8_titles() {
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     );
 
     let window = cat
@@ -1062,6 +1082,7 @@ fn schedule_overlap_index_preserves_long_running_programmes_and_resets_per_chann
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     );
     let ids = cat
         .channels_page(&ChannelQuery::all(PageRequest::first(
@@ -1150,6 +1171,7 @@ fn schedule_overlap_index_locates_deep_history_in_logarithmic_probes() {
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     );
     let mut schedules = [
         cat.flat.channel_schedule_range(0),
@@ -1280,6 +1302,7 @@ fn channel_icons_survive_a_mapped_reopen_and_reach_search_and_guide_rows() {
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation(1),
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     );
     let reopened = ChannelCatalog::from_cache_mapping(
         crate::ports::CatalogCacheMapping::new(built.as_bytes().to_vec()),
@@ -1389,6 +1412,7 @@ fn catalog(parsed: Vec<ParsedChannel>, generation: CatalogGeneration) -> Channel
         &ParsedPlaylist::from_channels(parsed),
         None,
         generation,
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     )
 }
 
@@ -1440,6 +1464,7 @@ fn rich_catalog(generation: CatalogGeneration) -> ChannelCatalog {
         &ParsedPlaylist::from_channels(channels),
         Some(&guide),
         generation,
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     )
 }
 

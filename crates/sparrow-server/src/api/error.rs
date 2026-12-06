@@ -148,6 +148,8 @@ const fn input_field(field: InputField) -> &'static str {
         InputField::GuideWindowStartsAt => "guide-starts-at",
         InputField::GuideWindowEndsAt => "guide-ends-at",
         InputField::ScheduleFrom => "schedule-from",
+        InputField::EventWindowStartsAt => "event-starts-at",
+        InputField::EventWindowEndsAt => "event-ends-at",
         InputField::SearchTerm => "search-term",
         InputField::PageLimit => "page-limit",
         InputField::PageCursor => "page-cursor",

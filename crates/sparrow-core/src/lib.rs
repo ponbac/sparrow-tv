@@ -7,6 +7,7 @@
 mod catalog;
 mod core;
 mod domain;
+mod events;
 mod identity;
 mod m3u;
 mod ports;
@@ -30,7 +31,8 @@ pub use core::{
 pub use domain::{
     CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
     ChannelGroupFilter, ChannelGroupView, ChannelIcon, ChannelId, ChannelQuality, ChannelQuery,
-    ChannelSummary, ChannelVariant, CoreError, CoreEvent, EpgFailureKind, GuideProgramme,
+    ChannelSummary, ChannelVariant, CoreError, CoreEvent, EpgFailureKind, EventCarrier,
+    EventCoverage, EventKey, EventQuery, EventSides, EventSummary, GuideProgramme,
     GuideWindowChannel, GuideWindowQuery, InputField, InputReason, LifecycleSignal, M3uFailureKind,
     Page, PageCursor, PageLimit, PageRequest, ProgrammeSearchHit, ProgrammeSummary,
     RedactedSourceConfiguration, RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger,

@@ -116,6 +116,7 @@ impl SnapshotStore for MemorySnapshotStore {
             snapshot.metadata.source(),
             snapshot.metadata.decoded_bytes(),
             *snapshot.metadata.checksum(),
+            snapshot.metadata.acquired_at(),
             revalidation.validated_at(),
             revalidation.validators().clone(),
         );

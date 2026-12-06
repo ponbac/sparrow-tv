@@ -12,9 +12,11 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 use url::Url;
 
+mod events;
 mod programmes;
 mod text;
 
+pub use events::{EventCarrier, EventCoverage, EventKey, EventQuery, EventSides, EventSummary};
 use programmes::parse_instant;
 pub use programmes::{
     GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit, ProgrammeSummary,
@@ -277,6 +279,8 @@ pub enum InputField {
     GuideWindowStartsAt,
     GuideWindowEndsAt,
     ScheduleFrom,
+    EventWindowStartsAt,
+    EventWindowEndsAt,
     SearchTerm,
     PageLimit,
     PageCursor,
@@ -292,6 +296,8 @@ impl Display for InputField {
             InputField::GuideWindowStartsAt => "guide window start",
             InputField::GuideWindowEndsAt => "guide window end",
             InputField::ScheduleFrom => "schedule start",
+            InputField::EventWindowStartsAt => "event window start",
+            InputField::EventWindowEndsAt => "event window end",
             InputField::SearchTerm => "search term",
             InputField::PageLimit => "page limit",
             InputField::PageCursor => "page cursor",

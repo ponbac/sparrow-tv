@@ -3,7 +3,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::layout::{DiskKind, MAX_VALIDATOR_BYTES, Slot};
 
-const MANIFEST_VERSION: u16 = 1;
+/// Version 2 adds `acquired_at`. Version 1 manifests stay readable: their
+/// validation time stands in as the acquisition time, and the next manifest
+/// written for those bytes keeps it.
+const MANIFEST_VERSION: u16 = 2;
+const LEGACY_MANIFEST_VERSION: u16 = 1;
 const POINTER_VERSION: u16 = 1;
 const DIGEST_HEX_BYTES: usize = 64;
 
@@ -38,6 +42,9 @@ pub(crate) struct DiskMetadata {
     pub(crate) source: DiskSource,
     pub(crate) decoded_bytes: u64,
     pub(crate) checksum: [u8; 32],
+    /// When these payload bytes were first acquired; never moved by
+    /// revalidation.
+    pub(crate) acquired_at: DateTime<Utc>,
     pub(crate) validated_at: DateTime<Utc>,
     pub(crate) validators: DiskValidators,
 }
@@ -55,6 +62,9 @@ struct ManifestDocument {
     source_key: String,
     decoded_bytes: u64,
     checksum: String,
+    /// Required from version 2; absent in version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acquired_at: Option<String>,
     validated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     etag: Option<String>,
@@ -85,6 +95,7 @@ pub(crate) fn encode_manifest(metadata: &DiskMetadata) -> Result<Vec<u8>, Manife
         source_key: encode_digest(&metadata.source.key),
         decoded_bytes: metadata.decoded_bytes,
         checksum: encode_digest(&metadata.checksum),
+        acquired_at: Some(canonical_timestamp(metadata.acquired_at)),
         validated_at: canonical_timestamp(metadata.validated_at),
         etag: metadata.validators.etag.clone(),
         last_modified: metadata.validators.last_modified.clone(),
@@ -95,14 +106,16 @@ pub(crate) fn encode_manifest(metadata: &DiskMetadata) -> Result<Vec<u8>, Manife
 pub(crate) fn decode_manifest(bytes: &[u8]) -> Result<DiskMetadata, ManifestError> {
     let document: ManifestDocument =
         serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid)?;
-    if document.version != MANIFEST_VERSION {
-        return Err(ManifestError::Invalid);
-    }
     let kind =
         DiskKind::parse_manifest_name(&document.source_kind).ok_or(ManifestError::Invalid)?;
     let source_key = decode_digest(&document.source_key)?;
     let checksum = decode_digest(&document.checksum)?;
     let validated_at = parse_canonical_timestamp(&document.validated_at)?;
+    let acquired_at = match (document.version, document.acquired_at) {
+        (MANIFEST_VERSION, Some(acquired_at)) => parse_canonical_timestamp(&acquired_at)?,
+        (LEGACY_MANIFEST_VERSION, None) => validated_at,
+        _ => return Err(ManifestError::Invalid),
+    };
     let validators = DiskValidators::new(document.etag, document.last_modified)?;
     Ok(DiskMetadata {
         source: DiskSource {
@@ -111,6 +124,7 @@ pub(crate) fn decode_manifest(bytes: &[u8]) -> Result<DiskMetadata, ManifestErro
         },
         decoded_bytes: document.decoded_bytes,
         checksum,
+        acquired_at,
         validated_at,
         validators,
     })
@@ -207,10 +221,13 @@ mod tests {
 
         for malformed in [
             canonical.replacen("{", "{\"unknown\":true,", 1),
-            canonical.replacen("\"version\":1", "\"version\":1,\"version\":1", 1),
-            canonical.replacen("\"version\":1", "\"version\":2", 1),
+            canonical.replacen("\"version\":2", "\"version\":2,\"version\":2", 1),
+            canonical.replacen("\"version\":2", "\"version\":3", 1),
+            canonical.replacen("\"version\":2", "\"version\":1", 1),
+            remove_acquired_at(&canonical),
             canonical.replacen("source_key\":\"00", "source_key\":\"AA", 1),
             canonical.replacen("T12:34:56.123456789Z", "T12:34:56.123456789+00:00", 1),
+            canonical.replacen("T08:00:00Z", "T08:00:00+00:00", 1),
         ] {
             assert!(matches!(
                 decode_manifest(malformed.as_bytes()),
@@ -238,6 +255,33 @@ mod tests {
     }
 
     #[test]
+    fn version_1_manifests_read_their_validation_time_as_the_acquisition_time() {
+        let current = encode_manifest(&fixture_metadata()).expect("fixture manifest encodes");
+        let current = String::from_utf8(current).expect("JSON is UTF-8");
+        let legacy = remove_acquired_at(&current).replacen("\"version\":2", "\"version\":1", 1);
+
+        let decoded = decode_manifest(legacy.as_bytes()).expect("a version 1 manifest decodes");
+        assert_eq!(decoded.acquired_at, decoded.validated_at);
+        assert_eq!(decoded.validated_at, fixture_metadata().validated_at);
+
+        let rewritten = encode_manifest(&decoded).expect("the legacy manifest re-encodes");
+        let rewritten = decode_manifest(&rewritten).expect("the rewritten manifest decodes");
+        assert!(rewritten == decoded);
+    }
+
+    fn remove_acquired_at(manifest: &str) -> String {
+        let start = manifest
+            .find(",\"acquired_at\":")
+            .expect("the manifest has an acquisition time");
+        let end = start
+            + 1
+            + manifest[start + 1..]
+                .find(',')
+                .expect("a field follows the acquisition time");
+        format!("{}{}", &manifest[..start], &manifest[end..])
+    }
+
+    #[test]
     fn validators_are_bounded_and_header_safe() {
         assert!(DiskValidators::new(Some("etag".to_owned()), None).is_ok());
         for invalid in [
@@ -260,6 +304,10 @@ mod tests {
             },
             decoded_bytes: 42,
             checksum: [1; 32],
+            acquired_at: Utc
+                .with_ymd_and_hms(2026, 8, 27, 8, 0, 0)
+                .single()
+                .expect("fixture timestamp"),
             validated_at: Utc
                 .with_ymd_and_hms(2026, 8, 29, 12, 34, 56)
                 .single()
