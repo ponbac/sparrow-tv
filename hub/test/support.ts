@@ -24,8 +24,8 @@ export function fakeModel(
   let inFlight = 0
   let peak = 0
   return {
-    modelId: 'fake/decisions',
-    promptVersion: 1,
+    cacheIdentity: 'fake/decisions\nquestion-1',
+    available: true,
     seen,
     peakInFlight: () => peak,
     async classifySport(input) {

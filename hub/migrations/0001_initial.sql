@@ -1,22 +1,17 @@
 -- Sparrow Hub schema, version 1.
 -- The Hub never stores Playback Sources, source locations, provider URLs or credentials.
+-- Sport ids are not constrained here: the wire and row parsers own that set, and
+-- SQLite cannot change a CHECK without rebuilding the table.
 
--- One row per cache key: SHA-256 hex of the model id, the prompt version and the exact
--- classifier input sent to the model (see README "Cache key"). A row exists only for a
--- completed classification; model errors are never cached as answers. `ready` is
--- final; `unknown` is a hit for 24 hours and may then be replaced.
+-- One row per cache key: SHA-256 hex of the model's cache identity (model id and the
+-- exact question) and the exact classifier input (see README "Cache key"). A row
+-- exists only for a completed classification; model errors are never cached as
+-- answers. Whether an answer is `ready` or `unknown` is decided when answering, from
+-- `confidence` and the configured threshold.
 CREATE TABLE event_enrichment (
   cache_key TEXT PRIMARY KEY NOT NULL CHECK (length(cache_key) = 64),
-  state TEXT NOT NULL CHECK (state IN ('ready', 'unknown')),
-  sport TEXT NOT NULL CHECK (sport IN (
-    'football', 'ice_hockey', 'handball', 'basketball', 'floorball', 'bandy',
-    'tennis', 'motorsport', 'winter', 'combat', 'golf', 'cue_darts',
-    'equestrian', 'american', 'volleyball', 'athletics', 'esports',
-    'other_sport', 'not_sport'
-  )),
+  sport TEXT NOT NULL,
   confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
-  model TEXT NOT NULL,
-  prompt_version INTEGER NOT NULL CHECK (prompt_version >= 1),
   classified_at TEXT NOT NULL
 ) STRICT;
 
@@ -29,19 +24,18 @@ CREATE TABLE enrichment_failure (
 ) STRICT;
 
 -- Follows: one row per (kind, Channel Group, normalized value). The higher `revision`
--- wins; on an equal revision `removed` wins. `group_key` is '' for kinds without a group.
+-- wins; on an equal revision `removed` wins. `channel_group` is the exact Channel
+-- Group of a channel Follow, where '' is the real "no group" value; other kinds have
+-- no group and store '', which cannot collide because `kind` is part of the key.
 CREATE TABLE follows (
   kind TEXT NOT NULL CHECK (kind IN ('team', 'phrase', 'sport', 'channel')),
-  group_key TEXT NOT NULL,
+  channel_group TEXT NOT NULL CHECK (kind = 'channel' OR channel_group = ''),
   value_key TEXT NOT NULL CHECK (length(value_key) >= 1),
-  group_name TEXT,
   value TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('active', 'removed')),
   revision INTEGER NOT NULL CHECK (revision >= 0),
   updated_at TEXT NOT NULL,
-  CHECK ((kind = 'channel') = (group_name IS NOT NULL)),
-  CHECK (group_key = coalesce(group_name, '')),
-  PRIMARY KEY (kind, group_key, value_key)
+  PRIMARY KEY (kind, channel_group, value_key)
 ) STRICT;
 
 -- Watch History in insertion order. `seq` backs the opaque cursor, so a record
@@ -59,14 +53,8 @@ CREATE TABLE watch_history (
   subject_home TEXT,
   subject_away TEXT,
   subject_label TEXT,
-  subject_sport TEXT CHECK (subject_sport IS NULL OR subject_sport IN (
-    'football', 'ice_hockey', 'handball', 'basketball', 'floorball', 'bandy',
-    'tennis', 'motorsport', 'winter', 'combat', 'golf', 'cue_darts',
-    'equestrian', 'american', 'volleyball', 'athletics', 'esports',
-    'other_sport', 'not_sport'
-  )),
+  subject_sport TEXT,
   subject_starts_at TEXT,
-  received_at TEXT NOT NULL,
   CHECK (subject_title IS NOT NULL OR (
     subject_home IS NULL AND subject_away IS NULL AND subject_label IS NULL
     AND subject_sport IS NULL AND subject_starts_at IS NULL

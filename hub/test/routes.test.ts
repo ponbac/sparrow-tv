@@ -1,5 +1,5 @@
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { handleRequest } from '../src/app'
 import { parseHubConfig } from '../src/config'
 
@@ -17,6 +17,10 @@ const enrichBody = JSON.stringify({
       group: 'XYZ Sport',
     },
   ],
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('Hub entry point', () => {
@@ -60,6 +64,17 @@ describe('Hub entry point', () => {
     })
     const cached = await env.DB.prepare('SELECT count(*) AS n FROM event_enrichment').first('n')
     expect(cached).toBe(0)
+  })
+
+  it('logs a defect with enough detail to tell a missing table, and no request content', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await env.DB.prepare('DROP TABLE follows').run()
+    const response = await worker('/v1/follows', { headers: { authorization: 'Bearer device-token-one' } })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: { code: 'internal', message: 'internal error' } })
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown)).toEqual([
+      { event: 'unhandled', route: '/v1/follows', error: 'Error', detail: ['no such table: follows', 'SQLITE_ERROR'] },
+    ])
   })
 
   it('distinguishes unknown routes from unsupported methods after authentication', async () => {

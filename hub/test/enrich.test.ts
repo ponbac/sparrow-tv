@@ -1,11 +1,22 @@
 import { env } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseHubConfig } from '../src/config'
 import { createD1EnrichmentCache } from '../src/d1-enrichment-cache'
-import { DecisionModelMalformed, DecisionModelTimeout } from '../src/decision-model'
-import { cacheKey, ENRICHMENT_POLICY, type CachedEnrichment } from '../src/enrichment'
+import {
+  DecisionModelMalformed,
+  DecisionModelRefused,
+  DecisionModelRejected,
+  DecisionModelTimeout,
+} from '../src/decision-model'
+import {
+  cacheKeyOf,
+  ENRICHMENT_POLICY,
+  enrichEvents,
+  type EnrichmentCache,
+  type StoredAnswer,
+} from '../src/enrichment'
 import { classifierInput } from '../src/event'
 import { err, ok } from '../src/result'
-import { SPORT_IDS } from '../src/sport'
 import { body, fakeModel, FIXED_NOW, hub } from './support'
 
 const event = (key: string, overrides: Record<string, unknown> = {}) => ({
@@ -22,6 +33,18 @@ const enrich = (send: ReturnType<typeof hub>, events: readonly unknown[]) =>
 
 const results = async (response: Response) =>
   (await response.json<{ results: { key: string; state: string }[] }>()).results
+
+const testConfig = () => {
+  const config = parseHubConfig(env)
+  if (config instanceof Error) {
+    throw config
+  }
+  return config
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('POST /v1/events/enrich', () => {
   it('classifies one listing once across devices, echoing each correlation key', async () => {
@@ -81,12 +104,43 @@ describe('POST /v1/events/enrich', () => {
     expect(model.seen).toHaveLength(2)
   })
 
+  it('accepts Events without a Channel Group alongside grouped ones', async () => {
+    const model = fakeModel(() => ok({ sport: 'tennis', confidence: 0.9 }))
+    const response = await enrich(hub(model), [event('grouped'), event('ungrouped', { group: '' })])
+    expect(await body(response)).toEqual({
+      results: [
+        { key: 'grouped', state: 'ready', sport: 'tennis', confidence: 0.9 },
+        { key: 'ungrouped', state: 'ready', sport: 'tennis', confidence: 0.9 },
+      ],
+    })
+    expect(model.seen).toEqual([
+      classifierInput(event('grouped')),
+      classifierInput(event('ungrouped', { group: '' })),
+    ])
+  })
+
+  it('decides ready or unknown from the stored confidence and the current threshold', async () => {
+    let now = FIXED_NOW
+    const model = fakeModel(() => ok({ sport: 'floorball', confidence: 0.7 }))
+    const answer = { key: 'k', state: 'ready', sport: 'floorball', confidence: 0.7 }
+    expect(await body(await enrich(hub(model), [event('k')]))).toEqual({ results: [answer] })
+
+    const stricter = hub(model, { config: { ...testConfig(), confidenceThreshold: 0.8 }, now: () => now })
+    expect(await body(await enrich(stricter, [event('k')]))).toEqual({ results: [{ key: 'k', state: 'unknown' }] })
+    expect(model.seen).toHaveLength(1)
+
+    // Below the new threshold the stored answer expires like any unknown answer.
+    now = new Date(FIXED_NOW.getTime() + ENRICHMENT_POLICY.unknownTtlMs)
+    await enrich(stricter, [event('k')])
+    expect(model.seen).toHaveLength(2)
+  })
+
   it.each([
-    ['another model', { modelId: 'other/decisions' }],
-    ['another prompt version', { promptVersion: 2 }],
-  ])('does not reuse a ready answer from %s', async (_case, change) => {
+    ['another model', 'other/decisions\nquestion-1'],
+    ['another question', 'fake/decisions\nquestion-2'],
+  ])('does not reuse a ready answer from %s', async (_case, cacheIdentity) => {
     await enrich(hub(fakeModel(() => ok({ sport: 'handball', confidence: 0.9 }))), [event('k')])
-    const next = { ...fakeModel(() => ok({ sport: 'football', confidence: 0.8 })), ...change }
+    const next = { ...fakeModel(() => ok({ sport: 'football', confidence: 0.8 })), cacheIdentity }
     expect(await body(await enrich(hub(next), [event('k')]))).toEqual({
       results: [{ key: 'k', state: 'ready', sport: 'football', confidence: 0.8 }],
     })
@@ -162,6 +216,65 @@ describe('POST /v1/events/enrich', () => {
     expect(model.seen).toHaveLength(15)
   })
 
+  it('gives every uncached item the same long hint when the model has no key', async () => {
+    const model = { ...fakeModel(() => ok({ sport: 'football', confidence: 1 })), available: false }
+    const events = Array.from({ length: ENRICHMENT_POLICY.maxClassificationsPerRequest + 3 }, (_, index) =>
+      event(`e${index}`),
+    )
+    expect(await results(await enrich(hub(model), events))).toEqual(
+      events.map(({ key }) => ({
+        key,
+        state: 'pending',
+        retryAfterSeconds: ENRICHMENT_POLICY.retryAfterSeconds.modelUnavailable,
+      })),
+    )
+    expect(model.seen).toHaveLength(0)
+  })
+
+  it('treats a refusal of the Hub as the model being unavailable, not as a bad input', async () => {
+    let refusing = true
+    const model = fakeModel(() =>
+      refusing ? err(new DecisionModelRefused(429)) : ok({ sport: 'golf', confidence: 0.9 }),
+    )
+    const send = hub(model)
+    const events = Array.from({ length: ENRICHMENT_POLICY.maxClassificationsPerRequest + 2 }, (_, index) =>
+      event(`e${index}`),
+    )
+    expect(await results(await enrich(send, events))).toEqual(
+      events.map(({ key }) => ({ key, state: 'pending', retryAfterSeconds: 3600 })),
+    )
+    // Calls already in flight finish; no new call starts after the refusal.
+    expect(model.seen.length).toBeLessThanOrEqual(ENRICHMENT_POLICY.concurrency)
+    const failures = await env.DB.prepare('SELECT count(*) AS n FROM enrichment_failure').first('n')
+    expect(failures).toBe(0)
+
+    // No backoff was recorded, so the next request tries again at once.
+    refusing = false
+    expect((await results(await enrich(send, [events[0]]))).map((result) => result.state)).toEqual(['ready'])
+  })
+
+  it('logs one line per request with failure counts by kind and no listing text', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const model = fakeModel((input) =>
+      input.includes('slow') ? err(new DecisionModelTimeout(4000)) : err(new DecisionModelRejected(502)),
+    )
+    await enrich(hub(model), [event('slow'), event('broken'), event('also-broken')])
+    expect(log).toHaveBeenCalledTimes(1)
+    const line = String(log.mock.calls[0]?.[0])
+    expect(JSON.parse(line)).toEqual({
+      event: 'enrich',
+      items: 3,
+      rejected: 0,
+      hits: 0,
+      backingOff: 0,
+      attempts: 3,
+      answered: 0,
+      failures: { timeout: 1, rejected_502: 2 },
+      modelUnavailable: false,
+    })
+    expect(line).not.toContain('slow')
+  })
+
   it('answers rejected for an item carrying a location, without sending or storing its text', async () => {
     const canary = 'canary-7f3a.invalid/live/1.ts'
     const model = fakeModel(() => ok({ sport: 'football', confidence: 0.9 }))
@@ -171,6 +284,7 @@ describe('POST /v1/events/enrich', () => {
       event('in-title', { title: `Live https://${canary}`, home: undefined }),
       event('in-group', { group: `rtmp://${canary}` }),
       event('in-key', { key: `http://${canary}` }),
+      event('in-label', { label: `srt://${canary}` }),
     ])
     expect(await body(response)).toEqual({
       results: [
@@ -178,6 +292,7 @@ describe('POST /v1/events/enrich', () => {
         { key: 'in-title', state: 'rejected' },
         { key: 'in-group', state: 'rejected' },
         { key: `http://${canary}`, state: 'rejected' },
+        { key: 'in-label', state: 'rejected' },
       ],
     })
 
@@ -214,20 +329,37 @@ describe('POST /v1/events/enrich', () => {
   })
 
   it.each([
-    ['an unknown field', { events: [event('a', { streamUrl: 'x' })] }],
-    ['a start time, which is not part of the contract', { events: [event('a', { startsAt: '2026-12-05T19:00:00Z' })] }],
+    ['an unknown field', { events: [event('a', { startsAt: '2026-12-05T19:00:00Z' })] }],
     ['repeated keys', { events: [event('a'), event('a')] }],
     ['no events', { events: [] }],
     ['too many events', { events: Array.from({ length: 201 }, (_, index) => event(`k${index}`)) }],
     ['a title over 300 bytes', { events: [event('a', { title: 'x'.repeat(301) })] }],
     ['a title over 300 bytes in multi-byte text', { events: [event('a', { title: 'ö'.repeat(151) })] }],
     ['a control character', { events: [event('a', { group: 'XYZ\nSport' })] }],
+    ['a C1 control character', { events: [event('a', { title: 'XYZ\u0085Sport' })] }],
+    ['an empty title', { events: [event('a', { title: '' })] }],
   ])('rejects %s with 400 invalid_request', async (_case, request) => {
     const model = fakeModel(() => ok({ sport: 'football', confidence: 1 }))
     const response = await hub(model)('/v1/events/enrich', { method: 'POST', body: JSON.stringify(request) })
     expect(response.status).toBe(400)
     expect(await body(response)).toMatchObject({ error: { code: 'invalid_request' } })
     expect(model.seen).toHaveLength(0)
+  })
+
+  it('never echoes the name of an unknown field', async () => {
+    const response = await enrich(hub(fakeModel(() => ok({ sport: 'golf', confidence: 1 }))), [
+      event('a', { 'canary-4b1d': 'x' }),
+    ])
+    expect(response.status).toBe(400)
+    const text = await response.text()
+    expect(text).not.toContain('canary-4b1d')
+    expect(JSON.parse(text)).toEqual({
+      error: {
+        code: 'invalid_request',
+        message: 'body does not match the contract',
+        issues: [{ path: 'events.0', message: 'has a field that is not in the contract' }],
+      },
+    })
   })
 
   it('accepts a title of exactly 300 bytes in multi-byte text', async () => {
@@ -256,43 +388,66 @@ describe('POST /v1/events/enrich', () => {
   })
 })
 
-describe('D1 enrichment cache', () => {
+describe('enrichment cache races', () => {
   const model = fakeModel(() => ok({ sport: 'football', confidence: 1 }))
-  const keyOf = (title: string) => cacheKey(classifierInput({ title, group: 'XYZ' }), model)
-  const entry = async (overrides: Partial<CachedEnrichment> = {}): Promise<CachedEnrichment> => ({
+  const keyOf = async (title: string) => (await cacheKeyOf(model))(classifierInput({ title, group: 'XYZ' }))
+  const answer = async (overrides: Partial<StoredAnswer> = {}): Promise<StoredAnswer> => ({
     key: await keyOf('A ‧ B'),
-    state: 'unknown',
     sport: 'football',
     confidence: 0.3,
-    model: 'fake/decisions',
-    promptVersion: 1,
     classifiedAt: '2026-12-05T18:00:00.000Z',
     ...overrides,
   })
-  const record = (cache: ReturnType<typeof createD1EnrichmentCache>, answers: CachedEnrichment[]) =>
-    cache.record({ answers, failed: [], failedAt: '2026-12-05T18:00:00.000Z' })
+  const record = (cache: EnrichmentCache, answers: StoredAnswer[]) =>
+    cache.record({ answers, failed: [], failedAt: '2026-12-05T18:00:00.000Z', confidenceThreshold: 0.6 })
+  const storedValues = async (cache: EnrichmentCache, key: StoredAnswer['key']) =>
+    [...(await cache.lookup([key])).answers.values()]
 
-  it('never downgrades a ready answer to unknown, whichever device writes last', async () => {
+  it('reports the stored answer when another request stored a better one first', async () => {
     const cache = createD1EnrichmentCache(env.DB)
-    const ready = await entry({ state: 'ready', confidence: 0.95 })
-    await record(cache, [ready])
-    await record(cache, [await entry({ sport: 'handball', classifiedAt: '2026-12-05T18:00:01.000Z' })])
-    expect([...(await cache.lookup([ready.key])).answers.values()]).toEqual([ready])
+    const winner = await answer({ sport: 'ice_hockey', confidence: 0.95 })
+    // The other device writes after this request looked up and before it records.
+    const racing: EnrichmentCache = {
+      async lookup(keys) {
+        const snapshot = await cache.lookup(keys)
+        await record(cache, [winner])
+        return snapshot
+      },
+      record: (outcome) => cache.record(outcome),
+    }
+    const { results } = await enrichEvents([{ kind: 'event', key: 'mine', text: { title: 'A ‧ B', group: 'XYZ' } }], {
+      cache: racing,
+      model: fakeModel(() => ok({ sport: 'football', confidence: 0.7 })),
+      confidenceThreshold: 0.6,
+      now: () => FIXED_NOW,
+      policy: ENRICHMENT_POLICY,
+    })
+    expect(results).toEqual([{ key: 'mine', state: 'ready', sport: 'ice_hockey', confidence: 0.95 }])
   })
 
-  it('upgrades an unknown answer when a ready one arrives later', async () => {
+  it('never replaces a higher-confidence answer with a lower one, whichever device writes last', async () => {
     const cache = createD1EnrichmentCache(env.DB)
-    await record(cache, [await entry()])
-    const ready = await entry({ state: 'ready', sport: 'bandy', confidence: 0.9 })
-    await record(cache, [ready])
-    expect([...(await cache.lookup([ready.key])).answers.values()]).toEqual([ready])
+    const confident = await answer({ confidence: 0.95 })
+    await record(cache, [confident])
+    const later = await answer({ sport: 'handball', confidence: 0.8, classifiedAt: '2026-12-05T18:00:01.000Z' })
+    expect([...(await record(cache, [later])).values()]).toEqual([confident])
+    expect(await storedValues(cache, confident.key)).toEqual([confident])
   })
 
-  it('accepts every Sport id the Hub can return', async () => {
+  it('replaces a low answer with a confident one', async () => {
     const cache = createD1EnrichmentCache(env.DB)
-    const entries = await Promise.all(SPORT_IDS.map(async (sport) => entry({ key: await keyOf(sport), sport })))
-    await record(cache, entries)
-    const { answers } = await cache.lookup(entries.map(({ key }) => key))
-    expect([...answers.values()].map(({ sport }) => sport).sort()).toEqual([...SPORT_IDS].sort())
+    await record(cache, [await answer()])
+    const confident = await answer({ sport: 'bandy', confidence: 0.9 })
+    await record(cache, [confident])
+    expect(await storedValues(cache, confident.key)).toEqual([confident])
+  })
+
+  it('keeps the later of two low answers, so an unknown answer never expires early', async () => {
+    const cache = createD1EnrichmentCache(env.DB)
+    const later = await answer({ confidence: 0.2, classifiedAt: '2026-12-06T18:00:00.000Z' })
+    await record(cache, [await answer({ confidence: 0.5 })])
+    await record(cache, [later])
+    await record(cache, [await answer({ confidence: 0.4, classifiedAt: '2026-12-06T12:00:00.000Z' })])
+    expect(await storedValues(cache, later.key)).toEqual([later])
   })
 })

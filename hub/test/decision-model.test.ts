@@ -40,13 +40,15 @@ const sportAnswer = (choice: string, confidence: number) => ({
 describe('gateway decision model', () => {
   it('posts the classifier input as data and one sport question with fixed instructions', async () => {
     const transport = answering(200, sportAnswer('football', 0.93))
-    const result = await createGatewayDecisionModel(settings, transport.fetch).classifySport(event)
+    const model = createGatewayDecisionModel(settings, transport.fetch)
+    const result = await model.classifySport(event)
 
     expect(result).toEqual({ ok: true, value: { sport: 'football', confidence: 0.93 } })
     const [request] = transport.requests
     expect(request?.method).toBe('POST')
     expect(request?.url).toBe('https://gateway.test/v1/decisions')
     expect(request?.headers.get('authorization')).toBe('Bearer test-gateway-key')
+    expect(request?.redirect).toBe('manual')
     const sent = await request?.json<{
       model: string
       input: string
@@ -58,10 +60,17 @@ describe('gateway decision model', () => {
     expect(sent?.questions[0]?.type).toBe('choice')
     expect(JSON.stringify(sent?.questions)).not.toContain('Paris FC')
     expect(sent?.questions[0]?.choices.map((choice) => choice.value)).toEqual(SPORT_IDS)
+    // The cache identity is exactly what was sent apart from the input, so any change to
+    // the model id, instructions or a choice description changes every cache key.
+    expect(sent).toEqual({ ...(JSON.parse(model.cacheIdentity) as object), input: event })
   })
 
   it.each([
     ['a non-success status', answering(503, { error: 'busy' }), 'DecisionModelRejected'],
+    ['a redirect, which is not followed', answering(302, {}), 'DecisionModelRejected'],
+    ['an invalid key', answering(401, {}), 'DecisionModelRefused'],
+    ['a key without access', answering(403, {}), 'DecisionModelRefused'],
+    ['a rate limit', answering(429, {}), 'DecisionModelRefused'],
     ['a choice outside the Sport set', answering(200, sportAnswer('quidditch', 0.9)), 'DecisionModelMalformed'],
     ['no sport answer', answering(200, { answers: [] }), 'DecisionModelMalformed'],
     ['a confidence above 1', answering(200, sportAnswer('football', 1.5)), 'DecisionModelMalformed'],
@@ -98,10 +107,11 @@ describe('gateway decision model', () => {
     expect(transport.requests).toHaveLength(0)
   })
 
-  // Opt-in: runs only when AI_GATEWAY_API_KEY is exported in the shell that starts vitest.
-  it.skipIf(env.LIVE_AI_GATEWAY_API_KEY === '')(
+  // Opt-in: runs only with HUB_LIVE_GATEWAY_TEST=1, and then requires AI_GATEWAY_API_KEY.
+  it.skipIf(env.HUB_LIVE_GATEWAY_TEST !== '1')(
     'classifies a real listing through the live gateway',
     async () => {
+      expect(env.LIVE_AI_GATEWAY_API_KEY, 'HUB_LIVE_GATEWAY_TEST=1 needs AI_GATEWAY_API_KEY').not.toBe('')
       const live = createGatewayDecisionModel(
         { ...settings, endpoint: new URL('https://ai-gateway.vercel.sh/v1/decisions'), apiKey: env.LIVE_AI_GATEWAY_API_KEY, timeoutMs: 10_000 },
         (request) => fetch(request),

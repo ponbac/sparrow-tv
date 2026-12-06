@@ -51,7 +51,8 @@ const watchRecordSchema = z
     endedAt: utcTimestamp,
     watchedSeconds: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     channelName: plainText(HISTORY_LIMITS.channelName),
-    group: plainText(HISTORY_LIMITS.group),
+    // Sparrow's "no Channel Group" is the exact empty string.
+    group: plainText(HISTORY_LIMITS.group, { allowEmpty: true }),
     subject: subjectSchema.optional(),
   })
   .refine((record) => record.endedAt >= record.startedAt, {
@@ -75,7 +76,10 @@ export const postHistorySchema = z.strictObject({
 
 declare const cursorBrand: unique symbol
 
-/** A position in Watch History: every record at or before it has been read. */
+/**
+ * A position in Watch History: every record at or before it has been read. Either
+ * {@link HISTORY_START} or the `seq` of a stored record.
+ */
 export type HistoryCursor = number & { readonly [cursorBrand]: true }
 
 const CURSOR_PREFIX = 'h1.'
@@ -123,18 +127,7 @@ export interface AppendResult {
   readonly record: WatchRecord
 }
 
-/** D1-backed Watch History (`watch_history`). */
-export interface HistoryStore {
-  /**
-   * Appends records atomically and returns, per posted record in order, whether it
-   * was inserted and the record as stored. Stored records are immutable: a posted
-   * record whose id is already stored changes nothing.
-   */
-  append(records: readonly WatchRecord[]): Promise<AppendResult[]>
-  /** Reads up to `limit` records after `after`, in insertion order. */
-  page(after: HistoryCursor, limit: number): Promise<HistoryPage>
-}
-
+/** A stored row, parsed for shape and closed sets only, never with the wire limits. */
 const rowSchema = z.object({
   seq: z.number().int().min(1),
   id: z.string(),
@@ -185,71 +178,83 @@ function subjectOf(row: Row): Subject | undefined {
   }
 }
 
-/** Creates the D1 {@link HistoryStore}. */
-export function createD1HistoryStore(db: D1Database, now: () => Date): HistoryStore {
+/**
+ * Appends records atomically and returns, per posted record in order, whether it was
+ * inserted and the record as stored. Stored records are immutable: a posted record
+ * whose id is already stored changes nothing.
+ */
+export async function appendHistory(db: D1Database, records: readonly WatchRecord[]): Promise<AppendResult[]> {
+  const insert = db.prepare(
+    `INSERT INTO watch_history
+       (id, device_id, started_at, ended_at, watched_seconds, channel_name, group_name,
+        subject_title, subject_home, subject_away, subject_label, subject_sport, subject_starts_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+     ON CONFLICT (id) DO NOTHING`,
+  )
+  const read = db
+    .prepare(`SELECT ${COLUMNS} FROM watch_history WHERE id IN (SELECT value FROM json_each(?1))`)
+    .bind(JSON.stringify(records.map((record) => record.id)))
+  const results = await db.batch([
+    ...records.map((record) =>
+      insert.bind(
+        record.id,
+        record.deviceId,
+        record.startedAt,
+        record.endedAt,
+        record.watchedSeconds,
+        record.channelName,
+        record.group,
+        record.subject?.title ?? null,
+        record.subject?.home ?? null,
+        record.subject?.away ?? null,
+        record.subject?.label ?? null,
+        record.subject?.sport ?? null,
+        record.subject?.startsAt ?? null,
+      ),
+    ),
+    read,
+  ])
+  const stored = new Map(
+    (results.at(-1)?.results ?? []).map((raw) => {
+      const record = recordOf(rowSchema.parse(raw))
+      return [record.id, record] as const
+    }),
+  )
+  return records.map((record, index) => {
+    const current = stored.get(record.id)
+    if (current === undefined) {
+      throw new Error('a posted watch record was not stored')
+    }
+    return { status: results[index]?.meta.changes === 1 ? 'inserted' : 'duplicate', record: current }
+  })
+}
+
+/**
+ * Reads up to `limit` records after `after`, in insertion order. `undefined` when
+ * `after` is not a position in this database, such as a cursor kept across a reset:
+ * answering it with empty pages would make the device silently miss new records.
+ */
+export async function readHistory(
+  db: D1Database,
+  after: HistoryCursor,
+  limit: number,
+): Promise<HistoryPage | undefined> {
+  const [known, page] = await db.batch<Record<string, unknown>>([
+    db.prepare('SELECT ?1 = 0 OR EXISTS (SELECT 1 FROM watch_history WHERE seq = ?1) AS known').bind(after),
+    db
+      .prepare(`SELECT ${COLUMNS} FROM watch_history WHERE seq > ?1 ORDER BY seq LIMIT ?2`)
+      .bind(after, limit + 1),
+  ])
+  if (known?.results[0]?.['known'] !== 1) {
+    return undefined
+  }
+  const rows = (page?.results ?? []).map((raw) => rowSchema.parse(raw))
+  const visible = rows.slice(0, limit)
+  const last = visible.at(-1)
   return {
-    async append(records) {
-      const receivedAt = now().toISOString()
-      const insert = db.prepare(
-        `INSERT INTO watch_history
-           (id, device_id, started_at, ended_at, watched_seconds, channel_name, group_name,
-            subject_title, subject_home, subject_away, subject_label, subject_sport,
-            subject_starts_at, received_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-         ON CONFLICT (id) DO NOTHING`,
-      )
-      const read = db
-        .prepare(`SELECT ${COLUMNS} FROM watch_history WHERE id IN (SELECT value FROM json_each(?1))`)
-        .bind(JSON.stringify(records.map((record) => record.id)))
-      const results = await db.batch([
-        ...records.map((record) =>
-          insert.bind(
-            record.id,
-            record.deviceId,
-            record.startedAt,
-            record.endedAt,
-            record.watchedSeconds,
-            record.channelName,
-            record.group,
-            record.subject?.title ?? null,
-            record.subject?.home ?? null,
-            record.subject?.away ?? null,
-            record.subject?.label ?? null,
-            record.subject?.sport ?? null,
-            record.subject?.startsAt ?? null,
-            receivedAt,
-          ),
-        ),
-        read,
-      ])
-      const stored = new Map(
-        (results.at(-1)?.results ?? []).map((raw) => {
-          const record = recordOf(rowSchema.parse(raw))
-          return [record.id, record] as const
-        }),
-      )
-      return records.map((record, index) => {
-        const current = stored.get(record.id)
-        if (current === undefined) {
-          throw new Error('a posted watch record was not stored')
-        }
-        return { status: results[index]?.meta.changes === 1 ? 'inserted' : 'duplicate', record: current }
-      })
-    },
-    async page(after, limit) {
-      const { results } = await db
-        .prepare(`SELECT ${COLUMNS} FROM watch_history WHERE seq > ?1 ORDER BY seq LIMIT ?2`)
-        .bind(after, limit + 1)
-        .run()
-      const rows = results.map((raw) => rowSchema.parse(raw))
-      const visible = rows.slice(0, limit)
-      const last = visible.at(-1)
-      return {
-        records: visible.map(recordOf),
-        // SAFETY: `seq` is a stored AUTOINCREMENT position.
-        cursor: last === undefined ? after : (last.seq as HistoryCursor),
-        hasMore: rows.length > limit,
-      }
-    },
+    records: visible.map(recordOf),
+    // SAFETY: `seq` is a stored AUTOINCREMENT position.
+    cursor: last === undefined ? after : (last.seq as HistoryCursor),
+    hasMore: rows.length > limit,
   }
 }

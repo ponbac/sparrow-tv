@@ -34,7 +34,7 @@ bun run lint
 bun run test        # vitest in the Workers runtime; each test gets a fresh local D1 with migrations/ applied
 ```
 
-Tests replace the decision model with a fake through its interface. One opt-in test calls the real gateway; it runs only when `AI_GATEWAY_API_KEY` is exported in the shell that starts vitest, and is skipped otherwise.
+Tests replace the decision model with a fake through its interface. One opt-in test calls the real gateway: it runs only with `HUB_LIVE_GATEWAY_TEST=1` in the shell that starts vitest, and then fails unless `AI_GATEWAY_API_KEY` is exported too. An exported key alone does not run it.
 
 ## Configuration
 
@@ -44,11 +44,11 @@ Tests replace the decision model with a fake through its interface. One opt-in t
 | `AI_GATEWAY_API_KEY` | secret, optional | none | Vercel AI Gateway key. Without it no model call is made and every uncached item is `pending`. |
 | `DECISION_MODEL` | var | `openai/gpt-6-luna-decisions` | Decision model id sent to the gateway. |
 | `DECISION_ENDPOINT` | var | `https://ai-gateway.vercel.sh/v1/decisions` | HTTPS endpoint of the decisions API. |
-| `DECISION_CONFIDENCE_THRESHOLD` | var | `0.6` | Answers below this confidence are cached as `unknown`. A decimal from 0 to 1. |
+| `DECISION_CONFIDENCE_THRESHOLD` | var | `0.6` | Answers below this confidence are `unknown`. A decimal from 0 to 1. Applied when answering, so a change also applies to answers already cached. |
 | `ENRICH_MAX_CLASSIFICATIONS` | var | `10` | Gateway attempts one enrich request may make, 1 to 40 (see [Limits](#limits)). |
 | `DB` | D1 binding | | The Hub database. Schema in `migrations/`. |
 
-If any setting is missing or invalid, every route except `/health` answers `500 misconfigured`; the log names the setting, never its value. Secrets are read from `.dev.vars` locally (ignored by git) and set with `wrangler secret put` when deployed. `wrangler.jsonc` holds a placeholder `database_id` that must be replaced with the remote database's id at deploy time.
+Defaults live only in `src/config.ts`; `wrangler.jsonc` sets no vars, so add one there (or with `--var`) only to override. If any setting is missing or invalid, every route except `/health` answers `500 misconfigured`; the log names the setting, never its value. Secrets are read from `.dev.vars` locally (ignored by git) and set with `wrangler secret put` when deployed. `wrangler.jsonc` holds a placeholder `database_id` that must be replaced with the remote database's id at deploy time.
 
 ### Keeping inference on the owner's provider key (BYOK)
 
@@ -61,8 +61,8 @@ All bodies are JSON (`content-type: application/json`). Every route except `GET 
 ### Conventions
 
 - **Timestamps** are RFC 3339 in UTC with a `Z` suffix, optionally with fractional seconds: `2026-12-05T19:40:00Z`. Offsets such as `+01:00` are rejected. The Hub returns timestamps in millisecond form: `2026-12-05T19:40:00.000Z`.
-- **Text** fields must be non-empty, within their limit in **UTF-8 bytes**, have no leading or trailing whitespace and contain no control characters.
-- **No locations.** Text containing `://` may be a Playback Source, provider URL or other source location. It is never stored, logged or sent to the model: an enrich item with such text is answered `rejected`; a Follow or watch record with it fails the request with `400 invalid_request`.
+- **Text** fields must be non-empty, within their limit in **UTF-8 bytes**, have no leading or trailing whitespace and contain no control characters (Unicode `Cc`, including C1 such as U+0085). A Channel Group field (`group`) may be the empty string: that is how Sparrow represents a Channel without a Channel Group.
+- **No locations.** Text containing `://` may be a Playback Source, provider URL or other source location. It is never stored, logged or sent to the model: an enrich item with such text in any field is answered `rejected`; a Follow or watch record with it fails the request with `400 invalid_request`.
 - **Unknown fields are rejected** everywhere, at every nesting level, with `400 invalid_request`.
 - **Optional fields** are omitted, never `null`, in both directions.
 - **Request bodies** are at most 262,144 bytes.
@@ -80,7 +80,7 @@ Every error has the same envelope and a stable `code`:
 | Status | `code` | When | Extra fields |
 | --- | --- | --- | --- |
 | 400 | `invalid_json` | Body is not JSON. | |
-| 400 | `invalid_request` | Body or query does not match the contract. | `issues` on body errors: up to 20 `{ path, message }`; input values are never echoed |
+| 400 | `invalid_request` | Body or query does not match the contract. | `issues` on body errors: up to 20 `{ path, message }`; input values and unknown field names are never echoed |
 | 401 | `unauthorized` | Missing, malformed or unknown Bearer token. Also sent with `WWW-Authenticate: Bearer`. | |
 | 404 | `not_found` | Unknown path (after authentication). | |
 | 405 | `method_not_allowed` | Known path, wrong method. `Allow` lists the methods. | |
@@ -112,7 +112,7 @@ Request:
 | `title` | text | 300 |
 | `home`, `away` | text, optional | 150 each |
 | `label` | text, optional | 150; competition or other qualifier |
-| `group` | text | 150; the Channel Group |
+| `group` | text | 150; the Channel Group, `""` when the Channel has none |
 
 Response `200`, one result per item in request order:
 
@@ -128,28 +128,29 @@ Response `200`, one result per item in request order:
 | --- | --- | --- |
 | `ready` | The model answered at or above the threshold. `sport` and `confidence` (0 to 1) are present. | Final for this listing. |
 | `unknown` | The model answered below the threshold. Cached for 24 hours; no `sport`. | Show the Event without a Sport; asking again within a day returns `unknown` without a model call. |
-| `pending` | No answer yet; nothing cached. `retryAfterSeconds` is `5` when this request's budget ran out, the remaining backoff (60 s doubling to at most 900 s) after model errors for this input, or `3600` when the Hub has no model key. | Ask again after `retryAfterSeconds`. |
-| `rejected` | The item's text contains `://`. Not stored, not sent to the model. | Do not resend this item. |
+| `pending` | No answer yet; nothing cached. `retryAfterSeconds` is `5` when this request's budget ran out, the remaining backoff (60 s doubling to at most 900 s) after model errors for this input, or `3600` when the model is unavailable: the Hub has no model key, or the gateway refused the Hub (HTTP 401, 403 or 429) during this request. | Ask again after `retryAfterSeconds`. |
+| `rejected` | A field of the item contains `://`. Not stored, not sent to the model. | Do not resend this item. |
 
 #### Classifier input and cache key
 
 The model receives one **classifier input** per call, built from the item's text with Unicode NFC and every whitespace run collapsed to one space:
 
 ```
-Channel group: <group>
+Channel group: <group>           (left out when the group is "")
 Sides: <home> vs <away>          (when both sides are present; otherwise "Listing: <title>")
 Label: <label>                   (when present)
 ```
 
-The cache key is the SHA-256 of the model id, the prompt version and exactly that input. So the same listing from another device hits the cache, while the same sides with a different label or Channel Group (Sweden ‧ Finland in a hockey group and in a football group) are classified separately. A listing from another service with a different group misses, which is accepted. The client's `key` plays no part.
+The cache key is the SHA-256 of the model's **cache identity** and exactly that input. The cache identity is the request body minus `input`: the model id and the question with its instructions and every choice description. Changing any of them, or adding a Sport, changes every key, so no answer to an earlier question is reused. So the same listing from another device hits the cache, while the same sides with a different label or Channel Group (Sweden ‧ Finland in a hockey group and in a football group) are classified separately. A listing from another service with a different group misses, which is accepted. The client's `key` plays no part.
 
 #### Behavior
 
 1. Items with the same classifier input share one answer and at most one model call.
-2. All cache keys are looked up in one D1 batch. A `ready` answer is a hit forever; an `unknown` answer is a hit for 24 hours.
+2. All cache keys are looked up in one D1 batch. The cache stores the answer and its confidence, not a state: an answer at or above the current `DECISION_CONFIDENCE_THRESHOLD` is `ready` and a hit forever; one below it is `unknown` and a hit for 24 hours after it was classified.
 3. A key whose last attempts failed is skipped until its backoff ends: 60 s after the first consecutive failure, doubling to at most 15 minutes. Remaining misses are attempted with the fewest recorded failures first, then in request order, so an input that keeps failing cannot take the budget from items behind it on every request.
-4. At most `ENRICH_MAX_CLASSIFICATIONS` (default 10) gateway attempts per request, at most 6 at a time, each aborted after 4 s. An attempt is never retried within a request; the rest are `pending`. Send the Events you care about most first.
-5. Answers and failures are written in one D1 batch. Several devices classifying the same input at once is allowed: a stored `ready` is never replaced, so arrival order cannot downgrade it to `unknown`; a stored `unknown` takes the newer answer. Model errors never fail the request and are never cached as answers.
+4. At most `ENRICH_MAX_CLASSIFICATIONS` (default 10) gateway attempts per request, at most 6 at a time, each aborted after 4 s. An attempt is never retried within a request, and redirects are not followed (a redirect is a model error). The rest are `pending`. Send the Events you care about most first.
+5. Whether the model is available is decided before the budget is split: without a model key no attempt is made and every miss gets the same `3600` hint. If the gateway refuses the Hub (401, 403 or 429), no further attempt starts in that request, every remaining miss gets that hint, and the refusal does not count toward any input's backoff, because it says nothing about the input.
+6. Answers and failures are written in one D1 batch, which also reads the stored answers back; the response reports what is stored. Several devices classifying the same input at once is allowed and they get the same answer: a stored answer is replaced only by one with higher confidence at or above the threshold, so arrival order cannot downgrade a confident answer; between two answers below the threshold the later one wins, so an `unknown` answer's expiry never moves back. Model errors never fail the request and are never cached as answers.
 
 The question's instructions are a fixed constant and never contain listing text; the listing travels only as data in `input`. Model output is untrusted: only a `choice` answer named `sport` whose value is a `SportId` and whose `confidence` is a number from 0 to 1 is accepted. Anything else, including a non-JSON body, is a model error for that item.
 
@@ -173,13 +174,13 @@ Request: `{ "follows": [ … ] }` with 1 to 500 Follows. Response `200 { "follow
 | Field | Limit |
 | --- | --- |
 | `kind` | `team` (matches an Event side), `phrase` (matches title, label or Channel Group text; covers competitions and one-sided Events), `sport` (a Sport), `channel` (a Channel) |
-| `group` | `channel` only, and required there: the exact Channel Group, text, 150 bytes |
+| `group` | `channel` only, and required there: the exact Channel Group, text, 150 bytes; `""` for a Channel without a Channel Group |
 | `value` | text, 300 bytes; for `sport` a `SportId`; for `channel` the Channel's base title (its name without a picture-quality token) |
 | `state` | `active` or `removed`; a removal is kept as a tombstone |
 | `revision` | integer from 0; orders edits of one Follow |
 | `updatedAt` | UTC timestamp; informational only, except as a tie-break below |
 
-**Identity.** A Follow is identified by `kind`, the exact `group` (channel only) and its normalized `value`: Unicode NFKD, diacritics removed, lowercased, runs of other characters than letters and digits collapsed to one space. `Färjestad BK` and `FARJESTAD BK` are one team Follow; `XYZ Sport 1` in group `XYZ SE` and in group `XYZ NO` are two channel Follows. A Sport's value is its id.
+**Identity.** A Follow is identified by `kind`, the exact `group` (channel only) and its normalized `value`: Unicode NFKD, diacritics removed, lowercased, runs of other characters than letters and digits collapsed to one space. `Färjestad BK` and `FARJESTAD BK` are one team Follow; `XYZ Sport 1` in group `XYZ SE`, in group `XYZ NO` and in the empty group `""` are three channel Follows. A Sport's value is its id.
 
 **Merging.** A device writes an edit with a `revision` greater than the greatest it has seen for that Follow. Per identity the Hub keeps the higher `revision`; on an equal revision `removed` beats `active`, then the later `updatedAt`, then the greater `value` by code point. Device clocks therefore never decide an edit, every device converges whatever order merges arrive in, a concurrent addition elsewhere is never lost, and a stale retry cannot resurrect a removal. The batch is atomic: if any Follow is invalid, nothing is stored.
 
@@ -196,7 +197,7 @@ Request: `{ "records": [ … ] }` with 1 to 100 watch records.
 | `startedAt`, `endedAt` | UTC timestamp | `endedAt` not before `startedAt` |
 | `watchedSeconds` | integer | confirmed playing time, 0 up to the span from `startedAt` to `endedAt` in seconds, rounded up |
 | `channelName` | text | 300 bytes |
-| `group` | text | 150 bytes |
+| `group` | text | 150 bytes; `""` for a Channel without a Channel Group |
 | `subject` | object, optional | what was on, as reusable text; see below |
 
 `subject`: `{ "title": text 300, "home"?: text 150, "away"?: text 150, "label"?: text 150, "sport"?: SportId, "startsAt"?: UTC timestamp }`. Another device matches it against its own Events and Follows by text, so it stays meaningful after the Event that produced it is gone.
@@ -224,7 +225,7 @@ Response `200`:
   "cursor": "aDEuMQ", "hasMore": false }
 ```
 
-Records come in the order the Hub stored them, not by any client timestamp, so a record uploaded days late is still returned to a device whose cursor is ahead of it in time. `cursor` is opaque; it is always present, and when no records are returned it equals the cursor that was sent. A device stores it and passes it as `after` next time to pull only records it has not seen, including its own. A cursor the Hub did not issue is `400 invalid_request`.
+Records come in the order the Hub stored them, not by any client timestamp, so a record uploaded days late is still returned to a device whose cursor is ahead of it in time. `cursor` is opaque; it is always present, and when no records are returned it equals the cursor that was sent. A device stores it and passes it as `after` next time to pull only records it has not seen, including its own. A cursor this database did not issue is `400 invalid_request`. That includes a well-formed cursor past the newest record, as a device holds after the database is reset: it would otherwise get empty pages and silently miss new records. Read again without `after`.
 
 ## Limits
 
@@ -232,9 +233,9 @@ Current Cloudflare limits (Workers limits page updated 2026-11-25, D1 limits pag
 
 | Limit (Workers Free / D1 Free) | Value | How the Hub fits |
 | --- | --- | --- |
-| Subrequests per invocation; `fetch` and D1 calls both count | 50 | Enrich: 1 D1 lookup batch + at most `ENRICH_MAX_CLASSIFICATIONS` gateway attempts (default 10, capped at 40, no retries) + 1 D1 write batch = at most 42. Follows `POST`: 1 batch. History `POST`: 1 batch. Each `GET`: 1 query. |
+| Subrequests per invocation; `fetch` and D1 calls both count | 50 | Enrich: 1 D1 lookup batch + at most `ENRICH_MAX_CLASSIFICATIONS` gateway attempts (default 10, capped at 40, no retries) + 1 D1 write batch = at most 42. Follows `POST`: 1 batch. History `POST`: 1 batch. `GET /v1/follows`: 1 query. `GET /v1/history`: 1 batch. |
 | D1 queries per invocation (a `db.batch()` counts as one) | 50 | At most 2 per request. |
-| D1 bound parameters per statement | 100 | Key lists travel as one JSON array expanded with `json_each`; every other statement binds at most 14. |
+| D1 bound parameters per statement | 100 | Key lists travel as one JSON array expanded with `json_each`; every other statement binds at most 13. |
 | D1 SQL statement length | 100 KB | Statements are fixed text; data travels only in bound parameters. |
 | D1 string or row size | 2 MB | A row is at most a few KB. The largest bound value is the cache-key array: 200 × 64 hex characters. |
 | Simultaneous outbound connections waiting for headers | 6 | At most 6 gateway attempts in flight. |
@@ -247,8 +248,13 @@ Inline classification fits: with the default of 10 attempts a full request is ab
 ## Design notes
 
 - **Auth.** Tokens are never stored or logged. The Hub hashes the presented token once with SHA-256 and compares the 32-byte digest with every configured digest using `crypto.subtle.timingSafeEqual`, without short-circuiting. Rotating a device means adding its new digest and removing the old one.
-- **Logging.** Only an event name, the route, setting names and an error name are logged. Never bodies, headers, tokens or Event text.
-- **Prompt version.** `SPORT_PROMPT_VERSION` in `src/decision-model.ts` covers the question, instructions, choice descriptions and the classifier input layout in `src/event.ts`. Bump it with any change to them; it is part of the cache key, so earlier answers stop matching.
+- **Logging.** The Hub writes three kinds of line, never with bodies, headers, tokens, query strings or Event text:
+  - `enrich`, one per enrich request: item, rejected, hit, backoff, attempt and answer counts, failures by kind (`timeout`, `transport`, `malformed`, `rejected_<status>`, `refused_<status>`, `unavailable`) and whether the model was unavailable.
+  - `unhandled`, one per defect: the route, the error name and only the identifier-level parts of its message (`no such table: follows`, `UNIQUE constraint failed`, `SQLITE_ERROR`), enough to tell a missing migration from a constraint failure.
+  - `misconfigured`: the names of the invalid settings, never their values.
+
+  `wrangler.jsonc` keeps Cloudflare's own logging to that: Workers Logs stay on for these lines, invocation logs (which carry the request URL and metadata) and traces are off, and `redact_query_string` removes query strings from anything Cloudflare does log.
+- **Stored rows are not wire input.** Rows are read back with their own parsers that check shape and closed sets only, never the wire's byte limits, so tightening a wire limit cannot make stored data unreadable. Sport ids have no `CHECK` in the schema for the same reason: adding a Sport needs no table rebuild.
 
 ## Deliberately not built
 
