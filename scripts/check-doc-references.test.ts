@@ -16,6 +16,8 @@ const repo = createRepo(
     "AGENTS.md",
     "justfile",
     "app/package.json",
+    "hub/package.json",
+    "hub/README.md",
     "app/src/main.tsx",
     "app/scripts/build.ts",
     "docs/debug/agent-control.md",
@@ -23,7 +25,10 @@ const repo = createRepo(
     "crates/core/src/lib.rs",
   ],
   ["check", "check-app", "agent"],
-  ["build", "lint", "release:contract"],
+  {
+    "app/package.json": ["build", "lint", "release:contract"],
+    "hub/package.json": ["dev", "migrate:local"],
+  },
   (path) => path.startsWith("app/dist") || path.includes("/build/outputs/"),
 );
 
@@ -155,7 +160,7 @@ describe("resolveRepoPath", () => {
 
   test("falls back to the doc's own directory", () => {
     expect(resolveRepoPath(repo, "app/README.md", "app/scripts/build.ts")).toBe(true);
-    const nested = createRepo(["app/README.md", "app/app/x.ts"], [], []);
+    const nested = createRepo(["app/README.md", "app/app/x.ts"], [], {});
     expect(resolveRepoPath(nested, "app/README.md", "app/x.ts")).toBe(true);
   });
 
@@ -192,6 +197,20 @@ describe("checkDocument", () => {
       "3 just renamed-recipe",
       "5 bun-run tauri",
     ]);
+  });
+
+  test("resolves bun run against the doc's own package.json, else app/package.json", () => {
+    const markdown = "```sh\nbun run migrate:local\nbun run lint\n```";
+    expect(failures("hub/README.md", markdown)).toEqual(["3 bun-run lint"]);
+    expect(failures("docs/x.md", markdown)).toEqual(["2 bun-run migrate:local"]);
+    expect(failures("app/src-shield/README.md", markdown)).toEqual(["2 bun-run migrate:local"]);
+  });
+
+  test("names the package.json it looked in", () => {
+    const [failure] = checkDocument(repo, "hub/README.md", "`bun run gone`");
+    expect(formatFailure(failure)).toBe(
+      `hub/README.md:1: \`bun run gone\` is not a script in hub/package.json: bun run gone\n  -> ${FIX_INSTRUCTION}`,
+    );
   });
 
   test("formats file:line, the dead reference and the fix", () => {
