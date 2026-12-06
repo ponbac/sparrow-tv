@@ -1,26 +1,19 @@
-# Sparrow TV — notes for agents
+# Sparrow TV: notes for agents
 
-Use the domain language in [`CONTEXT.md`](CONTEXT.md). Channel, Playback Session, Playback Source, and Agent Control are defined there.
+Checks: `just check-rust` and `just check-app`. While iterating on Rust, run `cargo nextest run -p <crate>`, not `cargo test`.
 
-## Running Rust tests
+Driving the installed app on Linux: use Agent Control (`just agent --help`). Do not click Hyprland windows, inject compositor keys, or OCR the screen. The app runs under scaled XWayland and that path wastes the session. A screenshot shows that a picture moved; it is not a way to steer.
 
-Run Rust tests with `cargo nextest run`, not `cargo test`. `mise.toml` pins the version. While iterating, narrow the run with `-p <crate>` or a test-name filter; `just check-rust-test` runs the whole workspace the way CI does. Nextest does not run doctests, and the workspace has none; if you add one, add `cargo test --doc --workspace --locked` to `check-rust-test`.
+Privacy: never copy Playback Sources, provider URLs, tokens, or `SPARROW_AGENT_TOKEN` into issues, chats, or commit messages. An Agent Control `snapshot` is safe to paste.
 
-## Installed playback on Linux
+Releases, the hosted cutover, and device checks have operator runbooks under `docs/`.
 
-Do **not** drive the in-app player by clicking Hyprland windows, injecting compositor keys, or OCR. That path is scaled XWayland and will waste the session.
+## When an agent gets something wrong
 
-Use **Agent Control**: a local Unix-socket CLI that searches the Channel Catalog, starts a Playback Session, and reads diagnostics.
+Fix it as high in this list as it will go:
 
-Full procedure, environment, commands, and how to read a snapshot: [`docs/debug/agent-control.md`](docs/debug/agent-control.md).
+1. Code: change the API or structure so the mistake cannot be written.
+2. A type, lint, test, or CI step that fails, with an error that names the fix.
+3. Prose: one line here, only for what no check can see.
 
-Screenshots (for example Omarchy capture) are evidence that a picture moved. They are not how you steer Sparrow.
-
-## Android and NVIDIA Shield builds
-
-- **Dev (`xyz.ponbac.sparrow.shield`)**: built with `just build-shield-host` (`--release` Rust binary, local Android debug keystore).
-- **Release (`xyz.ponbac.sparrow`)**: signed with the long-lived keystore stored in 1Password (`Personal` vault, item `Sparrow TV Android Release Keystore`); public SHA-256 fingerprint is pinned in `release/android-signing-identity.json`. Full setup and `op read` procedure: [`docs/release/maintainer-setup.md`](docs/release/maintainer-setup.md).
-
-## Privacy
-
-Never copy Playback Sources, provider URLs, tokens, or `SPARROW_AGENT_TOKEN` into issues, chats, or commit messages. Agent Control `snapshot` is allowlisted diagnostics plus a Channel name. **Copy diagnostics** in the UI omits the Channel name.
+Docs that restate code go stale and then mislead. Delete them instead of updating them.

@@ -1,3 +1,9 @@
+//! The Channel Catalog shared by every client: parsing, matching, Channel
+//! identity, refresh, search and redaction live here once, so hosted and
+//! installed clients cannot drift apart. Adapters supply provider I/O,
+//! persistence and presentation through the ports in this crate, and parsing,
+//! matching and publication stay private to it.
+
 mod catalog;
 mod core;
 mod domain;

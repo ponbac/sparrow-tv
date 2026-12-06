@@ -1267,7 +1267,9 @@ async fn schedule_intent_reports_transitioning_during_configuration_replacement(
     assert!(matches!(final_intent, CoreScheduleIntent::Scheduled(_)));
 }
 
-#[tokio::test]
+// Paused time: each sleep below returns only once every task is waiting, so the
+// background refresh has joined the stalled M3U flight however loaded the machine is.
+#[tokio::test(start_paused = true)]
 async fn mixed_source_m3u_completed_epg_playback_skipped_carries_recheck_floor_and_epoch() {
     let clock = Arc::new(ManualClock::at("2026-08-29T12:00:00Z"));
     let source = Arc::new(QueuedSource::default());

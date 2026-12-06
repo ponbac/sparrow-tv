@@ -921,7 +921,8 @@ impl GuideSurface {
     }
 }
 
-// The Tauri v1 status projection, with counts of the rows loaded by this Guide.
+// The `sparrow-safe-diagnostics/v1` status projection, with counts of the rows
+// loaded by this Guide.
 // The sheet displays and copies one snapshot captured when Diagnostics opens.
 fn safe_source_diagnostics(status: &CatalogStatus, families: usize, groups: usize) -> String {
     let configuration = status.configuration();

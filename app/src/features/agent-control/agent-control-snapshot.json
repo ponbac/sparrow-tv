@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "result": {
+    "_tag": "snapshot",
+    "channelName": "Coral Sound",
+    "diagnostics": {
+      "version": 2,
+      "phase": "paused",
+      "engine": "embedded-libmpv",
+      "recoveryCount": 0,
+      "media": null,
+      "controls": { "volumePercent": 100.0, "muted": false, "fullscreen": false }
+    }
+  }
+}

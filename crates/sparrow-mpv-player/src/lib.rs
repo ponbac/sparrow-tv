@@ -36,6 +36,10 @@ use render::{Publication, RenderWorker};
 pub enum Backend {
     #[default]
     Software = 0,
+    /// Offscreen OpenGL with hardware decode. It costs far less CPU at
+    /// fullscreen than `Software` but adds a synchronous GPU readback; measure
+    /// texture upload and composition in the installed Guide before making it
+    /// the default.
     #[cfg(feature = "egl")]
     Egl = 1,
 }

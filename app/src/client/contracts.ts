@@ -264,9 +264,9 @@ export interface ChannelVariant {
 }
 
 /**
- * A Channel Icon (see CONTEXT.md): an absolute `http:` or `https:` URL exactly
- * as the M3U Source gave it. Every Quality Variant of a guide row carries the
- * same icon. It may be plain `http:`.
+ * A Channel Icon: the image location the M3U Source names for a Channel
+ * (`tvg-logo`), an absolute `http:` or `https:` URL exactly as given. Every
+ * Quality Variant of a guide row carries the same icon. It may be plain `http:`.
  */
 export type ChannelIcon = string;
 

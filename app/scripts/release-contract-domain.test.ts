@@ -590,7 +590,9 @@ describe("release contract", () => {
     expect(checklist).toContain("attempt 2");
     expect(checklist).toContain("release-publish");
     expect(checklist).toContain("release-acceptance-seal");
-    expect(checklist).toContain("blank or ordinary UI approval is rejected");
+    expect(checklist).toContain(
+      "Publication does not wait for this checklist unless",
+    );
     expect(checklist).toContain(
       "Primary Linux mpv A/V, controls/fullscreen, Channel switching, any applicable direct mpv Audio Track choice (not Sparrow-persisted), one provider connection, and process/socket cleanup",
     );

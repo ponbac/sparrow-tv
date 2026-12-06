@@ -64,28 +64,10 @@ internal class NativePlaybackController(
   private var videoAspect = pictureInPictureAspect(0, 0, 1f)
 
   fun start(
-    sessionId: String,
-    streamHandle: String,
-    left: Int,
-    top: Int,
-    width: Int,
-    height: Int,
-    volume: Float,
-    muted: Boolean,
-    fullscreen: Boolean,
-  ): Boolean {
-    val identity = NativePlaybackIdentity.parse(sessionId, streamHandle) ?: return false
-    val viewport =
-      NativePlaybackViewport.parse(left, top, width, height, fullscreen) ?: return false
-    val controls = NativePlaybackControls.parse(volume, muted, false) ?: return false
-    return start(identity, viewport, controls)
-  }
-
-  fun start(
     identity: NativePlaybackIdentity,
     viewport: NativePlaybackViewport,
     controls: NativePlaybackControls,
-    reader: NativePlaybackReader? = null,
+    reader: NativePlaybackReader,
     observer: ((NativePlaybackSignal) -> Unit)? = null,
   ): Boolean {
     val initial = controls.withForcedSilence(forceSilent)
@@ -396,6 +378,13 @@ internal class NativePlaybackController(
     val createdHost: Boolean,
   )
 
+  /**
+   * One Activity-scoped [PlayerView] on a `SurfaceView` and its [ExoPlayer],
+   * kept across media changes; only the Rust-backed stream binding is made per
+   * stream. Recreating the view or player for each Channel adds UI jank. A
+   * `TextureView` and forcing the window to 60 Hz were tried and did not help:
+   * Media3 already gives the surface content-rate hints.
+   */
   private class PlaybackHost(
     private val activity: Activity,
     private val placement: NativePlaybackPlacement,
@@ -425,7 +414,7 @@ internal class NativePlaybackController(
       identity: NativePlaybackIdentity,
       viewport: NativePlaybackViewport,
       controls: NativePlaybackControls,
-      reader: NativePlaybackReader?,
+      reader: NativePlaybackReader,
       observer: ((NativePlaybackSignal) -> Unit)?,
     ): Boolean {
       if (released || binding != null) {

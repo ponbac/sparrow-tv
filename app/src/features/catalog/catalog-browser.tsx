@@ -76,7 +76,10 @@ import "../stage/theater.css";
 const loadHostedPlayer = () => import("../playback/hosted-player");
 // Rows read around the playing Channel in the pocket layout: enough to hold
 // its guide row and the one on either side, each with every Quality Variant.
-// A zap that runs past them reads further.
+// A zap that runs past them reads further. Theater's 61 rows would triple a
+// read made on every tune on a phone and still end at a hidden Channel Group
+// of thirty Channels; reading more only at the edge costs nothing until the
+// viewer gets there.
 const POCKET_NEIGHBOURHOOD_SIZE = 21;
 // Theater offers a whole row of the Channels on either side.
 const THEATER_NEIGHBOURHOOD_SIZE = 61;
@@ -139,7 +142,8 @@ export function CatalogBrowser({ client, playbackEngine }: CatalogBrowserProps) 
   const fullscreenTarget = useStageFullscreenTarget(layout);
   // Pocket's row of times. Until the viewer first opens it the guide reads
   // what the timeline shows; from then on one longer read covers every time
-  // on offer, so choosing one asks for nothing.
+  // on offer, so choosing one asks for nothing. Reading the longer span from
+  // the start would slow every cold start for viewers who never open the times.
   const [timeRow, setTimeRow] = useState<"unused" | "open" | "closed">(
     "unused",
   );

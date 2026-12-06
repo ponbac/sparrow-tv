@@ -1,7 +1,6 @@
 package xyz.ponbac.sparrow
 
 import android.net.Uri
-import androidx.annotation.Keep
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -16,10 +15,9 @@ internal fun interface NativePlaybackReader {
 }
 
 @OptIn(UnstableApi::class)
-@Keep
 internal class NativePlaybackDataSource(
   private val identity: NativePlaybackIdentity,
-  private val reader: NativePlaybackReader?,
+  private val reader: NativePlaybackReader,
 ) : BaseDataSource(true) {
   private var opened = false
 
@@ -40,15 +38,7 @@ internal class NativePlaybackDataSource(
     if (length == 0) {
       return 0
     }
-    // Shield adds host and presentation identity in its reader; installed Tauri
-    // keeps the existing JNI entry point and wire arguments.
-    val read = reader?.read(identity, buffer, offset, length) ?: readNativePlayback(
-      identity.sessionId,
-      identity.streamHandle,
-      buffer,
-      offset,
-      length,
-    )
+    val read = reader.read(identity, buffer, offset, length)
     return when {
       read > 0 -> {
         bytesTransferred(read)
@@ -68,14 +58,6 @@ internal class NativePlaybackDataSource(
     opened = false
     transferEnded()
   }
-
-  private external fun readNativePlayback(
-    sessionId: String,
-    streamHandle: String,
-    output: ByteArray,
-    offset: Int,
-    length: Int,
-  ): Int
 
   companion object {
     val PLAYBACK_URI: Uri = Uri.parse("sparrow-native://playback/live.ts")

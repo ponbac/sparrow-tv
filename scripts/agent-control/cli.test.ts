@@ -1,19 +1,141 @@
 import { describe, expect, test } from "bun:test";
 import { createServer, type Socket } from "node:net";
-import { mkdtemp, rm, access } from "node:fs/promises";
+import { mkdtemp, rm, access, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import {
+  agentErrorTags,
+  agentPhases,
+  parseAgentWireResponse,
+} from "../../app/src/features/agent-control/agent-control-response";
+import fixture from "../../app/src/features/agent-control/agent-control-snapshot.json";
+import { APP_HINTS, CLI_HINTS, WAIT_TIMEOUT_HINT } from "./help";
 
 const cli = resolve(import.meta.dir, "cli.ts");
 const token = "synthetic-test-token-only";
+
+describe("Agent Control CLI help", () => {
+  test("documents every phase and error tag the protocol defines", async () => {
+    const help = await run(["--help"]);
+    expect(help.code).toBe(0);
+    const documented = (tag: string) =>
+      new RegExp(`^  ${tag}  `, "m").test(help.stdout);
+    const tags = [...agentPhases, ...agentErrorTags, ...Object.keys(CLI_HINTS)];
+    expect(tags.filter((tag) => !documented(tag))).toEqual([]);
+    expect(help.stdout).toContain("just run-desktop");
+  });
+
+  test("CLI error tags never reuse an app error tag", () => {
+    const app = new Set<string>(agentErrorTags);
+    expect(Object.keys(CLI_HINTS).filter((tag) => app.has(tag))).toEqual([]);
+  });
+});
+
+describe("Agent Control snapshot fixture", () => {
+  test("the schema keeps every field the producer sends", () => {
+    // The Rust socket test asserts its real snapshot equals this file.
+    expect<unknown>(parseAgentWireResponse(fixture)).toEqual(fixture);
+  });
+});
+
+describe("Agent Control CLI failures name the fix", () => {
+  test.each([
+    [["frobnicate"], "usage"],
+    [[], "usage"],
+    [["ping", "extra"], "usage"],
+    [["tune", "  "], "usage"],
+    [["wait"], "invalid-wait"],
+    [["wait", "--phase", "playing", "--timeout-ms", "0"], "invalid-wait"],
+    [["wait", "--media-advancing", "--interval-ms", "10"], "invalid-wait"],
+  ] as const)("%p is %s", async (args, tag) => {
+    const result = await withSocket(() => undefined, [...args]);
+    expectCliFailure(result, tag);
+  });
+
+  test.each(["SPARROW_AGENT_SOCKET", "SPARROW_AGENT_TOKEN"])(
+    "missing %s is missing-environment",
+    async (name) => {
+      const result = await run(["ping"], {
+        SPARROW_AGENT_SOCKET: "/tmp/sparrow-cli-no-such.sock",
+        SPARROW_AGENT_TOKEN: token,
+        [name]: undefined,
+      });
+      expectCliFailure(result, "missing-environment");
+      expect(result.stderr).not.toContain(token);
+    },
+  );
+
+  test("no socket file is no-listener", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "sparrow-cli-"));
+    const path = join(directory, "agent.sock");
+    try {
+      const result = await run(["ping"], {
+        SPARROW_AGENT_SOCKET: path,
+        SPARROW_AGENT_TOKEN: token,
+      });
+      expectCliFailure(result, "no-listener");
+      expect(result.stderr).not.toContain(path);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  // root can open any socket file, so the failure needs an ordinary user.
+  test.skipIf(process.getuid?.() === 0)(
+    "a socket this user cannot open is transport",
+    async () => {
+      const result = await withSocket(
+        () => undefined,
+        ["ping"],
+        false,
+        (path) => chmod(path, 0),
+      );
+      expectCliFailure(result, "transport");
+    },
+  );
+
+  test.each([...agentErrorTags])("app error %s prints its hint", async (tag) => {
+    const envelope = {
+      ok: false,
+      error:
+        tag === "ambiguous-channel"
+          ? { _tag: tag, names: ["A", "B"] }
+          : { _tag: tag },
+    };
+    const result = await withSocket(
+      (socket) => socket.end(JSON.stringify(envelope) + "\n"),
+      ["tune", "Fixture"],
+    );
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(envelope);
+    expect(result.stderr).toBe(`hint: ${APP_HINTS[tag]}\n`);
+  });
+
+  test("a wait timeout prints the last response and its hint", async () => {
+    const result = await withSocket(
+      (socket) => socket.end(snapshot(100, 10)),
+      [
+        "wait",
+        "--phase",
+        "failed",
+        "--timeout-ms",
+        "150",
+        "--interval-ms",
+        "50",
+      ],
+    );
+    expect(result.code).toBe(3);
+    expect(JSON.parse(result.stdout).last.result._tag).toBe("snapshot");
+    expect(result.stderr).toBe(`hint: ${WAIT_TIMEOUT_HINT}\n`);
+  });
+});
 
 describe("Agent Control CLI real Unix sockets", () => {
   test.each(["", '{"ok":true'])(
     "rejects EOF without a framed response (%s)",
     async (body) => {
       const result = await withSocket((socket) => socket.end(body), ["ping"]);
-      expect(result.code).toBe(1);
-      expect(result.stderr).not.toContain(token);
+      expectCliFailure(result, "closed");
     },
   );
 
@@ -27,21 +149,19 @@ describe("Agent Control CLI real Unix sockets", () => {
       (socket) => socket.end(body + "\n"),
       ["ping"],
     );
-    expect(result.code).toBe(1);
-    expect(result.stderr).toBe('{"ok":false,"error":{"_tag":"cli"}}\n');
+    expectCliFailure(result, "invalid-response");
   });
 
-  test("snapshots preserve the fallback qualities and strip extra fields", async () => {
+  test("snapshots strip fields the producer does not send", async () => {
     const response = JSON.parse(snapshot(100, 10));
-    response.result.diagnostics.qualityFallback = { from: "fhd", to: "hd", extra: token };
+    response.result.diagnostics.extra = token;
+    response.result.diagnostics.media.extra = token;
     const result = await withSocket(
       (socket) => socket.end(JSON.stringify(response) + "\n"),
       ["snapshot"],
     );
     expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout).result.diagnostics.qualityFallback).toEqual({
-      from: "fhd", to: "hd",
-    });
+    expect(JSON.parse(result.stdout)).toEqual(JSON.parse(snapshot(100, 10)));
     expect(result.stdout).not.toContain(token);
   });
 
@@ -50,7 +170,7 @@ describe("Agent Control CLI real Unix sockets", () => {
       (socket) => socket.write("x".repeat(300_000)),
       ["ping"],
     );
-    expect(result.code).toBe(1);
+    expectCliFailure(result, "invalid-response");
   });
 
   test("validates split frames and strips arbitrary error fields", async () => {
@@ -70,7 +190,7 @@ describe("Agent Control CLI real Unix sockets", () => {
       ok: false,
       error: { _tag: "unavailable" },
     });
-    expect(result.stdout + result.stderr).not.toContain(token);
+    expect(result.stderr).toBe(`hint: ${APP_HINTS.unavailable}\n`);
   });
 
   test("wait's absolute deadline includes an unresponsive RPC", async () => {
@@ -96,7 +216,7 @@ describe("Agent Control CLI real Unix sockets", () => {
     expect(performance.now() - start).toBeLessThan(1500);
   });
 
-  test("static historical time-advance age never proves motion", async () => {
+  test("one repeated snapshot never proves motion", async () => {
     const result = await withSocket(
       (socket) => socket.end(snapshot(100, 10)),
       waitArgs,
@@ -166,31 +286,70 @@ const waitArgs = [
   "50",
 ];
 function snapshot(time: number, frames: number, phase = "playing"): string {
-  return (
-    JSON.stringify({
-      ok: true,
-      result: {
-        _tag: "snapshot",
-        channelName: "Fixture News",
-        diagnostics: {
-          phase,
-          media: {
-            paused: false,
-            currentTimeMs: time,
-            presentedFrames: frames,
-            msSinceTimeAdvance: 0,
-          },
-        },
-      },
-    }) + "\n"
+  const response = structuredClone(fixture);
+  response.result.diagnostics.phase = phase;
+  (response.result.diagnostics as { media: unknown }).media = {
+    paused: false,
+    currentTimeMs: time,
+    presentedFrames: frames,
+    droppedVideoFrames: 0,
+  };
+  return JSON.stringify(response) + "\n";
+}
+
+type Result = { code: number; stdout: string; stderr: string };
+
+function expectCliFailure(result: Result, tag: keyof typeof CLI_HINTS): void {
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.stdout)).toEqual({
+    ok: false,
+    error: { _tag: tag },
+  });
+  expect(result.stderr).toBe(`hint: ${CLI_HINTS[tag]}\n`);
+}
+
+async function run(
+  args: string[],
+  overrides: Record<string, string | undefined> = {},
+  throughJust = false,
+): Promise<Result> {
+  const environment: Record<string, string | undefined> = {
+    ...process.env,
+    ...overrides,
+  };
+  for (const [key, value] of Object.entries(environment)) {
+    if (value === undefined) delete environment[key];
+  }
+  const child = Bun.spawn(
+    throughJust
+      ? ["just", "--", "agent", ...args]
+      : [process.execPath, cli, ...args],
+    {
+      cwd: resolve(import.meta.dir, "../.."),
+      env: environment,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
   );
+  const timeout = setTimeout(() => child.kill(), 3000);
+  try {
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { code, stdout, stderr };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function withSocket(
   respond: (socket: Socket, request: unknown) => void,
   args: string[],
   throughJust = false,
-) {
+  prepare: (path: string) => Promise<void> = async () => undefined,
+): Promise<Result> {
   const directory = await mkdtemp(join(tmpdir(), "sparrow-cli-"));
   const path = join(directory, "agent.sock");
   const sockets = new Set<Socket>();
@@ -209,32 +368,17 @@ async function withSocket(
     server.listen(path, resolve);
   });
   try {
-    const child = Bun.spawn(
-      throughJust
-        ? ["just", "--", "agent", ...args]
-        : [process.execPath, cli, ...args],
-      {
-        cwd: resolve(import.meta.dir, "../.."),
-        env: {
-          ...process.env,
-          SPARROW_AGENT_SOCKET: path,
-          SPARROW_AGENT_TOKEN: token,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
+    await prepare(path);
+    const result = await run(
+      args,
+      { SPARROW_AGENT_SOCKET: path, SPARROW_AGENT_TOKEN: token },
+      throughJust,
     );
-    const timeout = setTimeout(() => child.kill(), 3000);
-    try {
-      const [code, stdout, stderr] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      return { code, stdout, stderr };
-    } finally {
-      clearTimeout(timeout);
-    }
+    // Failures print only fixed text, never the secret or where it lives.
+    expect(result.stderr).not.toContain(token);
+    expect(result.stderr).not.toContain(directory);
+    expect(result.stdout).not.toContain(token);
+    return result;
   } finally {
     for (const socket of sockets) socket.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));

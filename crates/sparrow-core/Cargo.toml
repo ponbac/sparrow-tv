@@ -25,7 +25,7 @@ zerocopy = { version = "0.8", features = ["derive"] }
 [dev-dependencies]
 proptest = "1"
 static_assertions = "1"
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [build-dependencies]
 blake3 = "1"

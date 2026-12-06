@@ -181,8 +181,7 @@ export function createMpegtsPlaybackEngine(
             enableStashBuffer: false,
             lazyLoad: false,
             liveBufferLatencyChasing: true,
-            // The 1.5s/0.5s defaults repeatedly seek into starvation on bursty
-            // delivery. Keep a jitter reserve without abandoning live catch-up.
+            // Leave a jitter reserve so catch-up avoids repeated seeks into a nearly empty buffer.
             liveBufferLatencyMaxLatency: 4,
             liveBufferLatencyMinRemain: 2,
             autoCleanupSourceBuffer: true,
