@@ -18,7 +18,7 @@
 use std::{fs::File, io::BufReader, process::ExitCode};
 
 use chrono::{DateTime, Utc};
-use sparrow_core::SparrowCore;
+use sparrow_core::diagnostics;
 
 const USAGE: &str =
     "usage: event_coverage <path-to-m3u> [--show-unparsed] [--acquired-at <RFC 3339>]";
@@ -66,8 +66,7 @@ fn main() -> ExitCode {
             .map_or_else(|_| Utc::now(), DateTime::<Utc>::from)
     });
 
-    let coverage = match SparrowCore::measure_event_coverage(&mut BufReader::new(file), acquired_at)
-    {
+    let coverage = match diagnostics::event_coverage(&mut BufReader::new(file), acquired_at) {
         Ok(coverage) => coverage,
         Err(failure) => {
             // `SafeFailure` describes a failure without payload content.

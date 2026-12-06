@@ -6,6 +6,7 @@
 
 mod catalog;
 mod core;
+pub mod diagnostics;
 mod domain;
 mod events;
 mod identity;
@@ -31,15 +32,15 @@ pub use core::{
 pub use domain::{
     CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
     ChannelGroupFilter, ChannelGroupView, ChannelIcon, ChannelId, ChannelQuality, ChannelQuery,
-    ChannelSummary, ChannelVariant, CoreError, CoreEvent, EpgFailureKind, EventCarrier,
-    EventCoverage, EventKey, EventQuery, EventSides, EventSummary, GuideProgramme,
-    GuideWindowChannel, GuideWindowQuery, InputField, InputReason, LifecycleSignal, M3uFailureKind,
-    Page, PageCursor, PageLimit, PageRequest, ProgrammeSearchHit, ProgrammeSummary,
-    RedactedSourceConfiguration, RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger,
-    ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
-    SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError,
-    SourceAccessFailure, SourceConfiguration, SourceConfigurationInput, SourceKind,
-    SourceReadError, SourceState, StoreError,
+    ChannelSummary, ChannelVariant, CoreError, CoreEvent, EpgFailureKind, EventCarrier, EventKey,
+    EventQuery, EventSides, EventSummary, GuideProgramme, GuideWindowChannel, GuideWindowQuery,
+    InputField, InputReason, LifecycleSignal, M3uFailureKind, Page, PageCursor, PageLimit,
+    PageRequest, ProgrammeSearchHit, ProgrammeSummary, RedactedSourceConfiguration, RefreshOutcome,
+    RefreshReport, RefreshSkipReason, RefreshTrigger, ResolvedPlaybackSource, SafeFailure,
+    ScheduleQuery, SearchRequest, SearchResults, SearchTerm, SnapshotOperation,
+    SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError, SourceAccessFailure,
+    SourceConfiguration, SourceConfigurationInput, SourceKind, SourceReadError, SourceState,
+    StoreError,
 };
 pub use ports::{
     CatalogCacheMapping, Clock, CoreAdapters, PrepareActivationOutcome, PrivateSourceValidators,

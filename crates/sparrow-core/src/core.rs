@@ -19,12 +19,11 @@ use crate::{
     domain::{
         CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
         ChannelGroupView, ChannelId, ChannelQuery, ChannelSummary, CoreError, CoreEvent,
-        EventCoverage, EventQuery, EventSummary, GuideWindowChannel, GuideWindowQuery,
-        LifecycleSignal, Page, PageRequest, ProgrammeSummary, RefreshOutcome, RefreshReport,
-        RefreshTrigger, ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest,
-        SearchResults, SearchTerm, SnapshotOperation, SnapshotRecoveryDiagnostic,
-        SnapshotRecoveryReason, SourceAccessError, SourceConfiguration, SourceConfigurationInput,
-        SourceKind, SourceState,
+        EventQuery, EventSummary, GuideWindowChannel, GuideWindowQuery, LifecycleSignal, Page,
+        PageRequest, ProgrammeSummary, RefreshOutcome, RefreshReport, RefreshTrigger,
+        ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults,
+        SearchTerm, SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason,
+        SourceAccessError, SourceConfiguration, SourceConfigurationInput, SourceKind, SourceState,
     },
     m3u,
     ports::{
@@ -175,31 +174,6 @@ impl SparrowCore {
         input: SourceConfigurationInput,
     ) -> Result<SourceConfiguration, CoreError> {
         SourceConfiguration::parse(input)
-    }
-
-    /// Measures how much of an M3U payload becomes Events, as if it were a
-    /// Source Snapshot first acquired at `acquired_at`. It runs the M3U parser and
-    /// the catalog build a publication uses, without any Source Configuration,
-    /// snapshot store or network. It is a local diagnostic for the
-    /// `event_coverage` example.
-    pub fn measure_event_coverage(
-        m3u: &mut dyn std::io::BufRead,
-        acquired_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<EventCoverage, SafeFailure> {
-        let parsed = match m3u::parse_cancellable(m3u, &|| false) {
-            Ok(parsed) => parsed,
-            Err(ParseFailure::Failed(failure)) => return Err(failure),
-            Err(ParseFailure::Cancelled) => unreachable!("an uncancellable parse cannot cancel"),
-        };
-        let configuration = SourceConfiguration::parse(SourceConfigurationInput::new(
-            "https://event-coverage.invalid/playlist.m3u",
-            None::<String>,
-        ))
-        .expect("the coverage placeholder location is valid");
-        let generation = configuration.catalog_generation(&[0; 32], None);
-        let catalog =
-            ChannelCatalog::from_parsed(&configuration, &parsed, None, generation, acquired_at);
-        Ok(catalog.event_coverage(acquired_at))
     }
 
     /// Builds a usable core after independently validating the required M3U and

@@ -67,8 +67,8 @@ pub(crate) struct CarrierRecord {
     pub(crate) starts_at: DateTime<Utc>,
 }
 
-/// Counts that show how much of a playlist became Events. Names are only
-/// kept as Channel positions, for local debugging.
+/// An index with what the coverage diagnostic counts: the shape each Channel
+/// parsed as, by Channel position, and the listings that name two sides.
 pub(crate) struct Derivation {
     pub(crate) index: EventIndex,
     pub(crate) shapes: Vec<Option<Shape>>,
@@ -402,67 +402,29 @@ fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
         }
     }
 
-    let mut events: Vec<(String, NaiveDate, usize, PendingEvent)> = clusters
+    // Listings joined clusters in content order, so each cluster's first
+    // listing is its earliest, and every listing of a cluster shares its seed.
+    let mut keyed: Vec<(String, NaiveDate, Vec<usize>)> = clusters
         .into_iter()
-        .map(|mut cluster| {
-            // The first listing in content order: the earliest.
-            let first = cluster[0];
-            let representative = cluster
-                .iter()
-                .map(|position| &candidates[*position])
-                .min_by(|left, right| {
-                    left.title
-                        .chars()
-                        .count()
-                        .cmp(&right.title.chars().count())
-                        .then_with(|| left.content_order(right))
-                })
-                .expect("a cluster has at least one listing");
-            cluster.sort_by_key(|position| candidates[*position].channel_index);
-            let starts_at = cluster
-                .iter()
-                .map(|position| candidates[*position].starts_at)
-                .min()
-                .expect("a cluster has at least one listing");
-            let record = PendingEvent {
-                title: SharedText::from_owned(representative.title.clone()),
-                sides: representative.sides.as_ref().map(|(home, away)| {
-                    (
-                        SharedText::from_owned(home.clone()),
-                        SharedText::from_owned(away.clone()),
-                    )
-                }),
-                starts_at,
-                carriers: cluster
-                    .iter()
-                    .map(|position| {
-                        let candidate = &candidates[*position];
-                        CarrierRecord {
-                            channel_index: candidate.channel_index,
-                            service: candidate.service.clone().map(SharedText::from_owned),
-                            starts_at: candidate.starts_at,
-                        }
-                    })
-                    .collect(),
-            };
-            let day = (starts_at - KEY_DAY_OFFSET).date_naive();
-            (representative.key_seed(), day, first, record)
+        .map(|cluster| {
+            let first = &candidates[cluster[0]];
+            let day = (first.starts_at - KEY_DAY_OFFSET).date_naive();
+            (first.key_seed(), day, cluster)
         })
         .collect();
-
     // Two Events with one seed on one day (heats, double headers) are told
     // apart by the content order of their earliest listings. No two Events
     // share an earliest listing's content: a listing equal to one already in
     // an Event is compatible with all of it and would have joined it.
-    events.sort_by(|left, right| {
+    keyed.sort_by(|left, right| {
         (&left.0, left.1)
             .cmp(&(&right.0, right.1))
-            .then_with(|| candidates[left.2].content_order(&candidates[right.2]))
+            .then_with(|| candidates[left.2[0]].content_order(&candidates[right.2[0]]))
     });
-    let mut records = Vec::with_capacity(events.len());
+    let mut records = Vec::with_capacity(keyed.len());
     let mut previous: Option<(String, NaiveDate)> = None;
     let mut occurrence = 0_u32;
-    for (seed, day, _, pending) in events {
+    for (seed, day, cluster) in keyed {
         occurrence = match &previous {
             Some((previous_seed, previous_day))
                 if *previous_seed == seed && *previous_day == day =>
@@ -471,30 +433,56 @@ fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
             }
             _ => 0,
         };
-        records.push(pending.finish(event_key(&seed, day, occurrence)));
+        records.push(event_record(
+            candidates,
+            cluster,
+            event_key(&seed, day, occurrence),
+        ));
         previous = Some((seed, day));
     }
     records.sort_by(|left, right| (left.starts_at, &left.key).cmp(&(right.starts_at, &right.key)));
     records
 }
 
-/// An Event before its key is known.
-struct PendingEvent {
-    title: SharedText,
-    sides: Option<(SharedText, SharedText)>,
-    starts_at: DateTime<Utc>,
-    carriers: Box<[CarrierRecord]>,
-}
-
-impl PendingEvent {
-    fn finish(self, key: EventKey) -> EventRecord {
-        EventRecord {
-            key,
-            title: self.title,
-            sides: self.sides,
-            starts_at: self.starts_at,
-            carriers: self.carriers,
-        }
+/// Builds one Event from its listings, the earliest first. Its start is the
+/// earliest; its title and sides are those of the shortest listing title.
+fn event_record(candidates: &[Candidate], mut cluster: Vec<usize>, key: EventKey) -> EventRecord {
+    let starts_at = candidates[cluster[0]].starts_at;
+    let representative = cluster
+        .iter()
+        .map(|position| &candidates[*position])
+        .min_by(|left, right| {
+            left.title
+                .chars()
+                .count()
+                .cmp(&right.title.chars().count())
+                .then_with(|| left.content_order(right))
+        })
+        .expect("a cluster has at least one listing");
+    let title = SharedText::from_owned(representative.title.clone());
+    let sides = representative.sides.as_ref().map(|(home, away)| {
+        (
+            SharedText::from_owned(home.clone()),
+            SharedText::from_owned(away.clone()),
+        )
+    });
+    cluster.sort_by_key(|position| candidates[*position].channel_index);
+    EventRecord {
+        key,
+        title,
+        sides,
+        starts_at,
+        carriers: cluster
+            .iter()
+            .map(|position| {
+                let candidate = &candidates[*position];
+                CarrierRecord {
+                    channel_index: candidate.channel_index,
+                    service: candidate.service.clone().map(SharedText::from_owned),
+                    starts_at: candidate.starts_at,
+                }
+            })
+            .collect(),
     }
 }
 
