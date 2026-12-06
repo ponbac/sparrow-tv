@@ -124,6 +124,8 @@ pub(crate) fn visible_icons<'a>(
 }
 
 /// When a card starts, as its time line reads, and whether it has started.
+/// A started Event reads "Started", never "live": the catalog knows a
+/// listed start, not whether the Event is on air.
 pub(crate) fn start_line(starts: DateTime<Utc>, now: DateTime<Utc>) -> (String, bool) {
     if starts <= now {
         return (format!("Started {}", clock_time(starts)), true);

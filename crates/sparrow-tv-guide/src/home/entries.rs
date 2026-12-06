@@ -12,8 +12,8 @@ use sparrow_core::{ChannelId, ChannelQuality, ChannelSummary, EventKey, EventSum
 use super::{follow_text, policy::EARLY_OPEN, ranking::Affinity};
 use crate::now_focus::Direction;
 
-/// One visible Carrier: its Channel, the Service Label and the start its own
-/// Listing states.
+/// One visible Carrier, a Channel that lists the Event: its Channel, the
+/// Service Label and the start its own Listing states.
 #[derive(Clone)]
 pub struct Member {
     channel: ChannelSummary,
@@ -163,8 +163,11 @@ impl EventCard {
                 starts_at: carrier.starts_at(),
             };
             let label_key = carrier.service().map(follow_text);
-            // A member joins the first entry of its service that lacks its
-            // quality; a second feed of one quality opens its own entry.
+            // A member joins the first entry of its service, the same
+            // Channel Group and Service Label, that lacks its quality, so one
+            // entry offers each quality of one feed once. A second feed of a
+            // quality the entry has is a backup feed and opens its own entry,
+            // numbered when its group and label match another's.
             match entries.iter_mut().find(|entry| {
                 entry.group() == member.channel.group()
                     && entry.label_key == label_key

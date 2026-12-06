@@ -158,6 +158,8 @@ enum Content {
     OpenGuide,
 }
 
+/// Home: the start screen, rows of Event cards chosen from the catalog's
+/// Events by start time and by Watch History, beside the Guide.
 pub struct HomeScreen {
     now: DateTime<Utc>,
     /// The catalog reported that its first load failed.

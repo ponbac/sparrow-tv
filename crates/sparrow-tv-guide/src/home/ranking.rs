@@ -178,6 +178,10 @@ impl Affinity {
                 .or_insert(0.) += record.score;
             match &subject.sides {
                 Some((home, away)) => {
+                    // The catalog leaves trailing competition words on the
+                    // away side, so a team listed away may not match itself
+                    // listed at home. It then needs its two Events on one
+                    // side before it counts.
                     let (home, away) = (follow_text(home), follow_text(away));
                     let event = || Watched::Sides(home.clone(), away.clone(), subject.starts_at);
                     sides.entry(home.clone()).or_default().add(event(), record);

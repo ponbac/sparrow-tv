@@ -120,6 +120,9 @@ impl GuideSurface {
             }
             _ => {}
         }
+        // Home stores no Quality Variant choice: a preference is keyed by a
+        // Channel's base name, and an Event Channel's name changes with
+        // every listing, so a stored choice would never apply again.
         self.screen_tune(tune.generation, tune.channel, TuneAs::default(), cx);
     }
 
