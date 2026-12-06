@@ -1,0 +1,122 @@
+import { env } from 'cloudflare:workers'
+import { describe, expect, it } from 'vitest'
+import {
+  createGatewayDecisionModel,
+  type Fetch,
+  type GatewayDecisionModelSettings,
+} from '../src/decision-model'
+import { classifierInput } from '../src/event'
+import { SPORT_IDS } from '../src/sport'
+
+const settings: GatewayDecisionModelSettings = {
+  endpoint: new URL('https://gateway.test/v1/decisions'),
+  modelId: 'openai/gpt-6-luna-decisions',
+  apiKey: 'test-gateway-key',
+  timeoutMs: 50,
+}
+
+const event = classifierInput({
+  title: 'Paris FC ‧ Le Mans XYZ 5',
+  home: 'Paris FC',
+  away: 'Le Mans',
+  group: 'XYZ SE',
+})
+
+const answering = (status: number, payload: unknown) => {
+  const requests: Request[] = []
+  const fetch: Fetch = (request) => {
+    requests.push(request)
+    return Promise.resolve(Response.json(payload, { status }))
+  }
+  return { fetch, requests }
+}
+
+const sportAnswer = (choice: string, confidence: number) => ({
+  answers: [{ type: 'choice', name: 'sport', choice, confidence, probabilities: [] }],
+  model: 'openai/gpt-6-luna-decisions',
+  usage: { input_tokens: 495, output_tokens: 0, total_tokens: 495 },
+})
+
+describe('gateway decision model', () => {
+  it('posts the classifier input as data and one sport question with fixed instructions', async () => {
+    const transport = answering(200, sportAnswer('football', 0.93))
+    const result = await createGatewayDecisionModel(settings, transport.fetch).classifySport(event)
+
+    expect(result).toEqual({ ok: true, value: { sport: 'football', confidence: 0.93 } })
+    const [request] = transport.requests
+    expect(request?.method).toBe('POST')
+    expect(request?.url).toBe('https://gateway.test/v1/decisions')
+    expect(request?.headers.get('authorization')).toBe('Bearer test-gateway-key')
+    const sent = await request?.json<{
+      model: string
+      input: string
+      questions: { type: string; name: string; choices: { value: string; description: string }[] }[]
+    }>()
+    expect(sent?.model).toBe('openai/gpt-6-luna-decisions')
+    expect(sent?.input).toBe(event)
+    expect(sent?.questions).toHaveLength(1)
+    expect(sent?.questions[0]?.type).toBe('choice')
+    expect(JSON.stringify(sent?.questions)).not.toContain('Paris FC')
+    expect(sent?.questions[0]?.choices.map((choice) => choice.value)).toEqual(SPORT_IDS)
+  })
+
+  it.each([
+    ['a non-success status', answering(503, { error: 'busy' }), 'DecisionModelRejected'],
+    ['a choice outside the Sport set', answering(200, sportAnswer('quidditch', 0.9)), 'DecisionModelMalformed'],
+    ['no sport answer', answering(200, { answers: [] }), 'DecisionModelMalformed'],
+    ['a confidence above 1', answering(200, sportAnswer('football', 1.5)), 'DecisionModelMalformed'],
+    ['a confidence that is not a number', answering(200, { answers: [{ type: 'choice', name: 'sport', choice: 'football', confidence: '0.9' }] }), 'DecisionModelMalformed'],
+    ['an answer of another type', answering(200, { answers: [{ type: 'predicate', name: 'sport', choice: 'football', confidence: 0.9 }] }), 'DecisionModelMalformed'],
+    ['a body that is not JSON', { fetch: () => Promise.resolve(new Response('<html>', { status: 200 })), requests: [] }, 'DecisionModelMalformed'],
+  ])('returns an error value for %s', async (_case, transport, tag) => {
+    const result = await createGatewayDecisionModel(settings, transport.fetch).classifySport(event)
+    expect(result.ok ? undefined : result.error._tag).toBe(tag)
+  })
+
+  it('returns a timeout error when the gateway does not answer in time', async () => {
+    const hanging: Fetch = (request) =>
+      new Promise((_resolve, reject) => {
+        request.signal.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+        })
+      })
+    const result = await createGatewayDecisionModel(settings, hanging).classifySport(event)
+    expect(result.ok ? undefined : result.error._tag).toBe('DecisionModelTimeout')
+  })
+
+  it('returns a transport error when the request cannot be sent', async () => {
+    const failing: Fetch = () => Promise.reject(new TypeError('network down'))
+    const result = await createGatewayDecisionModel(settings, failing).classifySport(event)
+    expect(result.ok ? undefined : result.error._tag).toBe('DecisionModelTransportError')
+  })
+
+  it('makes no request without an API key', async () => {
+    const transport = answering(200, sportAnswer('football', 1))
+    const model = createGatewayDecisionModel({ ...settings, apiKey: undefined }, transport.fetch)
+    const result = await model.classifySport(event)
+    expect(result.ok ? undefined : result.error._tag).toBe('DecisionModelUnavailable')
+    expect(transport.requests).toHaveLength(0)
+  })
+
+  // Opt-in: runs only when AI_GATEWAY_API_KEY is exported in the shell that starts vitest.
+  it.skipIf(env.LIVE_AI_GATEWAY_API_KEY === '')(
+    'classifies a real listing through the live gateway',
+    async () => {
+      const live = createGatewayDecisionModel(
+        { ...settings, endpoint: new URL('https://ai-gateway.vercel.sh/v1/decisions'), apiKey: env.LIVE_AI_GATEWAY_API_KEY, timeoutMs: 10_000 },
+        (request) => fetch(request),
+      )
+      const result = await live.classifySport(
+        classifierInput({
+          title: 'Arsenal ‧ Chelsea XYZ 1',
+          home: 'Arsenal',
+          away: 'Chelsea',
+          label: 'Premier League',
+          group: 'XYZ Sport',
+        }),
+      )
+      expect(result).toMatchObject({ ok: true, value: { sport: 'football' } })
+    },
+    15_000,
+  )
+})

@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sparrow-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sparrow-hub",
+      // Placeholder for local development. Replace it with the id of the remote
+      // database when deploying; tests and `wrangler dev` use a local D1.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "DECISION_MODEL": "openai/gpt-6-luna-decisions",
+    "DECISION_ENDPOINT": "https://ai-gateway.vercel.sh/v1/decisions",
+    "DECISION_CONFIDENCE_THRESHOLD": "0.6",
+    "ENRICH_MAX_CLASSIFICATIONS": "10"
+  }
+  // Secrets (never committed): HUB_TOKEN_DIGESTS, AI_GATEWAY_API_KEY.
+  // Locally they come from `.dev.vars`; see `.dev.vars.example`.
+}
