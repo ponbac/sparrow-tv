@@ -176,7 +176,9 @@ export function createGatewayDecisionModel(
       try {
         const response = await fetch(request)
         if (!response.ok) {
-          await response.body?.cancel()
+          // The status decides the error; discarding the body is best effort and can
+          // neither fail nor delay the result, so a broken body cannot hide a refusal.
+          response.body?.cancel().catch(() => undefined)
           return err(
             REFUSAL_STATUSES.has(response.status)
               ? new DecisionModelRefused(response.status)

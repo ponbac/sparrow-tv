@@ -82,6 +82,21 @@ describe('gateway decision model', () => {
     expect(result.ok ? undefined : result.error._tag).toBe(tag)
   })
 
+  it('classifies a refusal by its status even when the response body is broken', async () => {
+    const broken: Fetch = () =>
+      Promise.resolve(
+        new Response(new ReadableStream({
+          start(controller) {
+            controller.error(new Error('reset'))
+          },
+        }), {
+          status: 429,
+        }),
+      )
+    const result = await createGatewayDecisionModel(settings, broken).classifySport(event)
+    expect(result.ok ? undefined : result.error._tag).toBe('DecisionModelRefused')
+  })
+
   it('returns a timeout error when the gateway does not answer in time', async () => {
     const hanging: Fetch = (request) =>
       new Promise((_resolve, reject) => {

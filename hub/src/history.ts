@@ -74,28 +74,29 @@ export const postHistorySchema = z.strictObject({
   records: z.array(watchRecordSchema).min(1).max(HISTORY_LIMITS.recordsPerPost),
 })
 
-declare const cursorBrand: unique symbol
-
 /**
- * A position in Watch History: every record at or before it has been read. Either
- * {@link HISTORY_START} or the `seq` of a stored record.
+ * A position in Watch History: every record at or before it has been read. `position`
+ * is 0 (before the first record) or the `seq` of a stored record, in the database of
+ * `generation`.
  */
-export type HistoryCursor = number & { readonly [cursorBrand]: true }
+export interface HistoryCursor {
+  readonly generation: string
+  readonly position: number
+}
 
-const CURSOR_PREFIX = 'h1.'
-
-/** The position before the first record. */
-// SAFETY: 0 precedes every AUTOINCREMENT sequence number.
-export const HISTORY_START = 0 as HistoryCursor
+const CURSOR_TEXT = /^h1\.([0-9a-f]{16})\.(0|[1-9]\d{0,15})$/
 
 /** Encodes a cursor as opaque base64url text. */
 export function encodeCursor(cursor: HistoryCursor): string {
-  return btoa(`${CURSOR_PREFIX}${cursor}`).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return btoa(`h1.${cursor.generation}.${cursor.position}`)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
 }
 
 /** Decodes a cursor produced by {@link encodeCursor}; `undefined` for anything else. */
 export function decodeCursor(text: string): HistoryCursor | undefined {
-  if (!/^[A-Za-z0-9_-]{1,32}$/.test(text)) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(text)) {
     return undefined
   }
   let decoded: string
@@ -104,13 +105,12 @@ export function decodeCursor(text: string): HistoryCursor | undefined {
   } catch {
     return undefined
   }
-  const digits = decoded.startsWith(CURSOR_PREFIX) ? decoded.slice(CURSOR_PREFIX.length) : ''
-  if (!/^(0|[1-9]\d{0,15})$/.test(digits)) {
+  const match = CURSOR_TEXT.exec(decoded)
+  const position = Number(match?.[2])
+  if (match?.[1] === undefined || !Number.isSafeInteger(position)) {
     return undefined
   }
-  const value = Number(digits)
-  // SAFETY: a non-negative safe integer is a valid position.
-  return Number.isSafeInteger(value) ? (value as HistoryCursor) : undefined
+  return { generation: match[1], position }
 }
 
 /** One page of Watch History. `cursor` is where the next read starts. */
@@ -229,32 +229,41 @@ export async function appendHistory(db: D1Database, records: readonly WatchRecor
   })
 }
 
+const generationRowSchema = z.object({ generation: z.string(), known: z.number() })
+
 /**
- * Reads up to `limit` records after `after`, in insertion order. `undefined` when
- * `after` is not a position in this database, such as a cursor kept across a reset:
- * answering it with empty pages would make the device silently miss new records.
+ * Reads up to `limit` records after `after` (from the start when `undefined`), in
+ * insertion order. `undefined` when `after` is not a position this database issued:
+ * from another generation (the database was recreated, so positions are reused) or
+ * past the newest record. Answering such a cursor with pages would make the device
+ * silently miss records.
  */
 export async function readHistory(
   db: D1Database,
-  after: HistoryCursor,
+  after: HistoryCursor | undefined,
   limit: number,
 ): Promise<HistoryPage | undefined> {
-  const [known, page] = await db.batch<Record<string, unknown>>([
-    db.prepare('SELECT ?1 = 0 OR EXISTS (SELECT 1 FROM watch_history WHERE seq = ?1) AS known').bind(after),
+  const position = after?.position ?? 0
+  const [state, page] = await db.batch<Record<string, unknown>>([
+    db
+      .prepare(
+        `SELECT generation, ?1 = 0 OR EXISTS (SELECT 1 FROM watch_history WHERE seq = ?1) AS known
+         FROM hub_generation`,
+      )
+      .bind(position),
     db
       .prepare(`SELECT ${COLUMNS} FROM watch_history WHERE seq > ?1 ORDER BY seq LIMIT ?2`)
-      .bind(after, limit + 1),
+      .bind(position, limit + 1),
   ])
-  if (known?.results[0]?.['known'] !== 1) {
+  const { generation, known } = generationRowSchema.parse(state?.results[0])
+  if (known !== 1 || (after !== undefined && after.generation !== generation)) {
     return undefined
   }
   const rows = (page?.results ?? []).map((raw) => rowSchema.parse(raw))
   const visible = rows.slice(0, limit)
-  const last = visible.at(-1)
   return {
     records: visible.map(recordOf),
-    // SAFETY: `seq` is a stored AUTOINCREMENT position.
-    cursor: last === undefined ? after : (last.seq as HistoryCursor),
+    cursor: { generation, position: visible.at(-1)?.seq ?? position },
     hasMore: rows.length > limit,
   }
 }
