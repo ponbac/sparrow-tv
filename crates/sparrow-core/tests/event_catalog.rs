@@ -62,6 +62,10 @@ async fn each_name_shape_becomes_an_event_with_its_title_sides_start_and_carrier
     assert_eq!(prairie.starts_at(), utc("2026-12-05T00:00:00Z"));
     assert_eq!(prairie.carriers()[0].service(), Some("ZENTRO SE"));
 
+    // A group naming two services: the second, written alone, is a label.
+    let copperbrook = only(&events, "Copperbrook ‧ Slatebridge");
+    assert_eq!(copperbrook.carriers()[0].service(), Some("Harbour Plus"));
+
     let cup = only(&events, "Världscupen snöskoter");
     assert_eq!(cup.sides(), None);
     assert_eq!(cup.starts_at(), utc("2026-12-05T16:30:00Z"));
@@ -311,7 +315,10 @@ async fn one_contest_on_several_channels_is_one_event() {
     assert_eq!(cross_zone.starts_at(), utc("2026-12-05T23:30:00Z"));
     assert_eq!(
         group_names(cross_zone),
-        ["Tidecast XYZ SE", "XYZ Harbourline Sports UK"]
+        [
+            "Tidecast XYZ SE",
+            "Harbourline Sports | Harbour Plus XYZ UK"
+        ]
     );
 
     // A time-first and a status-first listing of the same sides join the
@@ -504,7 +511,7 @@ async fn a_merged_event_never_spans_more_than_its_bound() {
 }
 
 #[tokio::test]
-async fn a_service_label_is_the_tail_of_the_channel_group_name_in_order() {
+async fn a_service_label_is_an_edge_of_the_channel_group_name_in_order() {
     let core = events_core(
         &playlist(&[
             // The label's words are the group name's, adjacent or with a
@@ -522,13 +529,31 @@ async fn a_service_label_is_the_tail_of_the_channel_group_name_in_order() {
             ("XYZ Arena SE", "10:00 Relay Six Arena 5/12 XYZSE"),
             ("XYZ Arena Live", "10:00 Relay Seven Arena 5/12 XYZSE"),
             ("XYZ Arena US", "10:00 Relay Eight Arena 5/12 XYZSE"),
-            // A run that does not reach the tail is not a label, as when the
-            // brand token stands between the service name and the country.
+            // A run that neither starts at a head nor reaches the tail is not
+            // a label.
             (
                 "XYZ Stream SE Live",
                 "10:00 Relay Five Stream SE 5/12 XYZSE",
             ),
+            // A service name alone is the head of the name or of a `|`
+            // segment, with the brand token after it; with its country code,
+            // it skips the brand.
             ("Stream XYZ SE", "10:00 Relay Nine Stream 5/12 XYZSE"),
+            (
+                "Stream Max | Arena Plus XYZ SE",
+                "10:00 Relay Ten Arena Plus 5/12 XYZSE",
+            ),
+            (
+                "Arena Plus XYZ SE",
+                "10:00 Relay Eleven Arena Plus SE 5/12 XYZSE",
+            ),
+            // A word from inside a service name alone is not a label, nor is
+            // the second word of a service name.
+            (
+                "Arena Plus Max XYZ SE",
+                "10:00 Relay Twelve Plus 5/12 XYZSE",
+            ),
+            ("Arena Plus XYZ SE", "10:00 Relay Thirteen Plus 5/12 XYZSE"),
             // A label-like word the group name lacks stays in the text.
             ("XYZ Stream SE", "10:00 Relay Four Stream HD SE 5/12 XYZSE"),
             // The label never takes the whole title.
@@ -565,13 +590,17 @@ async fn a_service_label_is_the_tail_of_the_channel_group_name_in_order() {
             ("Alpine Relay Women", Some("Stream SE")),
             ("Relay", Some("SE")),
             ("Relay Eight Arena", None),
+            ("Relay Eleven", Some("Arena Plus SE")),
             ("Relay Five Stream SE", None),
             ("Relay Four Stream HD", Some("SE")),
-            ("Relay Nine Stream", None),
+            ("Relay Nine", Some("Stream")),
             ("Relay One", Some("Stream SE")),
             ("Relay Seven Arena", None),
             ("Relay Six", Some("Arena")),
+            ("Relay Ten", Some("Arena Plus")),
+            ("Relay Thirteen Plus", None),
             ("Relay Three Stream", Some("Arena SE")),
+            ("Relay Twelve Plus", None),
             ("Relay Two", Some("Stream SE")),
         ]
     );
@@ -609,6 +638,40 @@ async fn words_from_the_middle_of_a_group_name_are_never_a_label() {
         titles,
         ["Season Finale", "Season Finale Cup", "Season Finale Night"]
     );
+}
+
+#[tokio::test]
+async fn a_multi_service_group_lists_one_contest_once_per_service() {
+    // Each Listing ends in a different one of its group's service names,
+    // which are heads of the group name's `|` segments.
+    let core = events_core(
+        &playlist(&[
+            (
+                "Alba | Brava | Corsa XYZ SE",
+                "17:30 Ridgeback ‧ Vale Brava 5/12 XYZSE",
+            ),
+            (
+                "Alba | Brava | Corsa XYZ SE",
+                "17:30 Ridgeback ‧ Vale Corsa 5/12 XYZSE",
+            ),
+            (
+                "XYZ Stream SE",
+                "17:30 Ridgeback ‧ Vale Stream SE 5/12 XYZSE",
+            ),
+        ]),
+        VALIDATED_AT,
+    )
+    .await;
+    let events = all_events(&core);
+    assert_eq!(events.len(), 1);
+    assert_eq!(sides(&events[0]), Some(("Ridgeback", "Vale")));
+    let mut services: Vec<Option<&str>> = events[0]
+        .carriers()
+        .iter()
+        .map(|carrier| carrier.service())
+        .collect();
+    services.sort_unstable();
+    assert_eq!(services, [Some("Brava"), Some("Corsa"), Some("Stream SE")]);
 }
 
 #[tokio::test]

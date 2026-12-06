@@ -185,32 +185,57 @@ impl Candidate {
 
 /// The number of trailing words of `subject` that are its Service Label: the
 /// longest trailing run whose words appear in its Channel Group's name in the
-/// same order, compared normalized, and that ends at the tail of that name.
-/// The tail is the name's final word, or, when that word is a country code
-/// with a known zone, the word just before it: a label is the end of the
-/// group's name, said with or without its country. Group-name words may be
-/// skipped between the label's words, as a brand token often is, but none is
-/// reordered or used twice. The label never takes the whole subject.
+/// same order, compared normalized, and that is anchored at an edge of that
+/// name. Words of the name may be skipped between the label's words, as a
+/// brand token often is, but none is reordered or used twice; a `|` in the
+/// name separates segments and is not a word. The label never takes the whole
+/// subject.
+///
+/// A group name is `<service name> <brand> <country>`, sometimes with
+/// several service names separated by `|`. So a label either starts at the
+/// head of the name or of one of its segments (the service name, said with or
+/// without the country), or ends at its tail: the final word, or, when that
+/// word is a country code with a known zone, the word before it.
 fn service_label_len(subject: &[&str], group_name: &str) -> usize {
-    let raw_group: Vec<&str> = group_name.split_whitespace().collect();
-    let group: Vec<String> = raw_group
-        .iter()
-        .map(|word| normalize_identity_field(word))
-        .collect();
+    let mut name: Vec<String> = Vec::new();
+    let mut heads: Vec<usize> = Vec::new();
+    for segment in group_name.split('|') {
+        let words: Vec<String> = segment
+            .split_whitespace()
+            .map(normalize_identity_field)
+            .collect();
+        if !words.is_empty() {
+            heads.push(name.len());
+            name.extend(words);
+        }
+    }
     let subject: Vec<String> = subject
         .iter()
         .map(|word| normalize_identity_field(word))
         .collect();
-    let without_country = raw_group
-        .split_last()
-        .filter(|(last, rest)| !rest.is_empty() && zone::Zone::for_country(last).is_some())
-        .map(|_| &group[..group.len() - 1]);
-    [Some(&group[..]), without_country]
+    let without_country = group_name
+        .split_whitespace()
+        .next_back()
+        .filter(|last| name.len() > 1 && zone::Zone::for_country(last).is_some())
+        .map(|_| &name[..name.len() - 1]);
+    let at_tail = [Some(&name[..]), without_country]
         .into_iter()
         .flatten()
         .map(|name| run_ending_name(&subject, name))
         .max()
-        .unwrap_or(0)
+        .unwrap_or(0);
+    let at_head = (1..subject.len())
+        .rev()
+        .find(|&len| {
+            let (first, rest) = subject[subject.len() - len..]
+                .split_first()
+                .expect("a run has a word");
+            heads
+                .iter()
+                .any(|&head| name[head] == *first && is_in_order(rest, &name[head + 1..]))
+        })
+        .unwrap_or(0);
+    at_tail.max(at_head)
 }
 
 /// The longest trailing run of `subject`, short of all of it, whose last word
@@ -235,6 +260,14 @@ fn run_ending_name(subject: &[String], name: &[String]) -> usize {
         len += 1;
     }
     len
+}
+
+/// Whether `words` appear in `name` in the same order.
+fn is_in_order(words: &[String], name: &[String]) -> bool {
+    let mut name = name.iter();
+    words
+        .iter()
+        .all(|word| name.any(|candidate| candidate == word))
 }
 
 fn is_placeholder_word(word: &str) -> bool {
