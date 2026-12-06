@@ -10,7 +10,7 @@ use sparrow_core::ChannelDirection;
 use sparrow_tv_guide::{
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
     guide_screen::{GuideMode, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus},
-    home::HomeFocus,
+    home::{HomeCard, HomeFocus},
     now_focus::{Direction, NowFocus},
     search::SearchView,
     setup::SetupControl,
@@ -92,7 +92,7 @@ struct Press {
     dragged: Option<Point<Pixels>>,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 enum Pressed {
     /// The Now lane; a pill a release selects, or none between pills.
     Lane(Option<ScreenFocus>),
@@ -100,12 +100,12 @@ enum Pressed {
     Home(Option<HomeTap>),
 }
 
-/// A Home control as it was pressed: the Event under it and the catalog
+/// A Home control as it was pressed: the card under it and the catalog
 /// generation, so a rebuild that puts something else there cancels the tap.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct HomeTap {
     focus: HomeFocus,
-    event: Option<sparrow_core::EventKey>,
+    card: Option<sparrow_tv_guide::home::CardKey>,
     generation: Option<sparrow_core::CatalogGeneration>,
 }
 
@@ -499,16 +499,30 @@ impl GuideSurface {
 
     /// What a press on Home's `focus` holds.
     fn home_tap(&self, focus: HomeFocus) -> HomeTap {
-        let event = match focus {
-            HomeFocus::Card { row, index } | HomeFocus::More { row, index } => {
-                self.home.card(row, index).map(|card| card.key().clone())
-            }
-            HomeFocus::None | HomeFocus::Toolbar(_) | HomeFocus::OpenGuide => None,
-        };
         HomeTap {
             focus,
-            event,
+            card: self.home_card(focus).map(HomeCard::key),
             generation: self.home.generation(),
+        }
+    }
+
+    /// Whether Home's control still holds what `tap` pressed: the same card,
+    /// or none, in the same catalog generation.
+    fn home_tap_holds(&self, tap: &HomeTap) -> bool {
+        let same = match (&tap.card, self.home_card(tap.focus)) {
+            (Some(key), Some(card)) => key.finds(card),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        same && self.home.generation() == tap.generation
+    }
+
+    fn home_card(&self, focus: HomeFocus) -> Option<&HomeCard> {
+        match focus {
+            HomeFocus::Card { row, index } | HomeFocus::More { row, index } => {
+                self.home.card(row, index)
+            }
+            HomeFocus::None | HomeFocus::Toolbar(_) | HomeFocus::OpenGuide => None,
         }
     }
 
@@ -538,7 +552,7 @@ impl GuideSurface {
                 self.activate_screen(focus, window, cx);
             }
             Pressed::Home(Some(tap))
-                if hit == Some(HitTarget::Home(tap.focus)) && self.home_tap(tap.focus) == tap =>
+                if hit == Some(HitTarget::Home(tap.focus)) && self.home_tap_holds(&tap) =>
             {
                 self.activate_home(tap.focus, window, cx);
             }

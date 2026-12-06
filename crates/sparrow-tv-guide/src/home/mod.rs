@@ -13,38 +13,50 @@ mod navigation;
 pub mod policy;
 mod ranking;
 mod read;
+mod watched;
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
-use chrono::{DateTime, Utc};
-use sparrow_core::{CatalogGeneration, CatalogStatus, EventSummary};
+use chrono::{DateTime, FixedOffset, Utc};
+use sparrow_core::{
+    CatalogGeneration, CatalogStatus, ChannelId, EventKey, EventSummary, WatchedChannelKey,
+    WatchedFamilyQuery,
+};
 
 pub use entries::{CarrierChooser, CarrierFocus, ChipLines, Entry, EventCard, Member};
 pub use navigation::{HomeAction, HomeFocus, HomeJump, HomeMetrics, HomeTune};
 pub use ranking::{HomeHistory, Viewed, ViewedSubject};
 pub use read::{EventsCompletion, EventsRead};
+pub use watched::{ChannelCard, WatchedCompletion, WatchedRead};
 
 use crate::{
+    GuideWindow, VariantPreferences,
     guide_screen::{ToolbarControls, ToolbarFocus},
     setup::CatalogProgress,
     viewport::VerticalViewport,
 };
 use follow_text::follow_text;
+use policy::WATCHED_CAP;
 use ranking::Affinity;
 use read::ReadOutcome;
+use watched::{Settled, WatchedState, WatchedWant};
 
 /// Home's rows, in the order they are drawn. Only rows with a card are.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HomeRow {
     ForYou,
+    /// Ordinary Channels from Watch History, after the Events chosen for
+    /// the owner and before the Events chosen by time.
+    Watched,
     StartedRecently,
     NextUp,
     Later,
 }
 
 impl HomeRow {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ForYou,
+        Self::Watched,
         Self::StartedRecently,
         Self::NextUp,
         Self::Later,
@@ -53,6 +65,7 @@ impl HomeRow {
     pub fn title(self) -> &'static str {
         match self {
             Self::ForYou => "For you",
+            Self::Watched => "Watched before",
             Self::StartedRecently => "Started recently",
             Self::NextUp => "Next up",
             Self::Later => "Later",
@@ -62,9 +75,70 @@ impl HomeRow {
     pub fn name(self) -> &'static str {
         match self {
             Self::ForYou => "forYou",
+            Self::Watched => "watched",
             Self::StartedRecently => "startedRecently",
             Self::NextUp => "nextUp",
             Self::Later => "later",
+        }
+    }
+}
+
+/// A card on Home: an Event, or a Channel from Watched before.
+#[derive(Clone, Debug)]
+pub enum HomeCard {
+    Event(EventCard),
+    Channel(ChannelCard),
+}
+
+impl HomeCard {
+    pub fn event(&self) -> Option<&EventCard> {
+        match self {
+            Self::Event(card) => Some(card),
+            Self::Channel(_) => None,
+        }
+    }
+
+    pub fn channel(&self) -> Option<&ChannelCard> {
+        match self {
+            Self::Event(_) => None,
+            Self::Channel(card) => Some(card),
+        }
+    }
+
+    pub fn key(&self) -> CardKey {
+        match self {
+            Self::Event(card) => CardKey::Event(card.key().clone()),
+            Self::Channel(card) => CardKey::Channel(Arc::clone(card.ids())),
+        }
+    }
+
+    /// The other members behind the "+N" chip. A Channel card has none.
+    pub fn more(&self) -> usize {
+        match self {
+            Self::Event(card) => card.more(),
+            Self::Channel(_) => 0,
+        }
+    }
+}
+
+/// What a card is, to find it again after a rebuild: its Event, or its
+/// Channel family's Channel Identifiers.
+#[derive(Clone, Debug)]
+pub enum CardKey {
+    Event(EventKey),
+    Channel(Arc<[ChannelId]>),
+}
+
+impl CardKey {
+    /// Whether `card` is the card this key names. A family that shares any
+    /// Channel Identifier is the same Channel: a refresh can give it
+    /// another Channel Number, which another Channel can then take, or add
+    /// a Quality Variant.
+    pub fn finds(&self, card: &HomeCard) -> bool {
+        match (self, card) {
+            (Self::Event(key), HomeCard::Event(card)) => card.key() == key,
+            (Self::Channel(ids), HomeCard::Channel(card)) => ids.iter().any(|id| card.holds(id)),
+            _ => false,
         }
     }
 }
@@ -74,15 +148,16 @@ impl HomeRow {
 #[derive(Clone, Debug)]
 pub struct HomeRowView {
     pub kind: HomeRow,
-    pub cards: Vec<EventCard>,
+    pub cards: Vec<HomeCard>,
     pub first: f32,
 }
 
 /// What Home shows in place of rows, or that it has them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HomeState {
-    /// No catalog generation yet, or its first Events read has not
-    /// finished, and nothing has reported a failure.
+    /// No catalog generation yet, or its first Events read, or Watched
+    /// before's first read of it, has not answered, and nothing has
+    /// reported a failure.
     Loading,
     Ready,
     /// A read finished and no row has a card.
@@ -110,6 +185,7 @@ pub enum HomeRead {
     /// Reconcile the catalog status, as for `GuideRead::Status`.
     Status,
     Events(EventsRead),
+    Watched(WatchedRead),
 }
 
 /// Allowlisted diagnostics: no Event, service or Channel text, and no
@@ -119,13 +195,14 @@ pub enum HomeRead {
 pub struct HomeDiagnostics {
     pub state: HomeState,
     /// Cards per row, in [`HomeRow::ALL`] order.
-    pub rows: [u16; 4],
+    pub rows: [u16; 5],
     pub focus: HomeFocus,
     /// The open Carrier sheet's focus, which holds the keys over `focus`:
     /// an entry and a member, or `None` on its close button.
     pub carriers: Option<Option<(usize, usize)>>,
     pub history: &'static str,
-    /// The focused card's default member's Channel Number.
+    /// The focused card's Channel Number: an Event card's default member's,
+    /// or a Channel card's.
     pub channel: Option<u32>,
 }
 
@@ -139,19 +216,20 @@ struct ReadState {
     done: bool,
     /// The last read failed; the next tick retries.
     failed: bool,
-    /// The last read found the catalog moved on. No Events read is made
-    /// until the status is read again, since one would find the same; each
-    /// clock tick asks for the status again meanwhile.
+    /// An Events or Watched before read found the catalog moved on. No
+    /// read of either is made until the status is read again, since one
+    /// would find the same; each clock tick asks for the status again
+    /// meanwhile.
     awaiting_status: bool,
 }
 
-/// Where content focus is anchored. A card is held by its row and Event,
-/// and found again after every rebuild.
+/// Where content focus is anchored. A card is held by its row and
+/// [`CardKey`], and found again after every rebuild.
 #[derive(Clone)]
 enum Content {
     Card {
         row: HomeRow,
-        key: sparrow_core::EventKey,
+        key: CardKey,
         index: usize,
         more: bool,
     },
@@ -159,9 +237,13 @@ enum Content {
 }
 
 /// Home: the start screen, rows of Event cards chosen from the catalog's
-/// Events by start time and by Watch History, beside the Guide.
+/// Events by start time and by Watch History, and a row of the Channels
+/// Watch History names, beside the Guide.
 pub struct HomeScreen {
     now: DateTime<Utc>,
+    /// The local offset, which places the guide window Watched before
+    /// reads Programmes in, as the Guide's.
+    offset: FixedOffset,
     /// The catalog reported that its first load failed.
     load_failed: bool,
     open_failed: bool,
@@ -171,6 +253,10 @@ pub struct HomeScreen {
     history: HomeHistory,
     affinity: Affinity,
     exclusions: HashSet<String>,
+    /// The Quality Variant a Channel card tunes and shows the schedule of,
+    /// as the Guide picks it.
+    preferences: Arc<VariantPreferences>,
+    watched: WatchedState,
     rows: Vec<HomeRowView>,
     chooser: Option<CarrierChooser>,
     /// The toolbar holds focus; content focus is remembered beside it.
@@ -190,6 +276,7 @@ impl HomeScreen {
     pub fn new(now: DateTime<Utc>) -> Self {
         Self {
             now,
+            offset: FixedOffset::east_opt(0).expect("UTC is an offset"),
             load_failed: false,
             open_failed: false,
             generation: None,
@@ -198,6 +285,8 @@ impl HomeScreen {
             history: HomeHistory::Loading,
             affinity: Affinity::default(),
             exclusions: HashSet::new(),
+            preferences: Arc::default(),
+            watched: WatchedState::default(),
             rows: Vec::new(),
             chooser: None,
             on_toolbar: false,
@@ -234,7 +323,7 @@ impl HomeScreen {
             HomeState::Ready
         } else if failed {
             HomeState::ReadFailed
-        } else if self.generation.is_some() && self.read.done {
+        } else if self.generation.is_some() && self.read.done && !self.watched.loading() {
             HomeState::Empty
         } else {
             HomeState::Loading
@@ -287,11 +376,14 @@ impl HomeScreen {
         self.rebuild();
     }
 
-    /// Advances Home's clock. Reads again on every tick after a failed
-    /// read, and otherwise once the accepted read is an hour old or the
-    /// clock moved back past it.
-    pub fn set_clock(&mut self, now: DateTime<Utc>) {
+    /// Advances Home's clock. Reads Events again on every tick after a
+    /// failed read, and otherwise once the accepted read is an hour old or
+    /// the clock moved back past it. Watched before reads again when the
+    /// guide window rolls, and on every tick after a failed read.
+    pub fn set_clock(&mut self, now: DateTime<Utc>, offset: FixedOffset) {
         self.now = now;
+        self.offset = offset;
+        self.watched.retry();
         // The host answers a status request by reconciling the catalog's
         // status, which it publishes even when unchanged. Should that
         // answer be lost, each tick asks again rather than wait forever.
@@ -324,6 +416,19 @@ impl HomeScreen {
         }
     }
 
+    /// The Guide's Quality Variant choices, by which a Channel card picks
+    /// the variant it tunes and the schedule it shows.
+    pub fn set_variant_preferences(&mut self, preferences: Arc<VariantPreferences>) {
+        if self.preferences != preferences {
+            self.preferences = preferences;
+            self.rebuild();
+        }
+    }
+
+    pub fn variant_preferences(&self) -> &Arc<VariantPreferences> {
+        &self.preferences
+    }
+
     /// Accepts a finished read. A host learns of a change from
     /// [`Self::revision`].
     pub fn events_completed(&mut self, completion: EventsCompletion) {
@@ -342,31 +447,35 @@ impl HomeScreen {
                 self.read.failed = false;
             }
             ReadOutcome::Stale => {
-                self.read.awaiting_status = true;
-                self.request_status();
-                // A generation's first read found the catalog moved on: the
-                // previous generation's rows could only answer Unavailable,
-                // so Home shows Loading until the status names the
-                // generation to read.
-                if self.stale() {
-                    self.events.clear();
-                }
+                self.await_status();
+                // Home shows Loading until the status names the generation
+                // to read.
+                self.drop_older_cards();
             }
             ReadOutcome::Failed => {
                 self.read.failed = true;
-                // The previous generation's rows could only answer
-                // Unavailable, so its first read failing shows the failure
-                // and the way to the Guide instead.
-                if self.stale() {
-                    self.events.clear();
-                }
+                // Home shows the failure and the way to the Guide instead.
+                self.drop_older_cards();
             }
         }
         self.rebuild();
     }
 
+    /// Accepts a finished Watched before read, if it is still the current
+    /// request. A host learns of a change from [`Self::revision`].
+    pub fn watched_completed(&mut self, completion: WatchedCompletion) {
+        match self.watched.complete(completion) {
+            Settled::Ignored => return,
+            Settled::Taken => {}
+            // The catalog moved on, as an Events read finding it so: no read
+            // is made until the status names the generation.
+            Settled::Stale => self.await_status(),
+        }
+        self.rebuild();
+    }
+
     pub fn diagnostics(&self) -> HomeDiagnostics {
-        let mut rows = [0; 4];
+        let mut rows = [0; 5];
         for row in &self.rows {
             let slot = HomeRow::ALL.iter().position(|kind| *kind == row.kind);
             rows[slot.expect("every row kind is listed")] =
@@ -378,18 +487,39 @@ impl HomeScreen {
             focus: self.focus(),
             carriers: self.chooser().map(|(chooser, card)| chooser.position(card)),
             history: self.history.name(),
-            channel: self
-                .focused_card()
-                .and_then(EventCard::default_member)
-                .map(|member| member.channel().number()),
+            channel: self.focused_card().and_then(|card| match card {
+                HomeCard::Event(card) => card
+                    .default_member()
+                    .map(|member| member.channel().number()),
+                HomeCard::Channel(card) => Some(card.family().number()),
+            }),
         }
     }
 
-    /// The rows come from an older generation, whose first read has not
-    /// finished: Activate is unavailable. Rows are only read with a
-    /// generation, and a generation change keeps them until its first read.
+    /// The Event rows come from an older generation, whose first read has
+    /// not finished: Activate is unavailable.
     fn stale(&self) -> bool {
         !self.read.done && !self.events.is_empty()
+    }
+
+    /// A generation's first Events read failed or found the catalog moved
+    /// on: the previous generation's cards, kept until then, could only
+    /// answer Unavailable. Rows are only read with a generation, and a
+    /// generation change keeps them until its first read.
+    fn drop_older_cards(&mut self) {
+        if self.read.done {
+            return;
+        }
+        self.events.clear();
+        if let Some(generation) = self.generation {
+            self.watched.keep_generation(generation);
+        }
+    }
+
+    /// A read found the catalog moved on: reads wait for the status.
+    fn await_status(&mut self) {
+        self.read.awaiting_status = true;
+        self.request_status();
     }
 
     fn request_status(&mut self) {
@@ -416,16 +546,59 @@ impl HomeScreen {
             .push(HomeRead::Events(EventsRead::new(id, generation, self.now)));
     }
 
-    fn card_for(&self, key: &sparrow_core::EventKey) -> Option<&EventCard> {
+    fn card_for(&self, key: &EventKey) -> Option<&EventCard> {
         self.rows
             .iter()
             .flat_map(|row| row.cards.iter())
+            .filter_map(HomeCard::event)
             .find(|card| card.key() == key)
+    }
+
+    /// What Watched before should read now: every eligible key in this
+    /// generation and guide window, or nothing when no key is eligible.
+    fn watched_want(&self) -> Option<WatchedWant> {
+        let keys = self.affinity.watched_keys(&self.exclusions);
+        if keys.is_empty() {
+            return None;
+        }
+        let window = GuideWindow::at(self.now, self.offset, false);
+        let query =
+            WatchedFamilyQuery::new(keys, WATCHED_CAP, window.starts_at(), window.ends_at())
+                .ok()?;
+        Some(WatchedWant {
+            generation: self.generation?,
+            query,
+        })
+    }
+
+    /// Brings Watched before's reads in line with what it wants, and
+    /// returns its cards: those the accepted read found that a key still
+    /// eligible names.
+    fn sync_watched(&mut self) -> Vec<HomeCard> {
+        let want = self.watched_want();
+        // The Events read goes first: Watched before waits for the
+        // generation's first Events read, or its failure.
+        let may_read = (self.read.done || self.read.failed) && !self.read.awaiting_status;
+        let read = self.watched.sync(want.as_ref(), may_read);
+        let watched = &self.watched;
+        self.reads.retain(|read| match read {
+            HomeRead::Watched(read) => watched.awaits(read.id()),
+            HomeRead::Status | HomeRead::Events(_) => true,
+        });
+        self.reads.extend(read.map(HomeRead::Watched));
+        let eligible: HashSet<&WatchedChannelKey> =
+            want.iter().flat_map(|want| want.query.keys()).collect();
+        self.watched
+            .cards(&eligible)
+            .into_iter()
+            .map(HomeCard::Channel)
+            .collect()
     }
 
     /// Rebuilds the rows from the read Events and places focus again.
     fn rebuild(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        let watched = self.sync_watched();
         let cards: Vec<EventCard> = self
             .events
             .iter()
@@ -437,11 +610,22 @@ impl HomeScreen {
                 kind,
                 cards: indices
                     .into_iter()
-                    .map(|index| cards[index].clone())
+                    .map(|index| HomeCard::Event(cards[index].clone()))
                     .collect(),
                 first: 0.,
             })
             .collect();
+        if !watched.is_empty() {
+            let at = rows.partition_point(|row| row.kind < HomeRow::Watched);
+            rows.insert(
+                at,
+                HomeRowView {
+                    kind: HomeRow::Watched,
+                    cards: watched,
+                    first: 0.,
+                },
+            );
+        }
         let appeared = self.rows.is_empty() && !rows.is_empty();
         if appeared {
             self.touched = false;
@@ -459,6 +643,7 @@ impl HomeScreen {
                 .rows
                 .iter()
                 .flat_map(|row| row.cards.iter())
+                .filter_map(HomeCard::event)
                 .find(|card| card.key() == &key)
             {
                 Some(card) => chooser.resolve(card),

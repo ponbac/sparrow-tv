@@ -5,7 +5,7 @@ use chrono::{DateTime, Local, Utc};
 use gpui::{Div, div, prelude::*, rgb, rgba};
 use sparrow_core::ChannelIcon;
 use sparrow_tv_guide::home::{
-    Entry, EventCard, HomeFocus, HomeMetrics, HomeRow, HomeScreen, HomeState,
+    Entry, EventCard, HomeCard, HomeFocus, HomeMetrics, HomeRow, HomeScreen, HomeState,
 };
 
 use super::{
@@ -119,6 +119,7 @@ pub(crate) fn visible_icons<'a>(
     visible(layout, home).flat_map(move |(position, cards)| {
         home.rows()[position].cards[cards]
             .iter()
+            .filter_map(HomeCard::event)
             .filter_map(|card| card.shown_member().channel().icon())
     })
 }
@@ -244,7 +245,8 @@ pub(crate) fn render(layout: Layout, view: HomeView<'_>, icons: &ChannelIcons) -
                                 .child(row.kind.title()),
                         ),
                 )
-                .children(cards.map(|index| {
+                .children(cards.filter_map(|index| {
+                    let event = row.cards[index].event()?;
                     let [x, y, width, height] = card_rect(layout, home, position, index);
                     let at = |focus: Option<HomeFocus>| match focus {
                         Some(HomeFocus::Card {
@@ -257,12 +259,12 @@ pub(crate) fn render(layout: Layout, view: HomeView<'_>, icons: &ChannelIcons) -
                         }) if kind == row.kind && i == index => Some(true),
                         _ => None,
                     };
-                    card(
+                    Some(card(
                         layout,
                         layout
                             .rect(x, y, width, height)
                             .debug_selector(move || card_selector(position, index)),
-                        &row.cards[index],
+                        event,
                         CardState {
                             focus: at(Some(view.focus)),
                             hover: at(view.hover),
@@ -270,7 +272,7 @@ pub(crate) fn render(layout: Layout, view: HomeView<'_>, icons: &ChannelIcons) -
                             now: view.now,
                         },
                         icons,
-                    )
+                    ))
                 }))
         }))
 }

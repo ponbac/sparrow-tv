@@ -174,7 +174,7 @@ Reading a snapshot:
   from the viewer's own catalog; keep it out of public issues.
   guide is there unless the app predates it:
    "guide":{"screen":"home","homeState":"ready","focus":"home:nextUp:0",
-   "channel":412,"rows":{"forYou":2,"startedRecently":0,"nextUp":5,"later":11},
+   "channel":412,"rows":{"forYou":2,"watched":3,"startedRecently":0,"nextUp":5,"later":11},
    "history":"ready"}
   screen is the screen under the toolbar, home or guide. homeState is loading,
   ready, empty or readFailed; rows counts Home's cards per row. On Home, focus

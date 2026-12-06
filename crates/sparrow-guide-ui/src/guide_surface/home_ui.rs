@@ -2,10 +2,13 @@
 //! actions, its reads, and Watch History as it ranks it.
 
 use gpui::{Context, Window};
+use sparrow_core::CatalogAccess;
 use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_tv_guide::{
     guide_screen::{ScreenKey, ToolbarFocus},
-    home::{HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, Viewed, ViewedSubject},
+    home::{
+        HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeScreen, Viewed, ViewedSubject,
+    },
 };
 
 use super::{GuideSurface, Layer};
@@ -59,7 +62,9 @@ pub(super) fn toolbar_controls(
     .collect()
 }
 
-/// Watch History as Home ranks it. The text stays in memory only.
+/// Watch History as Home ranks it. The text stays in memory only. Home
+/// is handed only Event viewings until it draws Watched before, the row
+/// the others fill.
 pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
     match state {
         WatchHistoryState::Loading => HomeHistory::Loading,
@@ -68,12 +73,14 @@ pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
             history
                 .records()
                 .iter()
+                .filter(|record| record.channel().subject().is_some())
                 .map(|record| {
                     let channel = record.channel();
                     Viewed {
                         ended_at: record.ended_at(),
                         watched_seconds: record.watched_seconds(),
                         group: channel.group().to_owned(),
+                        name: channel.name().to_owned(),
                         subject: channel.subject().map(|subject| ViewedSubject {
                             title: subject.title().to_owned(),
                             sides: subject
@@ -223,30 +230,47 @@ impl GuideSurface {
     /// Sends Home's queued reads, its Events read first.
     pub(super) fn dispatch_home_reads(&mut self, cx: &Context<Self>) {
         for read in self.home.take_reads() {
-            let read = match read {
-                HomeRead::Status => {
-                    self.catalog.reconcile_status();
-                    continue;
+            match read {
+                HomeRead::Status => self.catalog.reconcile_status(),
+                HomeRead::Events(read) => {
+                    let unavailable = read.unavailable();
+                    let run = move |core: &CatalogAccess| read.run(core);
+                    self.dispatch_home_read(run, unavailable, HomeScreen::events_completed, cx);
                 }
-                HomeRead::Events(read) => read,
-            };
-            let unavailable = read.unavailable();
-            let Some(task) = self.catalog.read(move |core| read.run(core)) else {
-                self.home.events_completed(unavailable);
-                continue;
-            };
-            cx.spawn(async move |view, cx| {
-                let completion = task.await.unwrap_or(unavailable);
-                let _ = view.update(cx, |view, cx| {
-                    let before = view.home.revision();
-                    view.home.events_completed(completion);
-                    if view.home.revision() != before {
-                        view.sync_view(cx);
-                    }
-                });
-            })
-            .detach();
+                HomeRead::Watched(read) => {
+                    let unavailable = read.unavailable();
+                    let run = move |core: &CatalogAccess| read.run(core);
+                    self.dispatch_home_read(run, unavailable, HomeScreen::watched_completed, cx);
+                }
+            }
         }
+    }
+
+    /// Runs one of Home's reads on the catalog worker and hands Home its
+    /// completion, or `unavailable` when the read cannot start or is lost.
+    /// What the completion changes is drawn.
+    fn dispatch_home_read<C: Send + 'static>(
+        &mut self,
+        run: impl FnOnce(&CatalogAccess) -> C + Send + 'static,
+        unavailable: C,
+        complete: fn(&mut HomeScreen, C),
+        cx: &Context<Self>,
+    ) {
+        let Some(task) = self.catalog.read(run) else {
+            complete(&mut self.home, unavailable);
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let completion = task.await.unwrap_or(unavailable);
+            let _ = view.update(cx, |view, cx| {
+                let before = view.home.revision();
+                complete(&mut view.home, completion);
+                if view.home.revision() != before {
+                    view.sync_view(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The Guide region's layout.
@@ -271,7 +295,7 @@ pub(super) mod tests {
     };
     use sparrow_tv_guide::{
         guide_screen::{ScreenFocus, ScreenKey, ToolbarFocus},
-        home::{HomeFocus, HomeRow, HomeState},
+        home::{HomeCard, HomeFocus, HomeRow, HomeState},
         now_focus::Direction,
     };
 
@@ -348,7 +372,11 @@ pub(super) mod tests {
     ) -> ChannelId {
         window
             .update(cx, |view, _, _| {
-                let card = view.home.card(HomeRow::NextUp, index).unwrap();
+                let card = view
+                    .home
+                    .card(HomeRow::NextUp, index)
+                    .and_then(HomeCard::event)
+                    .unwrap();
                 card.entries()[0].members()[0].channel().id().clone()
             })
             .unwrap()
@@ -444,7 +472,13 @@ pub(super) mod tests {
         let (diagnostics, number) = window
             .update(cx, |view, _, cx| {
                 cx.notify();
-                let number = view.home.card(HomeRow::NextUp, 0).unwrap().entries()[0].members()[0]
+                let number = view
+                    .home
+                    .card(HomeRow::NextUp, 0)
+                    .and_then(HomeCard::event)
+                    .unwrap()
+                    .entries()[0]
+                    .members()[0]
                     .channel()
                     .number();
                 (view.catalog.clone(), number)
@@ -458,7 +492,7 @@ pub(super) mod tests {
         assert_eq!(
             fields,
             format!(
-                "screen=home home_state=ready home_rows=0,0,2,0 home_focus=home:nextUp:0 history={}",
+                "screen=home home_state=ready home_rows=0,0,0,2,0 home_focus=home:nextUp:0 history={}",
                 guide.home.history
             )
         );
@@ -1135,7 +1169,11 @@ pub(super) mod tests {
                 surface_taking_tunes(cx, FormFactor::Television, (1920., 1080.));
             let (default, other) = window
                 .update(cx, |view, _, _| {
-                    let card = view.home.card(HomeRow::NextUp, 0).unwrap();
+                    let card = view
+                        .home
+                        .card(HomeRow::NextUp, 0)
+                        .and_then(HomeCard::event)
+                        .unwrap();
                     let member = |entry: usize| card.entries()[entry].members()[0].channel().id();
                     assert_eq!(card.default_member().unwrap().channel().id(), member(0));
                     (member(0).clone(), member(1).clone())

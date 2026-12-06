@@ -3,7 +3,7 @@
 use super::*;
 use gpui::{Entity, StyleRefinement, WeakEntity};
 use guide_view::{Layout, SlideFrame, arrival::Wave, home::EventPreview};
-use sparrow_tv_guide::home::HomeFocus;
+use sparrow_tv_guide::home::{HomeCard, HomeFocus};
 
 #[derive(Clone, Copy)]
 enum Section {
@@ -430,6 +430,7 @@ impl Sections {
                 shown: frame.shown,
                 event: home
                     .focused_card()
+                    .and_then(HomeCard::event)
                     .filter(|_| shown_home && !layout.compact_pocket())
                     .map(|card| EventPreview::new(card, minute.now.to_utc())),
             },

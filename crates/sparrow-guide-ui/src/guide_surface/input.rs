@@ -486,6 +486,9 @@ pub(super) mod tests {
                                 HomeRead::Events(read) => {
                                     view.home.events_completed(read.run(core));
                                 }
+                                HomeRead::Watched(read) => {
+                                    view.home.watched_completed(read.run(core));
+                                }
                             }
                         }
                     }
