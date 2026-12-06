@@ -185,29 +185,46 @@ impl Candidate {
 
 /// The number of trailing words of `subject` that are its Service Label: the
 /// longest trailing run whose words appear in its Channel Group's name in the
-/// same order, compared normalized, with its last word the group name's last
-/// word. Group-name words may be skipped between them, as a brand token
-/// often is, but none is reordered or used twice. The label never takes the
-/// whole subject. Every trailing part of such a run is one too, so the run
-/// grows a word at a time until it no longer is.
+/// same order, compared normalized, and that ends at the tail of that name.
+/// The tail is the name's final word, or, when that word is a country code
+/// with a known zone, the word just before it: a label is the end of the
+/// group's name, said with or without its country. Group-name words may be
+/// skipped between the label's words, as a brand token often is, but none is
+/// reordered or used twice. The label never takes the whole subject.
 fn service_label_len(subject: &[&str], group_name: &str) -> usize {
-    let group: Vec<String> = group_name
-        .split_whitespace()
-        .map(normalize_identity_field)
+    let raw_group: Vec<&str> = group_name.split_whitespace().collect();
+    let group: Vec<String> = raw_group
+        .iter()
+        .map(|word| normalize_identity_field(word))
         .collect();
     let subject: Vec<String> = subject
         .iter()
         .map(|word| normalize_identity_field(word))
         .collect();
-    // The run so far ends at the group's last word; `unused` is how many
-    // group words before the run's earliest match are left to match into.
-    let mut unused = group.len();
+    let without_country = raw_group
+        .split_last()
+        .filter(|(last, rest)| !rest.is_empty() && zone::Zone::for_country(last).is_some())
+        .map(|_| &group[..group.len() - 1]);
+    [Some(&group[..]), without_country]
+        .into_iter()
+        .flatten()
+        .map(|name| run_ending_name(&subject, name))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The longest trailing run of `subject`, short of all of it, whose last word
+/// is `name`'s last word and whose words appear in `name` in order. Every
+/// trailing part of such a run is one too, so the run grows a word at a time,
+/// matching each word as late in `name` as it can, until it no longer is.
+fn run_ending_name(subject: &[String], name: &[String]) -> usize {
+    let mut unused = name.len();
     let mut len = 0;
     for word in subject.iter().rev().take(subject.len().saturating_sub(1)) {
         let found = if len == 0 {
-            (group.last() == Some(word)).then(|| group.len() - 1)
+            (name.last() == Some(word)).then(|| name.len() - 1)
         } else {
-            group[..unused]
+            name[..unused]
                 .iter()
                 .rposition(|candidate| candidate == word)
         };

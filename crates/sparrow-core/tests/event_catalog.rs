@@ -282,8 +282,8 @@ async fn one_contest_on_several_channels_is_one_event() {
             ),
             (
                 "XYZ Orbit 7 Play NO",
-                "16:10 Quarry Rovers ‧ Fernhill Orbit 7 Play NO 5/12 XYZNO",
-                Some("Orbit 7 Play NO"),
+                "16:10 Quarry Rovers ‧ Fernhill Orbit 7 Play 5/12 XYZNO",
+                Some("Orbit 7 Play"),
                 utc("2026-12-05T15:10:00Z"),
             ),
         ]
@@ -504,7 +504,7 @@ async fn a_merged_event_never_spans_more_than_its_bound() {
 }
 
 #[tokio::test]
-async fn a_service_label_ends_the_channel_group_name_in_order() {
+async fn a_service_label_is_the_tail_of_the_channel_group_name_in_order() {
     let core = events_core(
         &playlist(&[
             // The label's words are the group name's, adjacent or with a
@@ -517,12 +517,18 @@ async fn a_service_label_ends_the_channel_group_name_in_order() {
                 "Arena Stream XYZ SE",
                 "10:00 Relay Three Stream Arena SE 5/12 XYZSE",
             ),
-            // A run that does not reach the group name's last word is not a
-            // label.
+            // The tail may leave out a trailing country code with a known
+            // zone, but nothing else.
+            ("XYZ Arena SE", "10:00 Relay Six Arena 5/12 XYZSE"),
+            ("XYZ Arena Live", "10:00 Relay Seven Arena 5/12 XYZSE"),
+            ("XYZ Arena US", "10:00 Relay Eight Arena 5/12 XYZSE"),
+            // A run that does not reach the tail is not a label, as when the
+            // brand token stands between the service name and the country.
             (
                 "XYZ Stream SE Live",
                 "10:00 Relay Five Stream SE 5/12 XYZSE",
             ),
+            ("Stream XYZ SE", "10:00 Relay Nine Stream 5/12 XYZSE"),
             // A label-like word the group name lacks stays in the text.
             ("XYZ Stream SE", "10:00 Relay Four Stream HD SE 5/12 XYZSE"),
             // The label never takes the whole title.
@@ -558,9 +564,13 @@ async fn a_service_label_ends_the_channel_group_name_in_order() {
             ("Alpine Relay Men", Some("Arena NO")),
             ("Alpine Relay Women", Some("Stream SE")),
             ("Relay", Some("SE")),
+            ("Relay Eight Arena", None),
             ("Relay Five Stream SE", None),
             ("Relay Four Stream HD", Some("SE")),
+            ("Relay Nine Stream", None),
             ("Relay One", Some("Stream SE")),
+            ("Relay Seven Arena", None),
+            ("Relay Six", Some("Arena")),
             ("Relay Three Stream", Some("Arena SE")),
             ("Relay Two", Some("Stream SE")),
         ]
