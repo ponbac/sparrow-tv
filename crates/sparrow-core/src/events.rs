@@ -184,9 +184,11 @@ impl Candidate {
 }
 
 /// The number of trailing words of `subject` that are its Service Label: the
-/// longest trailing run that is also a contiguous, in-order run of words in
-/// its Channel Group's name, compared normalized. The label never takes the
-/// whole subject. Since every trailing part of such a run is one too, the run
+/// longest trailing run whose words appear in its Channel Group's name in the
+/// same order, compared normalized, with its last word the group name's last
+/// word. Group-name words may be skipped between them, as a brand token
+/// often is, but none is reordered or used twice. The label never takes the
+/// whole subject. Every trailing part of such a run is one too, so the run
 /// grows a word at a time until it no longer is.
 fn service_label_len(subject: &[&str], group_name: &str) -> usize {
     let group: Vec<String> = group_name
@@ -197,13 +199,25 @@ fn service_label_len(subject: &[&str], group_name: &str) -> usize {
         .iter()
         .map(|word| normalize_identity_field(word))
         .collect();
-    (1..subject.len())
-        .take_while(|&len| {
-            let run = &subject[subject.len() - len..];
-            group.windows(len).any(|window| window == run)
-        })
-        .last()
-        .unwrap_or(0)
+    // The run so far ends at the group's last word; `unused` is how many
+    // group words before the run's earliest match are left to match into.
+    let mut unused = group.len();
+    let mut len = 0;
+    for word in subject.iter().rev().take(subject.len().saturating_sub(1)) {
+        let found = if len == 0 {
+            (group.last() == Some(word)).then(|| group.len() - 1)
+        } else {
+            group[..unused]
+                .iter()
+                .rposition(|candidate| candidate == word)
+        };
+        let Some(position) = found else {
+            break;
+        };
+        unused = position;
+        len += 1;
+    }
+    len
 }
 
 fn is_placeholder_word(word: &str) -> bool {

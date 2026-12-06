@@ -59,7 +59,7 @@ impl EventSides {
     }
 
     /// The away side. Competition words a Listing writes after it remain;
-    /// only a Service Label, a run of its Channel Group's name, is split off.
+    /// only a Service Label, which ends its Channel Group's name, is split off.
     pub fn away(&self) -> &str {
         self.away.as_str()
     }
@@ -94,7 +94,7 @@ impl EventCarrier {
     }
 
     /// The Service Label that ends the Listing: its longest trailing run of
-    /// words that is also a run of words in its Channel Group's name.
+    /// words that its Channel Group's name holds in order, ending the name.
     pub fn service(&self) -> Option<&str> {
         self.service.as_ref().map(SharedText::as_str)
     }

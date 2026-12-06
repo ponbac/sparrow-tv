@@ -34,13 +34,13 @@ async fn each_name_shape_becomes_an_event_with_its_title_sides_start_and_carrier
         carriers(gullhaven),
         [
             (
-                "XYZ Tidecast SE",
+                "Tidecast XYZ SE",
                 "20:40 Gullhaven FC ‧ Le Brumeux Tidecast SE 5/12 XYZSE",
                 Some("Tidecast SE"),
                 utc("2026-12-05T19:40:00Z"),
             ),
             (
-                "XYZ Tidecast NO",
+                "Tidecast XYZ NO",
                 "20:40 Gullhaven FC ‧ Le Brumeux Tidecast NO 5/12 XYZNO",
                 Some("Tidecast NO"),
                 utc("2026-12-05T19:40:00Z"),
@@ -60,7 +60,7 @@ async fn each_name_shape_becomes_an_event_with_its_title_sides_start_and_carrier
         Some(("Prairie Tech", "Hilltop Hall Grand Plains Men's Basketball"))
     );
     assert_eq!(prairie.starts_at(), utc("2026-12-05T00:00:00Z"));
-    assert_eq!(prairie.carriers()[0].service(), Some("ZENTRO"));
+    assert_eq!(prairie.carriers()[0].service(), Some("ZENTRO SE"));
 
     let cup = only(&events, "Världscupen snöskoter");
     assert_eq!(cup.sides(), None);
@@ -132,8 +132,8 @@ async fn headers_idle_slots_linear_channels_and_urls_never_become_events() {
         "Cove+ 4 SE (Live Events Only)",
         "Linear One FHD SE",
         "Linear Two FHD (B)",
-        "20:00 Mesa ‧ Ridge ZENTRO 5/12 XYZUS",
-        "21:00 Plains ‧ Coast ZENTRO 5/12 XYZUS",
+        "20:00 Mesa ‧ Ridge ZENTRO US 5/12 XYZUS",
+        "21:00 Plains ‧ Coast ZENTRO US 5/12 XYZUS",
     ] {
         assert!(!carried.contains(&name), "{name} is not an Event Channel");
     }
@@ -275,15 +275,15 @@ async fn one_contest_on_several_channels_is_one_event() {
         carriers(quarry),
         [
             (
-                "XYZ Tidecast SE",
+                "Tidecast XYZ SE",
                 "16:05 Quarry Rovers ‧ Fernhill Tidecast SE 5/12 XYZSE",
                 Some("Tidecast SE"),
                 utc("2026-12-05T15:05:00Z"),
             ),
             (
                 "XYZ Orbit 7 Play NO",
-                "16:10 Quarry Rovers ‧ Fernhill Orbit 7 Play 5/12 XYZNO",
-                Some("Orbit 7 Play"),
+                "16:10 Quarry Rovers ‧ Fernhill Orbit 7 Play NO 5/12 XYZNO",
+                Some("Orbit 7 Play NO"),
                 utc("2026-12-05T15:10:00Z"),
             ),
         ]
@@ -303,7 +303,7 @@ async fn one_contest_on_several_channels_is_one_event() {
         brookmere
             .carriers()
             .iter()
-            .all(|carrier| carrier.service() == Some("Picks"))
+            .all(|carrier| carrier.service() == Some("Picks SE"))
     );
 
     // Listings in different zones are compared as instants.
@@ -311,7 +311,7 @@ async fn one_contest_on_several_channels_is_one_event() {
     assert_eq!(cross_zone.starts_at(), utc("2026-12-05T23:30:00Z"));
     assert_eq!(
         group_names(cross_zone),
-        ["XYZ Tidecast SE", "XYZ Harbourline Sports UK"]
+        ["Tidecast XYZ SE", "XYZ Harbourline Sports UK"]
     );
 
     // A time-first and a status-first listing of the same sides join the
@@ -322,7 +322,7 @@ async fn one_contest_on_several_channels_is_one_event() {
         ["XYZ Picks Play SE", "Hockey Live XYZ SE"]
     );
     assert_eq!(hockey.starts_at(), utc("2026-12-05T13:30:00Z"));
-    assert_eq!(hockey.carriers()[0].service(), Some("Picks Play"));
+    assert_eq!(hockey.carriers()[0].service(), Some("Picks Play SE"));
 }
 
 #[tokio::test]
@@ -504,21 +504,31 @@ async fn a_merged_event_never_spans_more_than_its_bound() {
 }
 
 #[tokio::test]
-async fn a_service_label_is_a_run_of_words_of_its_channel_group_name() {
+async fn a_service_label_ends_the_channel_group_name_in_order() {
     let core = events_core(
         &playlist(&[
-            // The whole label is a run of the group's words.
+            // The label's words are the group name's, adjacent or with a
+            // brand token between them.
             ("XYZ Stream SE", "10:00 Relay One Stream SE 5/12 XYZSE"),
-            // `Stream SE` is not a run of `Stream XYZ SE`, nor of `XYZ SE
-            // Stream`: only `SE` is the label.
             ("Stream XYZ SE", "10:00 Relay Two Stream SE 5/12 XYZSE"),
-            ("XYZ SE Stream", "10:00 Relay Three Stream SE 5/12 XYZSE"),
+            // Out of order: `Stream` comes after `Arena` in the group name,
+            // so it stays.
+            (
+                "Arena Stream XYZ SE",
+                "10:00 Relay Three Stream Arena SE 5/12 XYZSE",
+            ),
+            // A run that does not reach the group name's last word is not a
+            // label.
+            (
+                "XYZ Stream SE Live",
+                "10:00 Relay Five Stream SE 5/12 XYZSE",
+            ),
             // A label-like word the group name lacks stays in the text.
             ("XYZ Stream SE", "10:00 Relay Four Stream HD SE 5/12 XYZSE"),
             // The label never takes the whole title.
             ("XYZ Relay SE", "10:00 Relay SE 5/12 XYZSE"),
-            // A group name whose distinguishing word is not where the label
-            // reads keeps that word in the text.
+            // `Women` is in the group name, but not in order before
+            // `Stream SE`, so it stays and the relays stay apart.
             (
                 "Stream XYZ Women SE",
                 "11:00 Alpine Relay Women Stream SE 5/12 XYZSE",
@@ -545,14 +555,49 @@ async fn a_service_label_is_a_run_of_words_of_its_channel_group_name() {
     assert_eq!(
         titled,
         [
-            ("Alpine Relay Men Arena", Some("NO")),
-            ("Alpine Relay Women Stream", Some("SE")),
+            ("Alpine Relay Men", Some("Arena NO")),
+            ("Alpine Relay Women", Some("Stream SE")),
             ("Relay", Some("SE")),
+            ("Relay Five Stream SE", None),
             ("Relay Four Stream HD", Some("SE")),
             ("Relay One", Some("Stream SE")),
-            ("Relay Three Stream", Some("SE")),
-            ("Relay Two Stream", Some("SE")),
+            ("Relay Three Stream", Some("Arena SE")),
+            ("Relay Two", Some("Stream SE")),
         ]
+    );
+}
+
+#[tokio::test]
+async fn words_from_the_middle_of_a_group_name_are_never_a_label() {
+    // Two listings of one group at one start differ only in a last word
+    // that the group name holds mid-name. They are two Events, and neither
+    // joins the same title on a service whose label is its group's.
+    let core = events_core(
+        &playlist(&[
+            (
+                "Grand XYZ Cup Gala Night Arena SE",
+                "17:30 Season Finale Cup 5/12 XYZSE",
+            ),
+            (
+                "Grand XYZ Cup Gala Night Arena SE",
+                "17:30 Season Finale Night 5/12 XYZSE",
+            ),
+            ("XYZ Stream SE", "17:30 Season Finale Stream SE 5/12 XYZSE"),
+        ]),
+        VALIDATED_AT,
+    )
+    .await;
+    let mut titles: Vec<String> = all_events(&core)
+        .iter()
+        .map(|event| {
+            assert_eq!(event.carriers().len(), 1);
+            event.title().to_owned()
+        })
+        .collect();
+    titles.sort();
+    assert_eq!(
+        titles,
+        ["Season Finale", "Season Finale Cup", "Season Finale Night"]
     );
 }
 
@@ -698,7 +743,7 @@ async fn event_keys_survive_a_refresh_with_the_same_listings() {
     let mut entries = fixture_entries();
     entries.reverse();
     entries.push(entry(
-        "XYZ Tidecast SE",
+        "Tidecast XYZ SE",
         "21:15 Newly ‧ Listed Tidecast SE 5/12 XYZSE",
     ));
     source.replace_bytes(SourceKind::M3u, join_entries(&entries));
