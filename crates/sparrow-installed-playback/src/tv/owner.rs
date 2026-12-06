@@ -487,9 +487,7 @@ impl Owner {
                     session.opened = Some(opened.identity);
                 }
                 Err(error) => {
-                    let (failure, retryable, early_timeout) = classify(error);
-                    self.fail(failure, retryable, early_timeout, Instant::now())
-                        .await;
+                    self.fail(classify(error), Instant::now()).await;
                 }
             }
         }
@@ -532,7 +530,7 @@ impl Owner {
         if let Err(error) = result {
             let now = Instant::now();
             if matches!(error, PlaybackManagerError::Cancelled) {
-                self.fail(Failure::PlayerUnavailable, false, false, now)
+                self.fail(Setback::terminal(Failure::PlayerUnavailable), now)
                     .await;
             } else {
                 self.presentation_unavailable(now).await;
@@ -847,18 +845,10 @@ impl Owner {
         }
         match event {
             TvPresentationEvent::FirstFrame => self.mark_playing(now).await,
-            TvPresentationEvent::Ended => self.fail(Failure::Ended, false, false, now).await,
-            TvPresentationEvent::StreamInterrupted => {
-                self.fail(
-                    Failure::StreamInterrupted,
-                    true,
-                    self.early_decoder_stall(now),
-                    now,
-                )
-                .await
-            }
+            TvPresentationEvent::Ended => self.fail(Setback::terminal(Failure::Ended), now).await,
+            TvPresentationEvent::StreamInterrupted => self.fail(self.interruption(now), now).await,
             TvPresentationEvent::PlayerUnavailable => {
-                self.fail(Failure::PlayerUnavailable, false, false, now)
+                self.fail(Setback::terminal(Failure::PlayerUnavailable), now)
                     .await
             }
             TvPresentationEvent::AudioFocusLost => self.pause(TvPauseCause::User).await,
@@ -880,7 +870,7 @@ impl Owner {
             .await
             .is_err()
         {
-            self.fail(Failure::PlayerUnavailable, false, false, now)
+            self.fail(Setback::terminal(Failure::PlayerUnavailable), now)
                 .await;
             return;
         }
@@ -888,6 +878,10 @@ impl Owner {
         self.snapshot.recovery_frame = None;
         self.snapshot.phase = Phase::Playing;
         self.snapshot.last_played = Some(session.target.clone());
+    }
+
+    fn interruption(&self, now: Instant) -> Setback {
+        Setback::recoverable(Failure::StreamInterrupted).try_lower(self.early_decoder_stall(now))
     }
 
     fn early_decoder_stall(&self, now: Instant) -> bool {
@@ -901,13 +895,18 @@ impl Owner {
     }
 
     async fn presentation_unavailable(&mut self, now: Instant) {
-        self.fail(Failure::PresentationUnavailable, true, false, now)
+        self.fail(Setback::recoverable(Failure::PresentationUnavailable), now)
             .await;
     }
 
-    async fn fail(&mut self, failure: Failure, retryable: bool, early: bool, now: Instant) {
+    async fn fail(&mut self, setback: Setback, now: Instant) {
+        let Setback {
+            failure,
+            retryable,
+            try_lower,
+        } = setback;
         self.cancel_deadlines();
-        let downgrade = if early
+        let downgrade = if try_lower
             && self.snapshot.pending_zap.is_none()
             && self.snapshot.quality_fallback.is_none()
         {
@@ -1054,27 +1053,15 @@ impl Owner {
         }
         if self.start_by.is_some_and(|at| at <= now) {
             if self.current_picture().is_some() {
-                self.fail(
-                    Failure::StreamInterrupted,
-                    true,
-                    self.early_decoder_stall(now),
-                    now,
-                )
-                .await;
+                self.fail(self.interruption(now), now).await;
             } else {
-                self.fail(Failure::PlayerUnavailable, false, false, now)
+                self.fail(Setback::terminal(Failure::PlayerUnavailable), now)
                     .await;
             }
             return;
         }
         if self.stream_stalled(now) {
-            self.fail(
-                Failure::StreamInterrupted,
-                true,
-                self.early_decoder_stall(now),
-                now,
-            )
-            .await;
+            self.fail(self.interruption(now), now).await;
         } else if self.stable_by().is_some_and(|at| at <= now) {
             self.snapshot.recovery_attempts = 0;
         }
@@ -1428,28 +1415,60 @@ async fn stop_pictures(
     result
 }
 
-fn classify(error: PlaybackManagerError) -> (Failure, bool, bool) {
+/// How `Owner::fail` handles a failure.
+struct Setback {
+    failure: Failure,
+    /// Restart within the recovery budget.
+    retryable: bool,
+    /// On the first open, play the lower Quality Variant instead.
+    try_lower: bool,
+}
+
+impl Setback {
+    const fn terminal(failure: Failure) -> Self {
+        Self {
+            failure,
+            retryable: false,
+            try_lower: false,
+        }
+    }
+
+    const fn recoverable(failure: Failure) -> Self {
+        Self {
+            retryable: true,
+            ..Self::terminal(failure)
+        }
+    }
+
+    const fn try_lower(self, try_lower: bool) -> Self {
+        Self { try_lower, ..self }
+    }
+}
+
+fn classify(error: PlaybackManagerError) -> Setback {
     match error {
-        PlaybackManagerError::Core(_) => (Failure::ChannelUnavailable, false, false),
+        PlaybackManagerError::Core(_) => Setback::terminal(Failure::ChannelUnavailable),
+        // Providers can refuse a single variant (SVT FHD answers 407) while
+        // its lower variants play.
         PlaybackManagerError::Access(PlaybackAccessError::Rejected) => {
-            (Failure::SourceRejected, false, false)
+            Setback::terminal(Failure::SourceRejected).try_lower(true)
         }
         PlaybackManagerError::Access(PlaybackAccessError::TimedOut) => {
-            (Failure::SourceTimeout, true, true)
+            Setback::recoverable(Failure::SourceTimeout).try_lower(true)
         }
         PlaybackManagerError::Access(PlaybackAccessError::Unavailable) => {
-            (Failure::SourceUnavailable, true, false)
+            Setback::recoverable(Failure::SourceUnavailable)
         }
         PlaybackManagerError::Access(PlaybackAccessError::InvalidResponse) => {
-            (Failure::InvalidSource, false, false)
+            Setback::terminal(Failure::InvalidSource)
         }
-        PlaybackManagerError::Read(_) => (Failure::StreamInterrupted, true, false),
+        PlaybackManagerError::Read(_) => Setback::recoverable(Failure::StreamInterrupted),
         PlaybackManagerError::TransportStream(error) if error.retryable() => {
-            (Failure::StreamInterrupted, true, false)
+            Setback::recoverable(Failure::StreamInterrupted)
         }
-        PlaybackManagerError::TransportStream(_) => (Failure::UnsupportedMedia, false, false),
+        PlaybackManagerError::TransportStream(_) => Setback::terminal(Failure::UnsupportedMedia),
         PlaybackManagerError::Cancelled | PlaybackManagerError::Unavailable => {
-            (Failure::PlayerUnavailable, false, false)
+            Setback::terminal(Failure::PlayerUnavailable)
         }
     }
 }
