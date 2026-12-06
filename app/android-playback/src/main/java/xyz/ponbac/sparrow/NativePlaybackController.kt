@@ -64,28 +64,10 @@ internal class NativePlaybackController(
   private var videoAspect = pictureInPictureAspect(0, 0, 1f)
 
   fun start(
-    sessionId: String,
-    streamHandle: String,
-    left: Int,
-    top: Int,
-    width: Int,
-    height: Int,
-    volume: Float,
-    muted: Boolean,
-    fullscreen: Boolean,
-  ): Boolean {
-    val identity = NativePlaybackIdentity.parse(sessionId, streamHandle) ?: return false
-    val viewport =
-      NativePlaybackViewport.parse(left, top, width, height, fullscreen) ?: return false
-    val controls = NativePlaybackControls.parse(volume, muted, false) ?: return false
-    return start(identity, viewport, controls)
-  }
-
-  fun start(
     identity: NativePlaybackIdentity,
     viewport: NativePlaybackViewport,
     controls: NativePlaybackControls,
-    reader: NativePlaybackReader? = null,
+    reader: NativePlaybackReader,
     observer: ((NativePlaybackSignal) -> Unit)? = null,
   ): Boolean {
     val initial = controls.withForcedSilence(forceSilent)
@@ -432,7 +414,7 @@ internal class NativePlaybackController(
       identity: NativePlaybackIdentity,
       viewport: NativePlaybackViewport,
       controls: NativePlaybackControls,
-      reader: NativePlaybackReader?,
+      reader: NativePlaybackReader,
       observer: ((NativePlaybackSignal) -> Unit)?,
     ): Boolean {
       if (released || binding != null) {
