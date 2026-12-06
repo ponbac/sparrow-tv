@@ -6050,6 +6050,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sparrow-hub-client"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sparrow-installed-catalog",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "webpki-roots",
+]
+
+[[package]]
 name = "sparrow-installed-catalog"
 version = "0.0.0"
 dependencies = [

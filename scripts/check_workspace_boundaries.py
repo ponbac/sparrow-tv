@@ -9,6 +9,7 @@ from collections import deque
 INSTALLED = (
     "sparrow-desktop",
     "sparrow-guide-ui",
+    "sparrow-hub-client",
     "sparrow-installed-catalog",
     "sparrow-installed-playback",
     "sparrow-mpv-player",
