@@ -1,0 +1,183 @@
+/**
+ * The decision model port: answers "which sport is this Event?" with a probability.
+ *
+ * The one production implementation is {@link createGatewayDecisionModel} (Vercel AI
+ * Gateway decisions endpoint). Tests supply fakes through this same interface.
+ */
+import { z } from 'zod'
+import type { ClassifierInput } from './event'
+import { err, ok, type Result } from './result'
+import { SPORTS, SPORT_IDS, type SportId } from './sport'
+
+/** A model's most likely Sport and its probability in `[0, 1]`. */
+export interface SportVerdict {
+  readonly sport: SportId
+  readonly confidence: number
+}
+
+/** No API key is configured, so no call was made. */
+export class DecisionModelUnavailable extends Error {
+  readonly _tag = 'DecisionModelUnavailable'
+  constructor() {
+    super('decision model is not configured')
+  }
+}
+
+/** The call did not finish within its timeout. */
+export class DecisionModelTimeout extends Error {
+  readonly _tag = 'DecisionModelTimeout'
+  constructor(readonly timeoutMs: number) {
+    super(`decision model did not answer within ${timeoutMs} ms`)
+  }
+}
+
+/** The request could not be sent or the response could not be read. */
+export class DecisionModelTransportError extends Error {
+  readonly _tag = 'DecisionModelTransportError'
+  constructor(options: { readonly cause: unknown }) {
+    super('decision model request failed', options)
+  }
+}
+
+/** The endpoint answered with a non-success HTTP status. */
+export class DecisionModelRejected extends Error {
+  readonly _tag = 'DecisionModelRejected'
+  constructor(readonly status: number) {
+    super(`decision model answered HTTP ${status}`)
+  }
+}
+
+/** The endpoint answered, but not with a usable sport answer. */
+export class DecisionModelMalformed extends Error {
+  readonly _tag = 'DecisionModelMalformed'
+  constructor() {
+    super('decision model answer was not a usable sport choice')
+  }
+}
+
+/** Every expected failure of a classification. All are retryable and never cached. */
+export type DecisionModelError =
+  | DecisionModelUnavailable
+  | DecisionModelTimeout
+  | DecisionModelTransportError
+  | DecisionModelRejected
+  | DecisionModelMalformed
+
+/** Classifies Event text into a Sport. Implementations never throw for expected failures. */
+export interface DecisionModel {
+  /** The model id recorded next to cached answers; a cached answer from another id is a miss. */
+  readonly modelId: string
+  /** The prompt version recorded next to cached answers; a cached answer from another version is a miss. */
+  readonly promptVersion: number
+  /**
+   * Classifies one classifier input with exactly one call to the model, never
+   * retried. Resolves to an error value on timeout, transport, HTTP or format
+   * failure; rejects only on defects.
+   */
+  classifySport(input: ClassifierInput): Promise<Result<SportVerdict, DecisionModelError>>
+}
+
+/** Settings for the gateway decision model, parsed from configuration. */
+export interface GatewayDecisionModelSettings {
+  readonly endpoint: URL
+  readonly modelId: string
+  /** `undefined` means not configured: every call returns {@link DecisionModelUnavailable}. */
+  readonly apiKey: string | undefined
+  readonly timeoutMs: number
+}
+
+/** The HTTP transport the gateway model sends through; `globalThis.fetch` in production. */
+export type Fetch = (request: Request) => Promise<Response>
+
+const SPORT_QUESTION = 'sport'
+
+/**
+ * Version of the question, instructions, choice descriptions and classifier input
+ * layout (`classifierInput` in `event.ts`). Bump it whenever any of them changes; it is
+ * part of the cache key, so earlier answers stop matching.
+ */
+export const SPORT_PROMPT_VERSION = 1
+
+/** Fixed instructions; listing text never enters them (it travels only in `input`). */
+const SPORT_INSTRUCTIONS =
+  'Which sport is this live TV broadcast listing about? The listing is a channel name that ' +
+  'announces one fixture or event; the channel group names the service or country and may ' +
+  'hint at the sport. Team names may be lower-league Nordic clubs. Choose not_sport only for ' +
+  'programmes that are clearly not sport.'
+
+const decisionResponseSchema = z.object({
+  answers: z.array(
+    z.object({
+      type: z.string(),
+      name: z.string(),
+      choice: z.unknown().optional(),
+      confidence: z.unknown().optional(),
+    }),
+  ),
+})
+
+const sportAnswerSchema = z.object({
+  type: z.literal('choice'),
+  name: z.literal(SPORT_QUESTION),
+  choice: z.enum(SPORT_IDS),
+  confidence: z.number().min(0).max(1),
+})
+
+/**
+ * Creates the Vercel AI Gateway decision model. Each call is one POST with one
+ * `input` and one `choice` question, aborted after `timeoutMs`.
+ */
+export function createGatewayDecisionModel(
+  settings: GatewayDecisionModelSettings,
+  fetch: Fetch,
+): DecisionModel {
+  const choices = SPORT_IDS.map((value) => ({ value, description: SPORTS[value] }))
+  return {
+    modelId: settings.modelId,
+    promptVersion: SPORT_PROMPT_VERSION,
+    async classifySport(input) {
+      const apiKey = settings.apiKey
+      if (apiKey === undefined) {
+        return err(new DecisionModelUnavailable())
+      }
+      const signal = AbortSignal.timeout(settings.timeoutMs)
+      const request = new Request(settings.endpoint, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: settings.modelId,
+          input,
+          questions: [
+            { type: 'choice', name: SPORT_QUESTION, instructions: SPORT_INSTRUCTIONS, choices },
+          ],
+        }),
+        signal,
+      })
+      let body: unknown
+      try {
+        const response = await fetch(request)
+        if (!response.ok) {
+          await response.body?.cancel()
+          return err(new DecisionModelRejected(response.status))
+        }
+        body = await response.json()
+      } catch (cause) {
+        if (signal.aborted) {
+          return err(new DecisionModelTimeout(settings.timeoutMs))
+        }
+        if (cause instanceof SyntaxError) {
+          return err(new DecisionModelMalformed())
+        }
+        return err(new DecisionModelTransportError({ cause }))
+      }
+      const parsed = decisionResponseSchema.safeParse(body)
+      const answer = parsed.success
+        ? sportAnswerSchema.safeParse(parsed.data.answers.find((a) => a.name === SPORT_QUESTION))
+        : undefined
+      if (answer === undefined || !answer.success) {
+        return err(new DecisionModelMalformed())
+      }
+      return ok({ sport: answer.data.choice, confidence: answer.data.confidence })
+    },
+  }
+}
