@@ -622,14 +622,14 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSourc
     _: EnvUnowned,
     _: JObject,
     id: i64,
-    session: i64,
+    sheet: i64,
     attempt: i64,
     copied: jboolean,
 ) {
     enqueue_activity(
         id,
         HostEvent::Source {
-            session: session as u64,
+            session: sheet as u64,
             update: SourceEvent::Copied {
                 attempt: attempt as u64,
                 copied,
@@ -666,7 +666,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSourc
     event: i32,
     has_text: jboolean,
 ) {
-    let Some(field) = activity::setup_field(field) else {
+    let Some(field) = activity::draft_field(field) else {
         return;
     };
     let edit = match event {
@@ -725,6 +725,40 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSaveS
     .resolve::<LogErrorAndDefault>();
 }
 
+/// The Hub draft's fields. An empty token arrives as null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSaveHubDraft<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    id: i64,
+    session: i64,
+    attempt: i64,
+    address: JString<'local>,
+    token: JString<'local>,
+) {
+    env.with_env_no_catch(|env| -> Result<(), Error> {
+        let address = address.try_to_string(env)?;
+        let token = if token.is_null() {
+            String::new()
+        } else {
+            token.try_to_string(env)?
+        };
+        enqueue_activity(
+            id,
+            HostEvent::Source {
+                session: session as u64,
+                update: SourceEvent::HubSubmit {
+                    attempt: attempt as u64,
+                    address,
+                    token,
+                },
+            },
+        );
+        Ok(())
+    })
+    .resolve::<LogErrorAndDefault>();
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeKey(
     _: EnvUnowned,
@@ -748,7 +782,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
     let (playback, playback_channel, fullscreen, decoded_frames) = playback::diagnostics();
     #[allow(unused_mut)]
     let mut snapshot = format!(
-        "sparrow-shield-v4 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer={:?} graphics_failed={} software={:?} initial_window_ms={:?} gpui_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} chip_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={} {}",
+        "sparrow-shield-v4 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer={:?} graphics_failed={} software={:?} initial_window_ms={:?} gpui_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} chip_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={} {} {}",
         catalog.phase,
         catalog.generation_changes,
         catalog.active,
@@ -790,6 +824,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
         fullscreen,
         decoded_frames,
         guide.home_fields(),
+        CATALOG.hub_diagnostics().hub_fields(),
     );
     #[cfg(feature = "fixture")]
     {

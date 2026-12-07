@@ -725,7 +725,7 @@ pub(super) mod tests {
         // Open the M3U field's editor; Back waits until it settles.
         let session = window
             .update(cx, |view, _, cx| {
-                view.begin_source_draft(None, Presentation::Setup, cx);
+                view.begin_source_draft(Presentation::Setup, cx);
                 view.source_sequence
             })
             .unwrap();

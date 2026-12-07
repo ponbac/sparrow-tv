@@ -8,7 +8,8 @@ use std::{
 use gpui::{App, Window};
 use sparrow_core::ChannelDirection;
 use sparrow_guide_ui::{
-    ClipboardTarget, FormFactor, GuideHost, HostKey, Insets, TextEditorHost, UpdateSnapshot,
+    ClipboardTarget, DraftField, DraftForm, FormFactor, GuideHost, HostKey, Insets, TextEditorHost,
+    UpdateSnapshot,
 };
 use sparrow_installed_catalog::SavedSourceLocations;
 use sparrow_tv_guide::{now_focus::Direction, setup::SetupField};
@@ -106,8 +107,8 @@ impl GuideHost for ShieldActivity {
 
     fn copy_diagnostics(&self, target: ClipboardTarget, text: &str, _: &mut App) -> bool {
         match target {
-            ClipboardTarget::Source { session, attempt } => {
-                copy_source_diagnostics(self.id, session, attempt, text)
+            ClipboardTarget::Source { sheet, attempt } => {
+                copy_source_diagnostics(self.id, sheet, attempt, text)
             }
             ClipboardTarget::Playback { attempt } => {
                 copy_playback_diagnostics(self.id, attempt, text)
@@ -169,38 +170,55 @@ impl TextEditorHost for ShieldActivity {
         begin_source_draft(self.id, session, seed)
     }
 
-    fn close_draft(&self, session: u64) {
-        close_source_draft(self.id, session);
+    fn begin_hub_draft(&self, session: u64) -> bool {
+        begin_hub_draft(self.id, session)
     }
 
-    fn edit_field(&self, session: u64, generation: u64, field: SetupField, rect: [i32; 4]) -> bool {
-        edit_source(self.id, session, generation, field_index(field), rect)
+    fn close_draft(&self, session: u64, form: DraftForm) {
+        close_source_draft(self.id, session, form_index(form));
+    }
+
+    fn edit_field(&self, session: u64, generation: u64, field: DraftField, rect: [i32; 4]) -> bool {
+        edit_source(self.id, session, generation, field, rect)
     }
 
     fn clear_field(&self, session: u64, generation: u64, field: SetupField) -> bool {
-        clear_source_field(self.id, session, generation, field_index(field))
+        clear_source_field(self.id, session, generation, field_index(field.into()))
     }
 
-    fn submit_draft(&self, session: u64, attempt: u64) -> bool {
-        submit_sources(self.id, session, attempt)
+    fn submit_draft(&self, session: u64, attempt: u64, form: DraftForm) -> bool {
+        submit_sources(self.id, session, attempt, form_index(form))
     }
 
-    fn finish_save(&self, session: u64, attempt: u64, saved: bool) {
-        finish_source_save(self.id, session, attempt, saved);
+    fn finish_save(&self, session: u64, attempt: u64, form: DraftForm, saved: bool) {
+        finish_source_save(self.id, session, attempt, form_index(form), saved);
     }
 }
 
-const fn field_index(field: SetupField) -> i32 {
+/// `SourceDraft.SOURCES` and `SourceDraft.HUB`.
+const fn form_index(form: DraftForm) -> i32 {
+    match form {
+        DraftForm::Sources => 0,
+        DraftForm::Hub => 1,
+    }
+}
+
+/// A form's fields are `2 * form` and `2 * form + 1`, as `SourceDraft` numbers them.
+const fn field_index(field: DraftField) -> i32 {
     match field {
-        SetupField::M3u => 0,
-        SetupField::Epg => 1,
+        DraftField::M3u => 0,
+        DraftField::Epg => 1,
+        DraftField::HubAddress => 2,
+        DraftField::HubToken => 3,
     }
 }
 
-pub(super) const fn setup_field(index: i32) -> Option<SetupField> {
+pub(super) const fn draft_field(index: i32) -> Option<DraftField> {
     match index {
-        0 => Some(SetupField::M3u),
-        1 => Some(SetupField::Epg),
+        0 => Some(DraftField::M3u),
+        1 => Some(DraftField::Epg),
+        2 => Some(DraftField::HubAddress),
+        3 => Some(DraftField::HubToken),
         _ => None,
     }
 }
@@ -446,13 +464,30 @@ fn begin_source_draft(id: u64, session: u64, seed: Option<SavedSourceLocations>)
     })
 }
 
-fn close_source_draft(id: u64, session: u64) {
+/// Opens an empty Hub draft.
+fn begin_hub_draft(id: u64, session: u64) -> bool {
+    call(id, |env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("beginHubDraft"),
+            jni_sig!("(JJ)V"),
+            &[JValue::Long(id as i64), JValue::Long(session as i64)],
+        )?;
+        Ok(())
+    })
+}
+
+fn close_source_draft(id: u64, session: u64, form: i32) {
     call(id, |env, activity| {
         env.call_method(
             activity,
             jni_str!("closeSourceDraft"),
-            jni_sig!("(JJ)V"),
-            &[JValue::Long(id as i64), JValue::Long(session as i64)],
+            jni_sig!("(JJI)V"),
+            &[
+                JValue::Long(id as i64),
+                JValue::Long(session as i64),
+                JValue::Int(form),
+            ],
         )?;
         Ok(())
     });
@@ -475,29 +510,31 @@ fn clear_source_field(id: u64, session: u64, generation: u64, field: i32) -> boo
     })
 }
 
-fn edit_source(id: u64, session: u64, generation: u64, field: i32, rect: [i32; 4]) -> bool {
+/// `secret` asks for an editor that hides what is typed.
+fn edit_source(id: u64, session: u64, generation: u64, field: DraftField, rect: [i32; 4]) -> bool {
     let [left, top, width, height] = rect;
     call(id, |env, activity| {
         env.call_method(
             activity,
             jni_str!("openSourceField"),
-            jni_sig!("(JJJIIIII)V"),
+            jni_sig!("(JJJIIIIIZ)V"),
             &[
                 JValue::Long(id as i64),
                 JValue::Long(session as i64),
                 JValue::Long(generation as i64),
-                JValue::Int(field),
+                JValue::Int(field_index(field)),
                 JValue::Int(left),
                 JValue::Int(top),
                 JValue::Int(width),
                 JValue::Int(height),
+                JValue::Bool(field.secret()),
             ],
         )?;
         Ok(())
     })
 }
 
-fn copy_source_diagnostics(id: u64, session: u64, attempt: u64, text: &str) -> bool {
+fn copy_source_diagnostics(id: u64, sheet: u64, attempt: u64, text: &str) -> bool {
     call(id, |env, activity| {
         let text = JString::from_str(env, text)?;
         env.call_method(
@@ -506,7 +543,7 @@ fn copy_source_diagnostics(id: u64, session: u64, attempt: u64, text: &str) -> b
             jni_sig!("(JJJLjava/lang/String;)V"),
             &[
                 JValue::Long(id as i64),
-                JValue::Long(session as i64),
+                JValue::Long(sheet as i64),
                 JValue::Long(attempt as i64),
                 JValue::Object(text.as_ref()),
             ],
@@ -532,32 +569,34 @@ fn copy_playback_diagnostics(id: u64, attempt: u64, text: &str) -> bool {
     })
 }
 
-fn submit_sources(id: u64, session: u64, attempt: u64) -> bool {
+fn submit_sources(id: u64, session: u64, attempt: u64, form: i32) -> bool {
     call(id, |env, activity| {
         env.call_method(
             activity,
             jni_str!("saveSourceDraft"),
-            jni_sig!("(JJJ)V"),
+            jni_sig!("(JJJI)V"),
             &[
                 JValue::Long(id as i64),
                 JValue::Long(session as i64),
                 JValue::Long(attempt as i64),
+                JValue::Int(form),
             ],
         )?;
         Ok(())
     })
 }
 
-fn finish_source_save(id: u64, session: u64, attempt: u64, saved: bool) {
+fn finish_source_save(id: u64, session: u64, attempt: u64, form: i32, saved: bool) {
     call(id, |env, activity| {
         env.call_method(
             activity,
             jni_str!("finishSourceSave"),
-            jni_sig!("(JJJZ)V"),
+            jni_sig!("(JJJIZ)V"),
             &[
                 JValue::Long(id as i64),
                 JValue::Long(session as i64),
                 JValue::Long(attempt as i64),
+                JValue::Int(form),
                 JValue::Bool(saved),
             ],
         )?;

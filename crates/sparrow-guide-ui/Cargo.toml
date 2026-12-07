@@ -16,6 +16,7 @@ reqwest = { version = "0.13.4", optional = true }
 sparrow-bounded-blocking = { path = "../sparrow-bounded-blocking" }
 sparrow-channel-icons = { path = "../sparrow-channel-icons" }
 sparrow-core = { path = "../sparrow-core" }
+sparrow-hub-client = { path = "../sparrow-hub-client" }
 sparrow-installed-catalog = { path = "../sparrow-installed-catalog" }
 sparrow-installed-playback = { path = "../sparrow-installed-playback" }
 sparrow-tv-guide = { path = "../sparrow-tv-guide" }
@@ -25,7 +26,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 sparrow-installed-playback = { path = "../sparrow-installed-playback", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.8", default-features = false, features = ["test-support"] }
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "net"] }
+tokio = { version = "1", features = ["io-util", "net", "test-util"] }
 
 # Shapes the shipped fonts in layout tests.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

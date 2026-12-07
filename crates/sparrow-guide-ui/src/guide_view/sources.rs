@@ -1,6 +1,8 @@
 use chrono::{DateTime, Local, Utc};
-use gpui::{Div, Styled, div, prelude::*, rgb, rgba};
+use gpui::{Div, SharedString, Styled, div, prelude::*, rgb, rgba};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
+
+use crate::host::DraftField;
 
 use super::{
     CELL, CELL_ELAPSED, DIM, FAINT, ICE, INK, Layout, MUTE, ON_ICE, PANEL, SAIRA, SAIRA_NOTICE,
@@ -14,17 +16,19 @@ const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
 const HISTORY_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
 const HISTORY_ROW_Y: f32 = HISTORY_HEADING_Y + 38.;
-const UPDATE_HEADING_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + 18.;
-const UPDATE_ROW_Y: f32 = UPDATE_HEADING_Y + 38.;
-const UPDATE_DETAIL_Y: f32 = UPDATE_ROW_Y + BUTTON_HEIGHT + 6.;
+const HUB_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + 18.;
+const HUB_STATUS_Y: f32 = HUB_Y + 38.;
+const HUB_STATUS_HEIGHT: f32 = 52.;
+const HUB_CONTROLS_Y: f32 = HUB_STATUS_Y + HUB_STATUS_HEIGHT + 6.;
+/// Two lines for why a Hub Save failed.
+const HUB_FAILURE_HEIGHT: f32 = 52.;
+/// Test connection and Remove Hub share a row when each gets this width;
+/// a narrower sheet, such as a small phone's, stacks them.
+const PAIRED_BUTTON_MIN_WIDTH: f32 = 260.;
+const BUTTON_GAP: f32 = 12.;
 const UPDATE_DETAIL_HEIGHT: f32 = 46.;
-const STATUS_Y: f32 = UPDATE_DETAIL_Y + UPDATE_DETAIL_HEIGHT + 14.;
-const CARD_Y: f32 = STATUS_Y + BUTTON_HEIGHT + 12.;
 const CARD_HEIGHT: f32 = 112.;
-const GUIDE_CARD_Y: f32 = CARD_Y + CARD_HEIGHT + 4.;
-const DIAGNOSTICS_Y: f32 = GUIDE_CARD_Y + CARD_HEIGHT + 4.;
 const SUMMARY_HEIGHT: f32 = 60.;
-const DIAGNOSTICS_TEXT_Y: f32 = DIAGNOSTICS_Y + SUMMARY_HEIGHT + 12.;
 const DIAGNOSTICS_LINE_HEIGHT: f32 = 27.;
 const FIELD_HEIGHT: f32 = 56.;
 const FIELD_LABEL_HEIGHT: f32 = 30.;
@@ -49,7 +53,188 @@ pub(in super::super) enum SourceFocus {
     Save,
     Ambient,
     ClearHistory,
+    HubSetUp,
+    HubTest,
+    HubRemove,
+    HubAddress,
+    HubToken,
+    HubSave,
     Update,
+}
+
+impl SourceFocus {
+    /// A text field, which a press opens for editing.
+    pub(in super::super) const fn is_field(self) -> bool {
+        self.field().is_some()
+    }
+
+    /// The draft field a text field edits.
+    pub(in super::super) const fn field(self) -> Option<DraftField> {
+        match self {
+            Self::M3u => Some(DraftField::M3u),
+            Self::Epg => Some(DraftField::Epg),
+            Self::HubAddress => Some(DraftField::HubAddress),
+            Self::HubToken => Some(DraftField::HubToken),
+            _ => None,
+        }
+    }
+
+    /// A control that acts only on a second press, as Clear watch history does.
+    pub(in super::super) const fn confirms(self) -> bool {
+        matches!(self, Self::ClearHistory | Self::HubRemove)
+    }
+}
+
+/// What the Hub section shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) enum HubSection {
+    /// The saved settings are being read.
+    Loading,
+    /// No Hub: one button reveals the form.
+    Offer,
+    /// The form for a first Hub.
+    Form,
+    /// A saved Hub: Test and Remove, then the form that changes it.
+    Saved,
+}
+
+impl HubSection {
+    pub(in super::super) const fn has_form(self) -> bool {
+        matches!(self, Self::Form | Self::Saved)
+    }
+
+    /// Whether the sheet shows `focus` with this section. Every control
+    /// outside the section is shown.
+    pub(in super::super) const fn shows(self, focus: SourceFocus) -> bool {
+        match focus {
+            SourceFocus::HubSetUp => matches!(self, Self::Offer),
+            SourceFocus::HubTest | SourceFocus::HubRemove => matches!(self, Self::Saved),
+            SourceFocus::HubAddress | SourceFocus::HubToken | SourceFocus::HubSave => {
+                self.has_form()
+            }
+            _ => true,
+        }
+    }
+
+    pub(in super::super) const fn first(self) -> Option<SourceFocus> {
+        match self {
+            Self::Loading => None,
+            Self::Offer => Some(SourceFocus::HubSetUp),
+            Self::Form => Some(SourceFocus::HubAddress),
+            Self::Saved => Some(SourceFocus::HubTest),
+        }
+    }
+}
+
+/// What sizes the Sources sheet's content.
+#[derive(Clone, Copy)]
+pub(in super::super) struct SheetContent<'a> {
+    pub(in super::super) diagnostics: Option<&'a str>,
+    pub(in super::super) hub: HubSection,
+    /// Whether the Hub section shows why its Save failed.
+    pub(in super::super) hub_failure: bool,
+}
+
+/// Whether Test connection and Remove Hub share a row on this sheet.
+pub(in super::super) fn hub_actions_paired(layout: Layout) -> bool {
+    content_width(layout) >= 2. * PAIRED_BUTTON_MIN_WIDTH + BUTTON_GAP
+}
+
+/// The Hub section's controls, in reading order.
+pub(in super::super) const HUB_CONTROLS: [SourceFocus; 6] = [
+    SourceFocus::HubSetUp,
+    SourceFocus::HubTest,
+    SourceFocus::HubRemove,
+    SourceFocus::HubAddress,
+    SourceFocus::HubToken,
+    SourceFocus::HubSave,
+];
+
+fn hub_slot(focus: SourceFocus) -> Option<usize> {
+    HUB_CONTROLS.iter().position(|&control| control == focus)
+}
+
+/// Where each Hub control sits in the content, as `[x, y, width, height]`,
+/// by its place in [`HUB_CONTROLS`]. Drawing, hits and reveal all read it. A
+/// field's box includes its label.
+#[derive(Clone, Copy)]
+struct HubPlacement {
+    controls: [Option<[f32; 4]>; HUB_CONTROLS.len()],
+    /// Why a Save failed: above Save and test, under the fields it is
+    /// about, or first when the section has no form.
+    failure: Option<[f32; 4]>,
+    bottom: f32,
+}
+
+impl HubPlacement {
+    fn new(section: HubSection, failure: bool, layout: Layout) -> Self {
+        let width = content_width(layout);
+        let mut placement = Self {
+            controls: [None; HUB_CONTROLS.len()],
+            failure: None,
+            bottom: HUB_STATUS_Y + HUB_STATUS_HEIGHT,
+        };
+        let mut failure_at = None;
+        let mut place = |focus: SourceFocus, rect: [f32; 4]| {
+            if section.shows(focus)
+                && let Some(slot) = hub_slot(focus)
+            {
+                placement.controls[slot] = Some(rect);
+            }
+        };
+        let row = |y: f32| [0., y, width, BUTTON_HEIGHT];
+        let field = |y: f32| [0., y, width, FIELD_LABEL_HEIGHT + FIELD_HEIGHT];
+        let failure_row = |y: f32| [0., y, width, HUB_FAILURE_HEIGHT];
+        let mut y = HUB_CONTROLS_Y;
+        if failure && !section.has_form() {
+            failure_at = Some(failure_row(y));
+            y += HUB_FAILURE_HEIGHT + 6.;
+        }
+        if section.shows(SourceFocus::HubSetUp) {
+            place(SourceFocus::HubSetUp, row(y));
+            y += BUTTON_HEIGHT;
+        }
+        if section.shows(SourceFocus::HubTest) {
+            if hub_actions_paired(layout) {
+                let half = (width - BUTTON_GAP) / 2.;
+                place(SourceFocus::HubTest, [0., y, half, BUTTON_HEIGHT]);
+                place(
+                    SourceFocus::HubRemove,
+                    [half + BUTTON_GAP, y, half, BUTTON_HEIGHT],
+                );
+            } else {
+                place(SourceFocus::HubTest, row(y));
+                y += BUTTON_HEIGHT + 6.;
+                place(SourceFocus::HubRemove, row(y));
+            }
+            y += BUTTON_HEIGHT + 18.;
+        }
+        if section.shows(SourceFocus::HubAddress) {
+            place(SourceFocus::HubAddress, field(y));
+            y += FIELD_LABEL_HEIGHT + FIELD_HEIGHT + 14.;
+            place(SourceFocus::HubToken, field(y));
+            y += FIELD_LABEL_HEIGHT + FIELD_HEIGHT;
+            // Under the fields with the gap between them, so it reads as the
+            // form's.
+            if failure {
+                failure_at = Some(failure_row(y + 14.));
+                y += 14. + HUB_FAILURE_HEIGHT + 6.;
+            } else {
+                y += 16.;
+            }
+            place(SourceFocus::HubSave, row(y));
+            y += BUTTON_HEIGHT;
+        }
+        placement.failure = failure_at;
+        if section != HubSection::Loading || failure {
+            placement.bottom = y;
+        }
+        placement
+    }
+
+    fn control(self, focus: SourceFocus) -> Option<[f32; 4]> {
+        self.controls[hub_slot(focus)?]
+    }
 }
 
 /// What the Watch history control shows.
@@ -78,8 +263,19 @@ impl ClearHistoryControl {
     }
 }
 
+/// Where the sheet's rows sit below the fixed Appearance and Watch history
+/// rows: the Hub section's height moves everything under it.
 #[derive(Clone, Copy)]
 struct SourcePositions {
+    hub: HubPlacement,
+    update_heading: f32,
+    update_row: f32,
+    update_detail: f32,
+    status: f32,
+    card: f32,
+    guide_card: f32,
+    diagnostics: f32,
+    diagnostics_text: f32,
     diagnostics_height: f32,
     copy: f32,
     settings: f32,
@@ -89,20 +285,38 @@ struct SourcePositions {
 }
 
 impl SourcePositions {
-    fn new(diagnostics: Option<&str>) -> Self {
-        let diagnostics_height = diagnostics.map_or(0., |text| {
+    fn new(layout: Layout, content: SheetContent<'_>) -> Self {
+        let hub = HubPlacement::new(content.hub, content.hub_failure, layout);
+        let update_heading = hub.bottom + 18.;
+        let update_row = update_heading + 38.;
+        let update_detail = update_row + BUTTON_HEIGHT + 6.;
+        let status = update_detail + UPDATE_DETAIL_HEIGHT + 14.;
+        let card = status + BUTTON_HEIGHT + 12.;
+        let guide_card = card + CARD_HEIGHT + 4.;
+        let diagnostics = guide_card + CARD_HEIGHT + 4.;
+        let diagnostics_text = diagnostics + SUMMARY_HEIGHT + 12.;
+        let diagnostics_height = content.diagnostics.map_or(0., |text| {
             text.lines().count() as f32 * DIAGNOSTICS_LINE_HEIGHT + 32.
         });
-        let copy = DIAGNOSTICS_TEXT_Y + diagnostics_height + 12.;
-        let settings = if diagnostics.is_some() {
+        let copy = diagnostics_text + diagnostics_height + 12.;
+        let settings = if content.diagnostics.is_some() {
             copy + BUTTON_HEIGHT + 28.
         } else {
-            DIAGNOSTICS_Y + SUMMARY_HEIGHT + 28.
+            diagnostics + SUMMARY_HEIGHT + 28.
         };
         let m3u = settings + 138.;
         let epg = m3u + 100.;
         let save = epg + FIELD_HEIGHT + 16.;
         Self {
+            hub,
+            update_heading,
+            update_row,
+            update_detail,
+            status,
+            card,
+            guide_card,
+            diagnostics,
+            diagnostics_text,
             diagnostics_height,
             copy,
             settings,
@@ -117,16 +331,27 @@ impl SourcePositions {
     fn row(self, focus: SourceFocus) -> Option<(f32, f32)> {
         Some(match focus {
             SourceFocus::Close | SourceFocus::Backdrop => return None,
-            SourceFocus::Refresh => (STATUS_Y, BUTTON_HEIGHT),
-            SourceFocus::Diagnostics => (DIAGNOSTICS_Y, SUMMARY_HEIGHT),
-            SourceFocus::DiagnosticText => (DIAGNOSTICS_TEXT_Y, self.diagnostics_height),
+            SourceFocus::Refresh => (self.status, BUTTON_HEIGHT),
+            SourceFocus::Diagnostics => (self.diagnostics, SUMMARY_HEIGHT),
+            SourceFocus::DiagnosticText => (self.diagnostics_text, self.diagnostics_height),
             SourceFocus::CopyDiagnostics => (self.copy, BUTTON_HEIGHT),
             SourceFocus::M3u => (self.m3u, FIELD_HEIGHT),
             SourceFocus::Epg => (self.epg, FIELD_HEIGHT),
             SourceFocus::Ambient => (AMBIENT_Y, BUTTON_HEIGHT),
             SourceFocus::ClearHistory => (HISTORY_ROW_Y, BUTTON_HEIGHT),
-            SourceFocus::Update => (UPDATE_ROW_Y, BUTTON_HEIGHT + UPDATE_DETAIL_HEIGHT + 6.),
+            SourceFocus::Update => (self.update_row, BUTTON_HEIGHT + UPDATE_DETAIL_HEIGHT + 6.),
             SourceFocus::Save => (self.save, BUTTON_HEIGHT),
+            // The Hub's controls, where the section places them. A Hub
+            // field comes into view with a failure shown under it, so the
+            // field a failed Save points at shows why.
+            _ => {
+                let [_, y, _, height] = self.hub.control(focus)?;
+                let bottom = match self.hub.failure {
+                    Some([_, top, _, failure]) if focus.is_field() && top > y => top + failure,
+                    _ => y + height,
+                };
+                (y, bottom - y)
+            }
         })
     }
 
@@ -138,6 +363,10 @@ impl SourcePositions {
         // keyboard can cover the rest of the drawer without covering the text.
         if editing && matches!(focus, SourceFocus::M3u | SourceFocus::Epg) {
             return top - FIELD_LABEL_HEIGHT;
+        }
+        // A Hub field's row already starts at its label.
+        if editing && focus.is_field() {
+            return top;
         }
         (top + height + 12. - content_height).clamp(0., top)
     }
@@ -165,12 +394,12 @@ impl SourcePositions {
 /// from where it is shown.
 pub(in super::super) fn scroll_source_sheet(
     layout: Layout,
-    diagnostics: Option<&str>,
+    content: SheetContent<'_>,
     (focus, editing): (SourceFocus, bool),
     pointer: Option<f32>,
     travel: f32,
 ) -> f32 {
-    let positions = SourcePositions::new(diagnostics);
+    let positions = SourcePositions::new(layout, content);
     let content_height = layout.height - CONTENT_Y;
     let shown = positions.offset(content_height, focus, editing, pointer);
     positions.offset(content_height, focus, editing, Some(shown + travel))
@@ -180,11 +409,11 @@ pub(in super::super) fn scroll_source_sheet(
 /// offset the sheet is shown with.
 pub(in super::super) fn source_focus_shown(
     layout: Layout,
-    diagnostics: Option<&str>,
+    content: SheetContent<'_>,
     (focus, editing): (SourceFocus, bool),
     pointer: Option<f32>,
 ) -> bool {
-    let positions = SourcePositions::new(diagnostics);
+    let positions = SourcePositions::new(layout, content);
     let Some((top, height)) = positions.row(focus) else {
         return true;
     };
@@ -212,6 +441,22 @@ pub(in super::super) struct SourcePanel<'a> {
     pub(in super::super) copied: bool,
     /// Allowlisted action feedback. Draft locations belong to the Android editor.
     pub(in super::super) feedback: Option<&'static str>,
+    pub(in super::super) hub: HubPanel,
+}
+
+/// The Hub section as drawn. Draft text belongs to the native editor.
+pub(in super::super) struct HubPanel {
+    pub(in super::super) section: HubSection,
+    pub(in super::super) status: String,
+    pub(in super::super) failed: bool,
+    /// The saved Hub's origin, which a blank address field keeps.
+    pub(in super::super) saved_origin: Option<String>,
+    pub(in super::super) has_address: bool,
+    pub(in super::super) has_token: bool,
+    pub(in super::super) saving: bool,
+    pub(in super::super) remove_armed: bool,
+    /// Why the Hub form's Save failed, shown in the section.
+    pub(in super::super) failure: Option<&'static str>,
 }
 
 /// Physical x, y, width and height relative to the GPUI surface.
@@ -246,7 +491,7 @@ fn content_width(layout: Layout) -> f32 {
 /// The sheet control under a point in layout units, mirroring `sources_sheet`.
 pub(in super::super) fn source_sheet_hit(
     layout: Layout,
-    diagnostics: Option<&str>,
+    content: SheetContent<'_>,
     (clear_history_enabled, update_enabled): (bool, bool),
     (focus, editing): (SourceFocus, bool),
     pointer: Option<f32>,
@@ -266,10 +511,21 @@ pub(in super::super) fn source_sheet_hit(
     {
         return None;
     }
-    let positions = SourcePositions::new(diagnostics);
+    let positions = SourcePositions::new(layout, content);
     let scroll = positions.offset(layout.height - CONTENT_Y, focus, editing, pointer);
     let (x, y) = (x - PADDING, y - CONTENT_Y + scroll);
     let row = |top: f32, height: f32| (top..top + height).contains(&y);
+    let hub = HUB_CONTROLS.into_iter().find(|&control| {
+        positions
+            .hub
+            .control(control)
+            .is_some_and(|[left, top, width, height]| {
+                (left..left + width).contains(&x) && row(top, height)
+            })
+    });
+    if hub.is_some() {
+        return hub;
+    }
     [
         (row(BACKDROP_Y, BUTTON_HEIGHT), SourceFocus::Backdrop),
         (row(AMBIENT_Y, BUTTON_HEIGHT), SourceFocus::Ambient),
@@ -278,16 +534,19 @@ pub(in super::super) fn source_sheet_hit(
             SourceFocus::ClearHistory,
         ),
         (
-            update_enabled && row(UPDATE_ROW_Y, BUTTON_HEIGHT),
+            update_enabled && row(positions.update_row, BUTTON_HEIGHT),
             SourceFocus::Update,
         ),
         (
-            row(STATUS_Y, BUTTON_HEIGHT) && x > content_width(layout) / 2.,
+            row(positions.status, BUTTON_HEIGHT) && x > content_width(layout) / 2.,
             SourceFocus::Refresh,
         ),
-        (row(DIAGNOSTICS_Y, SUMMARY_HEIGHT), SourceFocus::Diagnostics),
         (
-            diagnostics.is_some() && row(positions.copy, BUTTON_HEIGHT),
+            row(positions.diagnostics, SUMMARY_HEIGHT),
+            SourceFocus::Diagnostics,
+        ),
+        (
+            content.diagnostics.is_some() && row(positions.copy, BUTTON_HEIGHT),
             SourceFocus::CopyDiagnostics,
         ),
         (
@@ -312,7 +571,14 @@ pub(in super::super) fn source_sheet_hit(
 
 pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) -> Div {
     let content_height = layout.height - CONTENT_Y;
-    let positions = SourcePositions::new(panel.diagnostics);
+    let positions = SourcePositions::new(
+        layout,
+        SheetContent {
+            diagnostics: panel.diagnostics,
+            hub: panel.hub.section,
+            hub_failure: panel.hub.failure.is_some(),
+        },
+    );
     let scroll = positions.offset(content_height, panel.focus, panel.editing, panel.scroll);
     let header_subtitle = panel
         .feedback
@@ -398,9 +664,10 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
                     .child(panel.clear_control.label()),
             ),
         )
+        .child(hub_section(layout, &panel, positions))
         .child(
             layout
-                .rect(0., UPDATE_HEADING_Y, content_width(layout), 34.)
+                .rect(0., positions.update_heading, content_width(layout), 34.)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -421,7 +688,12 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
         .child(
             action_frame(
                 layout,
-                layout.rect(0., UPDATE_ROW_Y, content_width(layout), BUTTON_HEIGHT),
+                layout.rect(
+                    0.,
+                    positions.update_row,
+                    content_width(layout),
+                    BUTTON_HEIGHT,
+                ),
                 panel.focus == SourceFocus::Update,
             )
             .justify_between()
@@ -440,7 +712,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
             layout
                 .rect(
                     0.,
-                    UPDATE_DETAIL_Y,
+                    positions.update_detail,
                     content_width(layout),
                     UPDATE_DETAIL_HEIGHT,
                 )
@@ -458,7 +730,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
         )
         .child(
             layout
-                .rect(0., STATUS_Y, content_width(layout), BUTTON_HEIGHT)
+                .rect(0., positions.status, content_width(layout), BUTTON_HEIGHT)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -483,7 +755,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
         )
         .child(status_card(
             layout,
-            CARD_Y,
+            positions.card,
             "Channel source",
             SourceDetails::new(
                 panel.status.map(CatalogStatus::m3u),
@@ -493,7 +765,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
         ))
         .child(status_card(
             layout,
-            GUIDE_CARD_Y,
+            positions.guide_card,
             "Programme guide",
             SourceDetails::new(
                 panel.status.and_then(CatalogStatus::epg),
@@ -533,18 +805,16 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
         .child(source_field(
             layout,
             positions.m3u,
-            "Channel source (required)",
-            "https://…/channels.m3u",
-            panel.has_m3u,
+            ("Channel source (required)", "https://…/channels.m3u"),
+            panel.has_m3u.then_some("Location entered"),
             panel.focus == SourceFocus::M3u,
             panel.editing && panel.focus == SourceFocus::M3u,
         ))
         .child(source_field(
             layout,
             positions.epg,
-            "Guide source (optional)",
-            "https://…/guide.xml",
-            panel.has_epg,
+            ("Guide source (optional)", "https://…/guide.xml"),
+            panel.has_epg.then_some("Location entered"),
             panel.focus == SourceFocus::Epg,
             panel.editing && panel.focus == SourceFocus::Epg,
         ))
@@ -621,7 +891,12 @@ fn source_diagnostics(layout: Layout, panel: &SourcePanel<'_>, positions: Source
         .inset_0()
         .child(
             layout
-                .rect(0., DIAGNOSTICS_Y, content_width(layout), SUMMARY_HEIGHT)
+                .rect(
+                    0.,
+                    positions.diagnostics,
+                    content_width(layout),
+                    SUMMARY_HEIGHT,
+                )
                 .rounded(layout.px(8.))
                 .bg(rgb(if focused { ICE } else { CELL }))
                 .text_color(ink)
@@ -650,7 +925,7 @@ fn source_diagnostics(layout: Layout, panel: &SourcePanel<'_>, positions: Source
             let body = layout
                 .rect(
                     0.,
-                    DIAGNOSTICS_TEXT_Y,
+                    positions.diagnostics_text,
                     content_width(layout),
                     positions.diagnostics_height,
                 )
@@ -690,6 +965,144 @@ fn source_diagnostics(layout: Layout, panel: &SourcePanel<'_>, positions: Source
         })
 }
 
+/// Names a Hub control's element, so tests can find where it was painted.
+/// The debug selector a Hub control is painted under.
+pub(crate) const fn hub_selector(control: SourceFocus) -> &'static str {
+    match control {
+        SourceFocus::HubSetUp => "sources-HubSetUp",
+        SourceFocus::HubTest => "sources-HubTest",
+        SourceFocus::HubRemove => "sources-HubRemove",
+        SourceFocus::HubAddress => "sources-HubAddress",
+        SourceFocus::HubToken => "sources-HubToken",
+        SourceFocus::HubSave => "sources-HubSave",
+        _ => "sources-other",
+    }
+}
+
+/// The debug selector the text of why a Hub Save failed is painted under.
+pub(crate) const HUB_FAILURE_SELECTOR: &str = "sources-HubFailure";
+
+fn hub_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositions) -> Div {
+    let hub = &panel.hub;
+    let place = |control: SourceFocus| {
+        positions
+            .hub
+            .control(control)
+            .map(|[x, y, width, height]| layout.rect(x, y, width, height))
+    };
+    let focused = |control| panel.focus == control;
+    let editing = |control| panel.editing && panel.focus == control;
+    let button = |control, label| {
+        place(control).map(|bounds| {
+            action(layout, bounds, label, focused(control))
+                .debug_selector(move || hub_selector(control).to_owned())
+        })
+    };
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            layout.rect(0., HUB_Y, content_width(layout), 34.).child(
+                layout
+                    .text(SAIRA_NOTICE, 28., 34., 700.)
+                    .child("Hub (optional)"),
+            ),
+        )
+        .child(
+            layout
+                .rect(0., HUB_STATUS_Y, content_width(layout), HUB_STATUS_HEIGHT)
+                .overflow_hidden()
+                .child(
+                    layout
+                        .text(SAIRA, 18., 26., 400.)
+                        .text_color(if hub.failed { rgb(ERROR) } else { rgba(DIM) })
+                        .child(hub.status.clone()),
+                ),
+        )
+        .children(button(SourceFocus::HubSetUp, "Set up a Hub"))
+        .children(button(SourceFocus::HubTest, "Test connection"))
+        .children(place(SourceFocus::HubRemove).map(|bounds| {
+            action(
+                layout,
+                bounds,
+                if hub.remove_armed {
+                    "Press again to remove"
+                } else {
+                    "Remove Hub"
+                },
+                focused(SourceFocus::HubRemove),
+            )
+            .when(hub.remove_armed, |row| {
+                row.bg(rgb(ERROR)).text_color(rgb(ON_ICE))
+            })
+            .debug_selector(|| hub_selector(SourceFocus::HubRemove).to_owned())
+        }))
+        .children(
+            positions
+                .hub
+                .control(SourceFocus::HubAddress)
+                .map(|[_, y, _, _]| {
+                    let placeholder = hub
+                        .saved_origin
+                        .clone()
+                        .unwrap_or_else(|| "https://…".to_owned());
+                    source_field(
+                        layout,
+                        y + FIELD_LABEL_HEIGHT,
+                        ("Hub address", placeholder),
+                        hub.has_address.then_some("Address entered"),
+                        focused(SourceFocus::HubAddress),
+                        editing(SourceFocus::HubAddress),
+                    )
+                    .debug_selector(|| hub_selector(SourceFocus::HubAddress).to_owned())
+                }),
+        )
+        .children(
+            positions
+                .hub
+                .control(SourceFocus::HubToken)
+                .map(|[_, y, _, _]| {
+                    let (label, placeholder) = if hub.section == HubSection::Saved {
+                        ("Device token (enter again to change)", "Saved, not shown")
+                    } else {
+                        ("Device token", "From the Hub’s setup")
+                    };
+                    source_field(
+                        layout,
+                        y + FIELD_LABEL_HEIGHT,
+                        (label, placeholder),
+                        hub.has_token.then_some("Token entered"),
+                        focused(SourceFocus::HubToken),
+                        editing(SourceFocus::HubToken),
+                    )
+                    .debug_selector(|| hub_selector(SourceFocus::HubToken).to_owned())
+                }),
+        )
+        .children(
+            positions
+                .hub
+                .failure
+                .zip(hub.failure)
+                .map(|([x, y, width, height], line)| {
+                    layout.rect(x, y, width, height).overflow_hidden().child(
+                        layout
+                            .text(SAIRA, 18., 26., 400.)
+                            .text_color(rgb(ERROR))
+                            .child(line)
+                            .debug_selector(|| HUB_FAILURE_SELECTOR.to_owned()),
+                    )
+                }),
+        )
+        .children(button(
+            SourceFocus::HubSave,
+            if hub.saving {
+                "Checking the Hub…"
+            } else {
+                "Save and test"
+            },
+        ))
+}
+
 fn action(layout: Layout, bounds: Div, label: &'static str, focused: bool) -> Div {
     action_frame(layout, bounds, focused).child(layout.text(SAIRA, 18., 24., 600.).child(label))
 }
@@ -706,12 +1119,12 @@ fn action_frame(layout: Layout, bounds: Div, focused: bool) -> Div {
         .text_color(rgb(if focused { ON_ICE } else { TEXT }))
 }
 
+/// `entered` says what the field holds without showing it.
 fn source_field(
     layout: Layout,
     top: f32,
-    label: &'static str,
-    placeholder: &'static str,
-    filled: bool,
+    (label, placeholder): (&'static str, impl Into<SharedString>),
+    entered: Option<&'static str>,
     focused: bool,
     editing: bool,
 ) -> Div {
@@ -737,12 +1150,13 @@ fn source_field(
                     field.child(
                         layout
                             .text(SAIRA, 21., 28., 400.)
-                            .text_color(if filled { rgb(TEXT) } else { rgba(MUTE) })
-                            .child(if filled {
-                                "Location entered"
+                            .text_color(if entered.is_some() {
+                                rgb(TEXT)
                             } else {
-                                placeholder
-                            }),
+                                rgba(MUTE)
+                            })
+                            .truncate()
+                            .child(entered.map_or_else(|| placeholder.into(), SharedString::from)),
                     )
                 }),
         )
@@ -936,6 +1350,12 @@ mod tests {
         guide_view::{PocketMode, Profile},
     };
 
+    const NO_HUB: SheetContent<'static> = SheetContent {
+        diagnostics: None,
+        hub: HubSection::Loading,
+        hub_failure: false,
+    };
+
     #[test]
     fn a_press_on_the_fixed_header_hits_nothing_whatever_scrolled_under_it() {
         let profile = Profile::select(FormFactor::Desktop, (960., 540.), None);
@@ -950,7 +1370,7 @@ mod tests {
         let hit = |y: f32, scroll: f32| {
             source_sheet_hit(
                 sheet,
-                None,
+                NO_HUB,
                 (true, true),
                 (SourceFocus::Close, false),
                 Some(scroll),
@@ -983,7 +1403,7 @@ mod tests {
         let hit = |y: f32| {
             source_sheet_hit(
                 sheet,
-                None,
+                NO_HUB,
                 (true, true),
                 (SourceFocus::Close, false),
                 Some(scroll),

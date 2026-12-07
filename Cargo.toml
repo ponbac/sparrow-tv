@@ -6,6 +6,7 @@ members = [
   "crates/sparrow-core",
   "crates/sparrow-desktop",
   "crates/sparrow-guide-ui",
+  "crates/sparrow-hub-client",
   "crates/sparrow-installed-catalog",
   "crates/sparrow-installed-playback",
   "crates/sparrow-mpv-player",

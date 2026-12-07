@@ -8,17 +8,21 @@ use sparrow_tv_guide::{guide_screen::ScreenKey, now_focus::Direction, setup::Set
 
 use crate::FormFactor;
 
-/// One guide window's native text editor and private Source Configuration draft.
+/// One guide window's native text editor and its private drafts: the Source
+/// Configuration and the Hub settings, each in its own session so that saving
+/// one never drops the other's unsaved text.
 /// Results come back as HostEvents after the request returns.
 pub trait TextEditorHost {
     fn open_query(&self, generation: u64, rect: [i32; 4], initial: &str) -> bool;
     fn close_editor(&self, generation: u64);
     fn begin_draft(&self, session: u64, seed: Option<SavedSourceLocations>) -> bool;
-    fn close_draft(&self, session: u64);
-    fn edit_field(&self, session: u64, generation: u64, field: SetupField, rect: [i32; 4]) -> bool;
+    /// Opens an empty Hub draft. A saved token is never put back into one.
+    fn begin_hub_draft(&self, session: u64) -> bool;
+    fn close_draft(&self, session: u64, form: DraftForm);
+    fn edit_field(&self, session: u64, generation: u64, field: DraftField, rect: [i32; 4]) -> bool;
     fn clear_field(&self, session: u64, generation: u64, field: SetupField) -> bool;
-    fn submit_draft(&self, session: u64, attempt: u64) -> bool;
-    fn finish_save(&self, session: u64, attempt: u64, saved: bool);
+    fn submit_draft(&self, session: u64, attempt: u64, form: DraftForm) -> bool;
+    fn finish_save(&self, session: u64, attempt: u64, form: DraftForm, saved: bool);
 
     /// Drops the open editor as Cancelled, as a press outside it does.
     fn cancel_editor(&self);
@@ -317,8 +321,15 @@ pub enum Edit {
 }
 
 pub enum ClipboardTarget {
-    Source { session: u64, attempt: u64 },
-    Playback { attempt: u64 },
+    /// The Sources sheet's Copy diagnostics. `sheet` names the sheet, not a
+    /// draft: the clipboard belongs to no draft.
+    Source {
+        sheet: u64,
+        attempt: u64,
+    },
+    Playback {
+        attempt: u64,
+    },
 }
 
 pub enum DraftStatus {
@@ -335,6 +346,47 @@ pub enum FieldEdit {
     Cleared,
 }
 
+/// A native draft. Each has its own session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DraftForm {
+    Sources,
+    Hub,
+}
+
+/// A field of a native draft. Setup offers only the Source fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DraftField {
+    M3u,
+    Epg,
+    HubAddress,
+    HubToken,
+}
+
+impl DraftField {
+    pub const fn form(self) -> DraftForm {
+        match self {
+            Self::M3u | Self::Epg => DraftForm::Sources,
+            Self::HubAddress | Self::HubToken => DraftForm::Hub,
+        }
+    }
+
+    /// Whether every editor hides what is typed. The Hub address is shown so
+    /// the owner can check it.
+    pub const fn secret(self) -> bool {
+        matches!(self, Self::HubToken)
+    }
+}
+
+impl From<SetupField> for DraftField {
+    fn from(field: SetupField) -> Self {
+        match field {
+            SetupField::M3u => Self::M3u,
+            SetupField::Epg => Self::Epg,
+        }
+    }
+}
+
+/// Holds draft text, so it implements no `Debug`.
 pub enum SourceEvent {
     Copied {
         attempt: u64,
@@ -343,7 +395,7 @@ pub enum SourceEvent {
     Draft(DraftStatus),
     Field {
         generation: u64,
-        field: SetupField,
+        field: DraftField,
         edit: FieldEdit,
         has_text: bool,
     },
@@ -351,5 +403,11 @@ pub enum SourceEvent {
         attempt: u64,
         m3u: String,
         epg: Option<String>,
+    },
+    /// The Hub draft's two fields, as typed.
+    HubSubmit {
+        attempt: u64,
+        address: String,
+        token: String,
     },
 }

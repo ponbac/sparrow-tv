@@ -6042,11 +6042,28 @@ dependencies = [
  "sparrow-bounded-blocking",
  "sparrow-channel-icons",
  "sparrow-core",
+ "sparrow-hub-client",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
  "sparrow-tv-guide",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "sparrow-hub-client"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sparrow-installed-catalog",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -6064,6 +6081,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "url",
  "uuid",
 ]
 

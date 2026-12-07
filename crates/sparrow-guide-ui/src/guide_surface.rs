@@ -8,6 +8,7 @@ use gpui::{
 use sparrow_core::{
     CatalogStatus, ChannelGroupView, ChannelIcon, CoreError, GuideWindowChannel, Page,
 };
+use sparrow_hub_client::HubState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageStatus, PageUpdate,
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
@@ -32,6 +33,7 @@ use crate::{
 };
 
 mod home_ui;
+mod hub_flow;
 mod input;
 mod playback_ui;
 mod pocket_ui;
@@ -72,6 +74,36 @@ pub struct GuideDiagnostics {
     pub scroll_offset_units: u32,
     pub loaded_families: usize,
     pub page_status: Option<PageStatus>,
+}
+
+/// How the connection to the Hub stands, for diagnostics: the status's name
+/// and how long ago a check last succeeded. Never the address or the token.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HubDiagnostics {
+    /// [`sparrow_hub_client::HubStatus::name`].
+    pub state: &'static str,
+    /// Whole seconds since the last successful check in this run.
+    pub contact_age_seconds: Option<u64>,
+}
+
+impl HubDiagnostics {
+    pub(crate) fn of(state: &HubState) -> Self {
+        Self {
+            state: state.status().name(),
+            contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
+        }
+    }
+
+    /// The contact age as Copy diagnostics and the Activity dump write it.
+    fn age(self) -> String {
+        self.contact_age_seconds
+            .map_or_else(|| "none".to_owned(), |age| age.to_string())
+    }
+
+    /// The Hub fields of the Shield Activity dump.
+    pub fn hub_fields(&self) -> String {
+        format!("hub={} hub_age={}", self.state, self.age())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -243,6 +275,8 @@ pub struct GuideSurface {
     _variant_updates: Task<()>,
     watch_history: sparrow_installed_catalog::WatchHistoryState,
     _watch_history_updates: Task<()>,
+    hub: HubState,
+    _hub_updates: Task<()>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -289,8 +323,12 @@ impl GuideSurface {
         // The first frame lays out the guide. Let a native launch cover stay
         // in place until GPUI has had a chance to present that frame.
         let presenter = Rc::clone(&host);
+        let painted = Arc::clone(&catalog);
         window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |_, _| presenter.guide_painted());
+            window.on_next_frame(move |_, _| {
+                presenter.guide_painted();
+                painted.guide_presented();
+            });
         });
         if catalog
             .playback()
@@ -447,6 +485,18 @@ impl GuideSurface {
                 }
             }
         });
+        let mut hub_states = catalog.hub_state();
+        let hub = hub_states.borrow_and_update().clone();
+        let hub_updates = cx.spawn(async move |view, cx| {
+            while hub_states.changed().await.is_ok() {
+                if view
+                    .update(cx, |view, cx| view.take_published_hub_state(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         Self {
             host,
             profile,
@@ -510,6 +560,8 @@ impl GuideSurface {
             _variant_updates: variant_updates,
             watch_history,
             _watch_history_updates: watch_history_updates,
+            hub,
+            _hub_updates: hub_updates,
         }
     }
 
@@ -524,7 +576,7 @@ impl GuideSurface {
     ) {
         let resumed = activation.is_some() && self.activation != activation;
         if self.activation != activation {
-            self.disarm_clear_history(cx);
+            self.disarm_confirmation(cx);
             self.activation = activation;
             self.clock = None;
             self.minute_tick = None;
@@ -723,10 +775,14 @@ impl GuideSurface {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modified_enter = event.keystroke.key == "enter" && event.keystroke.modifiers.modified();
         if event.keystroke.key != "enter" || modified_enter {
-            self.disarm_clear_history(cx);
+            self.disarm_confirmation(cx);
         }
-        // Only an unmodified Enter may arm or confirm the clear.
-        if modified_enter && self.source_focus() == Some(guide_view::SourceFocus::ClearHistory) {
+        // Only an unmodified Enter may arm or confirm a clear or a removal.
+        if modified_enter
+            && self
+                .source_focus()
+                .is_some_and(guide_view::SourceFocus::confirms)
+        {
             cx.stop_propagation();
             return;
         }
@@ -787,7 +843,7 @@ impl GuideSurface {
         if let HostEvent::Key { key, .. } = event
             && !matches!(key, HostKey::Activate)
         {
-            self.disarm_clear_history(cx);
+            self.disarm_confirmation(cx);
         }
         if matches!(event, HostEvent::Back | HostEvent::Key { .. }) {
             self.cancel_arrival(cx);
@@ -815,7 +871,9 @@ impl GuideSurface {
                 self.arrival.presented = true;
                 cx.notify();
             }
-            HostEvent::Source { session, update } => self.source_event(session, update, cx),
+            HostEvent::Source { session, update } => {
+                self.source_event(session, update, cx);
+            }
             HostEvent::LivePicture(image) => {
                 self.playback.set_live_picture(image, window, cx);
             }
@@ -2060,7 +2118,7 @@ mod update_tests {
 
     use super::*;
     use crate::{
-        ClipboardTarget, TextEditorHost, UpdatePhase, UpdateSnapshot,
+        ClipboardTarget, DraftField, DraftForm, TextEditorHost, UpdatePhase, UpdateSnapshot,
         guide_surface::input::tests::show_guide,
     };
 
@@ -2098,17 +2156,20 @@ mod update_tests {
         fn begin_draft(&self, _: u64, _: Option<SavedSourceLocations>) -> bool {
             true
         }
-        fn close_draft(&self, _: u64) {}
-        fn edit_field(&self, _: u64, _: u64, _: SetupField, _: [i32; 4]) -> bool {
+        fn begin_hub_draft(&self, _: u64) -> bool {
+            true
+        }
+        fn close_draft(&self, _: u64, _: DraftForm) {}
+        fn edit_field(&self, _: u64, _: u64, _: DraftField, _: [i32; 4]) -> bool {
             false
         }
         fn clear_field(&self, _: u64, _: u64, _: SetupField) -> bool {
             false
         }
-        fn submit_draft(&self, _: u64, _: u64) -> bool {
+        fn submit_draft(&self, _: u64, _: u64, _: DraftForm) -> bool {
             false
         }
-        fn finish_save(&self, _: u64, _: u64, _: bool) {}
+        fn finish_save(&self, _: u64, _: u64, _: DraftForm, _: bool) {}
         fn cancel_editor(&self) {}
     }
 
@@ -2845,7 +2906,9 @@ mod watch_history_tests {
     #[gpui::test]
     fn a_press_after_keyboard_navigation_leaves_the_sheet_where_it_is(cx: &mut TestAppContext) {
         let window = ready_surface(cx);
-        cx.simulate_window_resize(window.into(), size(px(960.), px(620.)));
+        // Tall enough that the control stays in view when the sheet follows
+        // focus past the Hub section to Update.
+        cx.simulate_window_resize(window.into(), size(px(960.), px(720.)));
         cx.run_until_parked();
         let before = control_rows(cx, window);
         let mut rows = before.clone();

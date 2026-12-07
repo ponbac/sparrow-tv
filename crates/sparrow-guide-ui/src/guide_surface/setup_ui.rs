@@ -33,7 +33,7 @@ impl GuideSurface {
             .is_some_and(|setup| setup.field().is_some())
             && self.setup_draft_missing()
         {
-            self.begin_source_draft(None, Presentation::Setup, cx);
+            self.begin_source_draft(Presentation::Setup, cx);
         }
     }
 
@@ -107,7 +107,7 @@ impl GuideSurface {
                 if let Some(setup) = self.setup.as_mut() {
                     setup.change_sources(Default::default());
                 }
-                self.begin_source_draft(None, Presentation::Setup, cx);
+                self.begin_source_draft(Presentation::Setup, cx);
                 None
             }
             SetupAction::OpenGuide => {

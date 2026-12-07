@@ -1,0 +1,2601 @@
+use std::{
+    cell::{Cell, RefCell},
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use gpui::{
+    App, AppContext as _, Bounds, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels,
+    PlatformInput, Point, TestAppContext, VisualTestContext, Window, WindowHandle, px, size,
+};
+use sparrow_hub_client::{Durability, HubStatus};
+use sparrow_installed_catalog::{
+    HubSettings, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
+};
+use sparrow_tv_guide::{guide_screen::ScreenKey, now_focus::Direction, setup::SetupField};
+use tempfile::TempDir;
+
+use super::{HubDraft, HubRemoval};
+use crate::{
+    Catalog, ClipboardTarget, DraftField, DraftForm, DraftStatus, FieldEdit, FormFactor, GuideHost,
+    GuideSurface, HostEvent, SourceEvent, TextEditorHost,
+    guide_surface::source_flow::CLEAR_CONFIRM,
+    guide_surface::source_flow::FieldRequest,
+    guide_view::{self, HubSection, SourceFocus},
+};
+
+const TOKEN: &str = "tok-3f9a!~private";
+const SAVED: &str = "https://hub.example.invalid";
+
+/// What the Guide asked of the host's drafts.
+#[derive(Default)]
+struct Calls {
+    begun: Vec<(u64, DraftForm)>,
+    closed: Vec<(u64, DraftForm)>,
+    /// Session, editor generation and field.
+    edited: Vec<(u64, u64, DraftField)>,
+    submitted: Vec<(u64, u64, DraftForm)>,
+    finished: Vec<(u64, u64, DraftForm, bool)>,
+    /// Editor generations the Guide closed.
+    closed_editors: Vec<u64>,
+    /// Presses that ended the open editor as a press elsewhere does.
+    cancelled: usize,
+    /// What Copy diagnostics put on the clipboard.
+    copied: Vec<String>,
+}
+
+struct HubTestHost {
+    form_factor: FormFactor,
+    calls: RefCell<Calls>,
+    /// Turns away every Hub draft begun while set.
+    refuse_hub_drafts: Cell<bool>,
+    /// Turns away every Source draft begun while set.
+    refuse_source_drafts: Cell<bool>,
+}
+
+impl TextEditorHost for HubTestHost {
+    fn open_query(&self, _: u64, _: [i32; 4], _: &str) -> bool {
+        true
+    }
+    fn close_editor(&self, generation: u64) {
+        self.calls.borrow_mut().closed_editors.push(generation);
+    }
+    fn begin_draft(&self, session: u64, _: Option<SavedSourceLocations>) -> bool {
+        if self.refuse_source_drafts.get() {
+            return false;
+        }
+        self.calls
+            .borrow_mut()
+            .begun
+            .push((session, DraftForm::Sources));
+        true
+    }
+    fn begin_hub_draft(&self, session: u64) -> bool {
+        if self.refuse_hub_drafts.get() {
+            return false;
+        }
+        self.calls
+            .borrow_mut()
+            .begun
+            .push((session, DraftForm::Hub));
+        true
+    }
+    fn close_draft(&self, session: u64, form: DraftForm) {
+        self.calls.borrow_mut().closed.push((session, form));
+    }
+    fn edit_field(&self, session: u64, generation: u64, field: DraftField, _: [i32; 4]) -> bool {
+        self.calls
+            .borrow_mut()
+            .edited
+            .push((session, generation, field));
+        true
+    }
+    fn clear_field(&self, _: u64, _: u64, _: SetupField) -> bool {
+        false
+    }
+    fn submit_draft(&self, session: u64, attempt: u64, form: DraftForm) -> bool {
+        self.calls
+            .borrow_mut()
+            .submitted
+            .push((session, attempt, form));
+        true
+    }
+    fn finish_save(&self, session: u64, attempt: u64, form: DraftForm, saved: bool) {
+        self.calls
+            .borrow_mut()
+            .finished
+            .push((session, attempt, form, saved));
+    }
+    fn cancel_editor(&self) {
+        self.calls.borrow_mut().cancelled += 1;
+    }
+}
+
+impl GuideHost for HubTestHost {
+    fn id(&self) -> u64 {
+        1
+    }
+    fn form_factor(&self) -> FormFactor {
+        self.form_factor
+    }
+    fn finish(&self, _: &mut Window) {}
+    fn copy_diagnostics(&self, _: ClipboardTarget, text: &str, _: &mut App) -> bool {
+        self.calls.borrow_mut().copied.push(text.to_owned());
+        true
+    }
+}
+
+/// A Hub on loopback that gives every request the same answer and keeps
+/// each request's head. Its thread ends when it drops.
+struct Fake {
+    address: String,
+    requests: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    listener: Option<JoinHandle<()>>,
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the listener from its accept.
+        let _ = TcpStream::connect(self.host());
+        if let Some(listener) = self.listener.take() {
+            listener.join().unwrap();
+        }
+    }
+}
+
+impl Fake {
+    fn start(status: &str, headers: &str, body: &str) -> Self {
+        let answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+            body.len()
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&requests);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let listener = thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut head = Vec::new();
+                let mut byte = [0; 1];
+                while !head.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
+                    head.push(byte[0]);
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        Self {
+            address,
+            requests,
+            stop,
+            listener: Some(listener),
+        }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    /// The port, as the status line shows it after the host.
+    fn host(&self) -> &str {
+        self.address.trim_start_matches("http://")
+    }
+}
+
+/// Checks that the one request was the Hub check with the token.
+fn assert_checked_once(fake: &Fake) {
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let head = requests[0].to_ascii_lowercase();
+    assert!(head.starts_with("get /v1/events/enrich http/1.1\r\n"));
+    assert!(head.contains(&format!(
+        "\r\nauthorization: bearer {}\r\n",
+        TOKEN.to_ascii_lowercase()
+    )));
+}
+
+struct World {
+    window: WindowHandle<GuideSurface>,
+    host: Rc<HubTestHost>,
+    data: TempDir,
+    catalog: Arc<Catalog>,
+}
+
+impl World {
+    /// A Sources sheet on a real catalog in a fresh data directory, with a
+    /// saved Hub at `saved`, and both of its drafts open.
+    fn open(
+        cx: &mut TestAppContext,
+        form_factor: FormFactor,
+        size: (f32, f32),
+        saved: Option<&str>,
+    ) -> Self {
+        Self::open_with(cx, form_factor, size, |data| {
+            if let Some(address) = saved {
+                save_hub(data, address);
+            }
+        })
+    }
+
+    /// As [`Self::open`], with the data directory prepared by `prepare`.
+    fn open_with(
+        cx: &mut TestAppContext,
+        form_factor: FormFactor,
+        (width, height): (f32, f32),
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
+        // The catalog and the Hub run on their own runtimes and wake the
+        // Guide's tasks from their threads.
+        cx.executor().allow_parking();
+        let data = TempDir::new().unwrap();
+        prepare(data.path());
+        let catalog = Arc::new(Catalog::new(None));
+        let mut hub = catalog.hub_state();
+        catalog.start(data.path().to_path_buf());
+        // The catalog is open, and its last publication out, once the Hub
+        // settings are read.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let read = hub.wait_for(|state| state.status() != HubStatus::Loading);
+                tokio::time::timeout(Duration::from_secs(10), read).await
+            })
+            .expect("the Hub settings are read in time")
+            .unwrap();
+        Self::show(cx, form_factor, (width, height), data, catalog)
+    }
+
+    /// A Sources sheet on a catalog that never started, so it has no Hub
+    /// client, shown as when the client could not start.
+    fn open_without_hub(cx: &mut TestAppContext) -> Self {
+        cx.executor().allow_parking();
+        let world = Self::show(
+            cx,
+            FormFactor::Desktop,
+            (1280., 720.),
+            TempDir::new().unwrap(),
+            Arc::new(Catalog::new(None)),
+        );
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.hub_state_changed(sparrow_hub_client::HubState::OFF, cx);
+            })
+            .unwrap();
+        world
+    }
+
+    fn show(
+        cx: &mut TestAppContext,
+        form_factor: FormFactor,
+        (width, height): (f32, f32),
+        data: TempDir,
+        catalog: Arc<Catalog>,
+    ) -> Self {
+        let host = Rc::new(HubTestHost {
+            form_factor,
+            calls: RefCell::default(),
+            refuse_hub_drafts: Cell::new(false),
+            refuse_source_drafts: Cell::new(false),
+        });
+        let guide_host: Rc<dyn GuideHost> = host.clone();
+        let surface = Arc::clone(&catalog);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.add_window(|window, cx| GuideSurface::new(guide_host, surface, window, cx));
+        cx.simulate_window_resize(window.into(), size(px(width), px(height)));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.activation = Some(1);
+                view.arrival.presented = true;
+                // Home has nothing to show without Sources, and its
+                // loading screen would cover the sheet.
+                view.show(super::super::Shown::Guide, cx);
+                // Without a host, no publication carries an activation, so
+                // the Guide would wait for the catalog behind the arrival.
+                view.screen.catalog_open_failed();
+                view.open_sources(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let world = Self {
+            window,
+            host,
+            data,
+            catalog,
+        };
+        world.open_drafts(cx);
+        world
+    }
+
+    /// Reports each draft begun so far as open, as the host does.
+    fn open_drafts(&self, cx: &mut TestAppContext) {
+        let begun = self.host.calls.borrow().begun.clone();
+        for (session, _) in begun {
+            self.source_event(cx, session, SourceEvent::Draft(DraftStatus::Opened));
+        }
+    }
+
+    /// Waits, without polling, until a notification of the surface finds
+    /// `done` true.
+    fn wait_until(&self, cx: &mut TestAppContext, done: impl Fn(&GuideSurface) -> bool) {
+        let view = self.window.root(cx).unwrap();
+        let executor = cx.foreground_executor().clone();
+        executor.block_test(cx.condition(&view, |view, _| done(view)));
+        cx.run_until_parked();
+    }
+
+    fn view<T>(&self, cx: &mut TestAppContext, read: impl FnOnce(&GuideSurface) -> T) -> T {
+        self.window.update(cx, |view, _, _| read(view)).unwrap()
+    }
+
+    fn sources_session(&self, cx: &mut TestAppContext) -> u64 {
+        self.view(cx, |view| view.source.as_ref().unwrap().draft.session)
+    }
+
+    /// The field an editor is open on, and its generation.
+    fn editing(&self, cx: &mut TestAppContext) -> Option<(u64, DraftField)> {
+        self.view(cx, |view| match view.source.as_ref()?.request? {
+            FieldRequest::Edit(generation, field, _) => Some((generation, field)),
+            FieldRequest::Clear(..) => None,
+        })
+    }
+
+    fn hub_session(&self, cx: &mut TestAppContext) -> u64 {
+        self.view(cx, |view| {
+            view.source
+                .as_ref()
+                .and_then(|source| source.hub.get())
+                .expect("the sheet has a Hub draft")
+                .session
+        })
+    }
+
+    fn focus(&self, cx: &mut TestAppContext) -> Option<SourceFocus> {
+        self.view(cx, GuideSurface::source_focus)
+    }
+
+    fn feedback(&self, cx: &mut TestAppContext) -> Option<&'static str> {
+        self.view(cx, |view| {
+            view.source.as_ref().and_then(|source| source.feedback())
+        })
+    }
+
+    /// The line under the sheet's title, as drawn: `None` is the privacy
+    /// line.
+    fn subtitle(&self, cx: &mut TestAppContext) -> Option<&'static str> {
+        self.view(cx, |view| {
+            view.source.as_ref().and_then(|source| source.subtitle())
+        })
+    }
+
+    /// Why a Hub Save failed, as the Hub section draws it.
+    fn hub_failure(&self, cx: &mut TestAppContext) -> Option<&'static str> {
+        self.view(cx, |view| {
+            HubDraft::panel(view.source.as_ref().unwrap(), &view.hub).failure
+        })
+    }
+
+    fn section(&self, cx: &mut TestAppContext) -> HubSection {
+        self.view(cx, |view| {
+            view.source.as_ref().unwrap().hub_section(&view.hub)
+        })
+    }
+
+    fn status_line(&self, cx: &mut TestAppContext) -> String {
+        self.view(cx, |view| {
+            HubDraft::panel(view.source.as_ref().unwrap(), &view.hub).status
+        })
+    }
+
+    fn remove_armed(&self, cx: &mut TestAppContext) -> bool {
+        self.view(cx, |view| {
+            view.source
+                .as_ref()
+                .is_some_and(|source| source.armed(SourceFocus::HubRemove))
+        })
+    }
+
+    fn settings_file(&self) -> PathBuf {
+        self.data.path().join("private-v1").join("hub-v1.json")
+    }
+
+    fn source_event(&self, cx: &mut TestAppContext, session: u64, update: SourceEvent) {
+        self.window
+            .update(cx, |view, window, cx| {
+                view.host_event(HostEvent::Source { session, update }, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn press(&self, cx: &mut TestAppContext, key: ScreenKey) {
+        self.window
+            .update(cx, |view, window, cx| view.press(key, false, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn key(&self, cx: &mut TestAppContext, key: &str) {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        self.window
+            .update(cx, |view, window, cx| view.key(&event, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Moves focus down by remote until it reaches `control`, never onto a
+    /// Hub control the section hides.
+    fn down_to(&self, cx: &mut TestAppContext, control: SourceFocus) {
+        for _ in 0..4 {
+            let focus = self.focus(cx).expect("the sheet is open");
+            assert!(self.section(cx).shows(focus), "{focus:?} is hidden");
+            if focus == control {
+                return;
+            }
+            self.press(cx, ScreenKey::Arrow(Direction::Down));
+        }
+        assert_eq!(self.focus(cx), Some(control), "Down reaches it");
+    }
+
+    /// The centre of where `control` was last painted, in window pixels.
+    /// GPUI records it only where its debug assertions are on.
+    fn painted(&self, cx: &mut TestAppContext, control: SourceFocus) -> Option<Point<Pixels>> {
+        self.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        let bounds = VisualTestContext::from_window(self.window.into(), cx)
+            .debug_bounds(guide_view::hub_selector(control));
+        assert!(
+            bounds.is_some() || !cfg!(debug_assertions),
+            "{control:?} is painted"
+        );
+        bounds.map(|bounds| bounds.center())
+    }
+
+    /// Asserts that all of `control` was painted inside a window of `size`.
+    /// GPUI records where only with its debug assertions.
+    fn assert_painted_in_window(
+        &self,
+        cx: &mut TestAppContext,
+        control: SourceFocus,
+        (width, height): (f32, f32),
+    ) {
+        self.painted(cx, control);
+        let Some(bounds) = VisualTestContext::from_window(self.window.into(), cx)
+            .debug_bounds(guide_view::hub_selector(control))
+        else {
+            return;
+        };
+        let (top, bottom) = (f32::from(bounds.top()), f32::from(bounds.bottom()));
+        let (left, right) = (f32::from(bounds.left()), f32::from(bounds.right()));
+        assert!(
+            top >= 0. && left >= 0. && bottom <= height && right <= width,
+            "{control:?} at {bounds:?}"
+        );
+    }
+
+    /// Where the text of why a Hub Save failed was last painted, in window
+    /// pixels. GPUI records it only where its debug assertions are on.
+    fn painted_failure(&self, cx: &mut TestAppContext) -> Option<Bounds<Pixels>> {
+        self.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        let bounds = VisualTestContext::from_window(self.window.into(), cx)
+            .debug_bounds(guide_view::HUB_FAILURE_SELECTOR);
+        assert!(
+            bounds.is_some() || !cfg!(debug_assertions),
+            "the failure is painted"
+        );
+        bounds
+    }
+
+    /// Where `control` was last painted, once [`Self::painted`] painted it.
+    fn bounds(&self, cx: &mut TestAppContext, control: SourceFocus) -> Option<Bounds<Pixels>> {
+        VisualTestContext::from_window(self.window.into(), cx)
+            .debug_bounds(guide_view::hub_selector(control))
+    }
+
+    /// The sheet control a press at a window point lands on.
+    fn target(&self, cx: &mut TestAppContext, at: Point<Pixels>) -> Option<SourceFocus> {
+        self.window
+            .update(cx, |view, window, _| {
+                let layout = view.layout(window);
+                let sheet = layout.region(layout.m.sheet);
+                view.source_sheet_target(
+                    sheet,
+                    [
+                        f32::from(at.x) / layout.unit - sheet.origin[0],
+                        f32::from(at.y) / layout.unit - sheet.origin[1],
+                    ],
+                )
+            })
+            .unwrap()
+    }
+
+    /// Asserts that a press where `control` was painted lands on it.
+    fn assert_hit_where_painted(&self, cx: &mut TestAppContext, control: SourceFocus) {
+        if let Some(at) = self.painted(cx, control) {
+            assert_eq!(self.target(cx, at), Some(control), "{at:?}");
+        }
+    }
+
+    /// Presses `control` where it was painted. Television has no pointer, so
+    /// there the remote focuses it and presses OK, as it does where GPUI
+    /// records no bounds.
+    fn press_on(&self, cx: &mut TestAppContext, control: SourceFocus) {
+        let at = match self.host.form_factor {
+            FormFactor::Television => None,
+            _ => self.painted(cx, control),
+        };
+        let Some(at) = at else {
+            self.activate(cx, control);
+            return;
+        };
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Focuses `control` by remote and presses OK.
+    fn activate(&self, cx: &mut TestAppContext, control: SourceFocus) {
+        self.window
+            .update(cx, |view, _, _| view.focus_source(control))
+            .unwrap();
+        self.press(cx, ScreenKey::Activate);
+    }
+
+    /// Opens the editor on a field by remote, and returns its draft's
+    /// session and the editor's generation.
+    fn open_editor(&self, cx: &mut TestAppContext, field: DraftField) -> (u64, u64) {
+        let control = match field {
+            DraftField::M3u => SourceFocus::M3u,
+            DraftField::Epg => SourceFocus::Epg,
+            DraftField::HubAddress => SourceFocus::HubAddress,
+            DraftField::HubToken => SourceFocus::HubToken,
+        };
+        self.activate(cx, control);
+        let session = match field.form() {
+            DraftForm::Sources => self.sources_session(cx),
+            DraftForm::Hub => self.hub_session(cx),
+        };
+        let (edited, generation, edited_field) = *self
+            .host
+            .calls
+            .borrow()
+            .edited
+            .last()
+            .expect("the editor opened");
+        assert_eq!((edited, edited_field), (session, field));
+        assert_eq!(self.editing(cx), Some((generation, field)));
+        (session, generation)
+    }
+
+    /// Types into a field as the host's editor reports it: opens the editor
+    /// by remote, then commits text.
+    fn type_into(&self, cx: &mut TestAppContext, field: DraftField) {
+        let (session, generation) = self.open_editor(cx, field);
+        self.source_event(
+            cx,
+            session,
+            SourceEvent::Field {
+                generation,
+                field,
+                edit: FieldEdit::Committed,
+                has_text: true,
+            },
+        );
+    }
+}
+
+/// Saves Sources whose playlist is at `m3u`.
+fn save_sources(root: &Path, m3u: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let catalog = InstalledCatalog::prepare(root)
+            .unwrap()
+            .finish_open()
+            .await
+            .unwrap();
+        let update = SourceConfigurationUpdate::parse(m3u.to_owned(), None).unwrap();
+        catalog.replace_configuration(update).await.unwrap();
+    });
+}
+
+fn save_hub(root: &Path, address: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let catalog = InstalledCatalog::prepare(root)
+            .unwrap()
+            .finish_open()
+            .await
+            .unwrap();
+        let settings = HubSettings::from_draft(None, address, TOKEN).unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a saved Hub is seeded before the app starts"
+        )]
+        let _ = catalog.save_hub_settings(settings).await.unwrap();
+    });
+}
+
+/// A phone too narrow for Test connection and Remove Hub side by side.
+const NARROW_PHONE: (f32, f32) = (320., 640.);
+
+const PROFILES: [(FormFactor, (f32, f32)); 4] = [
+    (FormFactor::Television, (1920., 1080.)),
+    (FormFactor::Desktop, (1280., 720.)),
+    // Pocket portrait.
+    (FormFactor::Handheld, (412., 915.)),
+    (FormFactor::Handheld, NARROW_PHONE),
+];
+
+#[gpui::test]
+fn a_first_hub_is_set_up_by_remote_and_by_presses_where_painted(cx: &mut TestAppContext) {
+    for (form_factor, size) in PROFILES {
+        let world = World::open(cx, form_factor, size, None);
+        assert_eq!(world.section(cx), HubSection::Offer);
+        assert_eq!(
+            world.status_line(cx),
+            "Not set up. Sparrow works fully without a Hub."
+        );
+        world
+            .window
+            .update(cx, |view, _, _| view.focus_source(SourceFocus::Ambient))
+            .unwrap();
+        world.down_to(cx, SourceFocus::HubSetUp);
+        world.assert_hit_where_painted(cx, SourceFocus::HubSetUp);
+
+        // A press on the button reveals the form and moves into it.
+        world.press_on(cx, SourceFocus::HubSetUp);
+        assert_eq!(world.section(cx), HubSection::Form);
+        assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+        for control in [
+            SourceFocus::HubAddress,
+            SourceFocus::HubToken,
+            SourceFocus::HubSave,
+        ] {
+            world.down_to(cx, control);
+            world.assert_hit_where_painted(cx, control);
+        }
+        world.press(cx, ScreenKey::Arrow(Direction::Up));
+        assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+
+        // A press on a field opens the Hub draft's editor on it.
+        world.press_on(cx, SourceFocus::HubAddress);
+        let session = world.hub_session(cx);
+        let edited = world.host.calls.borrow().edited.last().copied();
+        assert!(
+            matches!(edited, Some((s, _, DraftField::HubAddress)) if s == session),
+            "{form_factor:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_saved_hubs_controls_take_remote_focus_and_presses_where_painted(cx: &mut TestAppContext) {
+    for (form_factor, size) in PROFILES {
+        let world = World::open(cx, form_factor, size, Some(SAVED));
+        assert_eq!(world.section(cx), HubSection::Saved);
+        assert_eq!(
+            world.status_line(cx),
+            "Set up for hub.example.invalid. Not checked yet."
+        );
+        world
+            .window
+            .update(cx, |view, _, _| view.focus_source(SourceFocus::Ambient))
+            .unwrap();
+        world.down_to(cx, SourceFocus::HubTest);
+        world.assert_hit_where_painted(cx, SourceFocus::HubTest);
+        let paired = size != NARROW_PHONE;
+        if let (Some(test), Some(remove)) = (
+            world.painted(cx, SourceFocus::HubTest),
+            world.painted(cx, SourceFocus::HubRemove),
+        ) {
+            assert_eq!(test.y == remove.y, paired, "{form_factor:?} {size:?}");
+            assert!(remove.x > test.x || remove.y > test.y);
+        }
+        // Side by side, Right reaches Remove and Down passes it.
+        if paired {
+            world.press(cx, ScreenKey::Arrow(Direction::Right));
+            assert_eq!(world.focus(cx), Some(SourceFocus::HubRemove));
+            world.press(cx, ScreenKey::Arrow(Direction::Left));
+            assert_eq!(world.focus(cx), Some(SourceFocus::HubTest));
+            world.press(cx, ScreenKey::Arrow(Direction::Down));
+            assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+            world.press(cx, ScreenKey::Arrow(Direction::Up));
+            world.press(cx, ScreenKey::Arrow(Direction::Right));
+        } else {
+            world.press(cx, ScreenKey::Arrow(Direction::Down));
+        }
+        assert_eq!(world.focus(cx), Some(SourceFocus::HubRemove));
+        world.assert_hit_where_painted(cx, SourceFocus::HubRemove);
+        for control in [
+            SourceFocus::HubAddress,
+            SourceFocus::HubToken,
+            SourceFocus::HubSave,
+        ] {
+            world.down_to(cx, control);
+            world.assert_hit_where_painted(cx, control);
+        }
+        world.press(cx, ScreenKey::Arrow(Direction::Down));
+        assert_ne!(
+            world.focus(cx),
+            Some(SourceFocus::HubSave),
+            "Down leaves the section"
+        );
+        world.press(cx, ScreenKey::Arrow(Direction::Up));
+        assert_eq!(world.focus(cx), Some(SourceFocus::HubSave));
+    }
+}
+
+#[gpui::test]
+fn a_save_the_hub_refuses_stores_nothing_and_says_so(cx: &mut TestAppContext) {
+    let fake = Fake::start(
+        "401 Unauthorized",
+        "",
+        r#"{"error":{"code":"unauthorized","message":"no"}}"#,
+    );
+    // Short enough that the field and its failure need scrolling to.
+    const WINDOW: (f32, f32) = (1280., 400.);
+    let world = World::open(cx, FormFactor::Desktop, WINDOW, None);
+    let session = world.hub_session(cx);
+    world
+        .window
+        .update(cx, |view, _, _| view.focus_source(SourceFocus::HubSetUp))
+        .unwrap();
+    world.press(cx, ScreenKey::Activate);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+
+    world.down_to(cx, SourceFocus::HubSave);
+    world.press(cx, ScreenKey::Activate);
+    assert_eq!(
+        world.host.calls.borrow().submitted,
+        [(session, 1, DraftForm::Hub)]
+    );
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::HubSubmit {
+            attempt: 1,
+            address: fake.address.clone(),
+            token: TOKEN.to_owned(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source
+            .as_ref()
+            .is_some_and(|source| source.feedback().is_some())
+    });
+
+    assert_eq!(world.feedback(cx), Some("The Hub refused this token."));
+    assert_checked_once(&fake);
+    assert_eq!(
+        world.host.calls.borrow().finished,
+        [(session, 1, DraftForm::Hub, false)],
+        "the draft stays open to correct"
+    );
+    assert!(!world.settings_file().exists(), "nothing was saved");
+    assert_eq!(world.view(cx, |view| view.hub.status()), HubStatus::Off);
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+
+    // The failure is the Hub form's, drawn as one in its section between
+    // the token it points at and Save and test, and in view with that
+    // field. The title keeps its privacy line, and the Hub's own status
+    // line stays.
+    assert_eq!(world.subtitle(cx), None);
+    assert_eq!(world.hub_failure(cx), Some("The Hub refused this token."));
+    assert_eq!(
+        world.status_line(cx),
+        "Not set up. Sparrow works fully without a Hub."
+    );
+    world.assert_painted_in_window(cx, SourceFocus::HubToken, WINDOW);
+    if let Some(failure) = world.painted_failure(cx) {
+        let token = world.bounds(cx, SourceFocus::HubToken).unwrap();
+        world.painted(cx, SourceFocus::HubSave);
+        let save = world.bounds(cx, SourceFocus::HubSave).unwrap();
+        assert!(
+            token.bottom() <= failure.top() && failure.bottom() <= save.top(),
+            "{token:?}, {failure:?}, {save:?}"
+        );
+        // Under the token with the gap between the two fields.
+        let address = world.bounds(cx, SourceFocus::HubAddress).unwrap();
+        let fields_gap = token.top() - address.bottom();
+        let gap = failure.top() - token.bottom();
+        assert!(
+            (gap - fields_gap).abs() < px(1.),
+            "{gap:?} under the token, {fields_gap:?} between the fields"
+        );
+        assert!(
+            failure.top() >= px(0.) && failure.bottom() <= px(WINDOW.1),
+            "{failure:?} is in view"
+        );
+    }
+}
+
+#[gpui::test]
+fn test_connection_checks_the_saved_hub_and_remove_needs_a_second_press(cx: &mut TestAppContext) {
+    const ALLOWED: &str = r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#;
+    let fake = Fake::start("405 Method Not Allowed", "Allow: POST\r\n", ALLOWED);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+    assert!(
+        fake.requests().is_empty(),
+        "opening the sheet checks nothing"
+    );
+
+    world
+        .window
+        .update(cx, |view, _, _| view.focus_source(SourceFocus::HubTest))
+        .unwrap();
+    world.press(cx, ScreenKey::Activate);
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Connected);
+    assert_checked_once(&fake);
+    assert_eq!(
+        world.status_line(cx),
+        format!("Connected to {}.", fake.host())
+    );
+    // A blank address keeps the saved one, which the field shows with its
+    // scheme, so http and https on this device read apart.
+    assert_eq!(
+        world.view(cx, |view| {
+            HubDraft::panel(view.source.as_ref().unwrap(), &view.hub).saved_origin
+        }),
+        Some(fake.address.clone())
+    );
+
+    // Remove arms on the first press, as Clear watch history does, and any
+    // other input disarms it.
+    let arm = |cx: &mut TestAppContext| {
+        world.press(cx, ScreenKey::Activate);
+        assert!(world.remove_armed(cx));
+    };
+    world
+        .window
+        .update(cx, |view, _, _| view.focus_source(SourceFocus::HubRemove))
+        .unwrap();
+    arm(cx);
+    world.key(cx, "tab");
+    assert!(!world.remove_armed(cx), "Tab");
+    arm(cx);
+    cx.executor().advance_clock(CLEAR_CONFIRM);
+    assert!(!world.remove_armed(cx), "four seconds");
+    arm(cx);
+    world.key(cx, "ctrl-enter");
+    assert!(!world.remove_armed(cx), "a modified Enter");
+    assert!(world.settings_file().exists(), "nothing was removed");
+    assert_eq!(
+        world.view(cx, |view| view.hub.status()),
+        HubStatus::Connected
+    );
+
+    let removed_draft = world.hub_session(cx);
+    arm(cx);
+    world.press(cx, ScreenKey::Activate);
+    world.wait_until(cx, |view| {
+        view.hub.status() == HubStatus::Off
+            && view.source.as_ref().and_then(|source| source.feedback()) == Some("Hub removed.")
+    });
+    assert!(!world.settings_file().exists());
+    assert_eq!(world.section(cx), HubSection::Offer);
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubSetUp));
+    let calls = world.host.calls.borrow();
+    assert!(calls.closed.contains(&(removed_draft, DraftForm::Hub)));
+    assert_eq!(
+        calls.begun.last().map(|&(_, form)| form),
+        Some(DraftForm::Hub),
+        "a fresh Hub draft"
+    );
+    assert_eq!(fake.requests().len(), 1, "a removal makes no request");
+}
+
+#[gpui::test]
+fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestAppContext) {
+    const ALLOWED: &str = r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#;
+    let fake = Fake::start("405 Method Not Allowed", "Allow: POST\r\n", ALLOWED);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+    // What Copy diagnostics put on the clipboard, the Activity dump's Hub
+    // fields and the Hub diagnostics themselves, as text.
+    let report = |cx: &mut TestAppContext| {
+        world.activate(cx, SourceFocus::Diagnostics);
+        let shown = world
+            .view(cx, |view| view.source.as_ref()?.diagnostics.clone())
+            .expect("Diagnostics opened");
+        world.activate(cx, SourceFocus::CopyDiagnostics);
+        let copied = world.host.calls.borrow().copied.last().cloned();
+        assert_eq!(copied.as_ref(), Some(&shown), "Copy copies what is shown");
+        world.activate(cx, SourceFocus::Diagnostics);
+        let hub = world.catalog.hub_diagnostics();
+        let text = format!("{shown}\n{}\n{hub:?}", hub.hub_fields());
+        for private in [fake.host(), "127.0.0.1", TOKEN] {
+            assert!(!text.contains(private), "{text}");
+        }
+        (shown, hub.hub_fields())
+    };
+
+    let (copied, dump) = report(cx);
+    let lines: Vec<_> = copied.lines().collect();
+    assert_eq!(
+        lines[lines.len() - 2..],
+        ["hub.state=unchecked", "hub.contact-age-seconds=none"]
+    );
+    assert_eq!(dump, "hub=unchecked hub_age=none");
+
+    world
+        .window
+        .update(cx, |view, _, _| view.focus_source(SourceFocus::HubTest))
+        .unwrap();
+    world.press(cx, ScreenKey::Activate);
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Connected);
+    let (copied, dump) = report(cx);
+    let lines: Vec<_> = copied.lines().collect();
+    assert_eq!(lines[lines.len() - 2], "hub.state=ok");
+    // The age is the real time since the check, so only its form is fixed.
+    let age = |text: &str, prefix: &str| {
+        text.strip_prefix(prefix)
+            .and_then(|age| age.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("{text}"))
+    };
+    assert!(age(lines[lines.len() - 1], "hub.contact-age-seconds=") < 60);
+    assert!(age(&dump, "hub=ok hub_age=") < 60);
+}
+
+/// The Hub's answer to a check it accepts.
+const ACCEPTED: (&str, &str, &str) = (
+    "405 Method Not Allowed",
+    "Allow: POST\r\n",
+    r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#,
+);
+
+/// Hands the host's copy of the Hub draft to the Guide, as the Activity does
+/// after a Save press.
+fn submit_hub(world: &World, cx: &mut TestAppContext, address: &str, token: &str) -> u64 {
+    submit_hub_after(world, cx, address, token, |_| {})
+}
+
+/// As [`submit_hub`], with `meanwhile` done between the press and the hand-over.
+fn submit_hub_after(
+    world: &World,
+    cx: &mut TestAppContext,
+    address: &str,
+    token: &str,
+    meanwhile: impl FnOnce(&mut GuideSurface),
+) -> u64 {
+    let session = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    world
+        .window
+        .update(cx, |view, _, _| meanwhile(view))
+        .unwrap();
+    let (submitted, attempt, form) = *world.host.calls.borrow().submitted.last().unwrap();
+    assert_eq!((submitted, form), (session, DraftForm::Hub));
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: address.to_owned(),
+            token: token.to_owned(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source
+            .as_ref()
+            .is_some_and(|source| source.feedback().is_some())
+    });
+    session
+}
+
+#[gpui::test]
+fn a_save_the_hub_accepts_stores_it_and_opens_a_fresh_draft(cx: &mut TestAppContext) {
+    let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let session = submit_hub(&world, cx, &fake.address, TOKEN);
+
+    assert_eq!(world.feedback(cx), Some("Hub saved."));
+    assert_checked_once(&fake);
+    assert!(world.settings_file().exists());
+    assert_eq!(
+        world.view(cx, |view| view.hub.status()),
+        HubStatus::Connected
+    );
+    assert_eq!(world.section(cx), HubSection::Saved);
+    let calls = world.host.calls.borrow();
+    assert_eq!(calls.finished, [(session, 1, DraftForm::Hub, true)]);
+    assert!(
+        !calls.closed.contains(&(session, DraftForm::Hub)),
+        "the host closes a saved draft itself"
+    );
+    drop(calls);
+    let renewed = world.hub_session(cx);
+    assert_ne!(renewed, session, "nothing typed is kept");
+    assert!(
+        world
+            .host
+            .calls
+            .borrow()
+            .begun
+            .contains(&(renewed, DraftForm::Hub))
+    );
+}
+
+#[gpui::test]
+fn a_new_address_without_a_token_is_refused_before_any_request(cx: &mut TestAppContext) {
+    let saved = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let other = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&saved.address));
+    world.type_into(cx, DraftField::HubAddress);
+    // The wheel scrolled the sheet to its end meanwhile.
+    let session = submit_hub_after(&world, cx, &other.address, "", |view| {
+        view.source.as_mut().unwrap().scroll = Some(1.0e6);
+    });
+    world.assert_painted_in_window(cx, SourceFocus::HubToken, (1280., 720.));
+
+    assert_eq!(
+        world.feedback(cx),
+        Some("Enter the device token again for the new address.")
+    );
+    assert!(other.requests().is_empty(), "the saved token stays home");
+    assert!(saved.requests().is_empty());
+    assert_eq!(
+        world.host.calls.borrow().finished,
+        [(session, 1, DraftForm::Hub, false)]
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+    assert_eq!(world.hub_session(cx), session, "the draft stays to correct");
+}
+
+/// A Save of one form renews only that form's draft: an editor open on the
+/// other form's field keeps its text, generation and focus, also when the
+/// Save fails.
+#[gpui::test]
+fn a_save_of_one_form_leaves_an_edit_in_the_other_alone(cx: &mut TestAppContext) {
+    // Sources saved while a Hub field is edited.
+    let channels = Fake::start(
+        "200 OK",
+        "",
+        "#EXTM3U\n#EXTINF:-1 group-title=\"Coast\",Coral Sound\nhttp://127.0.0.1:9/a.ts\n",
+    );
+    let playlist = format!("{}/list.m3u", channels.address);
+    // Saved Sources, so an active catalog shows the sheet and not Setup.
+    let world = World::open_with(cx, FormFactor::Desktop, (1280., 720.), |data| {
+        save_sources(data, &playlist);
+    });
+    // The save publishes a status, which must carry this activation.
+    world.catalog.set_active(1, true);
+    world.wait_until(cx, |view| view.activation.is_some());
+    world.open_drafts(cx);
+    world.type_into(cx, DraftField::M3u);
+    let sources = world.sources_session(cx);
+    world.activate(cx, SourceFocus::Save);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    world.activate(cx, SourceFocus::HubSetUp);
+    let (hub, generation) = world.open_editor(cx, DraftField::HubAddress);
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Submit {
+            attempt,
+            m3u: playlist.clone(),
+            epg: None,
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source
+            .as_ref()
+            .is_some_and(|source| source.feedback().is_some())
+    });
+    assert_eq!(world.feedback(cx), Some("Sources saved."));
+    assert_ne!(world.sources_session(cx), sources, "a fresh Sources draft");
+    assert_eq!(world.hub_session(cx), hub);
+    assert_eq!(
+        world.editing(cx),
+        Some((generation, DraftField::HubAddress))
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+    let calls = world.host.calls.borrow();
+    assert!(!calls.closed_editors.contains(&generation));
+    assert!(!calls.closed.contains(&(hub, DraftForm::Hub)));
+    drop(calls);
+    drop(world);
+
+    // A Hub saved while a Source field is edited.
+    let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let hub = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    let (sources, generation) = world.open_editor(cx, DraftField::M3u);
+    world.source_event(
+        cx,
+        hub,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: fake.address.clone(),
+            token: TOKEN.to_owned(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback()) == Some("Hub saved.")
+    });
+    assert_ne!(world.hub_session(cx), hub, "a fresh Hub draft");
+    assert_eq!(world.sources_session(cx), sources);
+    assert_eq!(world.editing(cx), Some((generation, DraftField::M3u)));
+    assert_eq!(world.focus(cx), Some(SourceFocus::M3u));
+    let calls = world.host.calls.borrow();
+    assert!(!calls.closed_editors.contains(&generation));
+    assert!(!calls.closed.contains(&(sources, DraftForm::Sources)));
+    drop(calls);
+    drop(world);
+
+    // A Hub Save refused while a Source field is edited: the field it points
+    // at is focused once that edit ends, so Enter still commits the edit.
+    let refusing = Fake::start(
+        "401 Unauthorized",
+        "",
+        r#"{"error":{"code":"unauthorized","message":"no"}}"#,
+    );
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let hub = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    let (sources, generation) = world.open_editor(cx, DraftField::M3u);
+    world.source_event(
+        cx,
+        hub,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: refusing.address.clone(),
+            token: TOKEN.to_owned(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback())
+            == Some("The Hub refused this token.")
+    });
+    assert_eq!(world.editing(cx), Some((generation, DraftField::M3u)));
+    assert_eq!(world.focus(cx), Some(SourceFocus::M3u));
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::M3u,
+            edit: FieldEdit::Committed,
+            has_text: true,
+        },
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+    assert_eq!(
+        world.feedback(cx),
+        Some("The Hub refused this token."),
+        "an edit of Sources leaves the Hub's failure shown"
+    );
+    drop(world);
+
+    // Sources refused while a Hub field is edited.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.type_into(cx, DraftField::M3u);
+    let sources = world.sources_session(cx);
+    world.activate(cx, SourceFocus::Save);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    world.activate(cx, SourceFocus::HubSetUp);
+    let (hub, generation) = world.open_editor(cx, DraftField::HubAddress);
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Submit {
+            attempt,
+            m3u: "not an address".to_owned(),
+            epg: None,
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback())
+            == Some("Enter a valid channel source URL.")
+    });
+    assert_eq!(
+        world.editing(cx),
+        Some((generation, DraftField::HubAddress))
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+    world.source_event(
+        cx,
+        hub,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::HubAddress,
+            edit: FieldEdit::Committed,
+            has_text: true,
+        },
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::M3u));
+    assert_eq!(
+        world.feedback(cx),
+        Some("Enter a valid channel source URL."),
+        "an edit of the Hub leaves the Sources failure shown"
+    );
+}
+
+/// A press on another field while one is edited ends that edit, as a press
+/// elsewhere does, and focuses the field pressed. A press on the field being
+/// edited does nothing.
+#[gpui::test]
+fn a_press_on_another_field_ends_the_edit_and_focuses_it(cx: &mut TestAppContext) {
+    // A pointer press needs where a field was painted, which GPUI records
+    // only with its debug assertions.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.press_on(cx, SourceFocus::HubSetUp);
+    world.press_on(cx, SourceFocus::HubAddress);
+    let session = world.hub_session(cx);
+    let (first, field) = world.editing(cx).expect("an editor opened");
+    assert_eq!(field, DraftField::HubAddress);
+
+    world.press_on(cx, SourceFocus::HubAddress);
+    assert_eq!(world.editing(cx), Some((first, field)), "the same field");
+    assert_eq!(world.host.calls.borrow().cancelled, 0);
+
+    world.press_on(cx, SourceFocus::HubToken);
+    assert_eq!(world.host.calls.borrow().cancelled, 1, "the edit ends");
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+
+    // Once the host reports the edit ended, a press opens the field.
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::Field {
+            generation: first,
+            field,
+            edit: FieldEdit::Cancelled,
+            has_text: false,
+        },
+    );
+    assert_eq!(world.editing(cx), None);
+    world.press_on(cx, SourceFocus::HubToken);
+    let (second, field) = world.editing(cx).expect("an editor opened");
+    assert_eq!(field, DraftField::HubToken);
+    assert!(second > first);
+}
+
+/// Without a Hub client nothing could be saved, so Save asks the host for
+/// no token.
+#[gpui::test]
+fn a_save_without_a_hub_asks_for_no_token(cx: &mut TestAppContext) {
+    let world = World::open_without_hub(cx);
+    assert!(world.view(cx, |view| view.catalog.hub().is_none()));
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    world.activate(cx, SourceFocus::HubSave);
+    assert!(world.host.calls.borrow().submitted.is_empty());
+    assert_eq!(world.feedback(cx), Some("Couldn’t save the Hub settings."));
+}
+
+/// A press elsewhere while a failed Save waits for an editor to close wins:
+/// the viewer chose where focus goes.
+#[gpui::test]
+fn a_press_while_a_failed_save_waits_keeps_the_viewers_choice(cx: &mut TestAppContext) {
+    let refusing = Fake::start(
+        "401 Unauthorized",
+        "",
+        r#"{"error":{"code":"unauthorized","message":"no"}}"#,
+    );
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let hub = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    let (sources, generation) = world.open_editor(cx, DraftField::M3u);
+    world.source_event(
+        cx,
+        hub,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: refusing.address.clone(),
+            token: TOKEN.to_owned(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback())
+            == Some("The Hub refused this token.")
+    });
+    // The refusal points at the token; the viewer presses the address, in
+    // the pointer handler's order: the edit ends, then the control is
+    // pressed.
+    world
+        .window
+        .update(cx, |view, window, cx| {
+            view.host.cancel_editor();
+            view.press_source(SourceFocus::HubAddress, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(world.host.calls.borrow().cancelled, 1, "the edit ends");
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::M3u,
+            edit: FieldEdit::Cancelled,
+            has_text: false,
+        },
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+}
+
+/// A removal reports to the sheet that asked for it, and not to one opened
+/// while it ran.
+#[gpui::test]
+fn a_removal_speaks_only_to_the_sheet_that_asked(cx: &mut TestAppContext) {
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    let asked = world.view(cx, |view| view.source.as_ref().unwrap().sheet);
+    world.activate(cx, SourceFocus::HubRemove);
+    assert!(world.remove_armed(cx));
+    world
+        .window
+        .update(cx, |view, window, cx| {
+            view.press(ScreenKey::Activate, false, window, cx);
+            view.close_sources(cx);
+            view.open_sources(cx);
+        })
+        .unwrap();
+    world.open_drafts(cx);
+    world.type_into(cx, DraftField::HubToken);
+    let hub = world.hub_session(cx);
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Off);
+    assert!(!world.settings_file().exists());
+
+    // The first sheet's removal reports, whenever it does.
+    world
+        .window
+        .update(cx, |view, _, cx| {
+            view.hub_removed(
+                HubRemoval {
+                    sheet: asked,
+                    press: 1,
+                },
+                Some(Durability::Durable),
+                cx,
+            );
+        })
+        .unwrap();
+    assert_eq!(world.feedback(cx), None, "the new sheet did not ask");
+    assert_eq!(world.hub_session(cx), hub, "its draft stays");
+    assert!(world.view(cx, |view| {
+        view.source
+            .as_ref()
+            .and_then(|source| source.hub.get())
+            .is_some_and(|hub| hub.has_token)
+    }));
+}
+
+/// A Save or a Remove that finishes while the surface is hidden resets the
+/// Hub draft, and its message waits for the viewer.
+#[gpui::test]
+fn a_hidden_surface_resets_its_hub_draft_and_keeps_the_message(cx: &mut TestAppContext) {
+    let hub_draft = |world: &World, cx: &mut TestAppContext| {
+        world.view(cx, |view| {
+            view.source
+                .as_ref()
+                .and_then(|source| source.hub.get())
+                .map(|hub| (hub.session, hub.has_address, hub.has_token))
+        })
+    };
+    // Hidden as the host hides it: the activation ends.
+    let hide = |view: &mut GuideSurface, cx: &mut gpui::Context<GuideSurface>| {
+        view.activation = None;
+        view.source_visibility_changed(cx);
+    };
+
+    let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let session = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    let begun = world.host.calls.borrow().begun.len();
+    world
+        .window
+        .update(cx, |view, _, cx| hide(view, cx))
+        .unwrap();
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: fake.address.clone(),
+            token: TOKEN.to_owned(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback()) == Some("Hub saved.")
+    });
+    assert_eq!(hub_draft(&world, cx), None, "nothing typed is kept");
+    assert_eq!(
+        world.host.calls.borrow().begun.len(),
+        begun,
+        "a hidden surface asks for no draft"
+    );
+    drop(world);
+
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    world.type_into(cx, DraftField::HubToken);
+    assert!(hub_draft(&world, cx).is_some_and(|(_, _, token)| token));
+    world.activate(cx, SourceFocus::HubRemove);
+    world
+        .window
+        .update(cx, |view, window, cx| {
+            view.press(ScreenKey::Activate, false, window, cx);
+            hide(view, cx);
+        })
+        .unwrap();
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback()) == Some("Hub removed.")
+    });
+    assert_eq!(hub_draft(&world, cx), None, "nothing typed is kept");
+}
+
+/// Runs one of the Hub's futures to its end, as another part of the app
+/// would.
+fn finish<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+const REFUSED: (&str, &str, &str) = (
+    "401 Unauthorized",
+    "",
+    r#"{"error":{"code":"unauthorized","message":"no"}}"#,
+);
+
+/// A token typed for one Hub, as no other Hub's token.
+const TYPED: &str = "tok-typed-for-the-shown-hub";
+
+/// Whether any request `fake` received carried the token typed for another
+/// Hub.
+fn heard_typed(fake: &Fake) -> bool {
+    fake.requests()
+        .iter()
+        .any(|head| head.to_ascii_lowercase().contains(TYPED))
+}
+
+/// Paints the surface now, as the next frame would.
+fn redraw(world: &World, cx: &mut TestAppContext) {
+    world
+        .window
+        .update(cx, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// A Save is pressed on the Hub the sheet painted. A newer Hub whose state
+/// reached the surface but not the screen does not take the blank address,
+/// so the token typed for the Hub shown never goes to it: not on this
+/// Save, and not on a second one once the newer Hub is painted.
+#[gpui::test]
+fn a_save_is_pressed_on_the_hub_the_sheet_painted(cx: &mut TestAppContext) {
+    let shown = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let newer = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&shown.address));
+    world.type_into(cx, DraftField::HubToken);
+    let painted = world.view(cx, |view| view.hub.revision());
+    assert_eq!(
+        world.view(cx, |view| view.source.as_ref().unwrap().hub_painted.get()),
+        painted
+    );
+
+    // Another Hub is saved, and its state reaches the surface before a frame.
+    let hub = world.catalog.hub().unwrap();
+    let press = hub.begin_save(painted).unwrap();
+    let saved = finish(hub.save(press, newer.address.clone(), TOKEN.to_owned()));
+    assert!(matches!(saved, Some(Ok(_))));
+    let checked = newer.requests().len();
+    let state = world.catalog.hub_state().borrow().clone();
+    let newer_revision = state.revision();
+    assert_ne!(newer_revision, painted);
+    let session = world.hub_session(cx);
+    world
+        .window
+        .update(cx, |view, window, cx| {
+            view.hub_state_changed(state, cx);
+            view.focus_source(SourceFocus::HubSave);
+            view.press(ScreenKey::Activate, false, window, cx);
+        })
+        .unwrap();
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: String::new(),
+            token: TYPED.to_owned(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source
+            .as_ref()
+            .is_some_and(|source| source.feedback().is_some())
+    });
+
+    assert_eq!(
+        world.feedback(cx),
+        Some("The saved Hub changed. Enter its address and token.")
+    );
+    assert_eq!(
+        newer.requests().len(),
+        checked,
+        "the newer Hub hears nothing"
+    );
+    assert!(shown.requests().is_empty());
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+
+    // What was typed is gone, on the host too. The sheet paints the newer
+    // Hub, and a second Save with nothing entered again sends what the
+    // host now holds: nothing.
+    assert!(
+        world
+            .host
+            .calls
+            .borrow()
+            .closed
+            .contains(&(session, DraftForm::Hub))
+    );
+    world.open_drafts(cx);
+    let renewed = world.hub_session(cx);
+    assert_ne!(renewed, session);
+    redraw(&world, cx);
+    assert_eq!(
+        world.view(cx, |view| view.source.as_ref().unwrap().hub_painted.get()),
+        newer_revision
+    );
+    world.activate(cx, SourceFocus::HubSave);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    world.source_event(
+        cx,
+        renewed,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: String::new(),
+            token: String::new(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback()) == Some("Hub saved.")
+    });
+    assert!(!heard_typed(&newer), "the newer Hub never hears the token");
+    assert!(shown.requests().is_empty());
+}
+
+/// What was typed belongs to the Hub shown when its edit began: a newer Hub
+/// painted since then does not take it.
+#[gpui::test]
+fn typed_text_belongs_to_the_hub_shown_when_its_edit_began(cx: &mut TestAppContext) {
+    let shown = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let newer = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&shown.address));
+    world.type_into(cx, DraftField::HubToken);
+
+    // Another Hub is saved, and the sheet paints it.
+    let hub = world.catalog.hub().unwrap();
+    let press = hub.begin_save(world.view(cx, |view| view.hub.revision()));
+    let saved = finish(hub.save(press.unwrap(), newer.address.clone(), TOKEN.to_owned()));
+    assert!(matches!(saved, Some(Ok(_))));
+    let newer_revision = world.catalog.hub_state().borrow().revision();
+    world.wait_until(cx, |view| view.hub.revision() == newer_revision);
+    redraw(&world, cx);
+    assert_eq!(
+        world.view(cx, |view| view.source.as_ref().unwrap().hub_painted.get()),
+        newer_revision
+    );
+    // A later edit, begun while the newer Hub is shown, does not move what
+    // was typed to it.
+    let (session, generation) = world.open_editor(cx, DraftField::HubAddress);
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::HubAddress,
+            edit: FieldEdit::Cancelled,
+            has_text: false,
+        },
+    );
+
+    let session = submit_hub(&world, cx, "", TYPED);
+    assert_eq!(
+        world.feedback(cx),
+        Some("The saved Hub changed. Enter its address and token.")
+    );
+    assert!(!heard_typed(&newer));
+    assert!(shown.requests().is_empty());
+    assert_ne!(world.hub_session(cx), session, "what was typed is gone");
+}
+
+/// With no Hub saved, the form stays while it is in use: a Save pressed
+/// after Remove in the same sheet keeps it through its check, and when the
+/// Save fails, its field is focused.
+#[gpui::test]
+fn a_save_after_remove_keeps_the_form_while_it_waits(cx: &mut TestAppContext) {
+    let refusing = Fake::start(REFUSED.0, REFUSED.1, REFUSED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let session = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubRemove);
+    world
+        .window
+        .update(cx, |view, window, cx| {
+            view.press(ScreenKey::Activate, false, window, cx);
+            view.focus_source(SourceFocus::HubSave);
+            view.press(ScreenKey::Activate, false, window, cx);
+            let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+            let update = SourceEvent::HubSubmit {
+                attempt,
+                address: refusing.address.clone(),
+                token: TOKEN.to_owned(),
+            };
+            view.host_event(HostEvent::Source { session, update }, window, cx);
+        })
+        .unwrap();
+    world.wait_until(cx, |view| view.hub.saved().is_none());
+    assert_eq!(world.section(cx), HubSection::Form, "while the Save waits");
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback())
+            == Some("The Hub refused this token.")
+    });
+    assert_eq!(world.section(cx), HubSection::Form);
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+    assert_eq!(world.hub_session(cx), session);
+}
+
+/// With no Hub saved, a Save waiting for its draft keeps the form though
+/// nothing was typed: the Hub was removed elsewhere after the press.
+#[gpui::test]
+fn a_waiting_save_keeps_the_form_when_the_hub_goes(cx: &mut TestAppContext) {
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    let session = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    assert!(finish(world.catalog.hub().unwrap().remove()).is_some());
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Off);
+    assert_eq!(world.section(cx), HubSection::Form, "while the Save waits");
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubSave));
+
+    // The Remove came after the press, and once the Save is answered the
+    // form, holding nothing, gives way to "Set up a Hub".
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: String::new(),
+            token: String::new(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source
+            .as_ref()
+            .is_some_and(|source| source.feedback().is_some())
+    });
+    assert_eq!(
+        world.feedback(cx),
+        Some("Save or Remove was pressed again before this Save finished.")
+    );
+    assert_eq!(world.section(cx), HubSection::Offer);
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubSetUp));
+    // With no form left, the section still says why, before its button.
+    assert_eq!(world.subtitle(cx), None);
+    if let Some(failure) = world.painted_failure(cx) {
+        world.painted(cx, SourceFocus::HubSetUp);
+        let set_up = world.bounds(cx, SourceFocus::HubSetUp).unwrap();
+        assert!(failure.bottom() <= set_up.top(), "{failure:?}, {set_up:?}");
+    }
+}
+
+/// A Hub removed elsewhere while a field of this sheet's form is edited
+/// leaves the form, its editor and what is typed into it where they are.
+#[gpui::test]
+fn a_hub_removed_elsewhere_leaves_an_open_hub_editor_shown(cx: &mut TestAppContext) {
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    let (session, generation) = world.open_editor(cx, DraftField::HubToken);
+    assert!(finish(world.catalog.hub().unwrap().remove()).is_some());
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Off);
+    assert_eq!(world.section(cx), HubSection::Form, "while it is edited");
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+    assert_eq!(world.editing(cx), Some((generation, DraftField::HubToken)));
+
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::HubToken,
+            edit: FieldEdit::Committed,
+            has_text: true,
+        },
+    );
+    assert_eq!(world.section(cx), HubSection::Form, "while it holds text");
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+    drop(world);
+
+    // Once nothing keeps the form, however its editor or Save ended, it
+    // gives way and focus moves to "Set up a Hub".
+    for (ending, edit, has_text) in [
+        ("cancelled", FieldEdit::Cancelled, false),
+        ("committed empty", FieldEdit::Committed, false),
+    ] {
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+        let (session, generation) = world.open_editor(cx, DraftField::HubToken);
+        assert!(finish(world.catalog.hub().unwrap().remove()).is_some());
+        world.wait_until(cx, |view| view.hub.status() == HubStatus::Off);
+        world.source_event(
+            cx,
+            session,
+            SourceEvent::Field {
+                generation,
+                field: DraftField::HubToken,
+                edit,
+                has_text,
+            },
+        );
+        assert_eq!(world.section(cx), HubSection::Offer, "{ending}");
+        assert_eq!(world.focus(cx), Some(SourceFocus::HubSetUp), "{ending}");
+    }
+
+    // The host turns away a Save that kept the form.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    let session = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    assert!(finish(world.catalog.hub().unwrap().remove()).is_some());
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Off);
+    assert_eq!(world.section(cx), HubSection::Form, "while the Save waits");
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::Draft(DraftStatus::SaveRejected { attempt }),
+    );
+    assert_eq!(world.section(cx), HubSection::Offer, "rejected");
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubSetUp), "rejected");
+}
+
+/// A Hub edit the Guide ends without hearing its outcome, as a change of
+/// layout does, starts the Hub draft over: what the host stored for it
+/// before the Guide heard is gone, so no Save sends it.
+#[gpui::test]
+fn a_hub_edit_ended_by_a_resize_leaves_no_text_on_the_host(cx: &mut TestAppContext) {
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    let (session, generation) = world.open_editor(cx, DraftField::HubToken);
+    cx.simulate_window_resize(world.window.into(), size(px(600.), px(400.)));
+    redraw(&world, cx);
+    assert_eq!(world.editing(cx), None, "the new layout ended the edit");
+    // The host stored the token before its notice arrived.
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::HubToken,
+            edit: FieldEdit::Committed,
+            has_text: true,
+        },
+    );
+    assert!(
+        world
+            .host
+            .calls
+            .borrow()
+            .closed
+            .contains(&(session, DraftForm::Hub)),
+        "the draft holding the token is closed"
+    );
+    let renewed = world.hub_session(cx);
+    assert_ne!(renewed, session);
+    assert!(
+        world
+            .host
+            .calls
+            .borrow()
+            .begun
+            .contains(&(renewed, DraftForm::Hub))
+    );
+    world.open_drafts(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    let (submitted, _, form) = *world.host.calls.borrow().submitted.last().unwrap();
+    assert_eq!(
+        (submitted, form),
+        (renewed, DraftForm::Hub),
+        "the Save takes the empty draft"
+    );
+}
+
+/// A Hub draft renewed after a forced edit end keeps whether the viewer
+/// opened the form, and focus follows the section as drawn: Enter acts on
+/// the control shown.
+#[gpui::test]
+fn a_renewed_hub_draft_leaves_focus_on_a_drawn_control(cx: &mut TestAppContext) {
+    let enter_sets_up = |world: &World, cx: &mut TestAppContext| {
+        assert_eq!(world.section(cx), HubSection::Offer);
+        assert_eq!(world.focus(cx), Some(SourceFocus::HubSetUp));
+        let edits = world.host.calls.borrow().edited.len();
+        world.press(cx, ScreenKey::Activate);
+        assert_eq!(world.section(cx), HubSection::Form, "Set up a Hub acted");
+        assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+        assert_eq!(world.host.calls.borrow().edited.len(), edits, "no editor");
+    };
+
+    // A saved Hub's token edited, the Hub removed elsewhere, then the
+    // layout changes: the form was shown only for its editor.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    world.open_editor(cx, DraftField::HubToken);
+    assert!(finish(world.catalog.hub().unwrap().remove()).is_some());
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Off);
+    cx.simulate_window_resize(world.window.into(), size(px(600.), px(400.)));
+    redraw(&world, cx);
+    world.open_drafts(cx);
+    enter_sets_up(&world, cx);
+    drop(world);
+
+    // "Set up a Hub" pressed and the address edited, then the surface is
+    // hidden and the layout changes: the draft reopened on return is not
+    // revealed, since what was typed is gone.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.open_editor(cx, DraftField::HubAddress);
+    world
+        .window
+        .update(cx, |view, _, cx| {
+            view.activation = None;
+            view.source_visibility_changed(cx);
+        })
+        .unwrap();
+    cx.simulate_window_resize(world.window.into(), size(px(600.), px(400.)));
+    redraw(&world, cx);
+    world
+        .window
+        .update(cx, |view, _, cx| {
+            view.activation = Some(2);
+            view.source_visibility_changed(cx);
+        })
+        .unwrap();
+    redraw(&world, cx);
+    world.open_drafts(cx);
+    enter_sets_up(&world, cx);
+}
+
+/// A Hub draft renewed while the form is shown replaces the old one in one
+/// step: focus stays where the viewer left it, and Enter acts there.
+#[gpui::test]
+fn a_renewed_hub_draft_keeps_focus_where_the_viewer_left_it(cx: &mut TestAppContext) {
+    // The token edited on a first set-up, then the layout changes.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    let (session, _) = world.open_editor(cx, DraftField::HubToken);
+    cx.simulate_window_resize(world.window.into(), size(px(600.), px(400.)));
+    redraw(&world, cx);
+    world.open_drafts(cx);
+    let renewed = world.hub_session(cx);
+    assert_ne!(renewed, session);
+    assert_eq!(world.section(cx), HubSection::Form);
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubToken));
+    world.painted(cx, SourceFocus::HubToken);
+    world.press(cx, ScreenKey::Activate);
+    let (edited, _, field) = *world.host.calls.borrow().edited.last().unwrap();
+    assert_eq!((edited, field), (renewed, DraftField::HubToken));
+    drop(world);
+
+    // The Hub draft did not open; "Set up a Hub" pressed and focus moved
+    // on, then the surface is hidden and shown again.
+    for (left_on, field) in [
+        (SourceFocus::HubToken, Some(DraftField::HubToken)),
+        (SourceFocus::HubSave, None),
+    ] {
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+        world.host.refuse_hub_drafts.set(true);
+        world
+            .window
+            .update(cx, |view, _, cx| view.open_sources(cx))
+            .unwrap();
+        world.open_drafts(cx);
+        world.activate(cx, SourceFocus::HubSetUp);
+        world.down_to(cx, left_on);
+        world.host.refuse_hub_drafts.set(false);
+        for activation in [None, Some(2)] {
+            world
+                .window
+                .update(cx, |view, _, cx| {
+                    view.activation = activation;
+                    view.source_visibility_changed(cx);
+                })
+                .unwrap();
+        }
+        world.open_drafts(cx);
+        let renewed = world.hub_session(cx);
+        assert_eq!(world.section(cx), HubSection::Form, "{left_on:?}");
+        assert_eq!(world.focus(cx), Some(left_on));
+        world.painted(cx, left_on);
+        world.press(cx, ScreenKey::Activate);
+        let calls = world.host.calls.borrow();
+        match field {
+            Some(field) => {
+                let (edited, _, edited_field) = *calls.edited.last().unwrap();
+                assert_eq!((edited, edited_field), (renewed, field));
+            }
+            None => {
+                let (submitted, _, form) = *calls.submitted.last().unwrap();
+                assert_eq!((submitted, form), (renewed, DraftForm::Hub));
+            }
+        }
+    }
+}
+
+/// A form's Save failure outlasts a draft of the other form that could not
+/// be opened, again; a notice gives way to it at once.
+#[gpui::test]
+fn an_open_failure_leaves_a_forms_failure_and_replaces_a_notice(cx: &mut TestAppContext) {
+    let unopened_hub = Some("Couldn’t open the Hub settings.");
+    let missing = Some("Enter the channel source.");
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.host.refuse_hub_drafts.set(true);
+    world
+        .window
+        .update(cx, |view, _, cx| view.open_sources(cx))
+        .unwrap();
+    world.open_drafts(cx);
+    world.activate(cx, SourceFocus::Save);
+    assert_eq!(world.subtitle(cx), missing);
+    // Asked for again, and refused again.
+    world
+        .window
+        .update(cx, |view, _, cx| view.source_visibility_changed(cx))
+        .unwrap();
+    assert_eq!(world.subtitle(cx), missing, "refused again");
+    world.host.refuse_hub_drafts.set(false);
+    world
+        .window
+        .update(cx, |view, _, cx| view.source_visibility_changed(cx))
+        .unwrap();
+    world.open_drafts(cx);
+    assert_eq!(world.subtitle(cx), missing, "the Hub draft opened");
+    drop(world);
+
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    world.activate(cx, SourceFocus::HubRemove);
+    world.press(cx, ScreenKey::Activate);
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.subtitle()) == Some("Hub removed.")
+    });
+    let hub = world.hub_session(cx);
+    world.source_event(cx, hub, SourceEvent::Draft(DraftStatus::OpenRejected));
+    assert_eq!(world.subtitle(cx), unopened_hub);
+}
+
+/// A Save's or Remove's reply is handled on the state it produced, though
+/// the surface has not yet heard that state: here it never does.
+#[gpui::test]
+fn a_reply_is_handled_on_the_state_it_produced(cx: &mut TestAppContext) {
+    let deaf = |world: &World, cx: &mut TestAppContext| {
+        world
+            .window
+            .update(cx, |view, _, _| view._hub_updates = gpui::Task::ready(()))
+            .unwrap();
+    };
+    let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    deaf(&world, cx);
+    submit_hub(&world, cx, &fake.address, TOKEN);
+    assert_eq!(world.feedback(cx), Some("Hub saved."));
+    assert_eq!(
+        world.view(cx, |view| view.hub.status()),
+        HubStatus::Connected
+    );
+    assert_eq!(world.section(cx), HubSection::Saved);
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubSave));
+    drop(world);
+
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    deaf(&world, cx);
+    world.activate(cx, SourceFocus::HubRemove);
+    world.press(cx, ScreenKey::Activate);
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback()) == Some("Hub removed.")
+    });
+    assert_eq!(world.view(cx, |view| view.hub.status()), HubStatus::Off);
+    assert_eq!(world.section(cx), HubSection::Offer);
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubSetUp));
+}
+
+/// A Save in the other form, pressed, accepted or failed, leaves a draft
+/// that could not be opened saying so; once the line it brought goes, the
+/// title says so again.
+#[gpui::test]
+fn an_open_failure_lasts_through_the_other_forms_save(cx: &mut TestAppContext) {
+    let unopened_hub = Some("Couldn’t open the Hub settings.");
+    // The Hub draft could not be opened; Sources are saved, then refused.
+    let channels = Fake::start(
+        "200 OK",
+        "",
+        "#EXTM3U\n#EXTINF:-1 group-title=\"Coast\",Coral Sound\nhttp://127.0.0.1:9/a.ts\n",
+    );
+    let playlist = format!("{}/list.m3u", channels.address);
+    let world = World::open_with(cx, FormFactor::Desktop, (1280., 720.), |data| {
+        save_sources(data, &playlist);
+    });
+    world.catalog.set_active(1, true);
+    world.wait_until(cx, |view| view.activation.is_some());
+    world.host.refuse_hub_drafts.set(true);
+    world
+        .window
+        .update(cx, |view, _, cx| view.open_sources(cx))
+        .unwrap();
+    world.open_drafts(cx);
+    assert_eq!(world.subtitle(cx), unopened_hub);
+    let mut save_sources_with = |m3u: &str, done: Option<&'static str>| {
+        world.type_into(cx, DraftField::M3u);
+        let sources = world.sources_session(cx);
+        world.activate(cx, SourceFocus::Save);
+        assert_eq!(world.subtitle(cx), unopened_hub, "Save pressed");
+        let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+        world.source_event(
+            cx,
+            sources,
+            SourceEvent::Submit {
+                attempt,
+                m3u: m3u.to_owned(),
+                epg: None,
+            },
+        );
+        world.wait_until(cx, |view| {
+            view.source.as_ref().and_then(|source| source.subtitle()) == done
+        });
+        world.open_drafts(cx);
+        // An edit of the playlist ends the Save's line.
+        let (session, generation) = world.open_editor(cx, DraftField::M3u);
+        world.source_event(
+            cx,
+            session,
+            SourceEvent::Field {
+                generation,
+                field: DraftField::M3u,
+                edit: FieldEdit::Cancelled,
+                has_text: false,
+            },
+        );
+        assert_eq!(world.subtitle(cx), unopened_hub, "after {done:?}");
+    };
+    save_sources_with(&playlist, Some("Sources saved."));
+    save_sources_with("not an address", Some("Enter a valid channel source URL."));
+    drop(world);
+
+    // The Source draft could not be opened; the Hub refuses, then accepts.
+    let unopened_sources = Some("Couldn’t open Source Configuration.");
+    let refusing = Fake::start(REFUSED.0, REFUSED.1, REFUSED.2);
+    let accepting = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.host.refuse_source_drafts.set(true);
+    world
+        .window
+        .update(cx, |view, _, cx| view.open_sources(cx))
+        .unwrap();
+    world.open_drafts(cx);
+    assert_eq!(world.subtitle(cx), unopened_sources);
+    world.activate(cx, SourceFocus::HubSetUp);
+    for (hub, done) in [(&refusing, None), (&accepting, Some("Hub saved."))] {
+        world.type_into(cx, DraftField::HubAddress);
+        world.type_into(cx, DraftField::HubToken);
+        let session = world.hub_session(cx);
+        world.activate(cx, SourceFocus::HubSave);
+        assert_eq!(world.subtitle(cx), unopened_sources, "Save pressed");
+        let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+        world.source_event(
+            cx,
+            session,
+            SourceEvent::HubSubmit {
+                attempt,
+                address: hub.address.clone(),
+                token: TOKEN.to_owned(),
+            },
+        );
+        world.wait_until(cx, |view| {
+            view.source.as_ref().is_some_and(|source| {
+                source.hub.get().is_none_or(|hub| hub.session != session)
+                    || source.hub_failure().is_some()
+            })
+        });
+        assert_eq!(world.subtitle(cx), done.or(unopened_sources));
+        world.open_drafts(cx);
+    }
+    // An edit of the Hub form ends "Hub saved.".
+    let (session, generation) = world.open_editor(cx, DraftField::HubAddress);
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::HubAddress,
+            edit: FieldEdit::Cancelled,
+            has_text: false,
+        },
+    );
+    assert_eq!(world.subtitle(cx), unopened_sources);
+}
+
+/// "Couldn't open …" belongs to the form whose draft did not open: an
+/// editor of the other form leaves it, and it goes when that draft opens.
+#[gpui::test]
+fn a_draft_that_did_not_open_keeps_its_message_until_it_opens(cx: &mut TestAppContext) {
+    // The host turns the Hub draft away at once.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.open_editor(cx, DraftField::HubAddress);
+    world.host.refuse_hub_drafts.set(true);
+    cx.simulate_window_resize(world.window.into(), size(px(600.), px(400.)));
+    redraw(&world, cx);
+    let hub_failed = Some("Couldn’t open the Hub settings.");
+    assert_eq!(world.feedback(cx), hub_failed);
+    let (sources, generation) = world.open_editor(cx, DraftField::M3u);
+    assert_eq!(world.feedback(cx), hub_failed, "a Source editor opened");
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::M3u,
+            edit: FieldEdit::Cancelled,
+            has_text: false,
+        },
+    );
+    assert_eq!(world.feedback(cx), hub_failed, "and cancelled");
+    world.host.refuse_hub_drafts.set(false);
+    world
+        .window
+        .update(cx, |view, _, cx| view.source_visibility_changed(cx))
+        .unwrap();
+    let hub = world.hub_session(cx);
+    world.source_event(cx, hub, SourceEvent::Draft(DraftStatus::Opened));
+    assert_eq!(world.feedback(cx), None, "the Hub draft opened");
+    drop(world);
+
+    // The host turns the Source draft away.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    let sources = world.sources_session(cx);
+    world.source_event(cx, sources, SourceEvent::Draft(DraftStatus::OpenRejected));
+    let sources_failed = Some("Couldn’t open Source Configuration.");
+    assert_eq!(world.feedback(cx), sources_failed);
+    world.activate(cx, SourceFocus::HubSetUp);
+    let (hub, generation) = world.open_editor(cx, DraftField::HubAddress);
+    assert_eq!(world.feedback(cx), sources_failed, "a Hub editor opened");
+    world.source_event(
+        cx,
+        hub,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::HubAddress,
+            edit: FieldEdit::Cancelled,
+            has_text: false,
+        },
+    );
+    assert_eq!(world.feedback(cx), sources_failed, "and cancelled");
+    world.source_event(cx, sources, SourceEvent::Draft(DraftStatus::Opened));
+    assert_eq!(world.feedback(cx), None, "the Source draft opened");
+    drop(world);
+
+    // The host turns the Source draft of a sheet away at once.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.host.refuse_source_drafts.set(true);
+    world
+        .window
+        .update(cx, |view, _, cx| view.open_sources(cx))
+        .unwrap();
+    world.open_drafts(cx);
+    assert_eq!(world.feedback(cx), sources_failed);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.open_editor(cx, DraftField::HubAddress);
+    assert_eq!(world.feedback(cx), sources_failed, "a Hub editor opened");
+}
+
+/// A failure's message belongs to its form: opening or cancelling an
+/// editor of the other form leaves it, in either order.
+#[gpui::test]
+fn opening_the_other_forms_editor_leaves_a_failure_shown(cx: &mut TestAppContext) {
+    // The Hub refused, then a Source field is opened and cancelled.
+    let refusing = Fake::start(REFUSED.0, REFUSED.1, REFUSED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    submit_hub(&world, cx, &refusing.address, TOKEN);
+    let refused = Some("The Hub refused this token.");
+    assert_eq!(world.feedback(cx), refused);
+    let (sources, generation) = world.open_editor(cx, DraftField::M3u);
+    assert_eq!(world.feedback(cx), refused, "opened");
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::M3u,
+            edit: FieldEdit::Cancelled,
+            has_text: false,
+        },
+    );
+    assert_eq!(world.feedback(cx), refused, "cancelled");
+    drop(world);
+
+    // Sources refused, then a Hub field is opened and cancelled.
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.type_into(cx, DraftField::M3u);
+    let sources = world.sources_session(cx);
+    world.activate(cx, SourceFocus::Save);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Submit {
+            attempt,
+            m3u: "not an address".to_owned(),
+            epg: None,
+        },
+    );
+    let invalid = Some("Enter a valid channel source URL.");
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback()) == invalid
+    });
+    world.activate(cx, SourceFocus::HubSetUp);
+    let (hub, generation) = world.open_editor(cx, DraftField::HubAddress);
+    assert_eq!(world.feedback(cx), invalid, "opened");
+    world.source_event(
+        cx,
+        hub,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::HubAddress,
+            edit: FieldEdit::Cancelled,
+            has_text: false,
+        },
+    );
+    assert_eq!(world.feedback(cx), invalid, "cancelled");
+
+    // A refusal before the draft is handed over is the form's failure too.
+    world.activate(cx, SourceFocus::Save);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Draft(DraftStatus::SaveRejected { attempt }),
+    );
+    let unsaved = Some("Couldn’t save sources.");
+    assert_eq!(world.feedback(cx), unsaved);
+    world.open_editor(cx, DraftField::HubAddress);
+    assert_eq!(world.feedback(cx), unsaved);
+}
+
+/// A Save pressed after Remove in the same sheet keeps its draft and
+/// reports for itself, though the removal finishes first.
+#[gpui::test]
+fn a_save_pressed_after_remove_reports_for_itself(cx: &mut TestAppContext) {
+    let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let session = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubRemove);
+    assert!(world.remove_armed(cx));
+    world
+        .window
+        .update(cx, |view, window, cx| {
+            view.press(ScreenKey::Activate, false, window, cx);
+            view.focus_source(SourceFocus::HubSave);
+            view.press(ScreenKey::Activate, false, window, cx);
+            let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+            let update = SourceEvent::HubSubmit {
+                attempt,
+                address: fake.address.clone(),
+                token: TOKEN.to_owned(),
+            };
+            view.host_event(HostEvent::Source { session, update }, window, cx);
+        })
+        .unwrap();
+    world.wait_until(cx, |view| {
+        view.source
+            .as_ref()
+            .and_then(|source| source.hub.get())
+            .is_some_and(|hub| hub.pending.is_none())
+    });
+
+    assert_eq!(world.feedback(cx), Some("Hub saved."));
+    assert_checked_once(&fake);
+    assert!(world.settings_file().exists());
+    assert_eq!(
+        world.view(cx, |view| view.hub.status()),
+        HubStatus::Connected
+    );
+    assert_eq!(
+        world.host.calls.borrow().finished,
+        [(session, 1, DraftForm::Hub, true)]
+    );
+}
+
+/// Focus a failed Hub Save left waiting for an editor goes nowhere the
+/// sheet no longer shows: the Hub was removed meanwhile, and the form,
+/// which holds nothing typed, gave way to "Set up a Hub".
+#[gpui::test]
+fn waiting_focus_on_a_removed_hub_stays_on_a_shown_control(cx: &mut TestAppContext) {
+    let refusing = Fake::start(REFUSED.0, REFUSED.1, REFUSED.2);
+    let world = World::open(
+        cx,
+        FormFactor::Desktop,
+        (1280., 720.),
+        Some(&refusing.address),
+    );
+    let hub = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    let (sources, generation) = world.open_editor(cx, DraftField::M3u);
+    // Nothing typed: the saved settings are checked, and refused.
+    world.source_event(
+        cx,
+        hub,
+        SourceEvent::HubSubmit {
+            attempt,
+            address: String::new(),
+            token: String::new(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback())
+            == Some("The Hub refused this token.")
+    });
+    assert!(finish(world.catalog.hub().unwrap().remove()).is_some());
+    world.wait_until(cx, |view| view.hub.status() == HubStatus::Off);
+    assert_eq!(world.section(cx), HubSection::Offer);
+
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::M3u,
+            edit: FieldEdit::Committed,
+            has_text: true,
+        },
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::M3u));
+}
+
+#[gpui::test]
+fn closing_the_hub_draft_lets_a_waiting_sources_focus_through(cx: &mut TestAppContext) {
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.type_into(cx, DraftField::M3u);
+    let sources = world.sources_session(cx);
+    world.activate(cx, SourceFocus::Save);
+    let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+    world.activate(cx, SourceFocus::HubSetUp);
+    let (_, generation) = world.open_editor(cx, DraftField::HubAddress);
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Submit {
+            attempt,
+            m3u: "not an address".to_owned(),
+            epg: None,
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback())
+            == Some("Enter a valid channel source URL.")
+    });
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+
+    world
+        .window
+        .update(cx, |view, _, _| view.close_hub_draft())
+        .unwrap();
+    assert!(
+        world
+            .host
+            .calls
+            .borrow()
+            .closed_editors
+            .contains(&generation)
+    );
+    assert_eq!(world.editing(cx), None);
+    assert_eq!(world.focus(cx), Some(SourceFocus::M3u));
+}
+
+/// A Save that succeeds drops the focus its form's earlier failure left
+/// waiting for an editor.
+#[gpui::test]
+fn a_save_that_succeeds_drops_its_forms_waiting_focus(cx: &mut TestAppContext) {
+    let refusing = Fake::start(REFUSED.0, REFUSED.1, REFUSED.2);
+    let accepting = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let hub = world.hub_session(cx);
+    let submit = |world: &World, cx: &mut TestAppContext, address: &str| {
+        let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+        world.source_event(
+            cx,
+            hub,
+            SourceEvent::HubSubmit {
+                attempt,
+                address: address.to_owned(),
+                token: TOKEN.to_owned(),
+            },
+        );
+    };
+    world.activate(cx, SourceFocus::HubSave);
+    let (sources, generation) = world.open_editor(cx, DraftField::M3u);
+    submit(&world, cx, &refusing.address);
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback())
+            == Some("The Hub refused this token.")
+    });
+    // Saved again while the Sources editor stays open.
+    world
+        .window
+        .update(cx, |view, _, _| view.submit_hub_draft())
+        .unwrap();
+    submit(&world, cx, &accepting.address);
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback()) == Some("Hub saved.")
+    });
+    assert_eq!(world.section(cx), HubSection::Saved);
+
+    world.source_event(
+        cx,
+        sources,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::M3u,
+            edit: FieldEdit::Committed,
+            has_text: true,
+        },
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::M3u));
+    drop(world);
+
+    // Sources refused, then saved, while a Hub field is edited.
+    let channels = Fake::start(
+        "200 OK",
+        "",
+        "#EXTM3U\n#EXTINF:-1 group-title=\"Coast\",Coral Sound\nhttp://127.0.0.1:9/a.ts\n",
+    );
+    let playlist = format!("{}/list.m3u", channels.address);
+    let world = World::open_with(cx, FormFactor::Desktop, (1280., 720.), |data| {
+        save_sources(data, &playlist);
+    });
+    world.catalog.set_active(1, true);
+    world.wait_until(cx, |view| view.activation.is_some());
+    world.open_drafts(cx);
+    world.type_into(cx, DraftField::M3u);
+    let sources = world.sources_session(cx);
+    let submit = |world: &World, cx: &mut TestAppContext, m3u: &str| {
+        let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+        world.source_event(
+            cx,
+            sources,
+            SourceEvent::Submit {
+                attempt,
+                m3u: m3u.to_owned(),
+                epg: None,
+            },
+        );
+    };
+    world.activate(cx, SourceFocus::Save);
+    world.activate(cx, SourceFocus::HubSetUp);
+    let (hub, generation) = world.open_editor(cx, DraftField::HubAddress);
+    submit(&world, cx, "not an address");
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback())
+            == Some("Enter a valid channel source URL.")
+    });
+    world
+        .window
+        .update(cx, |view, _, _| assert!(view.submit_source_draft(false)))
+        .unwrap();
+    submit(&world, cx, &playlist);
+    world.wait_until(cx, |view| {
+        view.source.as_ref().and_then(|source| source.feedback()) == Some("Sources saved.")
+    });
+
+    world.source_event(
+        cx,
+        hub,
+        SourceEvent::Field {
+            generation,
+            field: DraftField::HubAddress,
+            edit: FieldEdit::Committed,
+            has_text: true,
+        },
+    );
+    assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+}
+
+/// Test does nothing while this sheet's own Save waits: that Save checks
+/// what it saves.
+#[gpui::test]
+fn test_waits_out_the_sheets_own_save(cx: &mut TestAppContext) {
+    const SHOWN: &str = "A message shown while the Save waits.";
+    let saved = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let other = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&saved.address));
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    submit_hub_after(&world, cx, &other.address, TOKEN, |view| {
+        view.source.as_mut().unwrap().say(Some(SHOWN));
+        view.test_hub();
+        let source = view.source.as_mut().unwrap();
+        assert_eq!(source.feedback(), Some(SHOWN), "Test did nothing");
+        source.say(None);
+    });
+
+    assert_eq!(world.feedback(cx), Some("Hub saved."));
+    assert_checked_once(&other);
+    assert!(saved.requests().is_empty());
+}

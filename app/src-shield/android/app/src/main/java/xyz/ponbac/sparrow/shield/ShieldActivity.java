@@ -36,6 +36,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     private long hostId;
     private TvTextEditor editor;
     private SourceDraft sourceDraft;
+    private SourceDraft hubDraft;
     private BackCallbacks backCallbacks;
     private ShieldPlayback playback;
     private HandheldWindow handheld;
@@ -64,22 +65,8 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         playback = new ShieldPlayback(this, root, view, hostId, isTelevision);
         editor = new TvTextEditor(root, this::updateBackCallbacks);
-        sourceDraft = new SourceDraft(editor, new SourceDraft.Listener() {
-            @Override
-            public void onStatus(long session, long attempt, int status) {
-                nativeSourceDraftStatus(hostId, session, attempt, status);
-            }
-
-            @Override
-            public void onField(long session, long editorGeneration, int field, int event, boolean hasText) {
-                nativeSourceFieldEvent(hostId, session, editorGeneration, field, event, hasText);
-            }
-
-            @Override
-            public void onSave(long session, long attempt, String m3u, String epg) {
-                nativeSaveSourceDraft(hostId, session, attempt, m3u, epg);
-            }
-        });
+        sourceDraft = new SourceDraft(editor, SourceDraft.SOURCES, new DraftListener(SourceDraft.SOURCES));
+        hubDraft = new SourceDraft(editor, SourceDraft.HUB, new DraftListener(SourceDraft.HUB));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backCallbacks = new BackCallbacks(getOnBackInvokedDispatcher(), this::routeBack, editor::cancel);
         }
@@ -191,6 +178,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
         sourceDraft.close(Long.MAX_VALUE);
+        hubDraft.close(Long.MAX_VALUE);
         editor.close(Long.MAX_VALUE);
         if (backCallbacks != null) {
             backCallbacks.update(false, false);
@@ -303,15 +291,23 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         postForHost(id, () -> sourceDraft.begin(session, started, m3u, epg));
     }
 
+    public void beginHubDraft(long id, long session) {
+        postForHost(id, () -> hubDraft.begin(session, started, null, null));
+    }
+
+    private SourceDraft draft(int form) {
+        return form == SourceDraft.HUB ? hubDraft : sourceDraft;
+    }
+
     public void clearSourceField(long id, long session, long editorGeneration, int field) {
-        postEditorRequest(id, editorGeneration, () -> sourceDraft.clear(
+        postEditorRequest(id, editorGeneration, () -> draft(SourceDraft.form(field)).clear(
                 session, editorGeneration, field, started));
     }
 
     public void openSourceField(long id, long session, long editorGeneration, int field,
-                                int x, int y, int width, int height) {
-        postEditorRequest(id, editorGeneration, () -> sourceDraft.open(
-                session, editorGeneration, field, x, y, width, height, started));
+                                int x, int y, int width, int height, boolean secret) {
+        postEditorRequest(id, editorGeneration, () -> draft(SourceDraft.form(field)).open(
+                session, editorGeneration, field, x, y, width, height, secret, started));
     }
 
     private void postEditorRequest(long id, long generation, Runnable operation) {
@@ -321,10 +317,11 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         }
     }
 
-    public void copySourceDiagnostics(long id, long session, long attempt, String text) {
+    /** The sheet names the Sources sheet, not a draft: the clipboard is no draft's. */
+    public void copySourceDiagnostics(long id, long sheet, long attempt, String text) {
         postForHost(id, () -> {
-            boolean copied = started && sourceDraft.isOpen(session) && writeDiagnostics(text);
-            nativeSourceClipboardResult(hostId, session, attempt, copied);
+            boolean copied = started && writeDiagnostics(text);
+            nativeSourceClipboardResult(hostId, sheet, attempt, copied);
         });
     }
 
@@ -348,16 +345,16 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         return false;
     }
 
-    public void saveSourceDraft(long id, long session, long attempt) {
-        postForHost(id, () -> sourceDraft.save(session, attempt, started));
+    public void saveSourceDraft(long id, long session, long attempt, int form) {
+        postForHost(id, () -> draft(form).save(session, attempt, started));
     }
 
-    public void finishSourceSave(long id, long session, long attempt, boolean succeeded) {
-        postForHost(id, () -> sourceDraft.finishSave(session, attempt, succeeded));
+    public void finishSourceSave(long id, long session, long attempt, int form, boolean succeeded) {
+        postForHost(id, () -> draft(form).finishSave(session, attempt, succeeded));
     }
 
-    public void closeSourceDraft(long id, long session) {
-        postForHost(id, () -> sourceDraft.close(session));
+    public void closeSourceDraft(long id, long session, int form) {
+        postForHost(id, () -> draft(form).close(session));
     }
 
     public void repositionTextEditor(long id, long generation, int x, int y, int width, int height) {
@@ -596,10 +593,39 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     private native void nativeBack(long id);
     private native void nativeEditorEvent(long id, long generation, int event, String text);
     private native void nativeSourceDraftStatus(long id, long session, long attempt, int status);
-    private native void nativeSourceClipboardResult(long id, long session, long attempt, boolean copied);
+    private native void nativeSourceClipboardResult(long id, long sheet, long attempt, boolean copied);
     private native void nativePlaybackClipboardResult(long id, long attempt, boolean copied);
     private native void nativeSourceFieldEvent(long id, long session, long editorGeneration,
                                               int field, int event, boolean hasText);
     private native void nativeSaveSourceDraft(long id, long session, long attempt, String m3u, String epg);
+    private native void nativeSaveHubDraft(long id, long session, long attempt, String address, String token);
+
+    /** Reports one form's draft to the Guide. Sessions are unique across forms. */
+    private final class DraftListener implements SourceDraft.Listener {
+        private final int form;
+
+        DraftListener(int form) {
+            this.form = form;
+        }
+
+        @Override
+        public void onStatus(long session, long attempt, int status) {
+            nativeSourceDraftStatus(hostId, session, attempt, status);
+        }
+
+        @Override
+        public void onField(long session, long editorGeneration, int field, int event, boolean hasText) {
+            nativeSourceFieldEvent(hostId, session, editorGeneration, field, event, hasText);
+        }
+
+        @Override
+        public void onSave(long session, long attempt, String first, String second) {
+            if (form == SourceDraft.HUB) {
+                nativeSaveHubDraft(hostId, session, attempt, first, second);
+            } else {
+                nativeSaveSourceDraft(hostId, session, attempt, first, second);
+            }
+        }
+    }
     private native String nativeSnapshot();
 }

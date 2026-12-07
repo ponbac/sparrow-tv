@@ -1,9 +1,13 @@
+use sparrow_guide_ui::HubDiagnostics;
 use sparrow_tv_guide::home::{HomeDiagnostics, HomeFocus, HomeRow, HomeState};
 use tokio::{io::AsyncBufReadExt, net::TcpListener};
 
 use super::*;
 
 const TOKEN: &str = "socket-contract-test-token";
+/// Invented markers for a saved Hub, which no response may carry.
+const HUB_HOST: &str = "hub-private-marker.example.invalid";
+const HUB_TOKEN: &str = "hub-token-private-marker";
 
 #[test]
 fn config_requires_a_private_local_socket_and_printable_token() {
@@ -48,6 +52,7 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         sparrow_installed_playback::noop_screen_wake(),
     ));
     let catalog = Arc::new(Catalog::new(Some(playback.clone())));
+    save_hub(&root.path().join("data"));
     catalog.start(root.path().join("data"));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -107,16 +112,26 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         // without contacting its Playback Source.
         timeout(Duration::from_secs(2), updates.wait_for(|state| state.selected.is_some()))
             .await.unwrap().unwrap();
+        // The saved Hub is unchecked once its settings are read: without a
+        // shown window, the start-up check never runs.
+        let snapshot = timeout(Duration::from_secs(2), async {
+            loop {
+                let snapshot = rpc(&socket, TOKEN, json!({"_tag": "snapshot"})).await;
+                if snapshot["result"]["guide"]["hub"]["state"] != "loading" {
+                    break snapshot;
+                }
+            }
+        })
+        .await
+        .unwrap();
         // The CLI test parses this same file, so the CLI schema and this
         // producer cannot drift apart.
-        let snapshot = rpc(&socket, TOKEN, json!({"_tag": "snapshot"})).await;
         let expected: Value = serde_json::from_str(include_str!(
             "../../../../../app/src/features/agent-control/agent-control-snapshot.json"
         ))
         .unwrap();
         assert_eq!(snapshot, expected);
-        assert!(!snapshot.to_string().contains("private-playback-source"));
-        assert!(!snapshot.to_string().contains(&base));
+        assert_private(&snapshot.to_string(), &base);
         assert!(!snapshot["result"]["guide"].to_string().contains("Coral"));
 
         let tune = start_rpc(&socket, TOKEN, json!({"_tag": "tune", "term": "Coral Sound Plus"})).await;
@@ -126,9 +141,11 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         superseded.commit(|_| panic!("stop must cancel a tune that has not committed"));
         assert_eq!(response(stop).await, json!({"ok": true, "result": {"_tag": "stopped"}}));
         assert_eq!(response(tune).await, json!({"ok": false, "error": {"_tag": "timeout"}}));
-        assert_eq!(rpc(&socket, TOKEN, json!({"_tag": "snapshot"})).await,
+        let stopped = rpc(&socket, TOKEN, json!({"_tag": "snapshot"})).await;
+        assert_eq!(stopped,
             json!({"ok": true, "result": {"_tag": "snapshot", "channelName": null,
                 "diagnostics": null, "guide": expected["result"]["guide"]}}));
+        assert_private(&stopped.to_string(), &base);
 
         shutdown.send(()).unwrap();
         server.await.unwrap().unwrap();
@@ -138,8 +155,42 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
     });
 }
 
+/// A whole response holds neither a Playback Source nor the Hub's host or
+/// token.
+fn assert_private(response: &str, base: &str) {
+    for private in ["private-playback-source", base, HUB_HOST, HUB_TOKEN] {
+        assert!(!response.contains(private), "{private}");
+    }
+}
+
+fn save_hub(data: &std::path::Path) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let catalog = sparrow_installed_catalog::InstalledCatalog::prepare(data)
+            .unwrap()
+            .finish_open()
+            .await
+            .unwrap();
+        let address = format!("https://{HUB_HOST}");
+        let settings =
+            sparrow_installed_catalog::HubSettings::from_draft(None, &address, HUB_TOKEN).unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a saved Hub is seeded before the app starts"
+        )]
+        let _ = catalog.save_hub_settings(settings).await.unwrap();
+    });
+}
+
 #[test]
 fn the_guide_object_names_home_and_its_focus() {
+    const OFF: HubDiagnostics = HubDiagnostics {
+        state: "off",
+        contact_age_seconds: None,
+    };
     let home = GuideDiagnostics {
         screen: "home",
         home: HomeDiagnostics {
@@ -158,12 +209,20 @@ fn the_guide_object_names_home_and_its_focus() {
         ..GuideDiagnostics::default()
     };
     assert_eq!(
-        guide_json(&home),
+        guide_json(&home, OFF),
         json!({
             "screen": "home", "homeState": "ready", "focus": "home:nextUp:2:more", "channel": 7,
             "rows": {"forYou": 1, "watched": 4, "startedRecently": 0, "nextUp": 3, "later": 2},
-            "history": "ready",
+            "history": "ready", "hub": {"state": "off", "contactAgeSeconds": null},
         })
+    );
+    let connected = HubDiagnostics {
+        state: "ok",
+        contact_age_seconds: Some(180),
+    };
+    assert_eq!(
+        guide_json(&home, connected)["hub"],
+        json!({"state": "ok", "contactAgeSeconds": 180})
     );
     let sheet = GuideDiagnostics {
         home: HomeDiagnostics {
@@ -172,14 +231,14 @@ fn the_guide_object_names_home_and_its_focus() {
         },
         ..home
     };
-    assert_eq!(guide_json(&sheet)["focus"], "home:carriers:1:0");
+    assert_eq!(guide_json(&sheet, OFF)["focus"], "home:carriers:1:0");
     let guide = GuideDiagnostics {
         screen: "guide",
         focus: Some("Channel"),
         channel: Some(4),
         ..home
     };
-    assert_eq!(guide_json(&guide)["focus"], "Channel");
+    assert_eq!(guide_json(&guide, OFF)["focus"], "Channel");
 }
 
 async fn accept(intents: &mut mpsc::Receiver<Intent>) -> Intent {
