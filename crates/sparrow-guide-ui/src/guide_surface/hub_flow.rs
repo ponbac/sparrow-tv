@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     DraftField, DraftForm, DraftStatus, FieldEdit, SourceEvent,
-    guide_view::{HubPanel, HubSection, SourceFocus},
+    guide_view::{HubPanel, HubSection, ShareLine, SourceFocus},
 };
 
 const DRAFT_FAILED: &str = "Couldn’t open the Hub settings.";
@@ -22,6 +22,30 @@ const SAVE_FAILED: &str = "Couldn’t save the Hub settings.";
 const REMOVE_FAILED: &str = "Couldn’t remove the Hub.";
 const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
 const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
+pub(super) const SHARE_OFF: &str = "Sends this device’s viewings to the Hub, including those already \
+     recorded. Nothing is sent while this is off.";
+pub(super) const SHARE_ON: &str = "Turning this off stops sending; what was sent stays on the Hub.";
+pub(super) const CLEAR_SHARED: &str = "Viewings already sent to the Hub stay there, and an upload \
+     already under way may still arrive.";
+const SHARE_FAILED: &str = "Couldn’t change watch history sharing.";
+/// Turning sharing off took effect, but the disk may not keep it.
+const SHARE_OFF_UNCERTAIN: &str = "Sharing is off, but it may come back on after a restart.";
+/// No id for this device could be read or kept, so none is made up. Test
+/// and Sport still reach the Hub, so it names only Watch History.
+const DEVICE_UNKNOWN: &str =
+    "No watch history is sent: this device’s Hub details couldn’t be read or saved.";
+
+/// A change of sharing pressed in one sheet, as its answer finds it.
+#[derive(Clone, Copy)]
+struct SharePress {
+    sheet: u64,
+    /// The sheet's share press count after this press.
+    press: u64,
+    /// The sheet's Save and Remove press count at this press: one pressed
+    /// since speaks for itself.
+    hub_press: u64,
+    on: bool,
+}
 
 /// A Remove pressed in one sheet, as its completion finds it.
 #[derive(Clone, Copy)]
@@ -101,6 +125,7 @@ impl HubDraft {
     /// What the section paints, noting the revision it shows.
     pub(super) fn panel(source: &SourceFlow, state: &HubState) -> HubPanel {
         source.hub_painted.set(state.revision());
+        source.sharing_painted.set(state.sharing().is_some());
         let draft = source.hub.get();
         HubPanel {
             section: source.hub_section(state),
@@ -113,6 +138,8 @@ impl HubDraft {
             has_token: draft.is_some_and(|draft| draft.has_token),
             saving: draft.is_some_and(|draft| draft.pending.is_some()),
             remove_armed: source.armed(SourceFocus::HubRemove),
+            sharing: state.sharing().is_some(),
+            share_line: share_line(state),
             failure: source.hub_failure(),
         }
     }
@@ -129,14 +156,55 @@ fn status_line(state: &HubState) -> String {
         HubStatus::Checking(HubChecking::Saved) => format!("Checking {host}…"),
         HubStatus::Unchecked => format!("Set up for {host}. Not checked yet."),
         HubStatus::Connected => format!("Connected to {host}."),
-        // Nothing retries in this version, so the line does not promise it.
-        HubStatus::Failed(HubError::Unreachable) => "Can’t reach the Hub.".to_owned(),
-        HubStatus::Failed(HubError::Refused) => {
-            "The Hub refused this device’s token. Set it up again.".to_owned()
-        }
-        HubStatus::Failed(HubError::Misconfigured) => MISCONFIGURED.to_owned(),
-        HubStatus::Failed(HubError::Unexpected) => UNEXPECTED.to_owned(),
+        HubStatus::Failed(error) => failure_line(error).to_owned(),
     }
+}
+
+/// What the section says of a failure, on its status line and under Share
+/// watch history alike.
+const fn failure_line(error: HubError) -> &'static str {
+    match error {
+        // No retry is promised: the Hub is asked again only while sharing
+        // is on, on the upload backoff, or when the owner presses Test.
+        HubError::Unreachable => "Can’t reach the Hub.",
+        HubError::Refused => "The Hub refused this device’s token. Set it up again.",
+        HubError::Misconfigured => MISCONFIGURED,
+        HubError::Unexpected => UNEXPECTED,
+    }
+}
+
+/// The line under Share watch history: what turning it on does, why
+/// sending stopped, or that nothing was sent yet. Why sending stopped is
+/// the share's own reason, never what the status line above already says
+/// (see `HubSharingStatus::failed`).
+///
+/// It carries no age: nothing repaints the sheet as one grows, and an age
+/// that is not kept current is a false statement.
+fn share_line(state: &HubState) -> ShareLine {
+    let line = |text: &str, failed| ShareLine {
+        text: text.to_owned(),
+        failed,
+    };
+    let Some(sharing) = state.sharing() else {
+        return line(SHARE_OFF, false);
+    };
+    if sharing.device_unknown() {
+        return line(DEVICE_UNKNOWN, true);
+    }
+    if let Some(error) = sharing.failed() {
+        return line(failure_line(error), true);
+    }
+    // Something sent before a restart counts: the Hub's account of it is
+    // kept.
+    if sharing.sent_age().is_none() && !sharing.accounted() {
+        return line(&format!("Nothing sent yet. {SHARE_ON}"), false);
+    }
+    line(SHARE_ON, false)
+}
+
+/// The line Clear gains while Watch History is shared with the Hub.
+pub(super) fn clear_line(state: &HubState) -> Option<&'static str> {
+    state.sharing().map(|_| CLEAR_SHARED)
 }
 
 /// What a Save that stored nothing says, and the field that needs a change.
@@ -342,6 +410,73 @@ impl GuideSurface {
         };
         let tested = self.catalog.hub().map(|hub| hub.test());
         source.say(tested.is_none().then_some("Couldn’t test the Hub."));
+    }
+
+    /// Turns sharing Watch History with the Hub the section last painted
+    /// the other way from how it painted it. The Hub's state shows the
+    /// change once it is written; the sheet says only when it could not be
+    /// made, or may not be kept. Asking for what already holds is no
+    /// failure, so a second press before the repaint does no harm. Whether
+    /// the press is taken at all is the Hub's to say: not while a Save or
+    /// Remove waits, from any sheet.
+    pub(super) fn share_history(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.source.as_mut() else {
+            return;
+        };
+        let on = !source.sharing_painted.get();
+        let painted = source.hub_painted.get();
+        let Some(hub) = self.catalog.hub() else {
+            source.say(Some(SHARE_FAILED));
+            return;
+        };
+        let Some(shared) = hub.share_history(painted, on) else {
+            return;
+        };
+        source.say(None);
+        source.share_presses += 1;
+        let pressed = SharePress {
+            sheet: source.sheet,
+            press: source.share_presses,
+            hub_press: source.hub_presses,
+            on,
+        };
+        cx.spawn(async move |view, cx| {
+            let shared = shared.await.and_then(Result::ok);
+            let _ = view.update(cx, |view, cx| view.share_answered(pressed, shared, cx));
+        })
+        .detach();
+    }
+
+    /// What a change of sharing pressed as `pressed` came to: `None`, it
+    /// was not made. Only the latest press in the sheet speaks, and not
+    /// over a Save or Remove pressed since, so a failure an earlier press
+    /// met never shows beside the state a later one made. The state the
+    /// Hub published is taken in first, so the sentence and the control
+    /// change together.
+    fn share_answered(
+        &mut self,
+        pressed: SharePress,
+        shared: Option<Durability>,
+        cx: &mut Context<Self>,
+    ) {
+        self.take_published_hub_state(cx);
+        let Some(source) = self.source.as_mut().filter(|source| {
+            source.presentation == Presentation::Sheet
+                && source.sheet == pressed.sheet
+                && source.share_presses == pressed.press
+                && source.hub_presses == pressed.hub_press
+        }) else {
+            return;
+        };
+        let line = match shared {
+            None => SHARE_FAILED,
+            Some(Durability::Uncertain) if !pressed.on => SHARE_OFF_UNCERTAIN,
+            // On is on now; should a restart lose it, the switch shows
+            // off, which is what the disk then holds.
+            Some(Durability::Durable | Durability::Uncertain) => return,
+        };
+        source.say(Some(line));
+        cx.notify();
     }
 
     /// Asks the host to hand over the Hub draft for Save and test. The Save

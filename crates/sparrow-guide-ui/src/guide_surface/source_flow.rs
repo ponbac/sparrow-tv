@@ -17,7 +17,10 @@ use sparrow_tv_guide::{
     setup::{CatalogProgress, DraftView, SetupField, SetupMessage},
 };
 
-use super::{GuideSurface, HubDiagnostics, hub_flow::HubDraft};
+use super::{
+    GuideSurface, HubDiagnostics,
+    hub_flow::{self, HubDraft},
+};
 use sparrow_hub_client::{HubRevision, HubState};
 use sparrow_installed_catalog::{SavedSourceLocations, WatchHistoryState};
 
@@ -76,9 +79,15 @@ pub(super) struct SourceFlow {
     /// The Hub revision the sheet last painted. A Save is pressed on the
     /// settings shown, not on a state that has not reached the screen.
     pub(super) hub_painted: Cell<HubRevision>,
+    /// Whether the sheet last painted Share watch history on: a press asks
+    /// for the other, whatever reached the Hub's state since.
+    pub(super) sharing_painted: Cell<bool>,
     /// Counts Save and Remove presses on the Hub in this sheet, so a
     /// removal that finishes after a later press leaves that press alone.
     pub(super) hub_presses: u64,
+    /// Counts presses of Share watch history in this sheet, so only the
+    /// latest one's answer speaks.
+    pub(super) share_presses: u64,
     /// The Hub form's own draft. Only the sheet has one.
     pub(super) hub: HubSlot,
 }
@@ -260,6 +269,7 @@ impl SourceFlow {
             diagnostics: self.diagnostics.as_deref(),
             hub: self.hub_section(hub),
             hub_failure: self.hub_failure().is_some(),
+            history_shared: hub.sharing().is_some(),
         }
     }
 
@@ -612,7 +622,9 @@ impl GuideSurface {
             armed: None,
             pointer_press: false,
             hub_painted: Cell::new(HubState::LOADING.revision()),
+            sharing_painted: Cell::new(false),
             hub_presses: 0,
+            share_presses: 0,
             hub: HubSlot(None),
         });
         if !requested && let Some(source) = self.source.as_mut() {
@@ -720,6 +732,7 @@ impl GuideSurface {
                 status: status.as_deref(),
                 ambient: self.ambient_light(),
                 clear_control: source.clear_control(&self.watch_history),
+                history_line: hub_flow::clear_line(&self.hub),
                 update: &self.update,
                 focus: source.focus,
                 editing: source.editing(),
@@ -1067,7 +1080,7 @@ impl GuideSurface {
             ScreenKey::Arrow(direction) => {
                 source.scroll = None;
                 let paired = guide_view::hub_actions_paired(sheet);
-                let rows: [(&[SourceFocus], bool); 18] = [
+                let rows: [(&[SourceFocus], bool); 19] = [
                     (&[SourceFocus::Close], true),
                     (&[SourceFocus::Backdrop], true),
                     (&[SourceFocus::Ambient], true),
@@ -1085,6 +1098,7 @@ impl GuideSurface {
                         &[SourceFocus::HubRemove],
                         hub.shows(SourceFocus::HubRemove) && !paired,
                     ),
+                    (&[SourceFocus::HubShare], hub.shows(SourceFocus::HubShare)),
                     (
                         &[SourceFocus::HubAddress],
                         hub.shows(SourceFocus::HubAddress),
@@ -1116,6 +1130,7 @@ impl GuideSurface {
                 SourceFocus::HubRemove if hub == HubSection::Saved => self.arm_confirmation(cx),
                 SourceFocus::HubSetUp => self.reveal_hub_form(),
                 SourceFocus::HubTest => self.test_hub(),
+                SourceFocus::HubShare if hub == HubSection::Saved => self.share_history(cx),
                 SourceFocus::HubSave => self.submit_hub_draft(),
                 SourceFocus::Update if update_enabled => self.activate_update(),
                 SourceFocus::Refresh if configured => self.request_source_refresh(cx),
@@ -1505,6 +1520,8 @@ fn safe_source_diagnostics(
     lines.push(format!("hub.state={}", hub.state));
     lines.push(format!("hub.contact-age-seconds={}", hub.age()));
     lines.push(format!("hub.sports={}", hub.sports));
+    lines.push(format!("hub.sharing={}", hub.sharing()));
+    lines.push(format!("hub.sent-age-seconds={}", hub.sent_age()));
     lines.join("\n")
 }
 

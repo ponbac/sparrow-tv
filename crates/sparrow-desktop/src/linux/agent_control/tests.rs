@@ -194,6 +194,8 @@ fn the_guide_object_names_home_and_its_focus() {
         state: "off",
         contact_age_seconds: None,
         sports: 0,
+        sharing: false,
+        sent_age_seconds: None,
     };
     let home = GuideDiagnostics {
         screen: "home",
@@ -218,17 +220,26 @@ fn the_guide_object_names_home_and_its_focus() {
         json!({
             "screen": "home", "homeState": "ready", "focus": "home:nextUp:2:more", "channel": 7,
             "rows": {"forYou": 1, "watched": 4, "startedRecently": 0, "nextUp": 3, "later": 2},
-            "history": "ready", "hub": {"state": "off", "contactAgeSeconds": null, "sports": 0},
+            "history": "ready",
+            "hub": {
+                "state": "off", "contactAgeSeconds": null, "sports": 0,
+                "sharing": false, "sentAgeSeconds": null,
+            },
         })
     );
     let connected = HubDiagnostics {
         state: "ok",
         contact_age_seconds: Some(180),
         sports: 3,
+        sharing: true,
+        sent_age_seconds: Some(42),
     };
     assert_eq!(
         guide_json(&home, connected)["hub"],
-        json!({"state": "ok", "contactAgeSeconds": 180, "sports": 3})
+        json!({
+            "state": "ok", "contactAgeSeconds": 180, "sports": 3,
+            "sharing": true, "sentAgeSeconds": 42,
+        })
     );
     let sheet = GuideDiagnostics {
         home: HomeDiagnostics {

@@ -605,7 +605,7 @@ fn phase_name(snapshot: &TvPlaybackSnapshot) -> &'static str {
 
 /// The shown screen, Home and the Hub, as allowlisted names, counts and a
 /// Channel Number. Never Event, service, Channel or Watch History text, and
-/// never the Hub's address or token.
+/// never the Hub's address, its token or this device's id there.
 fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics) -> Value {
     let rows: serde_json::Map<String, Value> = guide
         .home_rows()
@@ -623,6 +623,8 @@ fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics) -> Value {
             "state": hub.state,
             "contactAgeSeconds": hub.contact_age_seconds,
             "sports": hub.sports,
+            "sharing": hub.sharing,
+            "sentAgeSeconds": hub.sent_age_seconds,
         },
     })
 }

@@ -92,6 +92,10 @@ pub struct HubDiagnostics {
     pub contact_age_seconds: Option<u64>,
     /// Home's cards drawn with a Sport label.
     pub sports: u16,
+    /// Whether this device shares its Watch History with the Hub.
+    pub sharing: bool,
+    /// Whole seconds since an upload last succeeded in this run.
+    pub sent_age_seconds: Option<u64>,
 }
 
 impl HubDiagnostics {
@@ -100,6 +104,10 @@ impl HubDiagnostics {
             state: state.status().name(),
             contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
             sports,
+            sharing: state.sharing().is_some(),
+            sent_age_seconds: (state.sharing())
+                .and_then(|sharing| sharing.sent_age())
+                .map(|age| age.as_secs()),
         }
     }
 
@@ -109,13 +117,28 @@ impl HubDiagnostics {
             .map_or_else(|| "none".to_owned(), |age| age.to_string())
     }
 
+    /// Whether sharing is on, as Copy diagnostics and the Activity dump
+    /// write it.
+    const fn sharing(self) -> &'static str {
+        if self.sharing { "on" } else { "off" }
+    }
+
+    /// The age of the last upload, as Copy diagnostics and the Activity
+    /// dump write it.
+    fn sent_age(self) -> String {
+        self.sent_age_seconds
+            .map_or_else(|| "none".to_owned(), |age| age.to_string())
+    }
+
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(&self) -> String {
         format!(
-            "hub={} hub_age={} hub_sports={}",
+            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={}",
             self.state,
             self.age(),
-            self.sports
+            self.sports,
+            self.sharing(),
+            self.sent_age(),
         )
     }
 }
