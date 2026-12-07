@@ -13,12 +13,14 @@ use thiserror::Error;
 use url::Url;
 
 mod events;
+mod hub;
 mod profile;
 mod programmes;
 mod text;
 mod watched;
 
 pub use events::{EventCarrier, EventKey, EventQuery, EventSides, EventSummary};
+pub use hub::{EventText, Sport, SportAnswer, SportsFailure, SportsOutcome};
 pub use profile::{CarriedEvent, ChannelProfile};
 use programmes::parse_instant;
 pub use programmes::{

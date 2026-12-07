@@ -3,7 +3,8 @@
 //! A Hub is a service the owner runs for themselves. Sparrow works fully
 //! without one: nothing here runs on the way to the first frame, a tune, a
 //! catalog refresh, a clear or shutdown. The only requests are the check on
-//! Save and on Test, and at most one after start-up.
+//! Save and on Test, at most one after start-up, and the enrich requests
+//! Home asks for, one at a time.
 
 mod transport;
 
@@ -48,7 +49,7 @@ mod settings {
 
     use sparrow_installed_catalog::HubSettings;
 
-    use crate::{HubCheck, HubError, HubRevision};
+    use crate::{HubCheck, HubError, HubPermit, HubRevision};
 
     pub(crate) enum Setup {
         Loading,
@@ -65,12 +66,22 @@ mod settings {
     pub(crate) struct Settings {
         setup: Setup,
         revision: u64,
+        /// The Hub refused the saved token, to a check or to an enrich
+        /// request. Only different settings or a check that succeeds clear
+        /// it; a check that fails otherwise leaves it.
+        refused: bool,
+        /// How many refusals a check that succeeded cleared. With the
+        /// revision it names the permit, so leave given again for the same
+        /// settings is a new permit.
+        cleared: u64,
     }
 
     impl Settings {
         pub(crate) const LOADING: Self = Self {
             setup: Setup::Loading,
             revision: 0,
+            refused: false,
+            cleared: 0,
         };
 
         pub(crate) const fn setup(&self) -> &Setup {
@@ -113,6 +124,7 @@ mod settings {
             };
             if differs {
                 self.revision += 1;
+                self.refused = false;
             }
             self.setup = match settings {
                 Some(settings) => Setup::Saved {
@@ -139,11 +151,30 @@ mod settings {
                 *check = match result {
                     Ok(()) => {
                         *last_contact = Some(answered);
+                        if self.refused {
+                            self.refused = false;
+                            self.cleared += 1;
+                        }
                         HubCheck::Connected
                     }
-                    Err(error) => HubCheck::Failed(error),
+                    Err(error) => {
+                        self.refused |= error == HubError::Refused;
+                        HubCheck::Failed(error)
+                    }
                 };
             }
+        }
+
+        /// Leave to ask the saved Hub about Events: a Hub is saved and has
+        /// not refused its token. It is the same while those facts hold,
+        /// whatever else happens, a Save that fails or saves these same
+        /// settings included.
+        pub(crate) fn permit(&self) -> Option<HubPermit> {
+            self.saved_settings().filter(|_| !self.refused)?;
+            Some(HubPermit {
+                revision: self.revision(),
+                cleared: self.cleared,
+            })
         }
     }
 }
@@ -155,6 +186,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use sparrow_core::{EventText, SportsFailure, SportsOutcome};
 pub use sparrow_installed_catalog::{Durability, HubDraftError};
 use sparrow_installed_catalog::{
     HubAddress, HubSettings, HubSettingsUnavailable, InstalledCatalog,
@@ -167,8 +199,8 @@ use tokio::{
 
 use presses::{Press, Presses};
 use settings::{Settings, Setup};
-use transport::HubClient;
 pub use transport::HubError;
+use transport::{EnrichBody, EnrichError, HubClient};
 
 /// How the device's connection to its Hub stands, as diagnostics name it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -276,6 +308,7 @@ pub struct HubState {
     setup: HubSetup,
     activity: HubActivity,
     revision: HubRevision,
+    permit: Option<HubPermit>,
 }
 
 impl HubState {
@@ -283,6 +316,7 @@ impl HubState {
         setup: HubSetup::Loading,
         activity: HubActivity::Idle,
         revision: HubRevision(0),
+        permit: None,
     };
 
     /// No Hub, as when the settings cannot be read or the client cannot start.
@@ -290,7 +324,14 @@ impl HubState {
         setup: HubSetup::Off,
         activity: HubActivity::Idle,
         revision: HubRevision(1),
+        permit: None,
     };
+
+    /// The saved Hub that may be asked, while it has not refused its
+    /// token: see [`HubPermit`].
+    pub const fn permit(&self) -> Option<HubPermit> {
+        self.permit
+    }
 
     /// The saved settings this state describes. A Save press carries the
     /// revision the sheet showed.
@@ -344,6 +385,36 @@ impl HubState {
 pub struct HubSavePress {
     press: Press,
     shown: HubRevision,
+}
+
+/// Which saved Hub answers, while it may: a Hub is saved and has not
+/// refused its token, and two requests under one permit read the same
+/// answer to that. New settings, or a refusal a check cleared, give a new
+/// permit, so a holder of an older one starts over; a Save that fails or
+/// saves the same settings does not. A Save or Remove waiting is not part
+/// of it: [`Hub::enrich`] turns a request away then, and the permit stands.
+/// Requests and their answers are bound to the permit they were asked
+/// under.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HubPermit {
+    revision: HubRevision,
+    cleared: u64,
+}
+
+/// What an enrich request found: an answer for each Event the Hub settled
+/// or rejected, filed under that Event's text, or why it found none.
+#[derive(Debug)]
+pub struct Enriched {
+    permit: HubPermit,
+    outcome: SportsOutcome,
+}
+
+impl Enriched {
+    /// The answers, when `followed` is the permit the request was asked
+    /// under. `None` for an answer to a Hub its receiver no longer follows.
+    pub fn outcome_for(self, followed: HubPermit) -> Option<SportsOutcome> {
+        (self.permit == followed).then_some(self.outcome)
+    }
 }
 
 /// Why a Save did not store the new settings.
@@ -417,6 +488,7 @@ impl Store for Arc<InstalledCatalog> {
 pub struct Hub {
     shared: Arc<Shared>,
     runtime: Option<Runtime>,
+    client: HubClient,
 }
 
 struct Shared {
@@ -434,6 +506,10 @@ struct Model {
     presses: Presses,
     /// The running request, which a press ends.
     request: Option<Request>,
+    /// The running enrich request, which a press or new settings end. It
+    /// runs beside the worker's commands, never behind them.
+    enrichment: Option<Enrichment>,
+    next_enrichment: u64,
     /// Remove commands queued or running.
     removals: usize,
     /// Save and Remove commands queued or running. A check of the saved
@@ -446,6 +522,34 @@ struct Model {
 struct Request {
     target: HubChecking,
     abort: AbortHandle,
+}
+
+struct Enrichment {
+    id: u64,
+    /// The permit it was asked under. It ends when that is not the
+    /// permit any more.
+    permit: HubPermit,
+    abort: AbortHandle,
+}
+
+/// Clears the enrichment slot when the task holding it ends, unless a
+/// newer request took it.
+struct EnrichmentSlot {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Drop for EnrichmentSlot {
+    fn drop(&mut self) {
+        let mut model = self.shared.model();
+        if model
+            .enrichment
+            .as_ref()
+            .is_some_and(|running| running.id == self.id)
+        {
+            model.enrichment = None;
+        }
+    }
 }
 
 enum Command {
@@ -504,11 +608,47 @@ impl Model {
     }
 
     /// A Save or Remove press: the newest from now on. The running request
-    /// ends.
+    /// and the running enrich request end.
     fn press(&mut self) -> Press {
         let press = self.presses.press();
         self.end_request(|_| true);
+        self.end_enrichment();
         press
+    }
+
+    fn end_enrichment(&mut self) {
+        if let Some(enrichment) = self.enrichment.take() {
+            enrichment.abort.abort();
+        }
+    }
+
+    /// The one way the saved settings are replaced. A request asked under
+    /// another permit ends in the same step.
+    fn replace_settings(&mut self, settings: Option<HubSettings>, connected_at: Option<Instant>) {
+        self.settings.replace_settings(settings, connected_at);
+        self.end_stale_enrichment();
+    }
+
+    /// The one way a check is recorded. A request asked under a permit the
+    /// check withdrew ends in the same step.
+    fn record_check(&mut self, result: Result<(), HubError>, answered: Instant) {
+        self.settings.record_check(result, answered);
+        self.end_stale_enrichment();
+    }
+
+    /// Ends the running enrich request unless it was asked under the
+    /// permit now. Run wherever the permit can change, it is what lets a
+    /// request that still holds its slot read its answer as the saved
+    /// Hub's.
+    fn end_stale_enrichment(&mut self) {
+        let permit = self.settings.permit();
+        if self
+            .enrichment
+            .as_ref()
+            .is_some_and(|running| Some(running.permit) != permit)
+        {
+            self.end_enrichment();
+        }
     }
 
     /// Ends the running request if `ends` says so of its target.
@@ -566,6 +706,8 @@ impl Hub {
                 settings: Settings::LOADING,
                 presses: Presses::default(),
                 request: None,
+                enrichment: None,
+                next_enrichment: 0,
                 removals: 0,
                 changes: 0,
                 pending: 0,
@@ -575,7 +717,7 @@ impl Hub {
         let worker = Worker {
             shared: Arc::clone(&shared),
             store: Box::new(store),
-            client,
+            client: client.clone(),
             requests: runtime.handle().clone(),
         };
         worker_runtime.spawn(worker.run(queue));
@@ -583,7 +725,88 @@ impl Hub {
         Some(Self {
             shared,
             runtime: Some(runtime),
+            client,
         })
+    }
+
+    /// Asks the saved Hub which Sport each of `events` is, packing as many
+    /// of the first ones as one request holds: how many, and the answer.
+    /// `None`, with nothing sent, unless `permit` is the permit now (see
+    /// [`HubState::permit`]), no Save or Remove is queued or running, and
+    /// no enrich request is running: the caller backs off and asks again.
+    ///
+    /// The request runs on the Hub's own runtime, beside the worker's
+    /// commands, and takes the settings in the locked step that checks the
+    /// permit. A Save or Remove press ends it, as does a Save entering the
+    /// queue or anything that withdraws its permit; the future then
+    /// resolves to `None`, as it does when the Hub stops. A refused token
+    /// marks the saved Hub refused, as a check would.
+    pub fn enrich(
+        &self,
+        permit: HubPermit,
+        events: &[EventText],
+    ) -> Option<(usize, impl Future<Output = Option<Enriched>> + Send + use<>)> {
+        let body = EnrichBody::pack(events)?;
+        let sent = body.events();
+        let asked = events[..sent].to_vec();
+        let runtime = self.runtime.as_ref()?.handle();
+        let mut model = self.shared.model();
+        let admitted = model.running()
+            && model.changes == 0
+            && model.enrichment.is_none()
+            && model.settings.permit() == Some(permit);
+        if !admitted {
+            return None;
+        }
+        let settings = model.settings.saved_settings()?.clone();
+        let client = self.client.clone();
+        let id = model.next_enrichment;
+        model.next_enrichment += 1;
+        let shared = Arc::clone(&self.shared);
+        let task = runtime.spawn(async move {
+            // Frees the slot however the task ends, a panic included.
+            let _slot = EnrichmentSlot {
+                shared: Arc::clone(&shared),
+                id,
+            };
+            let outcome = client.enrich(&settings, body).await;
+            let mut model = shared.model();
+            // A press or new settings took the request when they ended it.
+            if model
+                .enrichment
+                .as_ref()
+                .is_none_or(|running| running.id != id)
+            {
+                return None;
+            }
+            // The slot is still this request's, so its permit is still the
+            // permit: the permit changes only where `Model` replaces the
+            // settings or records a check, and both end a request asked
+            // under another permit in the same locked step. `publish`
+            // asserts it, where a break fails a test.
+            model.enrichment = None;
+            let outcome = match outcome {
+                Ok(answers) => Ok(answers
+                    .into_iter()
+                    .map(|(index, answer)| (asked[index].clone(), answer))
+                    .collect()),
+                Err(EnrichError::Refused) => {
+                    // A refusal speaks of the token the request carried,
+                    // which, the permit being current, is the saved one.
+                    model.record_check(Err(HubError::Refused), Instant::now());
+                    shared.publish(&model);
+                    Err(SportsFailure::UNSTATED)
+                }
+                Err(EnrichError::Failed { wait }) => Err(SportsFailure { wait }),
+            };
+            Some(Enriched { permit, outcome })
+        });
+        model.enrichment = Some(Enrichment {
+            id,
+            permit,
+            abort: task.abort_handle(),
+        });
+        Some((sent, async move { task.await.ok().flatten() }))
     }
 
     /// Checks the saved settings, when nothing else is queued or running.
@@ -657,6 +880,10 @@ impl Hub {
         }) {
             model.changes += 1;
             model.end_request(|target| target == HubChecking::Saved);
+            // An enrich request admitted between the press and the draft
+            // ends here: it would otherwise talk to the old Hub until the
+            // write, and its answer could land on the new settings.
+            model.end_enrichment();
             self.shared.publish(&model);
         }
         drop(model);
@@ -715,6 +942,18 @@ impl Shared {
     }
 
     fn publish(&self, model: &Model) {
+        // Every change of permit is published, and every one ends an enrich
+        // request asked under another permit in the same locked step (see
+        // `Model::end_stale_enrichment`), which is what lets a request that
+        // still holds its slot take its answer, a refusal included, as the
+        // saved Hub's. Asserted here, on the thread that changed the
+        // settings, rather than in the request's task, where a panic would
+        // read as an ended request.
+        debug_assert!(
+            (model.enrichment.as_ref())
+                .is_none_or(|running| Some(running.permit) == model.settings.permit()),
+            "an enrich request outlived its permit"
+        );
         let setup = match model.settings.setup() {
             Setup::Loading => HubSetup::Loading,
             Setup::Off => HubSetup::Off,
@@ -732,6 +971,7 @@ impl Shared {
             setup,
             activity: model.activity(),
             revision: model.settings.revision(),
+            permit: model.settings.permit(),
         });
     }
 }
@@ -753,6 +993,7 @@ impl Drop for Worker {
         let mut model = self.shared.model();
         model.commands = None;
         model.end_request(|_| true);
+        model.end_enrichment();
         model.removals = 0;
         self.shared.publish(&model);
     }
@@ -782,9 +1023,7 @@ impl SaveEnd {
                 durability,
                 press,
             } => {
-                model
-                    .settings
-                    .replace_settings(Some(candidate), Some(connected_at));
+                model.replace_settings(Some(candidate), Some(connected_at));
                 Some(if model.presses.is_newest(&press) {
                     Ok(durability)
                 } else {
@@ -802,7 +1041,7 @@ impl Worker {
             match command {
                 Command::Load => {
                     let settings = self.load().await;
-                    self.done(|model| model.settings.replace_settings(settings, None));
+                    self.done(|model| model.replace_settings(settings, None));
                 }
                 Command::Check { asked } => {
                     self.check_saved(Some(asked)).await;
@@ -829,7 +1068,7 @@ impl Worker {
                     let removed = self.store.remove().await;
                     self.done_and_reply(reply, |model| {
                         if removed.is_ok() {
-                            model.settings.replace_settings(None, None);
+                            model.replace_settings(None, None);
                         }
                         model.changes -= 1;
                         model.removals -= 1;
@@ -909,7 +1148,7 @@ impl Worker {
                 HubChecking::Saved,
                 &asked,
                 |model, result, answered| {
-                    model.settings.record_check(result, answered);
+                    model.record_check(result, answered);
                 },
             )
             .await;
@@ -944,7 +1183,7 @@ impl Worker {
                     // A check of the saved settings is the saved Hub's check
                     // too, whatever the write then does.
                     if model.settings.saved_settings() == Some(&candidate) {
-                        model.settings.record_check(result, answered);
+                        model.record_check(result, answered);
                     }
                     result.map(|()| answered)
                 },

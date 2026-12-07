@@ -70,6 +70,8 @@ const guide = z.object({
         "unexpected",
       ]),
       contactAgeSeconds: count.nullable(),
+      // Absent from an app from before Sport on Home.
+      sports: count.optional(),
     })
     .optional(),
 });

@@ -2,12 +2,14 @@
 //! actions, its reads, and Watch History as it ranks it.
 
 use gpui::{Context, Window};
-use sparrow_core::CatalogAccess;
+use sparrow_core::{CatalogAccess, SportsFailure};
+use sparrow_hub_client::Enriched;
 use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_tv_guide::{
     guide_screen::{ScreenKey, ToolbarFocus},
     home::{
-        HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeScreen, Viewed, ViewedSubject,
+        HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeScreen, SportsRead, Viewed,
+        ViewedSubject,
     },
 };
 
@@ -239,8 +241,100 @@ impl GuideSurface {
                     let run = move |core: &CatalogAccess| read.run(core);
                     self.dispatch_home_read(run, unavailable, HomeScreen::watched_completed, cx);
                 }
+                HomeRead::Sports(read) => self.dispatch_sports_read(read, cx),
             }
         }
+        self.arm_sports_timer(cx);
+    }
+
+    /// Home asks under the Hub's permit, or without one fails at once,
+    /// having sent nothing. The answer counts only under the permit Home
+    /// follows when it arrives.
+    fn dispatch_sports_read(&mut self, read: SportsRead, cx: &Context<Self>) {
+        let request = (self.hub.permit().zip(self.catalog.hub()))
+            .and_then(|(permit, hub)| hub.enrich(permit, read.events()));
+        let Some((sent, request)) = request else {
+            let now = cx.background_executor().now();
+            let failed = read.completed(0, Err(SportsFailure::UNSTATED));
+            self.home.sports_completed(failed, now);
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let enriched = request.await;
+            let _ = view.update(cx, |view, cx| {
+                view.sports_read_finished(read, sent, enriched, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Hands Home what the Hub made of `read`, whose first `sent` Events the
+    /// request held, which counts only under the permit Home follows now;
+    /// `None` when the request ended unanswered.
+    pub(super) fn sports_read_finished(
+        &mut self,
+        read: SportsRead,
+        sent: usize,
+        enriched: Option<Enriched>,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = (enriched.zip(self.hub.permit()))
+            .and_then(|(enriched, followed)| enriched.outcome_for(followed));
+        let completion = read.completed(sent, outcome.unwrap_or(Err(SportsFailure::UNSTATED)));
+        let before = self.home.revision();
+        let now = cx.background_executor().now();
+        self.home.sports_completed(completion, now);
+        if self.home.revision() == before {
+            // Nothing drawn changed: no repaint, and so the timer is
+            // armed here.
+            self.arm_sports_timer(cx);
+        } else {
+            self.sync_view(cx);
+        }
+    }
+
+    /// Keeps the one timer Home wants for its Sports reads, set for what
+    /// remains of Home's deadline on the executor's monotonic clock, and
+    /// none before the first frame or while the surface is inactive: shown
+    /// again, it is set for what then remains. Only this timer starts a
+    /// Sports read. Each dispatch of Home's reads, and so each frame, keeps
+    /// it.
+    pub(super) fn arm_sports_timer(&mut self, cx: &Context<Self>) {
+        let now = cx.background_executor().now();
+        let wanted = (self.activation.is_some() && self.arrival.presented)
+            .then(|| self.home.arm_sports_timer(now))
+            .flatten();
+        if self.sports_timer.as_ref().map(|(at, _)| *at) == wanted {
+            return;
+        }
+        self.sports_timer = wanted.map(|at| {
+            let task = cx.spawn(async move |view, cx| {
+                // What remains is measured when the task first runs, not
+                // when it was made.
+                let executor = cx.background_executor();
+                executor
+                    .timer(at.saturating_duration_since(executor.now()))
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    view.sports_timer = None;
+                    let now = cx.background_executor().now();
+                    view.home.sports_timer_fired(now);
+                    view.dispatch_home_reads(cx);
+                });
+            });
+            (at, task)
+        });
+    }
+
+    /// Home follows the Hub's permit, which changed: a new one starts Sport
+    /// over, none stops it.
+    pub(super) fn follow_hub_on_home(&mut self, cx: &mut Context<Self>) {
+        if self.hub.permit().is_some() {
+            self.home.start_sports();
+        } else {
+            self.home.stop_sports();
+        }
+        self.sync_view(cx);
     }
 
     /// Runs one of Home's reads on the catalog worker and hands Home its
@@ -305,7 +399,7 @@ pub(super) mod tests {
             GuideSurface, Layer,
             input::tests::{
                 click, docked, find, fixture_catalog, fixture_catalog_with_guide, host_event,
-                launch, launch_on, layer, load_m3u, remote, show_catalog, surface,
+                launch, launch_on, layer, load_m3u, remote, show_catalog, surface, wait_until,
             },
             playback_ui::tests::{RecordingHost, playing_snapshot},
             pointer_ui::HitTarget,
@@ -2122,27 +2216,9 @@ pub(super) mod tests {
                 view.dispatch_home_reads(cx);
             })
             .unwrap();
-        wait_for(cx, window, "Watched before finds the Channel", |view| {
+        wait_until(cx, window, "Watched before finds the Channel", |view| {
             view.home.card(HomeRow::Watched, 0).is_some()
         });
-    }
-
-    /// Waits for work on the catalog worker until `done`.
-    fn wait_for(
-        cx: &mut TestAppContext,
-        window: WindowHandle<GuideSurface>,
-        what: &str,
-        done: impl Fn(&GuideSurface) -> bool,
-    ) {
-        for _ in 0..400 {
-            cx.run_until_parked();
-            if window.read_with(cx, |view, _| done(view)).unwrap() {
-                cx.run_until_parked();
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        panic!("{what}");
     }
 
     const WATCHED: HomeFocus = HomeFocus::Card {
@@ -2362,7 +2438,7 @@ pub(super) mod tests {
         let host = RecordingHost::new(FormFactor::Desktop);
         catalog.set_active(crate::GuideHost::id(&*host), true);
         let window = launch_on(cx, host, (1280., 720.), Arc::clone(&catalog));
-        wait_for(cx, window, "Watched before finds the Channel", |view| {
+        wait_until(cx, window, "Watched before finds the Channel", |view| {
             view.home.card(HomeRow::Watched, 0).is_some()
         });
         let (_, number) = watched_row(cx, window);
@@ -2378,7 +2454,7 @@ pub(super) mod tests {
             )
             .expect("the catalog takes the choice");
         // The feed hands the Guide and Home the same choice at once.
-        wait_for(cx, window, "the feed carries the choice", |view| {
+        wait_until(cx, window, "the feed carries the choice", |view| {
             view.screen
                 .variant_preferences()
                 .quality(LINEAR, "Orbit One")

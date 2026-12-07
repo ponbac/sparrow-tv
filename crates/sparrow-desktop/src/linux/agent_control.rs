@@ -452,10 +452,8 @@ impl Dispatcher {
 
     async fn snapshot(&self) -> Response {
         let guide = || {
-            guide_json(
-                &self.catalog.guide_diagnostics().0,
-                self.catalog.hub_diagnostics(),
-            )
+            let (guide, _) = self.catalog.guide_diagnostics();
+            guide_json(&guide, self.catalog.hub_diagnostics(guide.home.sports))
         };
         let idle = || {
             json!({
@@ -624,6 +622,7 @@ fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics) -> Value {
         "hub": {
             "state": hub.state,
             "contactAgeSeconds": hub.contact_age_seconds,
+            "sports": hub.sports,
         },
     })
 }

@@ -5,13 +5,16 @@ use sparrow_installed_catalog::{InstalledCatalog, SourceConfigurationUpdate};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
+    net::{TcpListener, TcpSocket},
     time::timeout,
 };
 
 pub struct Fixture {
     catalog: Arc<InstalledCatalog>,
     _directory: TempDir,
+    /// The closed port of [`open_unreachable`], held while the fixture
+    /// lives.
+    _closed: Option<TcpSocket>,
 }
 
 impl Fixture {
@@ -70,6 +73,7 @@ pub async fn open(m3u: String, epg: Option<String>) -> Fixture {
     Fixture {
         catalog,
         _directory: directory,
+        _closed: None,
     }
 }
 
@@ -121,17 +125,22 @@ pub async fn open_unconfigured() -> Fixture {
     Fixture {
         catalog,
         _directory: directory,
+        _closed: None,
     }
 }
 
 /// A catalog whose first M3U Source load fails because nothing listens there.
 #[allow(dead_code, reason = "only the Setup tests need a failed first load")]
 pub async fn open_unreachable() -> Fixture {
-    let origin = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
-    };
-    let fixture = open_unconfigured().await;
+    // Bound and never listened on, a socket refuses every connection and
+    // keeps the port from any other test that binds one, as a listener
+    // bound and dropped would not: another test's server can take the
+    // freed port before the load runs.
+    let closed = TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let origin = format!("http://{}", closed.local_addr().unwrap());
+    let mut fixture = open_unconfigured().await;
+    fixture._closed = Some(closed);
     let change = SourceConfigurationUpdate::parse(format!("{origin}/catalog.m3u"), None).unwrap();
     let status = timeout(
         Duration::from_secs(10),

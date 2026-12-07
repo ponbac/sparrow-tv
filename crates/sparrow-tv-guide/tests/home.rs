@@ -92,6 +92,7 @@ fn settle(home: &mut HomeScreen, core: &CatalogAccess) -> usize {
                     home.events_completed(read.run(core));
                 }
                 HomeRead::Watched(read) => home.watched_completed(read.run(core)),
+                HomeRead::Sports(_) => unreachable!("Home has no Hub here"),
             }
         }
     }
@@ -1103,7 +1104,7 @@ fn first_read(home: &mut HomeScreen) -> sparrow_tv_guide::home::EventsRead {
     let reads = home.take_reads();
     let mut events = reads.into_iter().filter_map(|read| match read {
         HomeRead::Events(read) => Some(read),
-        HomeRead::Status | HomeRead::Watched(_) => None,
+        HomeRead::Status | HomeRead::Watched(_) | HomeRead::Sports(_) => None,
     });
     let read = events.next().expect("an Events read");
     assert!(events.next().is_none(), "one Events read at a time");

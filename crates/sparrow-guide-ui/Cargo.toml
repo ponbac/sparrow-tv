@@ -23,6 +23,7 @@ sparrow-tv-guide = { path = "../sparrow-tv-guide" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+chrono-tz = "0.10"
 sparrow-installed-playback = { path = "../sparrow-installed-playback", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.8", default-features = false, features = ["test-support"] }
 tempfile = "3"

@@ -9,7 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
-use sparrow_core::{WatchedChannelKey, watch_history_group};
+use sparrow_core::{Sport, WatchedChannelKey, watch_history_group};
 
 use super::{
     HomeRow,
@@ -325,7 +325,9 @@ fn shown_for(card: &EventCard) -> TimeDelta {
 }
 
 /// Chooses each row's Events and orders them for display. Returns, for
-/// each non-empty row in drawing order, indices into `cards`.
+/// each non-empty row in drawing order, indices into `cards`. Only For you
+/// reads a Sport: the time rows hold every Event whatever it is guessed to
+/// be.
 pub(crate) fn rows(
     cards: &[EventCard],
     affinity: &Affinity,
@@ -374,42 +376,99 @@ fn time_row(card: &EventCard, now: DateTime<Utc>) -> Option<HomeRow> {
     }
 }
 
-/// For you: Events with a score, what can be watched now first, then by
-/// score, the latest contributing viewing, start and key.
-fn for_you(cards: &[EventCard], affinity: &Affinity, now: DateTime<Utc>) -> Vec<usize> {
-    let mut scored: Vec<(usize, Weight)> = cards
-        .iter()
-        .enumerate()
-        .filter(|(_, card)| {
-            now < card.starts_at() + shown_for(card)
-                && card.starts_at() < now + super::policy::EVENT_HORIZON
-        })
-        .filter_map(|(index, card)| {
-            Some((
-                index,
-                affinity
-                    .score(card.sides(), card.title())
-                    .filter(|weight| weight.score > 0.)?,
-            ))
-        })
-        .collect();
-    scored.sort_by(|(a, a_weight), (b, b_weight)| {
-        for_you_order((&cards[*a], *a_weight), (&cards[*b], *b_weight), now)
-    });
-    scored.truncate(FOR_YOU_CAP);
-    scored.into_iter().map(|(index, _)| index).collect()
+/// Whether For you may hold an Event: it has not been on Home past its
+/// time, and it starts within the horizon.
+pub(crate) fn in_for_you_window(card: &EventCard, now: DateTime<Utc>) -> bool {
+    now < card.starts_at() + shown_for(card)
+        && card.starts_at() < now + super::policy::EVENT_HORIZON
 }
 
-/// The one comparator For you uses: tier, score, most recent contributing
-/// viewing, start ascending, Event key. Text never decides.
-pub(crate) fn for_you_order(
-    (a, a_weight): (&EventCard, Weight),
-    (b, b_weight): (&EventCard, Weight),
+/// Why For you holds an Event, in the order its places are given.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Tier {
+    /// The owner watches a side or the title.
+    Scored,
+    /// The owner watches its Sport.
+    Sport,
+}
+
+/// For you: Events with a score, then Events of a Sport the owner watches
+/// in the places those leave, so a Sport, a guess, never takes the place of
+/// an Event the owner's history chose. Then ordered: what can be watched
+/// now first, then by tier, score, the latest contributing viewing, start
+/// and key. Each Event For you could hold is scored once.
+fn for_you(cards: &[EventCard], affinity: &Affinity, now: DateTime<Utc>) -> Vec<usize> {
+    // With no Hub no card has a Sport: then the Sport pass does not run.
+    let mut labelled = false;
+    let eligible: Vec<(usize, Option<Weight>)> = cards
+        .iter()
+        .enumerate()
+        .filter(|(_, card)| in_for_you_window(card, now))
+        .map(|(index, card)| {
+            labelled |= card.sport().is_some();
+            let score = affinity.score(card.sides(), card.title());
+            (index, score.filter(|weight| weight.score > 0.))
+        })
+        .collect();
+    let order = |a: &(usize, Tier, Weight), b: &(usize, Tier, Weight)| {
+        for_you_order((&cards[a.0], a.1, a.2), (&cards[b.0], b.1, b.2), now)
+    };
+    let mut chosen: Vec<(usize, Tier, Weight)> = eligible
+        .iter()
+        .filter_map(|&(index, score)| Some((index, Tier::Scored, score?)))
+        .collect();
+    chosen.sort_by(order);
+    chosen.truncate(FOR_YOU_CAP);
+    // With no place left there is nothing to fill.
+    if chosen.len() < FOR_YOU_CAP && labelled {
+        let sports = sport_weights(cards, &eligible);
+        let mut guessed: Vec<(usize, Tier, Weight)> = eligible
+            .iter()
+            .filter(|(_, score)| score.is_none())
+            .filter_map(|&(index, _)| {
+                let weight = sports.get(&cards[index].sport()?)?;
+                Some((index, Tier::Sport, *weight))
+            })
+            .collect();
+        guessed.sort_by(order);
+        guessed.truncate(FOR_YOU_CAP - chosen.len());
+        chosen.extend(guessed);
+        chosen.sort_by(order);
+    }
+    chosen.into_iter().map(|(index, ..)| index).collect()
+}
+
+/// How much the owner watches each Sport: the Sports of the eligible
+/// Events that score by side or title, each weighted by that score. A
+/// sport with no team or title the owner comes back to weighs nothing.
+fn sport_weights(
+    cards: &[EventCard],
+    eligible: &[(usize, Option<Weight>)],
+) -> HashMap<Sport, Weight> {
+    let mut weights: HashMap<Sport, Weight> = HashMap::new();
+    for &(index, score) in eligible {
+        if let (Some(sport), Some(score)) = (cards[index].sport(), score) {
+            weights
+                .entry(sport)
+                .and_modify(|total| total.add(score))
+                .or_insert(score);
+        }
+    }
+    weights
+}
+
+/// The one comparator For you uses: what can be watched now first, then
+/// tier, score, most recent contributing viewing, start ascending, Event
+/// key. Text never decides.
+fn for_you_order(
+    (a, a_tier, a_weight): (&EventCard, Tier, Weight),
+    (b, b_tier, b_weight): (&EventCard, Tier, Weight),
     now: DateTime<Utc>,
 ) -> Ordering {
     let later = |card: &EventCard| card.starts_at() > now + NEXT_UP_WITHIN;
     later(a)
         .cmp(&later(b))
+        .then_with(|| a_tier.cmp(&b_tier))
         .then_with(|| b_weight.score.total_cmp(&a_weight.score))
         .then_with(|| b_weight.last.cmp(&a_weight.last))
         .then_with(|| a.starts_at().cmp(&b.starts_at()))

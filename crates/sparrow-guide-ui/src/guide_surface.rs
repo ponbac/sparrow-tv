@@ -1,4 +1,9 @@
-use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, FixedOffset, Local, Timelike, Utc};
 use gpui::{
@@ -76,21 +81,25 @@ pub struct GuideDiagnostics {
     pub page_status: Option<PageStatus>,
 }
 
-/// How the connection to the Hub stands, for diagnostics: the status's name
-/// and how long ago a check last succeeded. Never the address or the token.
+/// How the connection to the Hub stands, for diagnostics: the status's name,
+/// how long ago a check last succeeded, and how many cards Home draws with a
+/// Sport. Never the address, the token, an Event or which Sport.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HubDiagnostics {
     /// [`sparrow_hub_client::HubStatus::name`].
     pub state: &'static str,
     /// Whole seconds since the last successful check in this run.
     pub contact_age_seconds: Option<u64>,
+    /// Home's cards drawn with a Sport label.
+    pub sports: u16,
 }
 
 impl HubDiagnostics {
-    pub(crate) fn of(state: &HubState) -> Self {
+    pub(crate) fn of(state: &HubState, sports: u16) -> Self {
         Self {
             state: state.status().name(),
             contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
+            sports,
         }
     }
 
@@ -102,7 +111,12 @@ impl HubDiagnostics {
 
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(&self) -> String {
-        format!("hub={} hub_age={}", self.state, self.age())
+        format!(
+            "hub={} hub_age={} hub_sports={}",
+            self.state,
+            self.age(),
+            self.sports
+        )
     }
 }
 
@@ -193,6 +207,7 @@ impl Default for GuideDiagnostics {
                 carriers: None,
                 history: HomeHistory::Loading.name(),
                 channel: None,
+                sports: 0,
             },
             mode: GuideMode::Now,
             focus: None,
@@ -277,6 +292,8 @@ pub struct GuideSurface {
     _watch_history_updates: Task<()>,
     hub: HubState,
     _hub_updates: Task<()>,
+    /// The one timer Home's Sports reads wait on, and the moment it ends.
+    sports_timer: Option<(Instant, Task<()>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -487,6 +504,9 @@ impl GuideSurface {
         });
         let mut hub_states = catalog.hub_state();
         let hub = hub_states.borrow_and_update().clone();
+        if hub.permit().is_some() {
+            home.start_sports();
+        }
         let hub_updates = cx.spawn(async move |view, cx| {
             while hub_states.changed().await.is_ok() {
                 if view
@@ -562,6 +582,7 @@ impl GuideSurface {
             _watch_history_updates: watch_history_updates,
             hub,
             _hub_updates: hub_updates,
+            sports_timer: None,
         }
     }
 
@@ -580,6 +601,7 @@ impl GuideSurface {
             self.activation = activation;
             self.clock = None;
             self.minute_tick = None;
+            self.sports_timer = None;
             self.group_dwell = None;
             self.group_ticket = None;
             self.retire_preview_read();
