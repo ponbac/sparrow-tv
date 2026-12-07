@@ -223,7 +223,13 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
             return super.dispatchKeyEvent(event);
         }
         boolean routeToHost = continuesPress ? press.routeToHost() : hostKeyRouting;
-        if ((!down && !up) || !(isGuideKey(code) || (routeToHost && isPlaybackKey(code)))) {
+        // The menu key is consumed whenever host keys are routed, fullscreen
+        // included; this Activity has no options menu for it to open. Only
+        // on Home does the surface open Follow rows with it, but like every
+        // routed key it disarms a pending "press again" confirmation and
+        // cancels the arrival wherever it is pressed.
+        boolean hostKey = isPlaybackKey(code) || isMenuKey(code);
+        if ((!down && !up) || !(isGuideKey(code) || (routeToHost && hostKey))) {
             return super.dispatchKeyEvent(event);
         }
         if (down && !continuesPress) {
@@ -504,6 +510,10 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
                     KeyEvent.KEYCODE_MEDIA_STOP -> true;
             default -> false;
         };
+    }
+
+    private static boolean isMenuKey(int code) {
+        return code == KeyEvent.KEYCODE_MENU;
     }
 
     private record RoutedPress(long downTime, boolean routeToHost) {}

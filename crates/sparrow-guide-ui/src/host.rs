@@ -311,6 +311,9 @@ pub enum HostKey {
     Stop,
     Resume,
     Pause,
+    /// The remote's menu key. On Home it opens the focused Event's sheet on
+    /// its Follow rows.
+    Menu,
 }
 
 pub enum Edit {

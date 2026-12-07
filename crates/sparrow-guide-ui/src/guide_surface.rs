@@ -1064,6 +1064,8 @@ impl GuideSurface {
                     && self.shown == Shown::Guide
                 {
                     self.guide_tune(true, cx);
+                } else if matches!(key, HostKey::Menu) && !held {
+                    self.open_follow_sheet(cx);
                 }
             }
             HostEvent::Edited { generation, edit } => {
@@ -1108,8 +1110,13 @@ impl GuideSurface {
         Some(target)
     }
 
+    /// Whether an open text editor holds the keys a screen would take.
+    fn editor_holds_keys(&self) -> bool {
+        self.active_editor.is_some() || self.source_editor_open()
+    }
+
     fn press(&mut self, key: ScreenKey, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_editor.is_some() || self.source_editor_open() {
+        if self.editor_holds_keys() {
             return;
         }
         if self.activation.is_none() {

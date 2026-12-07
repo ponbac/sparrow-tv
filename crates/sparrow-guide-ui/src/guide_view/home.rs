@@ -466,7 +466,10 @@ fn card(
         .bg(fill)
         .text_color(ink)
         .when_some(tint.filter(|_| focused), |card, tint| {
-            card.child(tint.edge(layout, CARD_HEIGHT))
+            card.child(
+                tint.edge(layout, CARD_HEIGHT)
+                    .debug_selector(move || card_part_selector(position, index, "playing")),
+            )
         })
         .when(!focused && state.hover == Some(false), |card| {
             card.child(hover_rim(layout, 8.))

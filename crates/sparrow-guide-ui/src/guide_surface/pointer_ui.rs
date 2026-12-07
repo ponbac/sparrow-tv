@@ -1007,6 +1007,11 @@ impl GuideSurface {
                 self.home_page_key(key, cx);
             }
             "tab" if guide_keys && self.shown == Shown::Home => self.home_next_region(cx),
+            "i" if !event.is_held && !modifiers.modified() => {
+                if !self.open_follow_sheet(cx) {
+                    return false;
+                }
+            }
             "pageup" | "pagedown" if guide_keys => {
                 let metrics = self.screen.board_metrics();
                 let geometry = metrics.board(self.screen.mode());

@@ -346,6 +346,27 @@ impl GuideSurface {
         self.home_action(action, window, cx);
     }
 
+    /// The remote's menu key and the desktop's `I`: opens the focused Event
+    /// card's sheet on its first Follow row. Only on Home's own screen, with
+    /// no sheet, editor or focused dock over it; elsewhere the key does
+    /// nothing. Returns whether a sheet opened. Both callers, `host_event`
+    /// and `shortcut`, return before a surface that is not activated gets
+    /// here.
+    pub(super) fn open_follow_sheet(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.editor_holds_keys()
+            || self.top_layer() != Layer::Screen
+            || self.shown != Shown::Home
+            || self.playback.dock_focused()
+            || !self.home.open_follow_sheet()
+        {
+            return false;
+        }
+        self.carrier_viewport.follow_focus();
+        self.sync_view(cx);
+        cx.notify();
+        true
+    }
+
     fn home_action(&mut self, action: HomeAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             HomeAction::None => {}
@@ -2446,7 +2467,7 @@ pub(super) mod tests {
             .unwrap();
     }
 
-    const LINEAR: &str = "XYZ SE";
+    pub(in crate::guide_surface) const LINEAR: &str = "XYZ SE";
 
     /// [`events`], and an ordinary Channel in two Quality Variants.
     fn with_watched_channel() -> Vec<(String, String)> {
@@ -2475,7 +2496,10 @@ pub(super) mod tests {
     /// Watch History names the ordinary Channel; waits for Watched before
     /// to find it through the catalog worker. Its card is drawn by the
     /// surface's own repaint.
-    fn watch_orbit(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+    pub(in crate::guide_surface) fn watch_orbit(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) {
         window
             .update(cx, |view, _, cx| {
                 view.home.set_history(viewed(LINEAR, "Orbit One"));
@@ -2487,7 +2511,7 @@ pub(super) mod tests {
         });
     }
 
-    const WATCHED: HomeFocus = HomeFocus::Card {
+    pub(in crate::guide_surface) const WATCHED: HomeFocus = HomeFocus::Card {
         row: HomeRow::Watched,
         index: 0,
     };

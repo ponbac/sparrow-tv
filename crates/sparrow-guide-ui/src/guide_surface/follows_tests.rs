@@ -3,23 +3,33 @@
 
 use std::sync::Arc;
 
-use gpui::{AppContext, Bounds, Modifiers, Pixels, PlatformInput, TestAppContext, WindowHandle};
+use gpui::{
+    AppContext, Bounds, KeyDownEvent, Keystroke, Modifiers, Pixels, PlatformInput, TestAppContext,
+    WindowHandle,
+};
 use sparrow_core::{FollowState, FollowTarget, FollowText, Follows};
 use sparrow_installed_catalog::{Durability, FollowsError, FollowsState};
+use sparrow_installed_playback::tv::{
+    TvPlaybackCommand as Command, TvPlaybackPhase, TvPlaybackRunner,
+};
 use sparrow_tv_guide::{
+    guide_screen::ToolbarFocus,
     home::{CarrierFocus, FollowRowState, HomeCard, HomeFocus, HomeFollows, HomeRow},
     now_focus::Direction,
 };
 use tempfile::TempDir;
+use tokio::sync::mpsc::Receiver;
 
 use super::{
-    GuideSurface, Layer, Said,
-    home_ui::tests::{event, event_at, open_carriers, painted_bounds},
+    GuideSurface, Layer, Said, Shown,
+    home_ui::tests::{
+        LINEAR, WATCHED, event, event_at, open_carriers, painted_bounds, watch_orbit,
+    },
     home_ui::{FOLLOW_NOT_SAVED, FOLLOW_UNCERTAIN, FOLLOWS_FULL},
     input::tests::{
         fixture_catalog, host_event, launch, launch_on, layer, load_m3u, remote, show_catalog,
     },
-    playback_ui::tests::RecordingHost,
+    playback_ui::tests::{RecordingHost, playing_snapshot, tune_revision},
     pointer_ui::HitTarget,
 };
 use crate::{
@@ -251,16 +261,15 @@ fn a_second_press_while_one_is_pending_is_ignored(cx: &mut TestAppContext) {
     host_event(cx, window, HostEvent::Back);
     assert_eq!(layer(cx, window), Layer::Screen);
     window
-        .update(cx, |view, _, cx| {
+        .update(cx, |view, _, _| {
             assert!(view.home.set_focus(HomeFocus::Card {
                 row: HomeRow::NextUp,
                 index: 1,
             }));
-            assert!(view.home.open_follow_sheet());
-            cx.notify();
         })
         .unwrap();
-    cx.run_until_parked();
+    remote(cx, window, HostKey::Menu);
+    assert_eq!(layer(cx, window), Layer::Carriers);
     remote(cx, window, HostKey::Activate);
     assert!(
         edits.sent().is_empty(),
@@ -882,4 +891,273 @@ fn assert_time_fits(
     assert!(time.left() >= star.right(), "{size:?}");
     let end = chip.map_or(card.right(), |chip| chip.left());
     assert!(time.right() <= end, "{size:?} {time:?}");
+}
+
+/// Alpha against Beta, started, on one service: Activate on its card
+/// tunes at once, with no sheet.
+fn started() -> Vec<(String, String)> {
+    vec![(ORBIT.to_owned(), event("Alpha FC", "Beta FC", -10))]
+}
+
+const STARTED: HomeFocus = HomeFocus::Card {
+    row: HomeRow::StartedRecently,
+    index: 0,
+};
+
+/// Home on `channels` whose runner takes the playback commands sent, with
+/// Follows ready and `teams` followed.
+fn taking_tunes(
+    cx: &mut TestAppContext,
+    form: FormFactor,
+    size: (f32, f32),
+    channels: &[(String, String)],
+    teams: &[&str],
+) -> (WindowHandle<GuideSurface>, TempDir, Receiver<Command>) {
+    // A tune's lookup runs on the catalog worker's runtime.
+    cx.executor().allow_parking();
+    let (directory, installed) = fixture_catalog(channels);
+    let (runner, commands) = TvPlaybackRunner::taking_commands();
+    let catalog = Arc::new(Catalog::attached(Arc::clone(&installed), runner));
+    catalog.follow_edits().publish(ready(teams));
+    let window = launch_on(cx, RecordingHost::new(form), size, catalog);
+    show_catalog(cx, window, &installed, true);
+    window
+        .update(cx, |view, _, _| assert!(view.home.set_focus(STARTED)))
+        .unwrap();
+    (window, directory, commands)
+}
+
+/// The desktop's key `key`, unmodified, reaching the window.
+fn key_down(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, key: &str, held: bool) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    key: key.into(),
+                    key_char: None,
+                    modifiers: Modifiers::default(),
+                },
+                is_held: held,
+                prefer_character_input: false,
+            }),
+            cx,
+        )
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// The focus of the open Event sheet, if one is open.
+fn sheet_focus(
+    cx: &mut TestAppContext,
+    window: WindowHandle<GuideSurface>,
+) -> Option<CarrierFocus> {
+    window
+        .update(cx, |view, _, _| {
+            view.home
+                .chooser()
+                .map(|(chooser, _)| chooser.focus().clone())
+        })
+        .unwrap()
+}
+
+fn tunes_started(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> u64 {
+    window.update(cx, |view, _, _| tune_revision(view)).unwrap()
+}
+
+/// The menu key and the desktop's `I` open a started one-Carrier Event's
+/// sheet on its first Follow row; neither tunes, though Activate there
+/// would at once.
+#[gpui::test]
+fn the_menu_key_and_i_open_the_sheet_on_its_first_follow_row_without_tuning(
+    cx: &mut TestAppContext,
+) {
+    let (window, _directory, mut commands) =
+        taking_tunes(cx, FormFactor::Desktop, (1280., 720.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    for name in ["the menu key", "I"] {
+        match name {
+            "I" => key_down(cx, window, "i", false),
+            _ => remote(cx, window, HostKey::Menu),
+        }
+        assert_eq!(layer(cx, window), Layer::Carriers, "{name}");
+        assert_eq!(
+            sheet_focus(cx, window),
+            Some(CarrierFocus::Follow(0)),
+            "{name}"
+        );
+        assert_eq!(tunes_started(cx, window), before, "{name} tunes nothing");
+        assert!(commands.try_recv().is_err(), "{name} sends nothing");
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(layer(cx, window), Layer::Screen);
+    }
+
+    remote(cx, window, HostKey::Activate);
+    assert_ne!(
+        tunes_started(cx, window),
+        before,
+        "Activate on the card tunes"
+    );
+    assert_eq!(layer(cx, window), Layer::Screen);
+}
+
+/// Each place the keys must not reach: the sheet stays shut and nothing
+/// else moves.
+#[gpui::test]
+fn the_keys_do_nothing_off_homes_own_cards(cx: &mut TestAppContext) {
+    let mut channels = started();
+    channels.extend(
+        [(LINEAR, "Orbit One HD"), (LINEAR, "Orbit One 4K")]
+            .map(|(group, name)| (group.to_owned(), name.to_owned())),
+    );
+    let (window, _directory, _commands) =
+        taking_tunes(cx, FormFactor::Desktop, (1280., 720.), &channels, &[]);
+    watch_orbit(cx, window);
+    let shut = |cx: &mut TestAppContext, what: &str| {
+        remote(cx, window, HostKey::Menu);
+        key_down(cx, window, "i", false);
+        assert_eq!(sheet_focus(cx, window), None, "{what}");
+        assert_ne!(layer(cx, window), Layer::Carriers, "{what}");
+    };
+    let focus = |cx: &mut TestAppContext, focus: HomeFocus| {
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.home.set_focus(focus));
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+
+    host_event(
+        cx,
+        window,
+        HostEvent::Key {
+            key: HostKey::Menu,
+            held: true,
+        },
+    );
+    key_down(cx, window, "i", true);
+    assert_eq!(sheet_focus(cx, window), None, "a held key");
+
+    focus(cx, WATCHED);
+    shut(cx, "a Channel card");
+
+    focus(cx, HomeFocus::Toolbar(ToolbarFocus::Search));
+    shut(cx, "the toolbar");
+
+    focus(cx, STARTED);
+    window
+        .update(cx, |view, _, cx| view.show(Shown::Guide, cx))
+        .unwrap();
+    shut(cx, "the Guide");
+    window
+        .update(cx, |view, _, cx| view.show(Shown::Home, cx))
+        .unwrap();
+
+    window
+        .update(cx, |view, _, cx| {
+            view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(layer(cx, window), Layer::Fullscreen);
+    shut(cx, "fullscreen");
+
+    // The dock takes focus from the Switch; Home's focus is put back on
+    // the card behind its back.
+    window
+        .update(cx, |view, _, cx| {
+            view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+            assert!(view.set_toolbar_focus(ToolbarFocus::Switch));
+        })
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "left");
+    focus(cx, STARTED);
+    let docked = window
+        .update(cx, |view, _, _| view.playback.dock_focused())
+        .unwrap();
+    assert!(docked);
+    shut(cx, "the focused dock");
+    cx.simulate_keystrokes(window.into(), "right");
+
+    // No test host opens an editor, so one is set open over Home's own
+    // screen, as the Android host's field stands while it is up. It holds
+    // the menu key as it holds every key a screen takes.
+    window
+        .update(cx, |view, _, _| {
+            view.active_editor = Some(super::ActiveEditor {
+                generation: 1,
+                target: super::TextTarget::Search,
+                rect: [0; 4],
+            });
+        })
+        .unwrap();
+    assert_eq!(layer(cx, window), Layer::Screen);
+    shut(cx, "an open editor");
+    remote(cx, window, HostKey::Arrow(Direction::Up));
+    let held = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+    assert_eq!(held, STARTED, "an arrow is held too");
+}
+
+/// A followed Event that is playing keeps its playing look and its tune on
+/// Activate; the menu key opens its sheet and leaves playback alone.
+#[gpui::test]
+fn a_followed_playing_event_keeps_its_look_and_its_tune(cx: &mut TestAppContext) {
+    let (window, _directory, mut commands) = taking_tunes(
+        cx,
+        FormFactor::Television,
+        (1920., 1080.),
+        &started(),
+        &["Alpha FC"],
+    );
+    let channel = window
+        .update(cx, |view, _, cx| {
+            let card = view.home.card(HomeRow::StartedRecently, 0).unwrap();
+            let card = card.event().unwrap();
+            assert!(card.followed());
+            let channel = card.entries()[0].members()[0].channel().id().clone();
+            let mut snapshot = playing_snapshot(false, TvPlaybackPhase::Playing);
+            snapshot.selected.as_mut().unwrap().channel = channel.clone();
+            view.playback_update(snapshot, cx);
+            channel
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // Following puts the Event in For you too; the focused card is the
+    // one in Started recently.
+    let position = window
+        .update(cx, |view, _, _| {
+            (view.home.rows().iter())
+                .position(|row| row.kind == HomeRow::StartedRecently)
+                .unwrap()
+        })
+        .unwrap();
+    let part = |part| guide_view::home::card_part_selector(position, 0, part);
+    // Debug builds record every bound, and `painted_bounds` fails if one is
+    // missing; only a release build skips this.
+    let card = painted_bounds(cx, window, guide_view::home::card_selector(position, 0));
+    if let Some(card) = card {
+        let playing = painted_bounds(cx, window, part("playing")).unwrap();
+        let star = painted_bounds(cx, window, part("star")).unwrap();
+        let time = painted_bounds(cx, window, part("time")).unwrap();
+        assert!(inside(card, playing) && inside(card, star));
+        assert_time_fits(card, star, None, time, (1920., 1080.));
+    }
+
+    let before = tunes_started(cx, window);
+    remote(cx, window, HostKey::Menu);
+    assert_eq!(sheet_focus(cx, window), Some(CarrierFocus::Follow(0)));
+    assert!(following(cx, window, 0));
+    assert_eq!(tunes_started(cx, window), before);
+    assert!(commands.try_recv().is_err(), "playback is left alone");
+    host_event(cx, window, HostEvent::Back);
+
+    remote(cx, window, HostKey::Activate);
+    let executor = cx.foreground_executor().clone();
+    match executor.block_test(commands.recv()) {
+        Some(Command::Tune { target, .. }) => assert_eq!(target.channel, channel),
+        _ => panic!("Activate tunes the card's Channel"),
+    }
+    assert_eq!(layer(cx, window), Layer::Screen);
 }

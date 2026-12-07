@@ -249,9 +249,14 @@ pub(super) const fn host_key(code: i32, modifiers: i32) -> HostKey {
         86 => HostKey::Stop,
         126 => HostKey::Resume,
         127 => HostKey::Pause,
+        82 => HostKey::Menu,
         _ => HostKey::Other,
     }
 }
+
+// This crate builds only for Android, so its tests never run on the host.
+// The check that the menu key reaches the surface fails the build instead.
+const _: () = assert!(matches!(host_key(82, 0), HostKey::Menu));
 
 pub(super) fn register_scheduler_context(
     env: &mut Env<'_>,
