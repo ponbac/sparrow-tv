@@ -346,10 +346,12 @@ mod tests {
         assert_eq!(fake.requests().len(), 1, "the request was sent");
         tokio::time::resume();
 
-        // A closed port, too.
-        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // A closed port, too: bound and never listened on, it refuses
+        // every connection, and no other test's server can take it while
+        // it is held, as one could a port bound and dropped.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = format!("http://{}", closed.local_addr().unwrap());
-        drop(closed);
         let settings = HubSettings::from_draft(None, &address, TOKEN).unwrap();
         assert_eq!(client.check(&settings).await, Err(HubError::Unreachable));
     }
