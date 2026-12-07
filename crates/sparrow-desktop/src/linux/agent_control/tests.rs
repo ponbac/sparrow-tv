@@ -203,6 +203,7 @@ fn the_guide_object_names_home_and_its_focus() {
             carriers: None,
             history: "ready",
             channel: Some(7),
+            sports: 0,
         },
         focus: None,
         channel: Some(7),

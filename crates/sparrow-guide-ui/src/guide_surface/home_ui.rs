@@ -2,7 +2,7 @@
 //! actions, its reads, and Watch History as it ranks it.
 
 use gpui::{Context, Window};
-use sparrow_core::CatalogAccess;
+use sparrow_core::{CatalogAccess, SportsFailure};
 use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_tv_guide::{
     guide_screen::{ScreenKey, ToolbarFocus},
@@ -238,6 +238,13 @@ impl GuideSurface {
                     let unavailable = read.unavailable();
                     let run = move |core: &CatalogAccess| read.run(core);
                     self.dispatch_home_read(run, unavailable, HomeScreen::watched_completed, cx);
+                }
+                // Home asks only once told a Hub answers, which nothing
+                // here tells it yet.
+                HomeRead::Sports(read) => {
+                    let now = cx.background_executor().now();
+                    let failed = read.completed(0, Err(SportsFailure { wait: None }));
+                    self.home.sports_completed(failed, now);
                 }
             }
         }

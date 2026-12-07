@@ -193,6 +193,7 @@ impl Default for GuideDiagnostics {
                 carriers: None,
                 history: HomeHistory::Loading.name(),
                 channel: None,
+                sports: 0,
             },
             mode: GuideMode::Now,
             focus: None,

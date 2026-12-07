@@ -511,6 +511,7 @@ pub(super) mod tests {
                                 HomeRead::Watched(read) => {
                                     view.home.watched_completed(read.run(core));
                                 }
+                                HomeRead::Sports(_) => unreachable!("Home has no Hub here"),
                             }
                         }
                     }

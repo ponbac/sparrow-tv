@@ -7,7 +7,9 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use sparrow_core::{ChannelId, ChannelQuality, ChannelSummary, EventKey, EventSummary};
+use sparrow_core::{
+    ChannelId, ChannelQuality, ChannelSummary, EventKey, EventSummary, EventText, Sport,
+};
 
 use super::{follow_text, policy::EARLY_OPEN, ranking::Affinity};
 use crate::now_focus::Direction;
@@ -140,6 +142,7 @@ pub struct EventCard {
     entries: Vec<Entry>,
     default: Option<Place>,
     shown: Place,
+    sport: Option<Sport>,
 }
 
 impl EventCard {
@@ -202,7 +205,28 @@ impl EventCard {
             entries,
             default,
             shown,
+            sport: None,
         })
+    }
+
+    /// The Sport the owner's Hub guessed the Event to be, when it names
+    /// one. A guess, shown as one; nothing chooses where the card is drawn
+    /// by it but For you's last tier.
+    pub fn sport(&self) -> Option<Sport> {
+        self.sport
+    }
+
+    pub(crate) fn set_sport(&mut self, sport: Option<Sport>) {
+        self.sport = sport;
+    }
+
+    /// What Home asks the Hub about: the title and sides, with the first
+    /// entry's Service Label and Channel Group, which the clock does not
+    /// move as it moves the shown entry. `None` when the outbound screen
+    /// refuses it.
+    pub(crate) fn text(&self) -> Option<EventText> {
+        let entry = &self.entries[0];
+        EventText::screen(self.title(), self.sides(), entry.label(), entry.group())
     }
 
     pub fn key(&self) -> &EventKey {

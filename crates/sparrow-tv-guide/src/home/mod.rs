@@ -13,20 +13,22 @@ mod navigation;
 pub mod policy;
 mod ranking;
 mod read;
+mod sport;
 mod watched;
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc, time::Instant};
 
 use chrono::{DateTime, FixedOffset, Utc};
 use sparrow_core::{
-    CatalogGeneration, CatalogStatus, ChannelId, EventKey, EventSummary, WatchedChannelKey,
-    WatchedFamilyQuery,
+    CatalogGeneration, CatalogStatus, ChannelId, EventKey, EventSummary, EventText,
+    WatchedChannelKey, WatchedFamilyQuery,
 };
 
 pub use entries::{CarrierChooser, CarrierFocus, ChipLines, Entry, EventCard, Member};
 pub use navigation::{HomeAction, HomeFocus, HomeJump, HomeMetrics, HomeTune};
 pub use ranking::{HomeHistory, Viewed, ViewedSubject};
 pub use read::{EventsCompletion, EventsRead};
+pub use sport::{SportsCompletion, SportsRead};
 pub use watched::{ChannelCard, WatchedCompletion, WatchedRead};
 
 use crate::{
@@ -36,9 +38,10 @@ use crate::{
     viewport::VerticalViewport,
 };
 use follow_text::follow_text;
-use policy::WATCHED_CAP;
+use policy::{SPORT_CANDIDATES, WATCHED_CAP};
 use ranking::Affinity;
 use read::ReadOutcome;
+use sport::SportsState;
 use watched::{Settled, WatchedState, WatchedWant};
 
 /// Home's rows, in the order they are drawn. Only rows with a card are.
@@ -179,13 +182,15 @@ impl HomeState {
     }
 }
 
-/// A read the host dispatches.
+/// A read the host dispatches. `Debug` shows no Event text.
 #[derive(Debug)]
 pub enum HomeRead {
     /// Reconcile the catalog status, as for `GuideRead::Status`.
     Status,
     Events(EventsRead),
     Watched(WatchedRead),
+    /// Ask the owner's Hub which Sport these Events are.
+    Sports(SportsRead),
 }
 
 /// Allowlisted diagnostics: no Event, service or Channel text, and no
@@ -204,6 +209,8 @@ pub struct HomeDiagnostics {
     /// The focused card's Channel Number: an Event card's default member's,
     /// or a Channel card's.
     pub channel: Option<u32>,
+    /// Cards drawn with a Sport label. Never which Sport.
+    pub sports: u16,
 }
 
 #[derive(Default)]
@@ -253,6 +260,7 @@ pub struct HomeScreen {
     history: HomeHistory,
     affinity: Affinity,
     exclusions: HashSet<String>,
+    sports: SportsState,
     /// The Quality Variant a Channel card tunes and shows the schedule of,
     /// as the Guide picks it.
     preferences: Arc<VariantPreferences>,
@@ -285,6 +293,7 @@ impl HomeScreen {
             history: HomeHistory::Loading,
             affinity: Affinity::default(),
             exclusions: HashSet::new(),
+            sports: SportsState::default(),
             preferences: Arc::default(),
             watched: WatchedState::default(),
             rows: Vec::new(),
@@ -303,9 +312,10 @@ impl HomeScreen {
 
     /// Home's one change signal for what it draws besides focus and
     /// scrolling: the rows, the state, whether Open the guide follows the
-    /// rows, and the metrics. It advances on every rebuild, on every change
-    /// of the metrics, and on a change of the toolbar's controls that adds
-    /// or removes Open the guide.
+    /// rows, the metrics and the cards' Sport labels. It advances on every
+    /// rebuild, on every change of the metrics, on a change of the
+    /// toolbar's controls that adds or removes Open the guide, and when a
+    /// drawn card's Sport label changes in place.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -429,6 +439,64 @@ impl HomeScreen {
         &self.preferences
     }
 
+    /// A Hub answers which Sport each Event is, from now on: Home starts
+    /// over, forgetting any answers it had, and asks once the first Events
+    /// read has answered and [`policy::SPORT_FIRST_WAIT`] has passed. As
+    /// with [`Self::stop_sports`], labels it had go from the cards in
+    /// place. Nothing else is drawn differently, since nothing is labelled
+    /// yet, so nothing is rebuilt: what to ask about is gathered from the
+    /// cards as a rebuild would arrange them.
+    pub fn start_sports(&mut self) {
+        self.stop_sports();
+        self.sports.start();
+        self.arrange();
+    }
+
+    /// No Hub answers any more: Home asks nothing, forgets every answer,
+    /// drops a queued Sports read and ignores one in flight. The labels go
+    /// from the drawn cards in place, and who is in For you follows at the
+    /// next rebuild Home makes anyway, for the reason an answer moves no
+    /// card (see [`Self::sports_completed`]): a refused token, say, arrives
+    /// at a moment the viewer cannot foresee.
+    pub fn stop_sports(&mut self) {
+        self.reads
+            .retain(|read| !matches!(read, HomeRead::Sports(_)));
+        self.sports.stop();
+        if self.relabel() {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Arms the host's one timer for Home's Sports reads: the moment Home
+    /// next wants woken, as of `now`, on the host's monotonic clock, if
+    /// any. Not only a question: the first call after the first Events
+    /// read starts the first wait. The host calls it on every frame.
+    pub fn arm_sports_timer(&mut self, now: Instant) -> Option<Instant> {
+        self.sports.arm(now, self.read.done)
+    }
+
+    /// The host's timer ran out at `now`: queues the Sports read due, if
+    /// any.
+    pub fn sports_timer_fired(&mut self, now: Instant) {
+        if let Some(read) = self.sports.fired(now) {
+            self.reads.push(HomeRead::Sports(read));
+        }
+    }
+
+    /// Accepts a finished Sports read at `now`, if it is the one in flight.
+    /// Its labels are applied to the drawn cards in place, and nothing else
+    /// moves: who is in For you changes at the next rebuild Home makes
+    /// anyway (the minute, a catalog change, Watch History). An answer
+    /// arrives at a moment the viewer cannot foresee, perhaps under a
+    /// finger on a card; a rebuild is a moment Home already owns, with its
+    /// own care for focus and a press in progress. A completion that
+    /// changes no drawn label changes nothing drawn.
+    pub fn sports_completed(&mut self, completion: SportsCompletion, now: Instant) {
+        if self.sports.complete(completion, now) && self.relabel() {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     /// Accepts a finished read. A host learns of a change from
     /// [`Self::revision`].
     pub fn events_completed(&mut self, completion: EventsCompletion) {
@@ -487,6 +555,14 @@ impl HomeScreen {
             focus: self.focus(),
             carriers: self.chooser().map(|(chooser, card)| chooser.position(card)),
             history: self.history.name(),
+            sports: u16::try_from(
+                self.rows
+                    .iter()
+                    .flat_map(|row| &row.cards)
+                    .filter(|card| card.event().is_some_and(|card| card.sport().is_some()))
+                    .count(),
+            )
+            .unwrap_or(u16::MAX),
             channel: self.focused_card().and_then(|card| match card {
                 HomeCard::Event(card) => card
                     .default_member()
@@ -583,7 +659,7 @@ impl HomeScreen {
         let watched = &self.watched;
         self.reads.retain(|read| match read {
             HomeRead::Watched(read) => watched.awaits(read.id()),
-            HomeRead::Status | HomeRead::Events(_) => true,
+            HomeRead::Status | HomeRead::Events(_) | HomeRead::Sports(_) => true,
         });
         self.reads.extend(read.map(HomeRead::Watched));
         let eligible: HashSet<&WatchedChannelKey> =
@@ -595,16 +671,51 @@ impl HomeScreen {
             .collect()
     }
 
-    /// Rebuilds the rows from the read Events and places focus again.
-    fn rebuild(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-        let watched = self.sync_watched();
-        let cards: Vec<EventCard> = self
+    /// Gives every drawn Event card its Sport as now known, in place.
+    /// Returns whether one changed.
+    fn relabel(&mut self) -> bool {
+        let (sports, now) = (&self.sports, self.now);
+        let mut changed = false;
+        for card in self.rows.iter_mut().flat_map(|row| &mut row.cards) {
+            if let HomeCard::Event(card) = card {
+                let before = card.sport();
+                label(sports, now, card);
+                changed |= card.sport() != before;
+            }
+        }
+        changed
+    }
+
+    /// The read Events as cards, each labelled with its Sport as known, and
+    /// the rows they go in, by index. With a Hub, it also tells the Sports
+    /// state what Home presents, which a read then asks about.
+    fn arrange(&mut self) -> (Vec<EventCard>, Vec<(HomeRow, Vec<usize>)>) {
+        let mut cards: Vec<EventCard> = self
             .events
             .iter()
             .filter_map(|event| EventCard::fold(event, &self.exclusions, &self.affinity, self.now))
             .collect();
-        let mut rows: Vec<HomeRowView> = ranking::rows(&cards, &self.affinity, self.now)
+        if !self.sports.on() {
+            // A card is folded unlabelled, and with no Hub there is nothing
+            // to label it with or ask about.
+            let chosen = ranking::rows(&cards, &self.affinity, self.now);
+            return (cards, chosen);
+        }
+        let (sports, now) = (&self.sports, self.now);
+        let texts: Vec<Option<EventText>> = (cards.iter_mut())
+            .map(|card| label(sports, now, card))
+            .collect();
+        let chosen = ranking::rows(&cards, &self.affinity, self.now);
+        self.sports.sync(sport_candidates(&cards, &texts, &chosen));
+        (cards, chosen)
+    }
+
+    /// Rebuilds the rows from the read Events and places focus again.
+    fn rebuild(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        let watched = self.sync_watched();
+        let (cards, chosen) = self.arrange();
+        let mut rows: Vec<HomeRowView> = chosen
             .into_iter()
             .map(|(kind, indices)| HomeRowView {
                 kind,
@@ -651,4 +762,48 @@ impl HomeScreen {
             }
         }
     }
+}
+
+/// Labels `card` with its Sport as `sports` knows it: with a Hub, when
+/// For you could hold it at `now`; none without. Returns the text it is
+/// asked about by, if any.
+fn label(sports: &SportsState, now: DateTime<Utc>, card: &mut EventCard) -> Option<EventText> {
+    let text = (sports.on() && ranking::in_for_you_window(card, now))
+        .then(|| card.text())
+        .flatten();
+    card.set_sport(text.as_ref().and_then(|text| sports.sport(text)));
+    text
+}
+
+/// What Home asks the Hub about, best first: the Event cards drawn, row by
+/// row, then the other Events For you could hold, by start and key; each
+/// text once, as many as one read takes. `texts` holds each card's text,
+/// for the cards For you could hold.
+fn sport_candidates(
+    cards: &[EventCard],
+    texts: &[Option<EventText>],
+    rows: &[(HomeRow, Vec<usize>)],
+) -> Vec<EventText> {
+    let drawn: Vec<usize> = rows
+        .iter()
+        .flat_map(|(_, indices)| indices.iter().copied())
+        .collect();
+    let shown: HashSet<usize> = drawn.iter().copied().collect();
+    let mut rest: Vec<usize> = (0..cards.len())
+        .filter(|index| texts[*index].is_some() && !shown.contains(index))
+        .collect();
+    rest.sort_by(|&a, &b| {
+        let (a, b) = (&cards[a], &cards[b]);
+        a.starts_at()
+            .cmp(&b.starts_at())
+            .then_with(|| a.key().cmp(b.key()))
+    });
+    let mut seen = HashSet::new();
+    drawn
+        .into_iter()
+        .chain(rest)
+        .filter_map(|index| texts[index].clone())
+        .filter(|text| seen.insert(text.clone()))
+        .take(SPORT_CANDIDATES)
+        .collect()
 }
