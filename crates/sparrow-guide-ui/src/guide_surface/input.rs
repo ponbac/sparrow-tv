@@ -847,7 +847,10 @@ pub(super) mod tests {
         assert_eq!(focused(cx), (false, card));
         window
             .update(cx, |view, _, _| {
-                assert_eq!(view.feedback, Some("Playback is unavailable."));
+                assert_eq!(
+                    view.feedback.as_ref().map(|said| said.words()),
+                    Some("Playback is unavailable.")
+                );
             })
             .unwrap();
     }

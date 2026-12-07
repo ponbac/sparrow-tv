@@ -35,11 +35,17 @@ pub(super) mod timeline;
 
 use std::sync::Arc;
 
-#[cfg(test)]
-pub(crate) use carrier_sheet::entry_selector as carrier_entry_selector;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use carrier_sheet::tests::assert_lines_fit as assert_carrier_lines_fit;
 pub(super) use carrier_sheet::{
     CarrierHit, ENTRY_PITCH as CARRIER_PITCH, hit as carrier_sheet_hit, render as carrier_sheet,
     sheet_chip_lines as carrier_chip_lines,
+};
+#[cfg(test)]
+pub(crate) use carrier_sheet::{
+    DIM_LINE_SELECTOR as CARRIER_DIM_LINE, FEEDBACK_SELECTOR as CARRIER_FEEDBACK,
+    SHEET_SELECTOR as CARRIER_SHEET, entry_selector as carrier_entry_selector,
+    follow_selector as carrier_follow_selector,
 };
 pub(super) use channel_icon::family_icon;
 pub(crate) use group_slide::{GroupSlide, SlideFrame};

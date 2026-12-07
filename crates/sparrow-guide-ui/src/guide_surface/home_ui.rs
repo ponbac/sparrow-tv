@@ -16,7 +16,7 @@ use sparrow_tv_guide::{
     },
 };
 
-use super::{GuideSurface, Layer};
+use super::{GuideSurface, Layer, Said};
 use crate::guide_view::{self, CarrierHit};
 
 /// The screen under the band's toolbar.
@@ -368,33 +368,44 @@ impl GuideSurface {
     /// the sheet or the catalog do meanwhile. The catalog publishes the
     /// outcome before it replies, so whichever of the two the surface sees
     /// first, the reply ends the pending edit with the outcome on screen.
+    /// Its words name the Event whose sheet the press was made in, so they
+    /// show in that sheet and in no other.
     fn follow(&mut self, press: FollowPress, cx: &mut Context<Self>) {
         if self.follow_edit.is_some() {
             return;
         }
+        // A press is made in the open sheet, which stays open for it.
+        let about = self
+            .home
+            .chooser()
+            .map(|(chooser, _)| chooser.event().clone());
         let Some(reply) = self.catalog.set_follow(press.target, press.want) else {
-            self.show_feedback(Some(FOLLOW_NOT_SAVED), cx);
+            self.say(Some(Said::Follow(FOLLOW_NOT_SAVED, about)), cx);
             return;
         };
+        // An earlier edit's words no longer describe the row; other words
+        // stay.
+        if matches!(self.feedback, Some(Said::Follow(..))) {
+            self.say(None, cx);
+        }
         self.follow_edit = Some(cx.spawn(async move |view, cx| {
             let outcome = reply.await;
             let _ = view.update(cx, |view, cx| {
                 view.follow_edit = None;
                 view.take_follows(cx);
-                match outcome {
-                    // An edit that lands clears an earlier one's words.
-                    Ok(Ok(Durability::Durable)) => {
-                        let words = [FOLLOW_NOT_SAVED, FOLLOW_UNCERTAIN, FOLLOWS_FULL];
-                        if view.feedback.is_some_and(|shown| words.contains(&shown)) {
-                            view.show_feedback(None, cx);
-                        }
-                    }
-                    Ok(Ok(Durability::Uncertain)) => view.show_feedback(Some(FOLLOW_UNCERTAIN), cx),
-                    Ok(Err(FollowsError::Full)) => view.show_feedback(Some(FOLLOWS_FULL), cx),
-                    Ok(Err(_)) => view.show_feedback(Some(FOLLOW_NOT_SAVED), cx),
+                let words = match outcome {
+                    // A landed edit says nothing: its press cleared any
+                    // earlier words.
+                    Ok(Ok(Durability::Durable)) => None,
+                    Ok(Ok(Durability::Uncertain)) => Some(FOLLOW_UNCERTAIN),
+                    Ok(Err(FollowsError::Full)) => Some(FOLLOWS_FULL),
+                    Ok(Err(_)) => Some(FOLLOW_NOT_SAVED),
                     // The catalog worker stopped and dropped the edit: it
                     // says nothing, and the row shows what the store holds.
-                    Err(_) => {}
+                    Err(_) => None,
+                };
+                if let Some(words) = words {
+                    view.say(Some(Said::Follow(words, about)), cx);
                 }
                 cx.notify();
             });
@@ -656,13 +667,22 @@ pub(super) mod tests {
     };
 
     /// A status-first Event Channel name for a match `minutes` from now.
-    fn event(home: &str, away: &str, minutes: i64) -> String {
+    pub(in crate::guide_surface) fn event(home: &str, away: &str, minutes: i64) -> String {
         let now = Utc::now()
             .with_second(0)
             .unwrap()
             .with_nanosecond(0)
             .unwrap();
-        let starts = now + TimeDelta::minutes(minutes);
+        event_at(home, away, now + TimeDelta::minutes(minutes))
+    }
+
+    /// A status-first Event Channel name for a match at `starts`, to the
+    /// minute.
+    pub(in crate::guide_surface) fn event_at(
+        home: &str,
+        away: &str,
+        starts: chrono::DateTime<Utc>,
+    ) -> String {
         format!(
             "NEXT | {home} VS {away} | {} UTC",
             starts.format("%a %d %b %H:%M")
@@ -738,7 +758,11 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
         window: WindowHandle<GuideSurface>,
     ) -> Option<&'static str> {
-        window.update(cx, |view, _, _| view.feedback).unwrap()
+        window
+            .update(cx, |view, _, _| {
+                view.feedback.as_ref().map(|said| said.words())
+            })
+            .unwrap()
     }
 
     /// Shows Home from the Guide with the toolbar's Switch.
@@ -1710,7 +1734,7 @@ pub(super) mod tests {
 
     /// Where the element of a debug selector was painted, in window pixels.
     /// GPUI records it only where its debug assertions are on.
-    fn painted_bounds(
+    pub(in crate::guide_surface) fn painted_bounds(
         cx: &mut TestAppContext,
         window: WindowHandle<GuideSurface>,
         selector: String,
@@ -2032,7 +2056,8 @@ pub(super) mod tests {
         let layout = view.layout(window);
         let sheet = layout.region(layout.m.sheet);
         let (_, card) = view.home.chooser()?;
-        crate::guide_view::carrier_sheet_hit(sheet, card, &view.carrier_viewport, point)
+        let follows = view.home.sheet_follows()?;
+        crate::guide_view::carrier_sheet_hit(sheet, card, &follows, &view.carrier_viewport, point)
     }
 
     #[gpui::test]
@@ -2104,7 +2129,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_carrier_sheets_cut_entry_is_drawn_and_takes_a_press(cx: &mut TestAppContext) {
         let (window, _catalog, mut commands) =
-            surface_taking_tunes_on(cx, FormFactor::Desktop, (1920., 1000.), &many_services());
+            surface_taking_tunes_on(cx, FormFactor::Desktop, (1920., 1015.), &many_services());
         open_carriers(cx, window, 0);
         let (last, channel, unit, sheet_bottom, at) = window
             .update(cx, |view, window, _| {

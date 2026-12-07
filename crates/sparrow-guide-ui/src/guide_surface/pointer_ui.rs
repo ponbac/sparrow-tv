@@ -269,9 +269,16 @@ impl GuideSurface {
             }
             Layer::Carriers => {
                 let (_, card) = self.home.chooser()?;
+                let follows = self.home.sheet_follows()?;
                 return Some(
-                    guide_view::carrier_sheet_hit(sheet, card, &self.carrier_viewport, sheet_point)
-                        .map_or(HitTarget::Scrim, HitTarget::Carrier),
+                    guide_view::carrier_sheet_hit(
+                        sheet,
+                        card,
+                        &follows,
+                        &self.carrier_viewport,
+                        sheet_point,
+                    )
+                    .map_or(HitTarget::Scrim, HitTarget::Carrier),
                 )
                 .filter(scrim);
             }
