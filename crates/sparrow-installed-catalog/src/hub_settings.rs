@@ -379,7 +379,7 @@ pub(crate) fn load(root: &Path) -> Result<Option<StoredHub>, ConfigurationStoreE
 }
 
 /// How a write makes the private directory durable. Tests fail it.
-type SyncDirectory = fn(&File) -> Result<(), ConfigurationStoreError>;
+pub(crate) type SyncDirectory = fn(&File) -> Result<(), ConfigurationStoreError>;
 
 /// Once the record is renamed into place it is the saved settings, whatever
 /// the directory sync says after.

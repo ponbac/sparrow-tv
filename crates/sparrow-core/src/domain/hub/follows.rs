@@ -107,7 +107,9 @@ pub struct FollowText(Screened);
 
 impl FollowText {
     /// A value as it was kept: only when the screen makes nothing else of
-    /// it.
+    /// it. A change to the screen that refuses or alters a kept value turns
+    /// Follows off on every start; the installed catalog's `kept-v1.json`
+    /// fixture holds the spellings kept so far, and its test fails first.
     pub fn stored(text: &str) -> Option<Self> {
         FollowSubject::screen(text)?
             .followable()
@@ -132,6 +134,8 @@ impl Debug for FollowText {
 pub struct FollowGroup(Screened);
 
 impl FollowGroup {
+    /// A group as it was kept, held to the screen as
+    /// [`FollowText::stored`] is.
     pub fn stored(text: &str) -> Option<Self> {
         outbound(text, GROUP_BYTES)
             .filter(|group| group.as_str() == text)
