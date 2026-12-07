@@ -17,12 +17,13 @@ use reqwest::{
     redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
-use sparrow_core::{EventText, Sport, SportAnswer};
-use sparrow_installed_catalog::HubSettings;
+use sparrow_core::{EventText, Screened, SharedViewing, Sport, SportAnswer};
+use sparrow_installed_catalog::{DeviceId, HubSettings, WatchRecord, WatchRecordId};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// The check reads only the Hub's error envelope.
+/// The check reads only the Hub's error envelope, and so does any request
+/// answered with a 500.
 const MAX_CHECK_BODY_BYTES: usize = 16 * 1024;
 /// The route that tells which Sport each Event is. The Hub authenticates
 /// before it looks at the method, so the check GETs it: that tests the
@@ -37,6 +38,17 @@ const MAX_ENRICH_REQUEST_BYTES: usize = 220 * 1024;
 /// An enrich answer: 200 results of at most about 100 bytes each, or an
 /// error that names at most 20 issues.
 const MAX_ENRICH_BODY_BYTES: usize = 64 * 1024;
+/// The route that appends this device's Watch History.
+const HISTORY_ROUTE: &str = "/v1/history";
+/// The most records one upload carries: the Hub's limit.
+const MAX_UPLOAD_RECORDS: usize = 100;
+/// The most bytes of one upload. The Hub refuses a body over 256 KiB
+/// before it reads a field, and a hundred records at their longest would
+/// pass that.
+const MAX_UPLOAD_REQUEST_BYTES: usize = 220 * 1024;
+/// An upload's answer echoes each record as stored: a hundred of at most
+/// about 2.8 KB each.
+const MAX_UPLOAD_BODY_BYTES: usize = 512 * 1024;
 
 /// Why a check found no working connection. Holds no address, token or body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -51,17 +63,29 @@ pub enum HubError {
     Unexpected,
 }
 
-/// Why an enrich request settled none of its Events. Holds no text.
+/// Why a request beside the checks, to enrich or to upload, got no answer
+/// that counts. Holds no text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum EnrichError {
+pub(crate) enum RequestError {
     /// The Hub refused the token.
     Refused,
     /// No answer this version understands: unreachable, slow, failing or
-    /// nonsense. `wait`: the Hub said how long to wait before asking again.
-    Failed { wait: Option<Duration> },
+    /// nonsense, as `error` names it. `wait`: the Hub said how long to wait
+    /// before asking again.
+    Failed {
+        error: HubError,
+        wait: Option<Duration>,
+    },
 }
 
-const FAILED: EnrichError = EnrichError::Failed { wait: None };
+const UNREACHABLE: RequestError = RequestError::Failed {
+    error: HubError::Unreachable,
+    wait: None,
+};
+const FAILED: RequestError = RequestError::Failed {
+    error: HubError::Unexpected,
+    wait: None,
+};
 
 /// How long a Hub that is not configured is left alone.
 const MISCONFIGURED_WAIT: Duration = Duration::from_secs(60 * 60);
@@ -93,17 +117,19 @@ pub(crate) struct EnrichBody {
     events: usize,
 }
 
+/// Its text is only what the outbound screen made: no plain string can
+/// take a field.
 #[derive(Serialize)]
 struct WireEvent<'a> {
     key: String,
-    title: &'a str,
+    title: &'a Screened,
     #[serde(skip_serializing_if = "Option::is_none")]
-    home: Option<&'a str>,
+    home: Option<&'a Screened>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    away: Option<&'a str>,
+    away: Option<&'a Screened>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    label: Option<&'a str>,
-    group: &'a str,
+    label: Option<&'a Screened>,
+    group: &'a Screened,
 }
 
 impl EnrichBody {
@@ -154,6 +180,83 @@ impl EnrichBody {
     }
 }
 
+/// One upload: the first of the records still to send, packed by count and
+/// by bytes, and the last of them, sent or not, which the Hub has accounted
+/// for once it acknowledges the ones sent. A record this device refuses to
+/// share is never sent, and is accounted for by being passed.
+pub(crate) struct UploadBatch {
+    /// `None` when every record of the batch was refused: nothing to send.
+    body: Option<UploadBody>,
+    through: WatchRecordId,
+}
+
+pub(crate) struct UploadBody {
+    bytes: Vec<u8>,
+    /// The ids sent, in order, which the answer must name.
+    ids: Vec<String>,
+}
+
+/// One shared record on the wire: the device's id with the viewing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireRecord<'a> {
+    device_id: &'a str,
+    #[serde(flatten)]
+    viewing: &'a SharedViewing,
+}
+
+impl UploadBatch {
+    /// Packs `pending`, in append order, by count and by bytes. The first
+    /// record shared always fits. `None` when nothing is pending.
+    pub(crate) fn pack<'a>(
+        device: &DeviceId,
+        pending: impl IntoIterator<Item = &'a WatchRecord>,
+    ) -> Option<Self> {
+        const HEAD: &[u8] = br#"{"records":["#;
+        const TAIL: &[u8] = b"]}";
+        let mut bytes = HEAD.to_vec();
+        let mut ids: Vec<String> = Vec::new();
+        let mut through = None;
+        for record in pending {
+            let Some(viewing) = record.shared() else {
+                through = Some(record.id());
+                continue;
+            };
+            if ids.len() == MAX_UPLOAD_RECORDS {
+                break;
+            }
+            let item = serde_json::to_vec(&WireRecord {
+                device_id: device.wire(),
+                viewing: &viewing,
+            })
+            .ok()?;
+            let comma = usize::from(!ids.is_empty());
+            if !ids.is_empty()
+                && bytes.len() + comma + item.len() + TAIL.len() > MAX_UPLOAD_REQUEST_BYTES
+            {
+                break;
+            }
+            if comma > 0 {
+                bytes.push(b',');
+            }
+            bytes.extend_from_slice(&item);
+            ids.push(viewing.id().to_owned());
+            through = Some(record.id());
+        }
+        bytes.extend_from_slice(TAIL);
+        Some(Self {
+            body: (!ids.is_empty()).then_some(UploadBody { bytes, ids }),
+            through: through?.clone(),
+        })
+    }
+
+    /// Takes the body, if anything is to be sent, and the record the Hub
+    /// has accounted for once it acknowledges it.
+    pub(crate) fn into_parts(self) -> (Option<UploadBody>, WatchRecordId) {
+        (self.body, self.through)
+    }
+}
+
 impl HubClient {
     pub(crate) fn new() -> Option<Self> {
         Self::build(Client::builder())
@@ -185,17 +288,18 @@ impl HubClient {
         Some(Self { client })
     }
 
-    /// A request to the enrich route with the token, which is marked
-    /// sensitive so no log or `Debug` of the request shows it.
+    /// A request to `route` with the token, which is marked sensitive so
+    /// no log or `Debug` of the request shows it.
     fn authorized(
         &self,
         settings: &HubSettings,
+        route: &str,
         request: impl FnOnce(&Client, reqwest::Url) -> RequestBuilder,
     ) -> Option<RequestBuilder> {
         let mut authorization = HeaderValue::from_str(&settings.token().authorization()).ok()?;
         authorization.set_sensitive(true);
         Some(
-            request(&self.client, settings.address().route(ENRICH_ROUTE))
+            request(&self.client, settings.address().route(route))
                 .header(AUTHORIZATION, authorization)
                 .header(ACCEPT_ENCODING, "identity"),
         )
@@ -211,7 +315,7 @@ impl HubClient {
     /// timing out as unreachable.
     pub(crate) async fn check(&self, settings: &HubSettings) -> Result<(), HubError> {
         let request = self
-            .authorized(settings, Client::get)
+            .authorized(settings, ENRICH_ROUTE, Client::get)
             .ok_or(HubError::Unexpected)?;
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = request.send().await.map_err(|_| HubError::Unreachable)?;
@@ -242,48 +346,146 @@ impl HubClient {
         &self,
         settings: &HubSettings,
         body: EnrichBody,
-    ) -> Result<Vec<(usize, SportAnswer)>, EnrichError> {
+    ) -> Result<Vec<(usize, SportAnswer)>, RequestError> {
         let events = body.events;
+        let answered = self.post(
+            settings,
+            ENRICH_ROUTE,
+            body.bytes,
+            MAX_ENRICH_BODY_BYTES,
+            Refusal::Read,
+        );
+        let (status, read) = answered.await?;
+        if status == StatusCode::OK {
+            answers(&read, events).ok_or(FAILED)
+        } else {
+            invalid(&read, events).ok_or(FAILED)
+        }
+    }
+
+    /// Appends the records in `body` to the Hub's Watch History. `Ok` only
+    /// when the Hub accounted for each record sent, by its id and in order,
+    /// as inserted or as one it already held. Every other answer, a 400 or
+    /// a 413 included, moves nothing: the batch was packed to the Hub's
+    /// limits and screened, so either means a bug, never a record to skip,
+    /// and a 400's body is not waited for.
+    pub(crate) async fn upload(
+        &self,
+        settings: &HubSettings,
+        body: UploadBody,
+    ) -> Result<(), RequestError> {
+        let UploadBody { bytes, ids } = body;
+        let answered = self.post(
+            settings,
+            HISTORY_ROUTE,
+            bytes,
+            MAX_UPLOAD_BODY_BYTES,
+            Refusal::Status,
+        );
+        let (status, read) = answered.await?;
+        if status == StatusCode::OK && accounted(&read, &ids) {
+            Ok(())
+        } else {
+            Err(FAILED)
+        }
+    }
+
+    /// POSTs `body` as JSON to `route`. A 200, and a 400 when `refusal`
+    /// reads it, is read under `cap` and handed back; every other answer is
+    /// a [`RequestError`], decided by its status first, a 500 by its error
+    /// envelope too. Every wait has the request's ceiling.
+    async fn post(
+        &self,
+        settings: &HubSettings,
+        route: &str,
+        body: Vec<u8>,
+        cap: usize,
+        refusal: Refusal,
+    ) -> Result<(StatusCode, Vec<u8>), RequestError> {
         let request = self
-            .authorized(settings, Client::post)
+            .authorized(settings, route, Client::post)
             .ok_or(FAILED)?
             .header(CONTENT_TYPE, "application/json")
-            .body(body.bytes);
+            .body(body);
         tokio::time::timeout(REQUEST_TIMEOUT, async {
-            let response = request.send().await.map_err(|_| FAILED)?;
+            let response = request.send().await.map_err(|_| UNREACHABLE)?;
             match response.status() {
-                StatusCode::UNAUTHORIZED => Err(EnrichError::Refused),
+                StatusCode::UNAUTHORIZED => Err(RequestError::Refused),
                 StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-                    Err(EnrichError::Failed {
+                    Err(RequestError::Failed {
+                        error: HubError::Unreachable,
                         wait: retry_after(response.headers()),
                     })
                 }
                 StatusCode::INTERNAL_SERVER_ERROR => {
-                    let read = read_capped(response, MAX_ENRICH_BODY_BYTES).await;
+                    // Only the error envelope is read, under the check's cap.
+                    let read = read_capped(response, MAX_CHECK_BODY_BYTES).await;
                     let misconfigured = read
                         .as_deref()
                         .and_then(error_envelope)
                         .is_some_and(|envelope| envelope.error.code == "misconfigured");
-                    Err(EnrichError::Failed {
-                        wait: misconfigured.then_some(MISCONFIGURED_WAIT),
+                    Err(if misconfigured {
+                        RequestError::Failed {
+                            error: HubError::Misconfigured,
+                            wait: Some(MISCONFIGURED_WAIT),
+                        }
+                    } else {
+                        FAILED
                     })
                 }
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    // Requests are packed below the Hub's limits, so this
+                    // is a bug, and never a reason to skip what was sent.
+                    log::warn!("The Hub refused a request to {route} as too large.");
+                    Err(FAILED)
+                }
+                StatusCode::BAD_REQUEST if refusal == Refusal::Status => Err(FAILED),
                 status @ (StatusCode::OK | StatusCode::BAD_REQUEST) => {
-                    let read = read_capped(response, MAX_ENRICH_BODY_BYTES)
-                        .await
-                        .ok_or(FAILED)?;
-                    if status == StatusCode::OK {
-                        answers(&read, events).ok_or(FAILED)
-                    } else {
-                        invalid(&read, events).ok_or(FAILED)
-                    }
+                    let read = read_capped(response, cap).await.ok_or(FAILED)?;
+                    Ok((status, read))
                 }
                 _ => Err(FAILED),
             }
         })
         .await
-        .unwrap_or(Err(FAILED))
+        .unwrap_or(Err(UNREACHABLE))
     }
+}
+
+/// What a request does with a 400: read the issues it names, or fail on
+/// its status alone.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Refusal {
+    Read,
+    Status,
+}
+
+#[derive(Deserialize)]
+struct WireAppended {
+    results: Vec<WireAppend>,
+}
+
+#[derive(Deserialize)]
+struct WireAppend {
+    status: String,
+    record: WireStored,
+}
+
+#[derive(Deserialize)]
+struct WireStored {
+    id: String,
+}
+
+/// Whether the answer accounts for each of `ids`, in order, as inserted
+/// or as already held, and for nothing else.
+fn accounted(body: &[u8], ids: &[String]) -> bool {
+    let Ok(answer) = serde_json::from_slice::<WireAppended>(body) else {
+        return false;
+    };
+    answer.results.len() == ids.len()
+        && answer.results.iter().zip(ids).all(|(result, id)| {
+            matches!(result.status.as_str(), "inserted" | "duplicate") && result.record.id == *id
+        })
 }
 
 /// Whether the `Allow` values, across every `Allow` field, are exactly POST.
@@ -682,6 +884,101 @@ mod tests {
         assert_eq!(client.check(&settings).await, Err(HubError::Unreachable));
     }
 
+    fn viewing(name: &str, text: &str) -> WatchRecord {
+        use sparrow_installed_catalog::{SubjectText, WatchRecordId, WatchedChannel};
+        let started = chrono::DateTime::parse_from_rfc3339("2026-12-05T19:40:00Z")
+            .unwrap()
+            .to_utc();
+        let channel = WatchedChannel::new(
+            name,
+            text,
+            Some(SubjectText {
+                title: text,
+                sides: Some((text, text)),
+                label: Some(text),
+                starts_at: started,
+            }),
+        )
+        .unwrap();
+        let ended = started + chrono::Duration::seconds(60);
+        WatchRecord::new(WatchRecordId::random(), started, ended, 60, channel)
+    }
+
+    #[test]
+    fn an_upload_is_packed_by_count_and_by_bytes_and_passes_what_it_refuses() {
+        let device = DeviceId::random();
+        let packed = |pending: &[WatchRecord]| {
+            let (body, through) = UploadBatch::pack(&device, pending).unwrap().into_parts();
+            let position = pending.iter().position(|record| *record.id() == through);
+            (body, position.unwrap())
+        };
+        let small: Vec<WatchRecord> = (0..150).map(|_| viewing("Alpha FC", "XYZ SE")).collect();
+        let (body, through) = packed(&small);
+        let body = body.unwrap();
+        assert_eq!((body.ids.len(), through), (100, 99));
+        let parsed: serde_json::Value = serde_json::from_slice(&body.bytes).unwrap();
+        assert_eq!(parsed["records"].as_array().unwrap().len(), 100);
+
+        // Quotes double in JSON: each record is near 3 KiB, so bytes bind
+        // before the count does.
+        let quoted = "\"".repeat(150);
+        let heavy: Vec<WatchRecord> = (0..100)
+            .map(|_| viewing(&"\"".repeat(300), &quoted))
+            .collect();
+        let (body, through) = packed(&heavy);
+        let body = body.unwrap();
+        let each = body.bytes.len() / body.ids.len();
+        assert!(each > 2 * 1024, "{each}");
+        assert!(body.ids.len() < 100 && through + 1 == body.ids.len());
+        assert!(body.bytes.len() <= MAX_UPLOAD_REQUEST_BYTES);
+        assert!(
+            body.bytes.len() + each > MAX_UPLOAD_REQUEST_BYTES,
+            "the next did not fit"
+        );
+        assert_eq!(
+            packed(&heavy[..1]).0.unwrap().ids.len(),
+            1,
+            "the first fits"
+        );
+
+        let located = || viewing("Orbit Play?access_token=example", "XYZ SE");
+        let mixed = [
+            located(),
+            small[0].clone(),
+            located(),
+            small[1].clone(),
+            located(),
+        ];
+        let (body, through) = packed(&mixed);
+        assert_eq!(
+            body.unwrap().ids,
+            [small[0].id().as_str(), small[1].id().as_str()]
+        );
+        assert_eq!(through, 4, "refused viewings passed, the last one too");
+        let (body, through) = packed(&[located(), located()]);
+        assert!(
+            body.is_none() && through == 1,
+            "nothing to send, both passed"
+        );
+        assert!(UploadBatch::pack(&device, &[]).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_upload_the_hub_never_answers_is_unreachable() {
+        let fake = Fake::start(vec![Reply::Never]).await;
+        let client = HubClient::new().unwrap();
+        let settings = fake.settings();
+        let device = DeviceId::random();
+        let (body, _) = UploadBatch::pack(&device, &[viewing("Alpha FC", "XYZ SE")])
+            .unwrap()
+            .into_parts();
+        let uploading = client.clone();
+        let upload = tokio::spawn(async move { uploading.upload(&settings, body.unwrap()).await });
+        fake.received(1).await;
+        tokio::time::pause();
+        assert_eq!(upload.await.unwrap(), Err(UNREACHABLE));
+    }
+
     #[test]
     fn a_request_is_packed_by_count_and_by_bytes() {
         let packed = |body: &EnrichBody| {
@@ -712,6 +1009,24 @@ mod tests {
         assert!(EnrichBody::pack(&[]).is_none());
     }
 
+    /// An upload has no use for a 400's body: it fails on the status, and
+    /// a body that never ends is not waited for.
+    #[tokio::test]
+    async fn an_upload_refused_with_a_400_fails_without_reading_its_body() {
+        let refused = "HTTP/1.1 400 Bad Request\r\nContent-Length: 4096\r\n\r\n{";
+        let fake = Fake::start(vec![Reply::Stalled(refused.as_bytes().to_vec())]).await;
+        let device = DeviceId::random();
+        let (body, _) = UploadBatch::pack(&device, &[viewing("Alpha FC", "XYZ SE")])
+            .unwrap()
+            .into_parts();
+        let client = HubClient::new().unwrap();
+        let settings = fake.settings();
+        let uploaded = client.upload(&settings, body.unwrap());
+        // Well inside the request's own ceiling of 15 s.
+        let uploaded = tokio::time::timeout(Duration::from_secs(5), uploaded).await;
+        assert_eq!(uploaded, Ok(Err(FAILED)));
+    }
+
     /// Real time runs until the fake has the request; paused time then runs
     /// the request's timeout as soon as nothing else can run.
     #[tokio::test]
@@ -723,7 +1038,7 @@ mod tests {
         let body = EnrichBody::pack(&events).unwrap();
         let settings = fake.settings();
         let enriched = tokio::time::timeout(Duration::from_secs(5), client.enrich(&settings, body));
-        assert_eq!(enriched.await, Ok(Err(EnrichError::Refused)));
+        assert_eq!(enriched.await, Ok(Err(RequestError::Refused)));
 
         // A wait the Hub states is believed.
         let busy = |status: &str, after: &str| {
@@ -742,11 +1057,18 @@ mod tests {
         ])
         .await;
         let settings = fake.settings();
-        for wait in [Some(120), Some(30), None, Some(3_600), None] {
+        for (error, wait) in [
+            (HubError::Unreachable, Some(120)),
+            (HubError::Unreachable, Some(30)),
+            (HubError::Unreachable, None),
+            (HubError::Misconfigured, Some(3_600)),
+            (HubError::Unexpected, None),
+        ] {
             let body = EnrichBody::pack(&events).unwrap();
             assert_eq!(
                 client.enrich(&settings, body).await,
-                Err(EnrichError::Failed {
+                Err(RequestError::Failed {
+                    error,
                     wait: wait.map(Duration::from_secs)
                 })
             );
@@ -759,7 +1081,7 @@ mod tests {
         let enrich = tokio::spawn(async move { enriching.enrich(&settings, body).await });
         fake.received(1).await;
         tokio::time::pause();
-        assert_eq!(enrich.await.unwrap(), Err(FAILED));
+        assert_eq!(enrich.await.unwrap(), Err(UNREACHABLE));
         tokio::time::resume();
     }
 

@@ -266,6 +266,8 @@ describe("Agent Control CLI real Unix sockets", () => {
       state: "ok",
       contactAgeSeconds: 180,
       sports: 2,
+      sharing: true,
+      sentAgeSeconds: 60,
     };
     const result = await withSocket(
       (socket) => socket.end(JSON.stringify(response) + "\n"),
@@ -276,7 +278,24 @@ describe("Agent Control CLI real Unix sockets", () => {
       state: "ok",
       contactAgeSeconds: 180,
       sports: 2,
+      sharing: true,
+      sentAgeSeconds: 60,
     });
+  });
+
+  test("an app from before sharing Watch History still answers snapshot", async () => {
+    const response = JSON.parse(snapshot(100, 10));
+    response.result.guide.hub = {
+      state: "ok",
+      contactAgeSeconds: 180,
+      sports: 2,
+    };
+    const result = await withSocket(
+      (socket) => socket.end(JSON.stringify(response) + "\n"),
+      ["snapshot"],
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(response);
   });
 
   test("an app from before Sport on Home still answers snapshot", async () => {

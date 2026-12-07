@@ -5,13 +5,18 @@ use std::{
     future::Future,
     net::SocketAddr,
     path::Path,
-    sync::{Arc, Condvar, Mutex, mpsc},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use sparrow_installed_catalog::{
-    Durability, HubDraftError, HubSettings, HubSettingsUnavailable, InstalledCatalog,
+    Durability, HubDraftError, HubSettings, HubSettingsUnavailable, HubSync, InstalledCatalog,
+    StoredHub, WatchHistoryState,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -22,15 +27,19 @@ use tokio::{
 };
 
 mod enrich;
+mod upload;
 
 use crate::{
     Hub, HubActivity, HubCheck, HubChecking, HubClient, HubError, HubRevision, HubSaveError,
-    HubState, HubStatus, Pending, SavedHub, Store,
+    HubState, HubStatus, SavedHub,
+    worker::{Pending, Store},
 };
 
 pub(crate) const TOKEN: &str = "tok-3f9a!~private";
-/// A bound on work that runs on real threads.
-const DEADLINE: Duration = Duration::from_secs(10);
+/// A bound on work that runs on real threads. It only bounds a hang, so
+/// it is long enough that a loaded machine cannot fail the 150-append
+/// fixtures with it.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 pub(crate) fn settings(address: &str) -> HubSettings {
     HubSettings::from_draft(None, address, TOKEN).expect("valid settings")
@@ -61,23 +70,41 @@ fn request_length(received: &[u8]) -> Option<usize> {
     Some(head + body)
 }
 
-/// A Hub on loopback that answers each connection with the next reply and
-/// records every request, head and body, also of the connections that come
-/// after the replies ran out, which it then closes unanswered.
+/// Replies for the requests whose request line starts with a prefix, in
+/// turn.
+type Routes = Arc<Mutex<Vec<(&'static str, VecDeque<Reply>)>>>;
+
+/// A Hub on loopback that answers each request with the next reply of the
+/// first route its request line starts with, and records every request,
+/// head and body, also of the requests that come after their replies ran
+/// out, which it then closes unanswered.
 pub(crate) struct Fake {
     address: String,
     requests: watch::Receiver<Vec<String>>,
 }
 
 impl Fake {
+    /// Answers every request with the next of `replies`, in the order the
+    /// requests arrive.
     pub(crate) async fn start(replies: Vec<Reply>) -> Self {
+        Self::routed(vec![("", replies)]).await
+    }
+
+    /// Answers each request from its route, so requests that race one
+    /// another each get their own reply.
+    pub(crate) async fn routed(routes: Vec<(&'static str, Vec<Reply>)>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let (record, requests) = watch::channel(Vec::new());
-        let replies = Arc::new(Mutex::new(VecDeque::from(replies)));
+        let routes: Routes = Arc::new(Mutex::new(
+            routes
+                .into_iter()
+                .map(|(prefix, replies)| (prefix, VecDeque::from(replies)))
+                .collect(),
+        ));
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let reply = replies.lock().unwrap().pop_front();
+                let routes = Arc::clone(&routes);
                 let record = record.clone();
                 tokio::spawn(async move {
                     let mut request = Vec::new();
@@ -90,9 +117,14 @@ impl Fake {
                         }
                         wanted = wanted.or_else(|| request_length(&request));
                     }
-                    record.send_modify(|requests| {
-                        requests.push(String::from_utf8_lossy(&request).into_owned());
-                    });
+                    let request = String::from_utf8_lossy(&request).into_owned();
+                    let reply = routes
+                        .lock()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|(prefix, _)| request.starts_with(prefix))
+                        .and_then(|(_, replies)| replies.pop_front());
+                    record.send_modify(|requests| requests.push(request));
                     let bytes = match reply {
                         None => return,
                         Some(Reply::Now(bytes)) => bytes,
@@ -133,8 +165,19 @@ impl Fake {
 
     /// Waits until the fake has received `count` requests.
     pub(crate) async fn received(&self, count: usize) {
+        self.received_with("", count).await;
+    }
+
+    /// Waits until the fake has received `count` requests whose request
+    /// line starts with `prefix`.
+    pub(crate) async fn received_with(&self, prefix: &str, count: usize) {
         let mut requests = self.requests.clone();
-        let received = requests.wait_for(|requests| requests.len() >= count);
+        let received = requests.wait_for(|requests| {
+            (requests.iter())
+                .filter(|request| request.starts_with(prefix))
+                .count()
+                >= count
+        });
         tokio::time::timeout(DEADLINE, received)
             .await
             .expect("the request arrives")
@@ -166,6 +209,30 @@ enum Op {
     Load,
     Save,
     Remove,
+    LoadSync,
+    SaveSync,
+}
+
+/// Where a test stands between a pass packing a batch and dispatching it.
+#[derive(Default)]
+pub(crate) struct DispatchProbe {
+    /// Run once, on the pass's thread, once the next batch is packed.
+    packed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How many batches went on to their request.
+    dispatched: AtomicUsize,
+}
+
+impl DispatchProbe {
+    pub(crate) fn packed(&self) {
+        let packed = self.packed.lock().unwrap().take();
+        if let Some(packed) = packed {
+            packed();
+        }
+    }
+
+    pub(crate) fn dispatched(&self) {
+        self.dispatched.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// Store operations held until the test releases them, and whose start
@@ -178,6 +245,8 @@ struct HeldStore {
     catalog: Arc<InstalledCatalog>,
     holds: Holds,
     fails: Arc<Mutex<Vec<Op>>>,
+    /// Writes that succeed with their durability uncertain.
+    uncertain: Arc<Mutex<Vec<Op>>>,
     /// Declared after `catalog`, so it signals once the catalog is let go.
     _dropped: DropSignal,
 }
@@ -193,11 +262,29 @@ impl Drop for DropSignal {
     }
 }
 
+/// Takes the next `op` from `ops`: whether there was one.
+fn take(ops: &Mutex<Vec<Op>>, op: Op) -> bool {
+    let mut ops = ops.lock().unwrap();
+    let index = ops.iter().position(|listed| *listed == op);
+    index.map(|index| ops.remove(index)).is_some()
+}
+
 impl HeldStore {
     fn fails(&self, op: Op) -> bool {
-        let mut fails = self.fails.lock().unwrap();
-        let index = fails.iter().position(|failing| *failing == op);
-        index.map(|index| fails.remove(index)).is_some()
+        take(&self.fails, op)
+    }
+
+    /// What a write that succeeded reports, with `op`'s durability made
+    /// uncertain when the test asked for it.
+    fn durability(&self, op: Op) -> impl FnOnce(Durability) -> Durability + Send + use<> {
+        let uncertain = take(&self.uncertain, op);
+        move |durability| {
+            if uncertain {
+                Durability::Uncertain
+            } else {
+                durability
+            }
+        }
     }
 
     fn hold(&self, op: Op) -> impl Future<Output = ()> + Send + 'static {
@@ -216,7 +303,7 @@ impl HeldStore {
 }
 
 impl Store for HeldStore {
-    fn load(&self) -> Pending<Result<Option<HubSettings>, HubSettingsUnavailable>> {
+    fn load(&self) -> Pending<Result<Option<StoredHub>, HubSettingsUnavailable>> {
         let (hold, catalog) = (self.hold(Op::Load), Arc::clone(&self.catalog));
         Box::pin(async move {
             hold.await;
@@ -224,15 +311,15 @@ impl Store for HeldStore {
         })
     }
 
-    fn save(&self, settings: HubSettings) -> Pending<Result<Durability, HubSettingsUnavailable>> {
+    fn save(&self, stored: StoredHub) -> Pending<Result<Durability, HubSettingsUnavailable>> {
         let (hold, catalog) = (self.hold(Op::Save), Arc::clone(&self.catalog));
-        let fails = self.fails(Op::Save);
+        let (fails, durability) = (self.fails(Op::Save), self.durability(Op::Save));
         Box::pin(async move {
             hold.await;
             if fails {
                 return Err(HubSettingsUnavailable);
             }
-            catalog.save_hub_settings(settings).await
+            catalog.save_hub_settings(stored).await.map(durability)
         })
     }
 
@@ -246,6 +333,33 @@ impl Store for HeldStore {
             }
             catalog.remove_hub_settings().await
         })
+    }
+
+    fn load_sync(&self) -> Pending<Result<Option<HubSync>, HubSettingsUnavailable>> {
+        let catalog = Arc::clone(&self.catalog);
+        let fails = self.fails(Op::LoadSync);
+        Box::pin(async move {
+            if fails {
+                return Err(HubSettingsUnavailable);
+            }
+            catalog.load_hub_sync().await
+        })
+    }
+
+    fn save_sync(&self, sync: HubSync) -> Pending<Result<Durability, HubSettingsUnavailable>> {
+        let (hold, catalog) = (self.hold(Op::SaveSync), Arc::clone(&self.catalog));
+        let (fails, durability) = (self.fails(Op::SaveSync), self.durability(Op::SaveSync));
+        Box::pin(async move {
+            hold.await;
+            if fails {
+                return Err(HubSettingsUnavailable);
+            }
+            catalog.save_hub_sync(sync).await.map(durability)
+        })
+    }
+
+    fn history(&self) -> watch::Receiver<WatchHistoryState> {
+        self.catalog.subscribe_watch_history()
     }
 }
 
@@ -263,8 +377,12 @@ struct World {
     catalog: Option<Arc<InstalledCatalog>>,
     holds: Holds,
     fails: Arc<Mutex<Vec<Op>>>,
+    uncertain: Arc<Mutex<Vec<Op>>>,
     state: watch::Receiver<HubState>,
     publish: watch::Sender<HubState>,
+    /// Resolve once the worker of each Hub started by [`World::start`]
+    /// has let the catalog go.
+    stopped: Mutex<Vec<oneshot::Receiver<()>>>,
 }
 
 impl World {
@@ -290,8 +408,10 @@ impl World {
             catalog: Some(catalog),
             holds: Arc::default(),
             fails: Arc::default(),
+            uncertain: Arc::default(),
             state,
             publish,
+            stopped: Mutex::default(),
         }
     }
 
@@ -313,14 +433,18 @@ impl World {
 
     fn store(&self, settings: HubSettings) {
         let _ = self
-            .block_on(self.catalog().save_hub_settings(settings))
+            .block_on(self.catalog().save_hub_settings(StoredHub::new(settings)))
             .unwrap();
     }
 
+    /// The settings record on disk.
+    fn stored(&self) -> Option<StoredHub> {
+        self.block_on(self.catalog().load_hub_settings()).unwrap()
+    }
+
     fn stored_host(&self) -> Option<String> {
-        self.block_on(self.catalog().load_hub_settings())
-            .unwrap()
-            .map(|settings| settings.address().host().to_owned())
+        self.stored()
+            .map(|stored| stored.settings().address().host().to_owned())
     }
 
     /// Holds the next `op` of the store until [`Self::release`].
@@ -339,6 +463,12 @@ impl World {
         self.fails.lock().unwrap().push(op);
     }
 
+    /// Makes the next `op` of the store, a write, succeed with its
+    /// durability uncertain.
+    fn uncertain(&self, op: Op) {
+        self.uncertain.lock().unwrap().push(op);
+    }
+
     /// Waits until the held operation has begun.
     fn entered(&self, held: &mut Held) {
         self.block_on(&mut held.entered).unwrap();
@@ -347,12 +477,22 @@ impl World {
     /// Starts a Hub without waiting for it to read its settings. Its
     /// worker runs on the catalog's runtime, as in the Guide.
     fn start(&self, client: HubClient) -> Hub {
-        self.start_on(self.runtime.handle(), client)
+        let (signal, stopped) = oneshot::channel();
+        let hub = self.start_with(self.runtime.handle(), client, DropSignal(Some(signal)));
+        self.stopped.lock().unwrap().push(stopped);
+        hub
     }
 
-    /// Starts a Hub whose worker runs on `runtime`.
+    /// Starts a Hub whose worker runs on `runtime`, which the test drives,
+    /// and so ends the worker of a Hub it stopped.
     fn start_on(&self, runtime: &Handle, client: HubClient) -> Hub {
         self.start_with(runtime, client, DropSignal(None))
+    }
+
+    /// Stops `hub` and starts the next run's.
+    fn restart(&self, hub: Hub) -> Hub {
+        drop(hub);
+        self.hub()
     }
 
     /// Starts a Hub on the catalog's runtime, and what resolves once its
@@ -367,14 +507,26 @@ impl World {
         (hub, dropped)
     }
 
+    /// Every Hub starts here, once the worker of each one started before
+    /// it by [`Self::start`] has ended: a worker publishes its last
+    /// state as it ends, on the channel the next Hub publishes on too. A
+    /// window of the host counts as active, as the upload driver would say
+    /// in the Guide.
     fn start_with(&self, runtime: &Handle, client: HubClient, dropped: DropSignal) -> Hub {
+        let stopped = std::mem::take(&mut *self.stopped.lock().unwrap());
+        for stopped in stopped {
+            let _ = self.block_on(stopped);
+        }
         let store = HeldStore {
             catalog: self.catalog(),
             holds: Arc::clone(&self.holds),
             fails: Arc::clone(&self.fails),
+            uncertain: Arc::clone(&self.uncertain),
             _dropped: dropped,
         };
-        Hub::with(store, self.publish.clone(), runtime, client).unwrap()
+        let hub = Hub::with(store, self.publish.clone(), runtime, client).unwrap();
+        hub.hosts_active(true);
+        hub
     }
 
     /// A Hub that has read its settings.
@@ -571,7 +723,7 @@ fn a_start_up_check_during_a_test_asks_nothing_more() {
     world.wait_for_activity(HubActivity::Checking(HubChecking::Saved));
     hub.check_at_start_up();
     assert_eq!(
-        hub.shared.model().pending,
+        hub.sides.shared.model().pending,
         1,
         "nothing is queued behind the Test"
     );
@@ -651,8 +803,7 @@ fn a_removal_sends_nothing_with_the_settings_it_removes() {
     assert_eq!(world.status(), HubStatus::Off);
 
     world.store(fake.settings());
-    drop(hub);
-    let hub = world.hub();
+    let hub = world.restart(hub);
     let shown = world.revision();
     let mut unlink = world.hold(Op::Remove);
     let removed = hub.remove();
@@ -815,8 +966,7 @@ fn a_completion_from_before_a_change_changes_nothing() {
         Reply::Held(connected(), held_test),
     ]);
     world.store(fake.settings());
-    drop(hub);
-    let hub = world.hub();
+    let hub = world.restart(hub);
     hub.test();
     world.settle(&hub);
     assert!(world.state.borrow().contact_age().is_some());
@@ -1572,4 +1722,50 @@ fn a_save_of_the_saved_settings_is_their_check_though_the_write_fails() {
     assert_eq!(state.status(), HubStatus::Connected);
     assert!(state.contact_age().is_some());
     assert_eq!(fake.requests().len(), 4);
+}
+
+/// The line under Share watch history never repeats the failure the
+/// status line shows, and shows its reason while the status line shows
+/// something else, as a check under way.
+#[test]
+fn the_share_reason_hides_only_behind_the_failure_the_status_shows() {
+    use HubActivity::{Checking, Idle};
+    use HubCheck::{Connected, Failed};
+    use HubError::{Refused, Unreachable};
+    let state = |activity, check, reason| HubState {
+        setup: crate::HubSetup::Saved(SavedHub {
+            address: settings("https://hub.invalid").address().clone(),
+            check,
+            last_contact: None,
+        }),
+        activity,
+        revision: HubRevision(2),
+        permit: None,
+        upload: None,
+        sharing: Some(crate::HubSharingStatus {
+            sent_at: None,
+            failed: reason,
+            accounted: false,
+            device_unknown: false,
+        }),
+    };
+    for (activity, check, reason, shown) in [
+        (Idle, Failed(Refused), Some(Refused), None),
+        (
+            Checking(HubChecking::Saved),
+            Failed(Refused),
+            Some(Refused),
+            Some(Refused),
+        ),
+        (Idle, Failed(Unreachable), Some(Refused), Some(Refused)),
+        (Idle, Connected, Some(Unreachable), Some(Unreachable)),
+    ] {
+        let state = state(activity, check, reason);
+        assert_eq!(
+            state.sharing().unwrap().failed(),
+            shown,
+            "{:?}",
+            state.status()
+        );
+    }
 }

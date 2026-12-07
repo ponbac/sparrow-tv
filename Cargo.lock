@@ -6056,6 +6056,7 @@ dependencies = [
 name = "sparrow-hub-client"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "log",
  "reqwest",
  "rustls",

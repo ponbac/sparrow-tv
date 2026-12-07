@@ -12,6 +12,7 @@
 
 use std::{
     borrow::Cow,
+    collections::HashSet,
     fmt::{self, Debug, Formatter},
     fs::File,
     path::Path,
@@ -24,8 +25,8 @@ use serde::{
     de::{self, DeserializeOwned, IgnoredAny, MapAccess, Visitor},
 };
 use sparrow_core::{
-    WATCH_HISTORY_GROUP_BYTES, WATCH_HISTORY_NAME_BYTES, WatchedFamilyQuery, watch_history_group,
-    watch_history_name, watch_history_text,
+    SharedViewing, SubjectText, ViewingFields, WATCH_HISTORY_GROUP_BYTES, WATCH_HISTORY_NAME_BYTES,
+    WatchedFamilyQuery, watch_history_group, watch_history_name, watch_history_text,
 };
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
@@ -89,9 +90,17 @@ const _: () =
 const _: () = assert!(MAX_ENCODED_RECORD_BYTES + ENVELOPE_BYTES <= MAX_OPEN_BYTES);
 
 /// The identity of one viewing: a lowercase UUID version 4, created at the
-/// viewing's first confirmed picture.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// viewing's first confirmed picture. It formats as
+/// `WatchRecordId(<private>)`: it is sent to the owner's Hub, and nothing
+/// else may show or log it.
+#[derive(Clone, Eq, PartialEq)]
 pub struct WatchRecordId(String);
+
+impl Debug for WatchRecordId {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("WatchRecordId(<private>)")
+    }
+}
 
 impl WatchRecordId {
     pub fn random() -> Self {
@@ -102,22 +111,13 @@ impl WatchRecordId {
         &self.0
     }
 
-    fn parse(value: Cow<'_, str>) -> Option<Self> {
+    pub(crate) fn parse(value: Cow<'_, str>) -> Option<Self> {
         let uuid = Uuid::try_parse(&value).ok()?;
         (uuid.get_version_num() == 4
             && uuid.get_variant() == uuid::Variant::RFC4122
             && uuid.hyphenated().to_string() == value)
             .then(|| Self(value.into_owned()))
     }
-}
-
-/// The Event text of a viewing on an Event Channel, before it is made safe.
-#[derive(Clone, Copy)]
-pub struct SubjectText<'a> {
-    pub title: &'a str,
-    pub sides: Option<(&'a str, &'a str)>,
-    pub label: Option<&'a str>,
-    pub starts_at: DateTime<Utc>,
 }
 
 /// The Event a viewing watched: its title, its sides when it has them, the
@@ -312,6 +312,21 @@ impl WatchRecord {
         &self.channel
     }
 
+    /// The viewing as it may be shared with the owner's Hub, or `None` when
+    /// this device refuses to send it (see [`SharedViewing::screen`]).
+    pub fn shared(&self) -> Option<SharedViewing> {
+        let channel = &self.channel;
+        SharedViewing::screen(ViewingFields {
+            id: self.id.as_str(),
+            started_at: self.started_at,
+            ended_at: self.ended_at,
+            watched_seconds: self.watched_seconds,
+            channel_name: &channel.name,
+            group: &channel.group,
+            subject: channel.subject.as_ref().map(WatchSubject::text),
+        })
+    }
+
     fn is_consistent(&self) -> bool {
         self.started_at <= self.ended_at
             && i64::from(self.watched_seconds)
@@ -459,17 +474,28 @@ impl WatchHistoryStore {
         let history =
             read_version_1::<HistoryFile<'static>>(root, HISTORY_FILE, MAX_HISTORY_BYTES)?;
         let open = read_version_1::<OpenFile<'static>>(root, OPEN_FILE, MAX_OPEN_BYTES)?;
-        self.publish(match history {
+        let mut records = match history {
             Stored::Parsed(file) => file.into_records(),
             Stored::Missing | Stored::Broken => Vec::new(),
+        };
+        // `Some(None)` is a checkpoint that only needs removing.
+        let checkpoint = match open {
+            Stored::Missing => None,
+            Stored::Parsed(open) => Some(open.viewing.into_record()),
+            Stored::Broken => Some(None),
+        };
+        // Asked of every closed record, before the limit drops the oldest:
+        // a viewing that was closed is settled wherever its record lies,
+        // and is never appended again as the newest.
+        let leftover = checkpoint.map(|viewing| {
+            viewing.filter(|viewing| records.iter().all(|closed| closed.id != viewing.id))
         });
-        match open {
-            Stored::Missing => Ok(()),
-            Stored::Parsed(open) => match open.viewing.into_record() {
-                Some(viewing) => self.append(root, viewing),
-                None => remove_checkpoint(root),
-            },
-            Stored::Broken => remove_checkpoint(root),
+        records.drain(..records.len().saturating_sub(MAX_WATCH_RECORDS));
+        self.publish(records);
+        match leftover {
+            None => Ok(()),
+            Some(Some(viewing)) => self.append(root, viewing),
+            Some(None) => remove_checkpoint(root),
         }
     }
 
@@ -634,17 +660,21 @@ struct HistoryFile<'a> {
 }
 
 impl HistoryFile<'_> {
-    /// Drops only the records this build could not have written, and keeps
-    /// the newest [`MAX_WATCH_RECORDS`] of the rest. Each record is checked
-    /// on its own, so one bad record costs only itself.
+    /// Drops only the records this build could not have written. Each
+    /// record is checked on its own, so one bad record costs only itself.
+    /// The caller keeps the newest [`MAX_WATCH_RECORDS`] of what is left.
+    ///
+    /// A repeated id is such a record: recording refuses one. Only its
+    /// first occurrence is kept, and before that limit is applied, so an
+    /// id names one record for as long as the history lives, however it is
+    /// trimmed later. The upload to a Hub finds its position by id.
     fn into_records(self) -> Vec<WatchRecord> {
-        let mut records: Vec<WatchRecord> = self
-            .records
+        let mut seen = HashSet::new();
+        self.records
             .into_iter()
             .filter_map(RecordJson::into_record)
-            .collect();
-        records.drain(..records.len().saturating_sub(MAX_WATCH_RECORDS));
-        records
+            .filter(|record| seen.insert(record.id.0.clone()))
+            .collect()
     }
 }
 

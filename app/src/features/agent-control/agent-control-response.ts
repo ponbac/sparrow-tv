@@ -72,6 +72,10 @@ const guide = z.object({
       contactAgeSeconds: count.nullable(),
       // Absent from an app from before Sport on Home.
       sports: count.optional(),
+      // Absent from an app from before sharing Watch History. Never the
+      // device's id on the Hub, a record or a count of records.
+      sharing: z.boolean().optional(),
+      sentAgeSeconds: count.nullable().optional(),
     })
     .optional(),
 });

@@ -385,6 +385,70 @@ fn retention_keeps_the_newest_in_append_order_not_by_time() {
     assert_eq!(kept.last().unwrap(), "Newest");
 }
 
+/// Asked of the live history, before any reload: loading would drop a
+/// repeat by itself and hide a close that recorded one.
+#[test]
+fn closing_a_viewing_again_records_it_once() {
+    let root = TempDir::new().unwrap();
+    let store = loaded(root.path());
+    let first = record("Fjord News", 90);
+    store.close(root.path(), first.clone()).unwrap();
+    store.close(root.path(), record("Snow Arena", 60)).unwrap();
+    store.close(root.path(), first).unwrap();
+
+    assert_eq!(names(&store), ["Fjord News", "Snow Arena"]);
+}
+
+/// A repeated id, which recording never writes, is kept at its first
+/// occurrence, and before the limit: here the limit alone would drop the
+/// first record and keep its copy at the end.
+#[test]
+fn a_repeated_id_keeps_only_its_first_record_before_the_limit() {
+    let records: Vec<WatchRecord> = (0..MAX_WATCH_RECORDS)
+        .map(|index| record(&format!("Channel {index}"), 60))
+        .collect();
+    let mut file = serde_json::to_value(HistoryFile {
+        version: VERSION,
+        records: records.iter().map(RecordJson::from).collect(),
+    })
+    .unwrap();
+    let held = file["records"].as_array_mut().unwrap();
+    let mut copy = held[0].clone();
+    copy["channelName"] = serde_json::json!("A copy");
+    held.push(copy);
+    let root = TempDir::new().unwrap();
+    seed(
+        root.path(),
+        HISTORY_FILE,
+        &serde_json::to_vec(&file).unwrap(),
+    );
+
+    let store = loaded(root.path());
+    assert_eq!(store.snapshot().records(), records);
+}
+
+/// A checkpoint whose viewing was closed is settled even when the limit
+/// drops that record at this load: it is not appended again as the newest,
+/// which would name a record the history holds by an id from its past.
+#[test]
+fn a_checkpoint_of_a_record_the_limit_drops_is_only_removed() {
+    let records: Vec<WatchRecord> = (0..=MAX_WATCH_RECORDS)
+        .map(|index| record(&format!("Channel {index}"), 60))
+        .collect();
+    let file = serde_json::to_vec(&HistoryFile {
+        version: VERSION,
+        records: records.iter().map(RecordJson::from).collect(),
+    })
+    .unwrap();
+    let root = TempDir::new().unwrap();
+    seed(root.path(), HISTORY_FILE, &file);
+    seed(root.path(), OPEN_FILE, &checkpoint_bytes(&records[0]));
+
+    let store = loaded(root.path());
+    assert_eq!(store.snapshot().records(), &records[1..]);
+    assert_eq!(entries(root.path()), [HISTORY_FILE]);
+}
+
 #[test]
 fn the_read_cap_holds_five_thousand_worst_case_records() {
     // `"` is the widest character after projection: one byte, two encoded.
@@ -756,4 +820,44 @@ fn a_name_and_a_group_are_cut_on_a_character_boundary() {
     assert_eq!(channel.name(), "a".repeat(297));
     assert_eq!(channel.group(), "a".repeat(147));
     assert!(channel.is_projected());
+}
+
+/// A record shares as it is stored: the same id, instants and text, in
+/// the Hub's wire form. What the store keeps but the outbound screen
+/// refuses is not shared at all.
+#[test]
+fn a_record_shares_as_it_is_stored_unless_the_screen_refuses_its_text() {
+    let started_at = instant("2026-12-06T18:00:00.250Z");
+    let match_channel = WatchedChannel::new(
+        "Orbit Play 1",
+        "XYZ SE",
+        Some(SubjectText {
+            title: "Alpha FC - Beta FC",
+            sides: Some(("Alpha FC", "Beta FC")),
+            label: Some("Coral Sound"),
+            starts_at: instant("2026-12-06T18:00:00Z"),
+        }),
+    )
+    .unwrap();
+    let record = WatchRecord::new(
+        WatchRecordId::random(),
+        started_at,
+        started_at + Duration::seconds(100),
+        90,
+        match_channel,
+    );
+    let shared = serde_json::to_value(record.shared().unwrap()).unwrap();
+    let stored = serde_json::to_value(RecordJson::from(&record)).unwrap();
+    assert_eq!(shared, stored);
+
+    // The store keeps a name that reads as a host and path; the screen
+    // does not let it leave.
+    let located = WatchRecord::new(
+        WatchRecordId::random(),
+        started_at,
+        started_at,
+        0,
+        WatchedChannel::new("orbit.invalid/live", "XYZ SE", None).unwrap(),
+    );
+    assert!(located.shared().is_none());
 }

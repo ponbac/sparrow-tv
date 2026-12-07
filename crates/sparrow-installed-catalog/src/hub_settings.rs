@@ -1,9 +1,15 @@
-//! Where the owner's Hub is and the device token it accepts.
+//! Where the owner's Hub is, the device token it accepts, and whether the
+//! owner shares this device's Watch History with it.
 //!
 //! A Hub is an optional service the owner runs for themselves. Sparrow works
 //! fully without one. The settings are stored like the Source locations: in
 //! the private directory, mode 0600, never formatted. No OS secret store
 //! exists on any platform Sparrow runs on.
+//!
+//! The consent to share is kept in the same record as the settings it was
+//! given for, so a Save of other settings, which replaces the record, and a
+//! Remove, which deletes it, take it with them: no second write has to
+//! follow, fail or be forgotten.
 
 use std::{
     fmt::{self, Debug, Formatter},
@@ -15,9 +21,12 @@ use url::{Host, Position, Url};
 
 use std::fs::File;
 
-use crate::config_store::{
-    ConfigurationStoreError, activate_private_file, open_private_directory, read_private_file,
-    remove_abandoned_pending, sync_private_directory, unlink_private_file,
+use crate::{
+    config_store::{
+        ConfigurationStoreError, activate_private_file, open_private_directory, read_private_file,
+        remove_abandoned_pending, sync_private_directory, unlink_private_file,
+    },
+    hub_sync::SharingId,
 };
 
 const HUB_FILE: &str = "hub-v1.json";
@@ -28,9 +37,9 @@ const MAX_ADDRESS_BYTES: usize = 2048;
 /// without spaces (`hub/src/auth.ts`).
 const MAX_TOKEN_BYTES: usize = 512;
 const MAX_RECORD_BYTES: u64 = 4096;
-/// The record around its two values.
-const RECORD_FRAME: &str = r#"{"version":1,"address":"","token":""}"#;
-const RECORD_FRAME_BYTES: usize = RECORD_FRAME.len();
+/// The record around its values, a consent's UUID included.
+const RECORD_FRAME: &str = r#"{"version":1,"address":"","token":"","sharing":""}"#;
+const RECORD_FRAME_BYTES: usize = RECORD_FRAME.len() + 36;
 // An address holds no byte JSON escapes, and a token byte escapes to at most
 // two, so the longest record fits and `save` never writes what `load`
 // refuses.
@@ -236,6 +245,55 @@ impl HubSettings {
     }
 }
 
+/// The Hub settings record: the saved settings, and the owner's consent to
+/// share this device's Watch History with them, when given. Only these
+/// methods make one, and none carries a consent over to other settings.
+/// `Debug` shows neither the token, the host nor the consent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredHub {
+    settings: HubSettings,
+    sharing: Option<SharingId>,
+}
+
+impl StoredHub {
+    /// Settings saved where none were: nothing is shared with them.
+    pub const fn new(settings: HubSettings) -> Self {
+        Self {
+            settings,
+            sharing: None,
+        }
+    }
+
+    /// The record a Save of `settings` writes in place of this one. The
+    /// consent stays only when they are these same settings.
+    #[must_use]
+    pub fn replaced_by(&self, settings: HubSettings) -> Self {
+        Self {
+            sharing: self.sharing.clone().filter(|_| settings == self.settings),
+            settings,
+        }
+    }
+
+    /// The record with sharing turned on, under a new consent unless it
+    /// already is, or off.
+    #[must_use]
+    pub fn share(&self, on: bool) -> Self {
+        Self {
+            settings: self.settings.clone(),
+            sharing: on.then(|| self.sharing.clone().unwrap_or_else(SharingId::random)),
+        }
+    }
+
+    pub const fn settings(&self) -> &HubSettings {
+        &self.settings
+    }
+
+    /// The consent in force, while sharing is on.
+    pub const fn consent(&self) -> Option<&SharingId> {
+        self.sharing.as_ref()
+    }
+}
+
 /// What is wrong with the Hub fields as typed. Holds no typed text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum HubDraftError {
@@ -275,7 +333,7 @@ pub enum Durability {
 }
 
 impl Durability {
-    fn of(synced: Result<(), ConfigurationStoreError>) -> Self {
+    pub(crate) fn of(synced: Result<(), ConfigurationStoreError>) -> Self {
         match synced {
             Ok(()) => Self::Durable,
             Err(_) => Self::Uncertain,
@@ -289,11 +347,13 @@ struct HubRecord {
     version: u8,
     address: String,
     token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sharing: Option<String>,
 }
 
 /// A record that does not hold valid settings in their stored form is corrupt.
 /// A pending record a killed process left behind holds a token, so it goes.
-pub(crate) fn load(root: &Path) -> Result<Option<HubSettings>, ConfigurationStoreError> {
+pub(crate) fn load(root: &Path) -> Result<Option<StoredHub>, ConfigurationStoreError> {
     remove_abandoned_pending(&root.join(PENDING_FILE))?;
     let Some(bytes) = read_private_file(&root.join(HUB_FILE), MAX_RECORD_BYTES)? else {
         return Ok(None);
@@ -305,8 +365,15 @@ pub(crate) fn load(root: &Path) -> Result<Option<HubSettings>, ConfigurationStor
     }
     let address = HubAddress::from_record(&record.address);
     let token = HubToken::parse(&record.token);
+    let sharing = match record.sharing {
+        Some(id) => Some(SharingId::parse(&id).ok_or(ConfigurationStoreError::Corrupt)?),
+        None => None,
+    };
     match (address, token) {
-        (Some(address), Ok(token)) => Ok(Some(HubSettings { address, token })),
+        (Some(address), Ok(token)) => Ok(Some(StoredHub {
+            settings: HubSettings { address, token },
+            sharing,
+        })),
         _ => Err(ConfigurationStoreError::Corrupt),
     }
 }
@@ -316,23 +383,23 @@ type SyncDirectory = fn(&File) -> Result<(), ConfigurationStoreError>;
 
 /// Once the record is renamed into place it is the saved settings, whatever
 /// the directory sync says after.
-pub(crate) fn save(
-    root: &Path,
-    settings: &HubSettings,
-) -> Result<Durability, ConfigurationStoreError> {
-    save_with_directory_sync(root, settings, sync_private_directory)
+pub(crate) fn save(root: &Path, stored: &StoredHub) -> Result<Durability, ConfigurationStoreError> {
+    save_with_directory_sync(root, stored, sync_private_directory)
 }
 
 fn save_with_directory_sync(
     root: &Path,
-    settings: &HubSettings,
+    stored: &StoredHub,
     sync: SyncDirectory,
 ) -> Result<Durability, ConfigurationStoreError> {
+    let settings = &stored.settings;
     // The compile-time bound above keeps this within `MAX_RECORD_BYTES`.
     let bytes = serde_json::to_vec(&HubRecord {
         version: VERSION,
+        // The serialized form, which `from_record` reads back.
         address: settings.address.0.as_str().to_owned(),
         token: settings.token.0.clone(),
+        sharing: stored.sharing.as_ref().map(|id| id.stored().to_owned()),
     })
     .map_err(|_| ConfigurationStoreError::Corrupt)?;
     let directory = activate_private_file(root, HUB_FILE, PENDING_FILE, &bytes)?;
@@ -671,10 +738,16 @@ mod tests {
         assert!(load(root).expect("nothing saved loads").is_none());
 
         assert!(matches!(
-            save(root, &settings("http://127.0.0.1:8787", TOKEN)).expect("saves"),
+            save(
+                root,
+                &StoredHub::new(settings("http://127.0.0.1:8787", TOKEN))
+            )
+            .expect("saves"),
             Durability::Durable
         ));
         let loaded = load(root).expect("loads").expect("saved");
+        assert_eq!(loaded.consent(), None, "nothing shared");
+        let loaded = loaded.settings();
         assert_eq!(loaded.address().host(), "127.0.0.1:8787");
         assert_eq!(loaded.token().authorization(), format!("Bearer {TOKEN}"));
         let path = root.join(HUB_FILE);
@@ -718,7 +791,7 @@ mod tests {
 
         let saved = save_with_directory_sync(
             root,
-            &settings("https://hub.example.invalid", TOKEN),
+            &StoredHub::new(settings("https://hub.example.invalid", TOKEN)),
             failing,
         );
         assert_eq!(saved, Ok(Durability::Uncertain));
@@ -745,11 +818,14 @@ mod tests {
         fs::set_permissions(root, fs::Permissions::from_mode(0o700)).expect("private root");
         let address = format!("https://{}", "a".repeat(MAX_ADDRESS_BYTES - 9));
         let token = "\"".repeat(MAX_TOKEN_BYTES);
-        let longest = settings(&address, &token);
-        assert_eq!(longest.address().0.as_str().len(), MAX_ADDRESS_BYTES);
+        let longest = StoredHub::new(settings(&address, &token)).share(true);
+        assert_eq!(
+            longest.settings().address().0.as_str().len(),
+            MAX_ADDRESS_BYTES
+        );
         assert_eq!(save(root, &longest), Ok(Durability::Durable));
         let loaded = load(root).expect("loads").expect("saved");
-        assert_eq!(loaded.token().authorization(), format!("Bearer {token}"));
+        assert_eq!(loaded, longest);
         let written = fs::metadata(root.join(HUB_FILE)).expect("file").len();
         assert_eq!(
             written,
@@ -771,6 +847,7 @@ mod tests {
             r#"{"version":1,"address":" https://hub.example.invalid/","token":"t"}"#,
             r#"{"version":1,"address":"https://hub.example.invalid/","token":" t"}"#,
             r#"{"version":1,"address":"https://hub.example.invalid/","token":"t\n"}"#,
+            r#"{"version":1,"address":"https://hub.example.invalid/","token":"t","sharing":"x"}"#,
             "not json",
         ] {
             let directory = TempDir::new().expect("temporary directory");
@@ -785,14 +862,54 @@ mod tests {
         }
     }
 
+    /// The consent is the record's: a Save of other settings drops it,
+    /// and a Remove deletes it with the settings.
+    #[test]
+    fn the_consent_to_share_belongs_to_the_settings_it_was_given_for() {
+        let directory = TempDir::new().expect("temporary directory");
+        let root = directory.path();
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).expect("private root");
+        let alpha = settings("https://hub.example.invalid", TOKEN);
+        let shared = StoredHub::new(alpha.clone()).share(true);
+        let consent = shared.consent().cloned().expect("on");
+        assert_eq!(shared.share(true).consent(), Some(&consent), "already on");
+        assert_eq!(shared.share(false).consent(), None);
+        assert_ne!(
+            shared.share(false).share(true).consent(),
+            Some(&consent),
+            "turned on again: a new consent"
+        );
+
+        assert_eq!(save(root, &shared), Ok(Durability::Durable));
+        assert_eq!(load(root), Ok(Some(shared.clone())));
+        assert_eq!(
+            shared.replaced_by(alpha.clone()).consent(),
+            Some(&consent),
+            "the same settings"
+        );
+        for other in [
+            settings("https://hub.example.invalid", "tok-other"),
+            settings("https://other.example.invalid", TOKEN),
+        ] {
+            let replaced = shared.replaced_by(other.clone());
+            assert_eq!(replaced.consent(), None, "other settings");
+            assert_eq!(replaced.settings(), &other);
+        }
+        assert_eq!(remove(root), Ok(Durability::Durable));
+        assert_eq!(load(root), Ok(None));
+    }
+
     #[test]
     fn formatting_shows_neither_the_token_nor_the_host() {
         let settings = settings("https://hub.example.invalid", TOKEN);
+        let stored = StoredHub::new(settings.clone()).share(true);
+        let consent = stored.consent().unwrap().stored().to_owned();
         let mut rendered = format!(
-            "{settings:?} {:?} {:?} {HubSettingsUnavailable:?} {HubSettingsUnavailable}",
+            "{settings:?} {stored:?} {:?} {:?} {HubSettingsUnavailable:?} {HubSettingsUnavailable}",
             settings.address(),
             settings.token()
         );
+        assert!(!rendered.contains(&consent));
         for error in [
             HubDraftError::AddressRequired,
             HubDraftError::AddressInvalid,

@@ -18,7 +18,7 @@ use gpui::{
 };
 use sparrow_hub_client::{Durability, HubStatus};
 use sparrow_installed_catalog::{
-    HubSettings, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
+    HubSettings, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate, StoredHub,
 };
 use sparrow_tv_guide::{guide_screen::ScreenKey, now_focus::Direction, setup::SetupField};
 use tempfile::TempDir;
@@ -34,6 +34,10 @@ use crate::{
 
 const TOKEN: &str = "tok-3f9a!~private";
 const SAVED: &str = "https://hub.example.invalid";
+/// A bound on work that runs on real threads, as a loopback request or a
+/// catalog write. It only bounds a hang, so it is long enough that a
+/// loaded machine cannot fail the tests that wait a real 5 s with it.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// What the Guide asked of the host's drafts.
 #[derive(Default)]
@@ -119,9 +123,13 @@ impl TextEditorHost for HubTestHost {
     }
 }
 
+impl HubTestHost {
+    const ID: u64 = 1;
+}
+
 impl GuideHost for HubTestHost {
     fn id(&self) -> u64 {
-        1
+        Self::ID
     }
     fn form_factor(&self) -> FormFactor {
         self.form_factor
@@ -286,17 +294,45 @@ impl World {
     fn open_with(
         cx: &mut TestAppContext,
         form_factor: FormFactor,
-        (width, height): (f32, f32),
+        size: (f32, f32),
         prepare: impl FnOnce(&Path),
+    ) -> Self {
+        let data = TempDir::new().unwrap();
+        prepare(data.path());
+        Self::open_in(cx, form_factor, size, data, false)
+    }
+
+    /// As [`Self::open_with`], on a catalog with a generation, whose host is
+    /// in the foreground and has drawn its first frame: the upload driver
+    /// runs, as in the app, and asks for a pass once a check succeeds, from
+    /// its first wait after this on.
+    fn open_ready(cx: &mut TestAppContext, prepare: impl FnOnce(&Path)) -> Self {
+        let (data, installed) = crate::guide_surface::input::tests::fixture_catalog(&[(
+            "XYZ SE".to_owned(),
+            "Coral Sound".to_owned(),
+        )]);
+        drop(installed);
+        prepare(data.path());
+        Self::open_in(cx, FormFactor::Desktop, (1280., 720.), data, true)
+    }
+
+    fn open_in(
+        cx: &mut TestAppContext,
+        form_factor: FormFactor,
+        (width, height): (f32, f32),
+        data: TempDir,
+        ready: bool,
     ) -> Self {
         // The catalog and the Hub run on their own runtimes and wake the
         // Guide's tasks from their threads.
         cx.executor().allow_parking();
-        let data = TempDir::new().unwrap();
-        prepare(data.path());
         let catalog = Arc::new(Catalog::new(None));
         let mut hub = catalog.hub_state();
         catalog.start(data.path().to_path_buf());
+        if ready {
+            catalog.set_active(HubTestHost::ID, true);
+            catalog.guide_presented();
+        }
         // The catalog is open, and its last publication out, once the Hub
         // settings are read.
         tokio::runtime::Builder::new_current_thread()
@@ -305,7 +341,7 @@ impl World {
             .unwrap()
             .block_on(async {
                 let read = hub.wait_for(|state| state.status() != HubStatus::Loading);
-                tokio::time::timeout(Duration::from_secs(10), read).await
+                tokio::time::timeout(DEADLINE, read).await
             })
             .expect("the Hub settings are read in time")
             .unwrap();
@@ -523,6 +559,19 @@ impl World {
         bounds.map(|bounds| bounds.center())
     }
 
+    /// Where `control` was last painted, or `None` when it was not.
+    fn painted_or_none(
+        &self,
+        cx: &mut TestAppContext,
+        control: SourceFocus,
+    ) -> Option<Point<Pixels>> {
+        self.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        VisualTestContext::from_window(self.window.into(), cx)
+            .debug_bounds(guide_view::hub_selector(control))
+            .map(|bounds| bounds.center())
+    }
+
     /// Asserts that all of `control` was painted inside a window of `size`.
     /// GPUI records where only with its debug assertions.
     fn assert_painted_in_window(
@@ -701,7 +750,10 @@ fn save_hub(root: &Path, address: &str) {
             clippy::disallowed_methods,
             reason = "a saved Hub is seeded before the app starts"
         )]
-        let _ = catalog.save_hub_settings(settings).await.unwrap();
+        let _ = catalog
+            .save_hub_settings(StoredHub::new(settings))
+            .await
+            .unwrap();
     });
 }
 
@@ -788,7 +840,7 @@ fn a_saved_hubs_controls_take_remote_focus_and_presses_where_painted(cx: &mut Te
             world.press(cx, ScreenKey::Arrow(Direction::Left));
             assert_eq!(world.focus(cx), Some(SourceFocus::HubTest));
             world.press(cx, ScreenKey::Arrow(Direction::Down));
-            assert_eq!(world.focus(cx), Some(SourceFocus::HubAddress));
+            assert_eq!(world.focus(cx), Some(SourceFocus::HubShare));
             world.press(cx, ScreenKey::Arrow(Direction::Up));
             world.press(cx, ScreenKey::Arrow(Direction::Right));
         } else {
@@ -797,6 +849,7 @@ fn a_saved_hubs_controls_take_remote_focus_and_presses_where_painted(cx: &mut Te
         assert_eq!(world.focus(cx), Some(SourceFocus::HubRemove));
         world.assert_hit_where_painted(cx, SourceFocus::HubRemove);
         for control in [
+            SourceFocus::HubShare,
             SourceFocus::HubAddress,
             SourceFocus::HubToken,
             SourceFocus::HubSave,
@@ -1003,14 +1056,19 @@ fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestA
     let (copied, dump) = report(cx);
     let lines: Vec<_> = copied.lines().collect();
     assert_eq!(
-        lines[lines.len() - 3..],
+        lines[lines.len() - 5..],
         [
             "hub.state=unchecked",
             "hub.contact-age-seconds=none",
-            "hub.sports=0"
+            "hub.sports=0",
+            "hub.sharing=off",
+            "hub.sent-age-seconds=none",
         ]
     );
-    assert_eq!(dump, "hub=unchecked hub_age=none hub_sports=0");
+    assert_eq!(
+        dump,
+        "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none"
+    );
 
     world
         .window
@@ -1020,15 +1078,17 @@ fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestA
     world.wait_until(cx, |view| view.hub.status() == HubStatus::Connected);
     let (copied, dump) = report(cx);
     let lines: Vec<_> = copied.lines().collect();
-    assert_eq!(lines[lines.len() - 3], "hub.state=ok");
+    assert_eq!(lines[lines.len() - 5], "hub.state=ok");
     // The age is the real time since the check, so only its form is fixed.
     let age = |text: &str, prefix: &str| {
         text.strip_prefix(prefix)
             .and_then(|age| age.parse::<u64>().ok())
             .unwrap_or_else(|| panic!("{text}"))
     };
-    assert!(age(lines[lines.len() - 2], "hub.contact-age-seconds=") < 60);
-    let dump = dump.strip_suffix(" hub_sports=0").unwrap();
+    assert!(age(lines[lines.len() - 4], "hub.contact-age-seconds=") < 60);
+    let dump = dump
+        .strip_suffix(" hub_sports=0 hub_sharing=off hub_sent_age=none")
+        .unwrap();
     assert!(age(dump, "hub=ok hub_age=") < 60);
 }
 
@@ -3518,5 +3578,653 @@ mod sport {
                 }
             }
         }
+    }
+}
+
+mod share {
+    use std::path::Path;
+
+    use gpui::{TestAppContext, VisualTestContext};
+    use sparrow_installed_catalog::{InstalledCatalog, WatchRecord, WatchRecordId, WatchedChannel};
+    use sparrow_tv_guide::guide_screen::ScreenKey;
+
+    use std::io::{Read as _, Write as _};
+
+    use sparrow_hub_client::{Durability, HubError, HubStatus};
+    use sparrow_installed_catalog::{DeviceId, HubPosition, HubSettings, HubSync, StoredHub};
+
+    use super::{Fake, PROFILES, SAVED, TOKEN, World, save_hub};
+    use crate::{
+        FormFactor, SourceEvent,
+        guide_surface::hub_flow::{
+            CLEAR_SHARED, DEVICE_UNKNOWN, HubDraft, SHARE_FAILED, SHARE_OFF, SHARE_OFF_UNCERTAIN,
+            SHARE_ON, SharePress, clear_line,
+        },
+        guide_view::{self, HubSection, SourceFocus},
+    };
+
+    /// The line under Share watch history, and whether it says why sending
+    /// failed.
+    fn share_line(world: &World, cx: &mut TestAppContext) -> (String, bool) {
+        let line = world.view(cx, |view| {
+            HubDraft::panel(view.source.as_ref().unwrap(), &view.hub).share_line
+        });
+        (line.text, line.failed)
+    }
+
+    fn sharing(world: &World, cx: &mut TestAppContext) -> bool {
+        world.view(cx, |view| view.hub.sharing().is_some())
+    }
+
+    /// Where `selector` was last painted, inside a window of `size`.
+    #[track_caller]
+    fn assert_line_in_window(
+        world: &World,
+        cx: &mut TestAppContext,
+        selector: &'static str,
+        (width, height): (f32, f32),
+    ) {
+        world.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        let bounds = VisualTestContext::from_window(world.window.into(), cx).debug_bounds(selector);
+        // GPUI records where only with its debug assertions.
+        assert!(
+            bounds.is_some() || !cfg!(debug_assertions),
+            "{selector} is painted"
+        );
+        let Some(bounds) = bounds else {
+            return;
+        };
+        let (top, bottom) = (f32::from(bounds.top()), f32::from(bounds.bottom()));
+        assert!(top >= 0. && bottom <= height && f32::from(bounds.right()) <= width);
+    }
+
+    #[gpui::test]
+    fn sharing_is_turned_on_and_off_by_remote_and_by_presses_where_painted(
+        cx: &mut TestAppContext,
+    ) {
+        for (form_factor, size) in PROFILES {
+            let world = World::open(cx, form_factor, size, Some(SAVED));
+            assert!(!sharing(&world, cx), "off by default");
+            assert_eq!(share_line(&world, cx), (SHARE_OFF.to_owned(), false));
+            assert_eq!(world.view(cx, |view| clear_line(&view.hub)), None);
+
+            // By remote: Down from Test, or from Remove where they stack.
+            world
+                .window
+                .update(cx, |view, _, _| view.focus_source(SourceFocus::HubTest))
+                .unwrap();
+            world.down_to(cx, SourceFocus::HubShare);
+            world.assert_hit_where_painted(cx, SourceFocus::HubShare);
+            world.assert_painted_in_window(cx, SourceFocus::HubShare, size);
+            assert_line_in_window(&world, cx, guide_view::SHARE_LINE_SELECTOR, size);
+            let before = world.painted(cx, SourceFocus::HubTest);
+
+            world.press_on(cx, SourceFocus::HubShare);
+            world.wait_until(cx, |view| view.hub.sharing().is_some());
+            assert_eq!(
+                share_line(&world, cx),
+                (format!("Nothing sent yet. {SHARE_ON}"), false),
+                "{form_factor:?}"
+            );
+            assert_eq!(
+                world.view(cx, |view| clear_line(&view.hub)),
+                Some(CLEAR_SHARED)
+            );
+            // Clear's line moves the Hub section down, and the control,
+            // which focus keeps in view, is still hit where it is painted.
+            world
+                .window
+                .update(cx, |view, _, _| view.focus_source(SourceFocus::HubTest))
+                .unwrap();
+            if let (Some(before), Some(after)) = (before, world.painted(cx, SourceFocus::HubTest)) {
+                assert!(after.y > before.y, "{form_factor:?} {size:?}");
+            }
+            world.assert_hit_where_painted(cx, SourceFocus::HubTest);
+            world.down_to(cx, SourceFocus::HubShare);
+            world.assert_hit_where_painted(cx, SourceFocus::HubShare);
+            assert_line_in_window(&world, cx, guide_view::SHARE_LINE_SELECTOR, size);
+            world
+                .window
+                .update(cx, |view, _, _| {
+                    view.focus_source(SourceFocus::ClearHistory)
+                })
+                .unwrap();
+            world.press(
+                cx,
+                ScreenKey::Arrow(sparrow_tv_guide::now_focus::Direction::Down),
+            );
+            assert_line_in_window(&world, cx, guide_view::HISTORY_LINE_SELECTOR, size);
+
+            world.activate(cx, SourceFocus::HubShare);
+            world.wait_until(cx, |view| view.hub.sharing().is_none());
+            assert_eq!(share_line(&world, cx), (SHARE_OFF.to_owned(), false));
+            assert_eq!(world.view(cx, |view| clear_line(&view.hub)), None);
+            assert_eq!(world.feedback(cx), None, "nothing went wrong");
+        }
+    }
+
+    /// Records one viewing of `Coral Sound`: its id.
+    fn record_viewing(root: &Path) -> WatchRecordId {
+        let started = chrono::DateTime::parse_from_rfc3339("2026-12-05T19:40:00Z")
+            .unwrap()
+            .to_utc();
+        let record = WatchRecord::new(
+            WatchRecordId::random(),
+            started,
+            started + chrono::Duration::seconds(65),
+            60,
+            WatchedChannel::new("Coral Sound", "XYZ SE", None).unwrap(),
+        );
+        let id = record.id().clone();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let catalog = InstalledCatalog::prepare(root)
+                    .unwrap()
+                    .finish_open()
+                    .await
+                    .unwrap();
+                catalog.load_watch_history().await.unwrap();
+                catalog.close_viewing(record).await.unwrap();
+            });
+        id
+    }
+
+    /// Seeds a Hub at `address` with sharing on, as an earlier run left it,
+    /// and, with `through`, the Hub's account of this device's records up to
+    /// that one.
+    fn seed_sharing(root: &Path, address: &str, through: Option<WatchRecordId>) {
+        let settings = HubSettings::from_draft(None, address, TOKEN).unwrap();
+        let stored = StoredHub::new(settings).share(true);
+        let consent = stored.consent().unwrap().clone();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let catalog = InstalledCatalog::prepare(root)
+                    .unwrap()
+                    .finish_open()
+                    .await
+                    .unwrap();
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a saved Hub is seeded before the app starts"
+                )]
+                let _ = catalog.save_hub_settings(stored).await.unwrap();
+                let position = through.map(|through| HubPosition::new(consent, through));
+                let sync = HubSync::new(DeviceId::random(), position);
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "what an earlier run kept is seeded before the app starts"
+                )]
+                let _ = catalog.save_hub_sync(sync).await.unwrap();
+            });
+    }
+
+    /// Presses Test connection, as the owner does to have sending go again.
+    fn test_connection(world: &World, cx: &mut TestAppContext) {
+        world.activate(cx, SourceFocus::HubTest);
+    }
+
+    const ACCEPTED: (&str, &str, &str) = super::ACCEPTED;
+    const UNAUTHORIZED: &str = r#"{"error":{"code":"unauthorized"}}"#;
+    const MISCONFIGURED: &str = r#"{"error":{"code":"misconfigured"}}"#;
+
+    /// Sending is started the way the owner can start it, by Test
+    /// connection: the line then says why it stopped, or the standing
+    /// sentence once something was sent, never an age.
+    #[gpui::test]
+    fn the_line_says_why_sending_stopped_and_carries_no_age(cx: &mut TestAppContext) {
+        let fake = Fake::start("500 Internal Server Error", "", "{}");
+        fake.answer_checks(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+        let mut id = None;
+        let world = World::open_ready(cx, |data| {
+            save_hub(data, &fake.address);
+            id = Some(record_viewing(data));
+        });
+        let id = id.unwrap().as_str().to_owned();
+        world.activate(cx, SourceFocus::HubShare);
+        world.wait_until(cx, |view| view.hub.sharing().is_some());
+        assert_eq!(
+            share_line(&world, cx),
+            (format!("Nothing sent yet. {SHARE_ON}"), false)
+        );
+        // Sharing shows on only once the record holding it is written, and
+        // the device's id is written before that.
+        let sync = std::fs::read_to_string(
+            world
+                .data
+                .path()
+                .join("private-v1")
+                .join("hub-sync-v1.json"),
+        )
+        .unwrap();
+        let device = sync
+            .split_once(r#""deviceId":""#)
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(device, _)| device.to_owned())
+            .unwrap_or_else(|| panic!("a device id in {sync}"));
+
+        test_connection(&world, cx);
+        world.wait_until(cx, |view| {
+            view.hub
+                .sharing()
+                .is_some_and(|sharing| sharing.failed().is_some())
+        });
+        assert_eq!(
+            share_line(&world, cx),
+            (
+                "The Hub gave an answer this version doesn’t understand.".to_owned(),
+                true
+            )
+        );
+
+        let accounted =
+            format!(r#"{{"results":[{{"status":"inserted","record":{{"id":"{id}"}}}}]}}"#);
+        fake.answer("200 OK", "", &accounted);
+        test_connection(&world, cx);
+        world.wait_until(cx, |view| {
+            view.hub
+                .sharing()
+                .is_some_and(|sharing| sharing.sent_age().is_some())
+        });
+        assert_eq!(share_line(&world, cx), (SHARE_ON.to_owned(), false));
+        let body = fake.requests().last().cloned().unwrap();
+        assert!(body.starts_with("POST /v1/history "), "{body}");
+        assert!(body.contains("Coral Sound") && body.contains(&id));
+
+        // Diagnostics say sharing is on and when it last sent, and never
+        // the device's id, a record or its text.
+        let hub = world.catalog.hub_diagnostics(0);
+        assert!(hub.sharing);
+        assert!(hub.sent_age_seconds.is_some_and(|age| age < 60));
+        assert!(hub.hub_fields().contains(" hub_sharing=on hub_sent_age="));
+        world.activate(cx, SourceFocus::Diagnostics);
+        let shown = world
+            .view(cx, |view| view.source.as_ref()?.diagnostics.clone())
+            .expect("Diagnostics opened");
+        assert!(shown.contains("\nhub.sharing=on\n"), "{shown}");
+        let text = format!(
+            "{shown}\n{}\n{hub:?}\n{:?}",
+            hub.hub_fields(),
+            world.view(cx, |view| format!("{:?}", view.hub))
+        );
+        for private in [device.as_str(), id.as_str(), "Coral Sound"] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+        world.activate(cx, SourceFocus::Diagnostics);
+
+        // Off and on again, nothing is accounted for under the new
+        // consent; then the Hub refuses the token, which the status line
+        // says and this line does not repeat; once a later check finds
+        // something else, the refusal is still the reason sending stays
+        // paused until a check succeeds.
+        world.activate(cx, SourceFocus::HubShare);
+        world.wait_until(cx, |view| view.hub.sharing().is_none());
+        world.activate(cx, SourceFocus::HubShare);
+        world.wait_until(cx, |view| view.hub.sharing().is_some());
+        assert_eq!(
+            share_line(&world, cx),
+            (format!("Nothing sent yet. {SHARE_ON}"), false)
+        );
+        fake.answer_checks("401 Unauthorized", "", UNAUTHORIZED);
+        test_connection(&world, cx);
+        world.wait_until(cx, |view| {
+            view.hub.status() == HubStatus::Failed(HubError::Refused)
+        });
+        assert_eq!(
+            share_line(&world, cx),
+            (format!("Nothing sent yet. {SHARE_ON}"), false),
+            "the status line says it"
+        );
+        assert!(sharing(&world, cx), "a refused token keeps the setting");
+        fake.answer_checks("500 Internal Server Error", "", MISCONFIGURED);
+        test_connection(&world, cx);
+        world.wait_until(cx, |view| {
+            view.hub.status() == HubStatus::Failed(HubError::Misconfigured)
+        });
+        assert_eq!(
+            share_line(&world, cx),
+            (
+                "The Hub refused this device’s token. Set it up again.".to_owned(),
+                true
+            )
+        );
+    }
+
+    /// After a restart, a device whose records the Hub has accounted for
+    /// does not say nothing was sent.
+    #[gpui::test]
+    fn after_a_restart_the_line_says_nothing_was_sent_only_when_nothing_was(
+        cx: &mut TestAppContext,
+    ) {
+        for (accounted, line) in [
+            (true, SHARE_ON.to_owned()),
+            (false, format!("Nothing sent yet. {SHARE_ON}")),
+        ] {
+            let world = World::open_with(cx, FormFactor::Desktop, (1280., 720.), |data| {
+                let id = record_viewing(data);
+                seed_sharing(data, SAVED, accounted.then_some(id));
+            });
+            assert!(sharing(&world, cx));
+            assert_eq!(share_line(&world, cx), (line, false), "{accounted}");
+        }
+    }
+
+    /// Lets every command the Hub took before this run, by saving the same
+    /// settings again behind them.
+    fn settle_hub(world: &World) {
+        let hub = world.catalog.hub().unwrap();
+        let shown = world.catalog.hub_state().borrow().revision();
+        let press = hub.begin_save(shown).unwrap();
+        let saved = hub.save(press, String::new(), String::new());
+        let saved = world
+            .catalog
+            .runtime()
+            .unwrap()
+            .block_on(async { tokio::time::timeout(super::DEADLINE, saved).await });
+        assert!(saved.unwrap().unwrap().is_ok());
+    }
+
+    /// A press asks for the other state from the one painted, though a
+    /// change from another surface reached this one first.
+    #[gpui::test]
+    fn a_press_asks_for_the_other_state_from_the_one_painted(cx: &mut TestAppContext) {
+        let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        assert_eq!(share_line(&world, cx), (SHARE_OFF.to_owned(), false));
+        let hub = world.catalog.hub().unwrap();
+        let shown = world.catalog.hub_state().borrow().revision();
+        let elsewhere = hub.share_history(shown, true).unwrap();
+        let shared = world.catalog.runtime().unwrap().block_on(elsewhere);
+        assert_eq!(shared, Some(Ok(Durability::Durable)));
+        let published = world.catalog.hub_state().borrow().clone();
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.hub_state_changed(published, cx);
+                view.share_history(cx);
+            })
+            .unwrap();
+        settle_hub(&world);
+        cx.run_until_parked();
+        assert!(
+            sharing(&world, cx),
+            "painted off, so the press asked for on"
+        );
+        assert_eq!(world.feedback(cx), None, "which held already");
+    }
+
+    /// Two presses before the sheet repaints ask for the same state: the
+    /// second finds it held or being written, and is no failure.
+    #[gpui::test]
+    fn a_second_press_before_the_repaint_is_no_failure(cx: &mut TestAppContext) {
+        let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.share_history(cx);
+                view.share_history(cx);
+            })
+            .unwrap();
+        settle_hub(&world);
+        cx.run_until_parked();
+        assert!(sharing(&world, cx));
+        assert_eq!(world.feedback(cx), None);
+    }
+
+    /// While the sheet's own Save waits for its draft, a press of Share
+    /// watch history does nothing, as Test does.
+    #[gpui::test]
+    fn a_press_while_the_sheets_save_waits_does_nothing(cx: &mut TestAppContext) {
+        let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        let session = world.hub_session(cx);
+        world.activate(cx, SourceFocus::HubSave);
+        world.activate(cx, SourceFocus::HubShare);
+        let (_, attempt, _) = *world.host.calls.borrow().submitted.last().unwrap();
+        world.source_event(
+            cx,
+            session,
+            SourceEvent::HubSubmit {
+                attempt,
+                address: String::new(),
+                token: String::new(),
+            },
+        );
+        world.wait_until(cx, |view| {
+            view.source
+                .as_ref()
+                .is_some_and(|source| source.feedback().is_some())
+        });
+        settle_hub(&world);
+        cx.run_until_parked();
+        assert!(!sharing(&world, cx));
+    }
+
+    /// A Hub that answers checks and holds every upload open, unanswered:
+    /// it says when an upload arrives and when its sender let it go.
+    struct HeldUploads {
+        address: String,
+        arrived: std::sync::mpsc::Receiver<()>,
+        closed: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl HeldUploads {
+        fn start() -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            let (arrive, arrived) = std::sync::mpsc::channel();
+            let (close, closed) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let (arrive, close) = (arrive.clone(), close.clone());
+                    std::thread::spawn(move || {
+                        let mut head = Vec::new();
+                        let mut byte = [0; 1];
+                        while !head.ends_with(b"\r\n\r\n")
+                            && matches!(stream.read(&mut byte), Ok(1))
+                        {
+                            head.push(byte[0]);
+                        }
+                        if head.starts_with(b"GET ") {
+                            let (status, headers, body) = ACCEPTED;
+                            let _ =
+                                stream.write_all(super::response(status, headers, body).as_bytes());
+                            return;
+                        }
+                        let _ = arrive.send(());
+                        let _ = stream.read_to_end(&mut Vec::new());
+                        let _ = close.send(());
+                    });
+                }
+            });
+            Self {
+                address,
+                arrived,
+                closed,
+            }
+        }
+    }
+
+    /// The press that confirms a clear ends an upload in flight at once,
+    /// though the clear itself waits its turn behind other work, and none
+    /// starts until the clear has finished.
+    #[gpui::test]
+    fn a_clear_ends_an_upload_in_flight_from_its_press(cx: &mut TestAppContext) {
+        use super::DEADLINE;
+        let held = HeldUploads::start();
+        let world = World::open_ready(cx, |data| {
+            save_hub(data, &held.address);
+            record_viewing(data);
+        });
+        world.activate(cx, SourceFocus::HubShare);
+        world.wait_until(cx, |view| view.hub.sharing().is_some());
+        test_connection(&world, cx);
+        held.arrived.recv_timeout(DEADLINE).unwrap();
+
+        // Both of the catalog's threads are busy, so the clear's command
+        // waits.
+        let runtime = world.catalog.runtime().unwrap();
+        let (started, busy) = std::sync::mpsc::channel();
+        let release: Vec<_> = (0..2)
+            .map(|_| {
+                let (release, released) = std::sync::mpsc::channel::<()>();
+                let started = started.clone();
+                runtime.spawn(async move {
+                    started.send(()).unwrap();
+                    let _ = released.recv();
+                });
+                release
+            })
+            .collect();
+        for _ in 0..2 {
+            busy.recv_timeout(DEADLINE).unwrap();
+        }
+        let cleared = world.catalog.clear_watch_history().unwrap();
+        held.closed
+            .recv_timeout(DEADLINE)
+            .expect("the upload ends at the press");
+        drop(release);
+        let cleared = runtime.block_on(async { tokio::time::timeout(DEADLINE, cleared).await });
+        assert_eq!(cleared.unwrap(), Ok(true));
+    }
+
+    #[gpui::test]
+    fn the_control_shows_only_with_a_saved_hub(cx: &mut TestAppContext) {
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+        assert_eq!(world.section(cx), HubSection::Offer);
+        assert!(!world.section(cx).shows(SourceFocus::HubShare));
+        assert_eq!(world.painted_or_none(cx, SourceFocus::HubShare), None);
+        world.activate(cx, SourceFocus::HubShare);
+        assert!(!sharing(&world, cx));
+        assert_eq!(world.feedback(cx), None);
+    }
+
+    /// Only the latest press of Share watch history in a sheet speaks: an
+    /// earlier press's failure, answered late, never shows beside the
+    /// state a later press made.
+    #[gpui::test]
+    fn only_the_latest_share_press_speaks(cx: &mut TestAppContext) {
+        let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.share_history(cx);
+                view.share_history(cx);
+            })
+            .unwrap();
+        settle_hub(&world);
+        cx.run_until_parked();
+        let sheet = world.view(cx, |view| view.source.as_ref().unwrap().sheet);
+        let answer = |press, on, shared, cx: &mut TestAppContext| {
+            world
+                .window
+                .update(cx, |view, _, cx| {
+                    let hub_press = view.source.as_ref().unwrap().hub_presses;
+                    let pressed = SharePress {
+                        sheet,
+                        press,
+                        hub_press,
+                        on,
+                    };
+                    view.share_answered(pressed, shared, cx);
+                })
+                .unwrap();
+            world.feedback(cx)
+        };
+        assert_eq!(answer(1, true, None, cx), None, "an earlier press");
+        assert_eq!(answer(2, true, None, cx), Some(SHARE_FAILED), "the latest");
+    }
+
+    /// Off that took effect but may not be kept says so, as Remove does;
+    /// On says nothing, since a restart that loses it shows it off.
+    #[gpui::test]
+    fn an_off_that_may_not_be_kept_says_so(cx: &mut TestAppContext) {
+        let fake = Fake::start(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        world.activate(cx, SourceFocus::HubShare);
+        world.wait_until(cx, |view| view.hub.sharing().is_some());
+        let sheet = world.view(cx, |view| view.source.as_ref().unwrap().sheet);
+        let uncertain = |on, cx: &mut TestAppContext| {
+            world
+                .window
+                .update(cx, |view, _, cx| {
+                    let source = view.source.as_ref().unwrap();
+                    let pressed = SharePress {
+                        sheet,
+                        press: source.share_presses,
+                        hub_press: source.hub_presses,
+                        on,
+                    };
+                    view.share_answered(pressed, Some(Durability::Uncertain), cx);
+                })
+                .unwrap();
+            world.feedback(cx)
+        };
+        assert_eq!(uncertain(true, cx), None);
+        assert_eq!(uncertain(false, cx), Some(SHARE_OFF_UNCERTAIN));
+    }
+
+    /// No id for this device can be read: none is made up, nothing is
+    /// sent, and the line says why.
+    #[gpui::test]
+    fn the_line_says_when_this_devices_id_cannot_be_read(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let world = World::open_with(cx, FormFactor::Desktop, (1280., 720.), |data| {
+            seed_sharing(data, SAVED, None);
+            let sync = data.join("private-v1").join("hub-sync-v1.json");
+            std::fs::set_permissions(sync, std::fs::Permissions::from_mode(0o644)).unwrap();
+        });
+        assert!(sharing(&world, cx));
+        assert_eq!(share_line(&world, cx), (DEVICE_UNKNOWN.to_owned(), true));
+    }
+
+    /// A share's answer arriving after a Remove pressed since says
+    /// nothing: the Remove speaks for itself.
+    #[gpui::test]
+    fn a_share_answer_never_speaks_over_a_later_remove(cx: &mut TestAppContext) {
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+        world.activate(cx, SourceFocus::HubShare);
+        world.wait_until(cx, |view| view.hub.sharing().is_some());
+        let off = world.view(cx, |view| {
+            let source = view.source.as_ref().unwrap();
+            SharePress {
+                sheet: source.sheet,
+                press: source.share_presses,
+                hub_press: source.hub_presses,
+                on: false,
+            }
+        });
+        world.activate(cx, SourceFocus::HubRemove);
+        world.press(cx, ScreenKey::Activate);
+        world.wait_until(cx, |view| view.hub.saved().is_none());
+        assert_eq!(world.feedback(cx), Some("Hub removed."));
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.share_answered(off, Some(Durability::Uncertain), cx);
+            })
+            .unwrap();
+        assert_eq!(world.feedback(cx), Some("Hub removed."));
+    }
+
+    #[gpui::test]
+    fn remove_turns_sharing_off(cx: &mut TestAppContext) {
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(SAVED));
+        world.activate(cx, SourceFocus::HubShare);
+        world.wait_until(cx, |view| view.hub.sharing().is_some());
+        world.activate(cx, SourceFocus::HubRemove);
+        world.press(cx, ScreenKey::Activate);
+        world.wait_until(cx, |view| view.hub.saved().is_none());
+        assert!(!sharing(&world, cx));
+        assert_eq!(world.view(cx, |view| clear_line(&view.hub)), None);
     }
 }

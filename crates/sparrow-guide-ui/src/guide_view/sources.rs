@@ -16,10 +16,17 @@ const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
 const HISTORY_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
 const HISTORY_ROW_Y: f32 = HISTORY_HEADING_Y + 38.;
-const HUB_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + 18.;
-const HUB_STATUS_Y: f32 = HUB_Y + 38.;
+/// What Clear promises while sharing is on, under the control: up to
+/// three lines, as on a phone.
+const HISTORY_LINE_HEIGHT: f32 = 78.;
+/// Clear's line, while Watch History is shared, sits under Clear; the rows
+/// below move by as much.
+const HISTORY_LINE_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + 6.;
+/// From the Hub heading to its status line.
+const HUB_STATUS_OFFSET: f32 = 38.;
 const HUB_STATUS_HEIGHT: f32 = 52.;
-const HUB_CONTROLS_Y: f32 = HUB_STATUS_Y + HUB_STATUS_HEIGHT + 6.;
+/// What sharing watch history does, or how it stands: up to three lines.
+const SHARE_LINE_HEIGHT: f32 = 78.;
 /// Two lines for why a Hub Save failed.
 const HUB_FAILURE_HEIGHT: f32 = 52.;
 /// Test connection and Remove Hub share a row when each gets this width;
@@ -56,6 +63,7 @@ pub(in super::super) enum SourceFocus {
     HubSetUp,
     HubTest,
     HubRemove,
+    HubShare,
     HubAddress,
     HubToken,
     HubSave,
@@ -108,7 +116,9 @@ impl HubSection {
     pub(in super::super) const fn shows(self, focus: SourceFocus) -> bool {
         match focus {
             SourceFocus::HubSetUp => matches!(self, Self::Offer),
-            SourceFocus::HubTest | SourceFocus::HubRemove => matches!(self, Self::Saved),
+            SourceFocus::HubTest | SourceFocus::HubRemove | SourceFocus::HubShare => {
+                matches!(self, Self::Saved)
+            }
             SourceFocus::HubAddress | SourceFocus::HubToken | SourceFocus::HubSave => {
                 self.has_form()
             }
@@ -133,6 +143,9 @@ pub(in super::super) struct SheetContent<'a> {
     pub(in super::super) hub: HubSection,
     /// Whether the Hub section shows why its Save failed.
     pub(in super::super) hub_failure: bool,
+    /// Whether Watch History is shared with the Hub, which gives Clear
+    /// its line.
+    pub(in super::super) history_shared: bool,
 }
 
 /// Whether Test connection and Remove Hub share a row on this sheet.
@@ -141,10 +154,11 @@ pub(in super::super) fn hub_actions_paired(layout: Layout) -> bool {
 }
 
 /// The Hub section's controls, in reading order.
-pub(in super::super) const HUB_CONTROLS: [SourceFocus; 6] = [
+pub(in super::super) const HUB_CONTROLS: [SourceFocus; 7] = [
     SourceFocus::HubSetUp,
     SourceFocus::HubTest,
     SourceFocus::HubRemove,
+    SourceFocus::HubShare,
     SourceFocus::HubAddress,
     SourceFocus::HubToken,
     SourceFocus::HubSave,
@@ -159,7 +173,12 @@ fn hub_slot(focus: SourceFocus) -> Option<usize> {
 /// field's box includes its label.
 #[derive(Clone, Copy)]
 struct HubPlacement {
+    /// The section's heading, which Clear's line moves down.
+    heading: f32,
+    status: f32,
     controls: [Option<[f32; 4]>; HUB_CONTROLS.len()],
+    /// The line under Share watch history, which reveal shows with it.
+    share_line: Option<[f32; 4]>,
     /// Why a Save failed: above Save and test, under the fields it is
     /// about, or first when the section has no form.
     failure: Option<[f32; 4]>,
@@ -167,12 +186,16 @@ struct HubPlacement {
 }
 
 impl HubPlacement {
-    fn new(section: HubSection, failure: bool, layout: Layout) -> Self {
+    fn new(heading: f32, section: HubSection, failure: bool, layout: Layout) -> Self {
         let width = content_width(layout);
+        let status = heading + HUB_STATUS_OFFSET;
         let mut placement = Self {
+            heading,
+            status,
             controls: [None; HUB_CONTROLS.len()],
+            share_line: None,
             failure: None,
-            bottom: HUB_STATUS_Y + HUB_STATUS_HEIGHT,
+            bottom: status + HUB_STATUS_HEIGHT,
         };
         let mut failure_at = None;
         let mut place = |focus: SourceFocus, rect: [f32; 4]| {
@@ -185,7 +208,7 @@ impl HubPlacement {
         let row = |y: f32| [0., y, width, BUTTON_HEIGHT];
         let field = |y: f32| [0., y, width, FIELD_LABEL_HEIGHT + FIELD_HEIGHT];
         let failure_row = |y: f32| [0., y, width, HUB_FAILURE_HEIGHT];
-        let mut y = HUB_CONTROLS_Y;
+        let mut y = status + HUB_STATUS_HEIGHT + 6.;
         if failure && !section.has_form() {
             failure_at = Some(failure_row(y));
             y += HUB_FAILURE_HEIGHT + 6.;
@@ -208,6 +231,12 @@ impl HubPlacement {
                 place(SourceFocus::HubRemove, row(y));
             }
             y += BUTTON_HEIGHT + 18.;
+        }
+        if section.shows(SourceFocus::HubShare) {
+            place(SourceFocus::HubShare, row(y));
+            y += BUTTON_HEIGHT + 6.;
+            placement.share_line = Some([0., y, width, SHARE_LINE_HEIGHT]);
+            y += SHARE_LINE_HEIGHT + 12.;
         }
         if section.shows(SourceFocus::HubAddress) {
             place(SourceFocus::HubAddress, field(y));
@@ -264,9 +293,13 @@ impl ClearHistoryControl {
 }
 
 /// Where the sheet's rows sit below the fixed Appearance and Watch history
-/// rows: the Hub section's height moves everything under it.
+/// rows: Clear's line and the Hub section's height move everything under
+/// them.
 #[derive(Clone, Copy)]
 struct SourcePositions {
+    /// Clear's line, while Watch History is shared: the one place it is
+    /// placed, which paint and focus both read.
+    history_line: Option<[f32; 4]>,
     hub: HubPlacement,
     update_heading: f32,
     update_row: f32,
@@ -286,7 +319,24 @@ struct SourcePositions {
 
 impl SourcePositions {
     fn new(layout: Layout, content: SheetContent<'_>) -> Self {
-        let hub = HubPlacement::new(content.hub, content.hub_failure, layout);
+        let history_line = content.history_shared.then(|| {
+            [
+                0.,
+                HISTORY_LINE_Y,
+                content_width(layout),
+                HISTORY_LINE_HEIGHT,
+            ]
+        });
+        let history_bottom = history_line
+            .map_or(HISTORY_ROW_Y + BUTTON_HEIGHT, |[_, y, _, height]| {
+                y + height
+            });
+        let hub = HubPlacement::new(
+            history_bottom + 18.,
+            content.hub,
+            content.hub_failure,
+            layout,
+        );
         let update_heading = hub.bottom + 18.;
         let update_row = update_heading + 38.;
         let update_detail = update_row + BUTTON_HEIGHT + 6.;
@@ -308,6 +358,7 @@ impl SourcePositions {
         let epg = m3u + 100.;
         let save = epg + FIELD_HEIGHT + 16.;
         Self {
+            history_line,
             hub,
             update_heading,
             update_row,
@@ -338,16 +389,25 @@ impl SourcePositions {
             SourceFocus::M3u => (self.m3u, FIELD_HEIGHT),
             SourceFocus::Epg => (self.epg, FIELD_HEIGHT),
             SourceFocus::Ambient => (AMBIENT_Y, BUTTON_HEIGHT),
-            SourceFocus::ClearHistory => (HISTORY_ROW_Y, BUTTON_HEIGHT),
+            // Clear comes into view with its line.
+            SourceFocus::ClearHistory => (
+                HISTORY_ROW_Y,
+                self.history_line
+                    .map_or(BUTTON_HEIGHT, |[_, y, _, height]| {
+                        y + height - HISTORY_ROW_Y
+                    }),
+            ),
             SourceFocus::Update => (self.update_row, BUTTON_HEIGHT + UPDATE_DETAIL_HEIGHT + 6.),
             SourceFocus::Save => (self.save, BUTTON_HEIGHT),
             // The Hub's controls, where the section places them. A Hub
             // field comes into view with a failure shown under it, so the
             // field a failed Save points at shows why.
+            // Share watch history comes into view with its line.
             _ => {
                 let [_, y, _, height] = self.hub.control(focus)?;
-                let bottom = match self.hub.failure {
-                    Some([_, top, _, failure]) if focus.is_field() && top > y => top + failure,
+                let bottom = match (self.hub.failure, self.hub.share_line) {
+                    (Some([_, top, _, failure]), _) if focus.is_field() && top > y => top + failure,
+                    (_, Some([_, top, _, line])) if focus == SourceFocus::HubShare => top + line,
                     _ => y + height,
                 };
                 (y, bottom - y)
@@ -426,6 +486,8 @@ pub(in super::super) struct SourcePanel<'a> {
     pub(in super::super) backdrop: sparrow_installed_catalog::GuideBackdrop,
     pub(in super::super) ambient: bool,
     pub(in super::super) clear_control: ClearHistoryControl,
+    /// What Clear promises while Watch History is shared with the Hub.
+    pub(in super::super) history_line: Option<&'static str>,
     pub(in super::super) update: &'a crate::UpdateSnapshot,
     pub(in super::super) status: Option<&'a CatalogStatus>,
     pub(in super::super) focus: SourceFocus,
@@ -444,6 +506,14 @@ pub(in super::super) struct SourcePanel<'a> {
     pub(in super::super) hub: HubPanel,
 }
 
+/// The line under Share watch history.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in super::super) struct ShareLine {
+    pub(in super::super) text: String,
+    /// It says why sending failed.
+    pub(in super::super) failed: bool,
+}
+
 /// The Hub section as drawn. Draft text belongs to the native editor.
 pub(in super::super) struct HubPanel {
     pub(in super::super) section: HubSection,
@@ -455,6 +525,10 @@ pub(in super::super) struct HubPanel {
     pub(in super::super) has_token: bool,
     pub(in super::super) saving: bool,
     pub(in super::super) remove_armed: bool,
+    /// Whether Share watch history is on.
+    pub(in super::super) sharing: bool,
+    /// The line under it.
+    pub(in super::super) share_line: ShareLine,
     /// Why the Hub form's Save failed, shown in the section.
     pub(in super::super) failure: Option<&'static str>,
 }
@@ -577,6 +651,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
             diagnostics: panel.diagnostics,
             hub: panel.hub.section,
             hub_failure: panel.hub.failure.is_some(),
+            history_shared: panel.history_line.is_some(),
         },
     );
     let scroll = positions.offset(content_height, panel.focus, panel.editing, panel.scroll);
@@ -664,6 +739,17 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
                     .child(panel.clear_control.label()),
             ),
         )
+        .children(positions.history_line.zip(panel.history_line).map(
+            |([x, y, width, height], line)| {
+                layout.rect(x, y, width, height).overflow_hidden().child(
+                    layout
+                        .text(SAIRA, 18., 26., 400.)
+                        .text_color(rgba(DIM))
+                        .child(line)
+                        .debug_selector(|| HISTORY_LINE_SELECTOR.to_owned()),
+                )
+            },
+        ))
         .child(hub_section(layout, &panel, positions))
         .child(
             layout
@@ -972,6 +1058,7 @@ pub(crate) const fn hub_selector(control: SourceFocus) -> &'static str {
         SourceFocus::HubSetUp => "sources-HubSetUp",
         SourceFocus::HubTest => "sources-HubTest",
         SourceFocus::HubRemove => "sources-HubRemove",
+        SourceFocus::HubShare => "sources-HubShare",
         SourceFocus::HubAddress => "sources-HubAddress",
         SourceFocus::HubToken => "sources-HubToken",
         SourceFocus::HubSave => "sources-HubSave",
@@ -981,6 +1068,10 @@ pub(crate) const fn hub_selector(control: SourceFocus) -> &'static str {
 
 /// The debug selector the text of why a Hub Save failed is painted under.
 pub(crate) const HUB_FAILURE_SELECTOR: &str = "sources-HubFailure";
+/// The debug selector the line under Share watch history is painted under.
+pub(crate) const SHARE_LINE_SELECTOR: &str = "sources-HubShareLine";
+/// The debug selector Clear's line is painted under.
+pub(crate) const HISTORY_LINE_SELECTOR: &str = "sources-HistoryLine";
 
 fn hub_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositions) -> Div {
     let hub = &panel.hub;
@@ -1002,15 +1093,22 @@ fn hub_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositio
         .absolute()
         .inset_0()
         .child(
-            layout.rect(0., HUB_Y, content_width(layout), 34.).child(
-                layout
-                    .text(SAIRA_NOTICE, 28., 34., 700.)
-                    .child("Hub (optional)"),
-            ),
+            layout
+                .rect(0., positions.hub.heading, content_width(layout), 34.)
+                .child(
+                    layout
+                        .text(SAIRA_NOTICE, 28., 34., 700.)
+                        .child("Hub (optional)"),
+                ),
         )
         .child(
             layout
-                .rect(0., HUB_STATUS_Y, content_width(layout), HUB_STATUS_HEIGHT)
+                .rect(
+                    0.,
+                    positions.hub.status,
+                    content_width(layout),
+                    HUB_STATUS_HEIGHT,
+                )
                 .overflow_hidden()
                 .child(
                     layout
@@ -1036,6 +1134,31 @@ fn hub_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositio
                 row.bg(rgb(ERROR)).text_color(rgb(ON_ICE))
             })
             .debug_selector(|| hub_selector(SourceFocus::HubRemove).to_owned())
+        }))
+        .children(place(SourceFocus::HubShare).map(|bounds| {
+            action_frame(layout, bounds, focused(SourceFocus::HubShare))
+                .justify_between()
+                .child(
+                    layout
+                        .text(SAIRA, 18., 24., 600.)
+                        .child("Share watch history"),
+                )
+                .child(layout.text(SAIRA, 18., 24., 500.).child(if hub.sharing {
+                    "On"
+                } else {
+                    "Off"
+                }))
+                .debug_selector(|| hub_selector(SourceFocus::HubShare).to_owned())
+        }))
+        .children(positions.hub.share_line.map(|[x, y, width, height]| {
+            let ShareLine { text: line, failed } = &hub.share_line;
+            layout.rect(x, y, width, height).overflow_hidden().child(
+                layout
+                    .text(SAIRA, 18., 26., 400.)
+                    .text_color(if *failed { rgb(ERROR) } else { rgba(DIM) })
+                    .child(line.clone())
+                    .debug_selector(|| SHARE_LINE_SELECTOR.to_owned()),
+            )
         }))
         .children(
             positions
@@ -1354,6 +1477,7 @@ mod tests {
         diagnostics: None,
         hub: HubSection::Loading,
         hub_failure: false,
+        history_shared: false,
     };
 
     #[test]
