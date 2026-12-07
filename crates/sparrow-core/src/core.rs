@@ -19,11 +19,11 @@ use crate::{
     domain::{
         CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
         ChannelGroupView, ChannelId, ChannelQuery, ChannelSummary, CoreError, CoreEvent,
-        GuideWindowChannel, GuideWindowQuery, LifecycleSignal, Page, PageRequest, ProgrammeSummary,
-        RefreshOutcome, RefreshReport, RefreshTrigger, ResolvedPlaybackSource, SafeFailure,
-        ScheduleQuery, SearchRequest, SearchResults, SearchTerm, SnapshotOperation,
-        SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError, SourceConfiguration,
-        SourceConfigurationInput, SourceKind, SourceState,
+        EventQuery, EventSummary, GuideWindowChannel, GuideWindowQuery, LifecycleSignal, Page,
+        PageRequest, ProgrammeSummary, RefreshOutcome, RefreshReport, RefreshTrigger,
+        ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults,
+        SearchTerm, SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason,
+        SourceAccessError, SourceConfiguration, SourceConfigurationInput, SourceKind, SourceState,
     },
     m3u,
     ports::{
@@ -501,6 +501,14 @@ impl CatalogAccess {
         query: GuideWindowQuery,
     ) -> Result<Page<GuideWindowChannel>, CoreError> {
         self.query_catalog(|catalog| catalog.guide_window(&query))
+    }
+
+    /// Returns the Events whose start falls in a UTC window, ordered by start.
+    ///
+    /// Events were derived from Event Channel names when this catalog was
+    /// built; the read neither parses nor knows the current time.
+    pub fn list_events(&self, query: EventQuery) -> Result<Page<EventSummary>, CoreError> {
+        self.query_catalog(|catalog| catalog.events_page(&query))
     }
 
     /// Searches Channels and Programmes without reparsing the active Sources.
@@ -1747,10 +1755,11 @@ impl CoreRuntime {
 
         let built = match (&current.sources.m3u, &current.catalog, &epg_candidate) {
             (Some(m3u), Some(existing_catalog), Some(candidate)) => {
-                let m3u_checksum = *m3u.metadata().checksum();
-                let generation = context
-                    .configuration
-                    .catalog_generation(&m3u_checksum, Some(candidate.metadata().checksum()));
+                let generation = context.configuration.catalog_generation(
+                    m3u.metadata().checksum(),
+                    m3u.metadata().acquired_at(),
+                    Some(candidate.metadata().checksum()),
+                );
                 let existing_catalog = Arc::clone(existing_catalog);
                 // Move the parsed guide into the build job so it drops on the
                 // blocking worker instead of under the `publication` mutex.
@@ -2850,11 +2859,13 @@ impl CoreRuntime {
         let mut m3u_value = Some(loaded.value);
         let built = if content_changed {
             let configuration = Arc::clone(&context.configuration);
+            let m3u_acquired_at = loaded.candidate.metadata().acquired_at();
             let m3u_parsed = m3u_value.take().expect("loaded M3U has parsed channels");
             let existing_catalog = current.catalog.clone();
             let pending_epg = current.sources.pending_epg.clone();
             let generation = configuration.catalog_generation(
                 loaded.candidate.metadata().checksum(),
+                m3u_acquired_at,
                 current_epg_checksum.as_ref(),
             );
             let offload = should_offload_catalog_build(
@@ -2875,6 +2886,7 @@ impl CoreRuntime {
                         &m3u_parsed,
                         existing,
                         generation,
+                        m3u_acquired_at,
                     )
                 } else {
                     ChannelCatalog::from_parsed(
@@ -2882,6 +2894,7 @@ impl CoreRuntime {
                         &m3u_parsed,
                         pending_epg.as_deref(),
                         generation,
+                        m3u_acquired_at,
                     )
                 };
                 Arc::new(built)
@@ -2943,12 +2956,13 @@ impl CoreRuntime {
             && let (Some(m3u), Some(existing_catalog)) =
                 (current.sources.m3u.as_ref(), current.catalog.as_ref())
         {
-            let m3u_checksum = *m3u.metadata().checksum();
             let existing_catalog = Arc::clone(existing_catalog);
             let epg_parsed = epg_value.take().expect("loaded EPG has parsed guide");
-            let generation = context
-                .configuration
-                .catalog_generation(&m3u_checksum, Some(loaded.candidate.metadata().checksum()));
+            let generation = context.configuration.catalog_generation(
+                m3u.metadata().checksum(),
+                m3u.metadata().acquired_at(),
+                Some(loaded.candidate.metadata().checksum()),
+            );
             let offload = should_offload_guide_update(
                 &existing_catalog,
                 loaded.candidate.metadata().decoded_bytes(),
@@ -3509,6 +3523,7 @@ async fn recover_catalog_cache(
     }
     let generation = configuration.catalog_generation(
         m3u.metadata().checksum(),
+        m3u.metadata().acquired_at(),
         epg.as_ref().map(|e| e.metadata().checksum()),
     );
     let key = crate::catalog::cache_key(
@@ -3520,6 +3535,7 @@ async fn recover_catalog_cache(
     // participating raw candidates' payload stat identity (re-hashing raw
     // payloads if ambiguous); any mismatch falls back to raw recovery.
     let store_arc = adapters.snapshot_store_arc();
+    let m3u_acquired_at = m3u.metadata().acquired_at();
     let m3u_for_cache = m3u.clone();
     let epg_for_cache = epg.clone();
     let is_cancelled = cancel.as_flag_fn();
@@ -3534,6 +3550,7 @@ async fn recover_catalog_cache(
             &key,
             &candidates,
             generation,
+            m3u_acquired_at,
             &*is_cancelled,
         )
     })
@@ -3639,7 +3656,11 @@ async fn recover_configuration_parts(
     } = epg_recovery;
 
     let generation = m3u.as_ref().map(|m3u| {
-        configuration.catalog_generation(&m3u.checksum, epg.as_ref().map(|epg| &epg.checksum))
+        configuration.catalog_generation(
+            &m3u.checksum,
+            m3u.candidate.metadata().acquired_at(),
+            epg.as_ref().map(|epg| &epg.checksum),
+        )
     });
     let catalog = match generation {
         Some(generation) => {
@@ -3650,6 +3671,12 @@ async fn recover_configuration_parts(
                     .value,
             );
             let epg_value = epg.as_ref().map(|epg| Arc::clone(&epg.value));
+            let m3u_acquired_at = m3u
+                .as_ref()
+                .expect("a recovered generation has an M3U contribution")
+                .candidate
+                .metadata()
+                .acquired_at();
             let offload = should_offload_catalog_build(
                 &m3u_value,
                 m3u.as_ref()
@@ -3665,6 +3692,7 @@ async fn recover_configuration_parts(
                     &m3u_value,
                     epg_value.as_deref(),
                     generation,
+                    m3u_acquired_at,
                 ))
             })
             .await;
@@ -3841,9 +3869,18 @@ async fn load_catalog(
         _ => unreachable!("EPG request and snapshot identity are derived together"),
     };
 
-    let generation = configuration.catalog_generation(&m3u.checksum, epg_checksum.as_ref());
-    let catalog =
-        ChannelCatalog::from_parsed(configuration, &m3u.value, guide.as_deref(), generation);
+    let generation = configuration.catalog_generation(
+        &m3u.checksum,
+        m3u.candidate.metadata().acquired_at(),
+        epg_checksum.as_ref(),
+    );
+    let catalog = ChannelCatalog::from_parsed(
+        configuration,
+        &m3u.value,
+        guide.as_deref(),
+        generation,
+        m3u.candidate.metadata().acquired_at(),
+    );
     let sources = PublishedSources {
         m3u: Some(m3u.candidate),
         epg: epg_candidate,
@@ -4426,11 +4463,13 @@ async fn fetch_source<T: Send + 'static>(
     }
 
     let checksum = *checksum.finalize().as_bytes();
+    let same_bytes = protected.as_ref().filter(|current| {
+        current.metadata().decoded_bytes() == decoded_bytes
+            && current.metadata().checksum() == &checksum
+    });
     if store.supports_revalidation()
-        && let Some(current) = protected.as_ref()
+        && let Some(current) = same_bytes
         && !current.requires_adoption()
-        && current.metadata().decoded_bytes() == decoded_bytes
-        && current.metadata().checksum() == &checksum
     {
         drop(batcher);
         if cancel.is_cancelled() {
@@ -4503,7 +4542,16 @@ async fn fetch_source<T: Send + 'static>(
     }
 
     let validated_at = adapters.clock().now();
-    let validated = staged.validate(decoded_bytes, checksum, validated_at, validators);
+    // A store without in-place revalidation activates byte-identical content
+    // as a new stage; it is still the same acquisition.
+    let acquired_at = same_bytes.map_or(validated_at, |current| current.metadata().acquired_at());
+    let validated = staged.validate(
+        decoded_bytes,
+        checksum,
+        acquired_at,
+        validated_at,
+        validators,
+    );
     match store
         .prepare_activation_cancellable(validated.value(), cancel.as_flag_fn())
         .await
@@ -4654,6 +4702,7 @@ impl<'a> StagedCandidate<'a> {
         mut self,
         decoded_bytes: u64,
         checksum: [u8; 32],
+        acquired_at: chrono::DateTime<chrono::Utc>,
         validated_at: chrono::DateTime<chrono::Utc>,
         validators: crate::ports::PrivateSourceValidators,
     ) -> ValidatedCandidate<'a> {
@@ -4664,6 +4713,7 @@ impl<'a> StagedCandidate<'a> {
                 stage,
                 decoded_bytes,
                 checksum,
+                acquired_at,
                 validated_at,
                 validators,
             )),
@@ -4747,6 +4797,7 @@ async fn revalidate_snapshot(
         snapshot,
         current.metadata().decoded_bytes(),
         *current.metadata().checksum(),
+        current.metadata().acquired_at(),
         validated_at,
         validators.clone(),
     );
