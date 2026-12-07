@@ -6035,6 +6035,7 @@ name = "sparrow-guide-ui"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "gpui-pre",
  "gpui-pre-wgpu",
  "image",

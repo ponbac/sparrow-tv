@@ -417,15 +417,19 @@ fn event_preview(
         .flex()
         .flex_col()
         .child(
-            layout
-                .text(SAIRA, 20., 30., 600.)
-                .truncate()
-                .text_color(if event.started {
-                    rgb(ICE)
-                } else {
-                    layout.secondary(DIM)
-                })
-                .child(event.kicker.clone()),
+            super::home::with_sport(
+                layout,
+                "band",
+                (20., 30., 600.),
+                event.kicker.clone(),
+                None,
+                event.sport,
+            )
+            .text_color(if event.started {
+                rgb(ICE)
+            } else {
+                layout.secondary(DIM)
+            }),
         )
         .child(
             layout

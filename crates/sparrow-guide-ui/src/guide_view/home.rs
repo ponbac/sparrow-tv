@@ -2,8 +2,8 @@
 //! stand in for them, and the hit test that mirrors the drawing.
 
 use chrono::{DateTime, Local, Utc};
-use gpui::{Div, div, prelude::*, rgb, rgba};
-use sparrow_core::ChannelIcon;
+use gpui::{Div, SharedString, div, prelude::*, rgb, rgba};
+use sparrow_core::{ChannelIcon, Sport};
 use sparrow_tv_guide::{
     home::{
         ChannelCard, Entry, EventCard, HomeCard, HomeFocus, HomeMetrics, HomeRow, HomeScreen,
@@ -169,10 +169,80 @@ fn service(card: &EventCard) -> &str {
     card.shown_entry().name()
 }
 
+/// One line in Saira of `font` (size, line height, weight): `value`, then
+/// `chip` beside it, and, for an Event the Hub likely named a Sport for,
+/// " · likely football" in the same type. `value` is cut before the chip
+/// moves; the line wraps after the two and shows its first row only, so
+/// the suffix is drawn whole after the chip or not at all, and goes before
+/// `value` is cut. With no Sport it is the plain truncated line it always
+/// was. `place` names where it is drawn: a card's service line, or the
+/// band's kicker. Its debug selectors name the suffix drawn.
+pub(super) fn with_sport(
+    layout: Layout,
+    place: &'static str,
+    (size, line, weight): (f32, f32, f32),
+    value: String,
+    chip: Option<Div>,
+    sport: Option<&'static str>,
+) -> Div {
+    let text = layout.text(SAIRA, size, line, weight).min_w_0();
+    let Some(sport) = sport else {
+        return match chip {
+            None => text.truncate().child(value),
+            Some(chip) => text
+                .flex()
+                .items_center()
+                .gap(layout.px(CHIP_GAP))
+                .child(div().min_w_0().truncate().child(value))
+                .child(chip),
+        };
+    };
+    // A no-break space: the suffix leaves the line whole.
+    let suffix = SharedString::from(format!("\u{a0}· likely {sport}"));
+    let line_named = suffix.clone();
+    let value_named = suffix.clone();
+    text.flex()
+        .flex_wrap()
+        .overflow_hidden()
+        .h(layout.px(line))
+        .debug_selector(move || format!("{place} line {line_named}"))
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .flex()
+                .items_center()
+                .gap(layout.px(CHIP_GAP))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .debug_selector(move || format!("{place} value {value_named}"))
+                        .child(value),
+                )
+                .children(chip),
+        )
+        .child(drawn_as(place, suffix).flex_none().whitespace_nowrap())
+}
+
+/// `text` drawn, under a debug selector of `place` and that same text: a
+/// test that finds the selector has found the text drawn.
+fn drawn_as(place: &'static str, text: SharedString) -> Div {
+    let named = text.clone();
+    div()
+        .debug_selector(move || format!("{place} suffix {named}"))
+        .child(text)
+}
+
+/// The space between a card's service name and its quality chip.
+const CHIP_GAP: f32 = 8.;
+
 /// The band's preview of the focused card.
 #[derive(Clone, PartialEq)]
 pub(crate) struct EventPreview {
     pub(super) kicker: String,
+    /// The Sport the Hub likely gave the Event, as its label names it.
+    pub(super) sport: Option<&'static str>,
     pub(super) started: bool,
     pub(super) heading: String,
     /// The poster's name: the service, or the Channel Group.
@@ -209,6 +279,7 @@ impl EventPreview {
         };
         Self {
             kicker,
+            sport: card.sport().and_then(Sport::label),
             started,
             heading: heading(card),
             service,
@@ -369,15 +440,17 @@ fn card(
     };
     let text_left = CARD_PADDING + 72. + 16.;
     let quality = member.quality().map(|_| {
+        let chip = member.chip();
         layout
             .text(SAIRA, 15., 18., 700.)
+            .debug_selector(move || format!("card chip {chip}"))
             .flex_none()
             .px(layout.px(6.))
             .rounded(layout.px(5.))
             .border(layout.px(1.5))
             .border_color(secondary)
             .text_color(secondary)
-            .child(member.chip())
+            .child(chip)
     });
     rect.rounded(layout.px(8.))
         .overflow_hidden()
@@ -429,22 +502,21 @@ fn card(
                     width - text_left - CARD_PADDING - trailing,
                     24.,
                 )
-                .flex()
-                .items_center()
-                .gap(layout.px(8.))
                 .child(
-                    layout
-                        .text(SAIRA, 17., 24., 500.)
-                        .min_w_0()
-                        .truncate()
-                        .text_color(if focused {
-                            rgba(ON_ICE_DIM)
-                        } else {
-                            layout.secondary(MUTE)
-                        })
-                        .child(service(card).to_owned()),
-                )
-                .children(quality),
+                    with_sport(
+                        layout,
+                        "card",
+                        (17., 24., 500.),
+                        service(card).to_owned(),
+                        quality,
+                        card.sport().and_then(Sport::label),
+                    )
+                    .text_color(if focused {
+                        rgba(ON_ICE_DIM)
+                    } else {
+                        layout.secondary(MUTE)
+                    }),
+                ),
         )
         .children(more)
         .child(

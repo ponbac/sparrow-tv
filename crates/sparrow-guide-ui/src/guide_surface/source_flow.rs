@@ -1129,7 +1129,7 @@ impl GuideSurface {
                                 status,
                                 self.screen.families().len(),
                                 self.screen.group_roster().len(),
-                                self.catalog.hub_diagnostics(),
+                                (self.catalog).hub_diagnostics(self.home.diagnostics().sports),
                             )
                         })
                     };
@@ -1504,6 +1504,7 @@ fn safe_source_diagnostics(
     lines.push(format!("guide.loaded-groups={groups}"));
     lines.push(format!("hub.state={}", hub.state));
     lines.push(format!("hub.contact-age-seconds={}", hub.age()));
+    lines.push(format!("hub.sports={}", hub.sports));
     lines.join("\n")
 }
 

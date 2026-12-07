@@ -180,6 +180,50 @@ pub(super) mod tests {
         search_flow::SearchFocus,
     };
 
+    /// Waits, without polling, until a notification of the surface in
+    /// `window` finds `done` true. It sets no deadline of its own: what it
+    /// waits for may be a real loopback request, a catalog write or a feed
+    /// on a loaded machine. A hang ends in the test scheduler's panic once
+    /// it has parked 15 seconds with nothing to wake it, a panic that names
+    /// no test, so the wait names `what` it waited for as that panic
+    /// unwinds through it. (GPUI's `condition` gives up after three seconds
+    /// of real time once parking is allowed.) While it waits, the test
+    /// scheduler moves its clock by the real time that passes.
+    pub(in crate::guide_surface) fn wait_until(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        what: &str,
+        done: impl Fn(&GuideSurface) -> bool,
+    ) {
+        /// Names the wait a panic unwinds through.
+        struct Waiting<'a>(&'a str);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    eprintln!("while waiting until {}", self.0);
+                }
+            }
+        }
+        let _waiting = Waiting(what);
+        let view = window.root(cx).unwrap();
+        let (notify, mut notified) = tokio::sync::mpsc::unbounded_channel();
+        let _observing = cx.update(|cx| {
+            cx.observe(&view, move |_, _| {
+                let _ = notify.send(());
+            })
+        });
+        let executor = cx.foreground_executor().clone();
+        executor.block_test(async {
+            while !view.read_with(cx, |view, _| done(view)) {
+                notified
+                    .recv()
+                    .await
+                    .expect("the surface is not dropped while a test waits on it");
+            }
+        });
+        cx.run_until_parked();
+    }
+
     /// A Guide with an activated catalog and nothing loaded.
     pub(in crate::guide_surface) fn surface(
         cx: &mut TestAppContext,
@@ -511,7 +555,7 @@ pub(super) mod tests {
                                 HomeRead::Watched(read) => {
                                     view.home.watched_completed(read.run(core));
                                 }
-                                HomeRead::Sports(_) => unreachable!("Home has no Hub here"),
+                                HomeRead::Sports(_) => unreachable!("only the Sports timer asks"),
                             }
                         }
                     }

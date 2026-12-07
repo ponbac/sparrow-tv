@@ -175,7 +175,7 @@ Reading a snapshot:
   guide is there unless the app predates it:
    "guide":{"screen":"home","homeState":"ready","focus":"home:nextUp:0",
    "channel":412,"rows":{"forYou":2,"watched":3,"startedRecently":0,"nextUp":5,"later":11},
-   "history":"ready","hub":{"state":"ok","contactAgeSeconds":180}}
+   "history":"ready","hub":{"state":"ok","contactAgeSeconds":180,"sports":2}}
   screen is the screen under the toolbar, home or guide. homeState is loading,
   ready, empty or readFailed; rows counts Home's cards per row. On Home, focus
   is a row and card (home:nextUp:0, :more on a "+N" chip), a Carrier sheet
@@ -186,8 +186,10 @@ Reading a snapshot:
   loading, ready or off. hub is there unless the app predates the Hub: state
   is loading, off (no Hub set up), unchecked, checking, removing, ok,
   unreachable, refused, misconfigured or unexpected, and contactAgeSeconds is
-  how long ago a check last succeeded in this run. guide holds no Event, service or
-  Channel text, and no Hub address or token.
+  how long ago a check last succeeded in this run. sports counts Home's cards
+  labelled with the Sport the Hub likely gave them; an app from before Sport
+  on Home leaves it out. guide holds no Event, service or Channel text, no
+  Sport per Event, and no Hub address or token.
 
 Phases:
 ${table(PHASES)}

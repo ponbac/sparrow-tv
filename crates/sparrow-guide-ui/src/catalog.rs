@@ -338,9 +338,13 @@ impl Catalog {
         (*self.guide.lock().unwrap(), *self.workflows.lock().unwrap())
     }
 
-    /// How the Hub connection stands now, for every diagnostic that names it.
-    pub fn hub_diagnostics(&self) -> HubDiagnostics {
-        HubDiagnostics::of(&self.state.hub_state.borrow())
+    /// How the Hub connection stands now, for every diagnostic that names
+    /// it, with `sports` the labelled Event cards Home counts. A report that
+    /// also counts Home's rows passes the count from the same copy of
+    /// [`GuideDiagnostics`] it reads them from, so a render in between
+    /// cannot report more labels than cards.
+    pub fn hub_diagnostics(&self, sports: u16) -> HubDiagnostics {
+        HubDiagnostics::of(&self.state.hub_state.borrow(), sports)
     }
 
     fn ensure_worker(&self) -> Option<&Worker> {

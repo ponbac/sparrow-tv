@@ -824,7 +824,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
         fullscreen,
         decoded_frames,
         guide.home_fields(),
-        CATALOG.hub_diagnostics().hub_fields(),
+        CATALOG.hub_diagnostics(guide.home.sports).hub_fields(),
     );
     #[cfg(feature = "fixture")]
     {

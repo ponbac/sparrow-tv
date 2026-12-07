@@ -133,11 +133,13 @@ impl GuideHost for HubTestHost {
     }
 }
 
-/// A Hub on loopback that gives every request the same answer and keeps
-/// each request's head. Its thread ends when it drops.
+/// A Hub on loopback that gives every request the same answer, unless told
+/// otherwise, and keeps each request, head and body. Its thread ends when it
+/// drops.
 struct Fake {
     address: String,
     requests: Arc<Mutex<Vec<String>>>,
+    answers: Arc<Mutex<Answers>>,
     stop: Arc<AtomicBool>,
     listener: Option<JoinHandle<()>>,
 }
@@ -153,12 +155,27 @@ impl Drop for Fake {
     }
 }
 
+/// What a [`Fake`] answers: `every` request, or `checks` for a check's GET
+/// when set.
+struct Answers {
+    every: String,
+    checks: Option<String>,
+}
+
+fn response(status: &str, headers: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+        body.len()
+    )
+}
+
 impl Fake {
     fn start(status: &str, headers: &str, body: &str) -> Self {
-        let answer = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
-            body.len()
-        );
+        let answers = Arc::new(Mutex::new(Answers {
+            every: response(status, headers, body),
+            checks: None,
+        }));
+        let answering = Arc::clone(&answers);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -171,23 +188,53 @@ impl Fake {
                 if stopped.load(Ordering::SeqCst) {
                     break;
                 }
-                let mut head = Vec::new();
+                let mut request = Vec::new();
                 let mut byte = [0; 1];
-                while !head.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
-                    head.push(byte[0]);
+                while !request.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
+                    request.push(byte[0]);
                 }
+                let length = String::from_utf8_lossy(&request)
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0; length];
+                if stream.read_exact(&mut body).is_ok() {
+                    request.extend(body);
+                }
+                let answer = {
+                    let answers = answering.lock().unwrap();
+                    match &answers.checks {
+                        Some(check) if request.starts_with(b"GET ") => check.clone(),
+                        _ => answers.every.clone(),
+                    }
+                };
                 log.lock()
                     .unwrap()
-                    .push(String::from_utf8_lossy(&head).into_owned());
+                    .push(String::from_utf8_lossy(&request).into_owned());
                 let _ = stream.write_all(answer.as_bytes());
             }
         });
         Self {
             address,
             requests,
+            answers,
             stop,
             listener: Some(listener),
         }
+    }
+
+    /// Answers every request from now on so.
+    fn answer(&self, status: &str, headers: &str, body: &str) {
+        self.answers.lock().unwrap().every = response(status, headers, body);
+    }
+
+    /// Answers a check's GET from now on so, and other requests as before.
+    fn answer_checks(&self, status: &str, headers: &str, body: &str) {
+        self.answers.lock().unwrap().checks = Some(response(status, headers, body));
     }
 
     fn requests(&self) -> Vec<String> {
@@ -336,13 +383,13 @@ impl World {
         }
     }
 
-    /// Waits, without polling, until a notification of the surface finds
-    /// `done` true.
+    /// Waits for a notification of the surface that finds `done` true, as
+    /// [`wait_until`](crate::guide_surface::input::tests::wait_until) does,
+    /// naming the line that called it as what it waited for.
+    #[track_caller]
     fn wait_until(&self, cx: &mut TestAppContext, done: impl Fn(&GuideSurface) -> bool) {
-        let view = self.window.root(cx).unwrap();
-        let executor = cx.foreground_executor().clone();
-        executor.block_test(cx.condition(&view, |view, _| done(view)));
-        cx.run_until_parked();
+        let what = format!("the condition at {}", std::panic::Location::caller());
+        crate::guide_surface::input::tests::wait_until(cx, self.window, &what, done);
     }
 
     fn view<T>(&self, cx: &mut TestAppContext, read: impl FnOnce(&GuideSurface) -> T) -> T {
@@ -944,7 +991,8 @@ fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestA
         let copied = world.host.calls.borrow().copied.last().cloned();
         assert_eq!(copied.as_ref(), Some(&shown), "Copy copies what is shown");
         world.activate(cx, SourceFocus::Diagnostics);
-        let hub = world.catalog.hub_diagnostics();
+        let sports = world.view(cx, |view| view.home.diagnostics().sports);
+        let hub = world.catalog.hub_diagnostics(sports);
         let text = format!("{shown}\n{}\n{hub:?}", hub.hub_fields());
         for private in [fake.host(), "127.0.0.1", TOKEN] {
             assert!(!text.contains(private), "{text}");
@@ -955,10 +1003,14 @@ fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestA
     let (copied, dump) = report(cx);
     let lines: Vec<_> = copied.lines().collect();
     assert_eq!(
-        lines[lines.len() - 2..],
-        ["hub.state=unchecked", "hub.contact-age-seconds=none"]
+        lines[lines.len() - 3..],
+        [
+            "hub.state=unchecked",
+            "hub.contact-age-seconds=none",
+            "hub.sports=0"
+        ]
     );
-    assert_eq!(dump, "hub=unchecked hub_age=none");
+    assert_eq!(dump, "hub=unchecked hub_age=none hub_sports=0");
 
     world
         .window
@@ -968,15 +1020,16 @@ fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestA
     world.wait_until(cx, |view| view.hub.status() == HubStatus::Connected);
     let (copied, dump) = report(cx);
     let lines: Vec<_> = copied.lines().collect();
-    assert_eq!(lines[lines.len() - 2], "hub.state=ok");
+    assert_eq!(lines[lines.len() - 3], "hub.state=ok");
     // The age is the real time since the check, so only its form is fixed.
     let age = |text: &str, prefix: &str| {
         text.strip_prefix(prefix)
             .and_then(|age| age.parse::<u64>().ok())
             .unwrap_or_else(|| panic!("{text}"))
     };
-    assert!(age(lines[lines.len() - 1], "hub.contact-age-seconds=") < 60);
-    assert!(age(&dump, "hub=ok hub_age=") < 60);
+    assert!(age(lines[lines.len() - 2], "hub.contact-age-seconds=") < 60);
+    let dump = dump.strip_suffix(" hub_sports=0").unwrap();
+    assert!(age(dump, "hub=ok hub_age=") < 60);
 }
 
 /// The Hub's answer to a check it accepts.
@@ -2598,4 +2651,872 @@ fn test_waits_out_the_sheets_own_save(cx: &mut TestAppContext) {
     assert_eq!(world.feedback(cx), Some("Hub saved."));
     assert_checked_once(&other);
     assert!(saved.requests().is_empty());
+}
+
+/// Sport on Home: what the surface asks the Hub, when, and what it draws.
+mod sport {
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    use chrono::{DateTime, Datelike, TimeDelta, Utc};
+    use gpui::{
+        AppContext as _, Bounds, Pixels, PlatformInput, Point, TestAppContext, TouchEvent, TouchId,
+        TouchPhase, VisualTestContext, px,
+    };
+    use sparrow_core::Sport;
+    use sparrow_hub_client::{HubError, HubStatus};
+    use sparrow_tv_guide::home::{
+        HomeCard, HomeFocus, HomeHistory, HomeRead, HomeRow, Viewed, ViewedSubject,
+    };
+
+    use super::{Fake, TOKEN, World};
+    use crate::{
+        DraftField, FormFactor, HostEvent,
+        guide_surface::{
+            GuideSurface, home_ui::Shown, input::tests::find, input::tests::host_event,
+            input::tests::load_m3u, pointer_ui::HitTarget,
+        },
+    };
+
+    const GROUP: &str = "Orbit Play XYZ SE";
+    const ENRICH: &str = "POST /v1/events/enrich ";
+    const JSON: &str = "Content-Type: application/json\r\n";
+    const FOOTBALL: &str = r#""state":"ready","sport":"football","confidence":0.9"#;
+
+    /// The one clock of a test: its listings, its Watch History and Home's
+    /// clock. Noon UTC on the 15th of the real month, an hour no listing
+    /// spelled in Stockholm's time can be ambiguous at.
+    fn fixture_now() -> DateTime<Utc> {
+        Utc::now()
+            .date_naive()
+            .with_day(15)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+    }
+
+    /// A status-first Event Channel name for a match `minutes` from `now`.
+    fn event(now: DateTime<Utc>, home: &str, away: &str, minutes: i64) -> (String, String) {
+        let starts = now + TimeDelta::minutes(minutes);
+        let name = format!(
+            "NEXT | {home} VS {away} | {} UTC",
+            starts.format("%a %d %b %H:%M")
+        );
+        (GROUP.to_owned(), name)
+    }
+
+    /// A time-first Event Channel name for a match `minutes` from `now` on
+    /// `service`, a Service Label of [`GROUP`], as the provider lists most.
+    fn listed(
+        now: DateTime<Utc>,
+        home: &str,
+        away: &str,
+        service: &str,
+        minutes: i64,
+    ) -> (String, String) {
+        let local =
+            (now + TimeDelta::minutes(minutes)).with_timezone(&chrono_tz::Europe::Stockholm);
+        let name = format!(
+            "{} {home} \u{2027} {away} {service} {}/{} XYZSE",
+            local.format("%H:%M"),
+            local.day(),
+            local.month()
+        );
+        (GROUP.to_owned(), name)
+    }
+
+    /// A Hub that answers each of two Events with `states`, in the order
+    /// they are asked.
+    fn answering(states: [&str; 2]) -> Fake {
+        let [first, second] = states;
+        let body = format!(r#"{{"results":[{{"key":"0",{first}}},{{"key":"1",{second}}}]}}"#);
+        Fake::start("200 OK", JSON, &body)
+    }
+
+    fn asked(fake: &Fake) -> Vec<String> {
+        fake.requests()
+            .into_iter()
+            .filter(|request| request.starts_with(ENRICH))
+            .collect()
+    }
+
+    fn viewed(now: DateTime<Utc>, home: &str, away: &str, days_ago: i64) -> Viewed {
+        Viewed {
+            ended_at: now - TimeDelta::days(days_ago),
+            watched_seconds: 3_600,
+            group: GROUP.into(),
+            name: format!("{home} {away}"),
+            subject: Some(ViewedSubject {
+                title: format!("{home} - {away}"),
+                sides: Some((home.into(), away.into())),
+                label: None,
+                starts_at: now - TimeDelta::days(days_ago),
+            }),
+        }
+    }
+
+    /// Home on the surface of `world` at `now`, showing `events`, with
+    /// `history` and the first Events read answered.
+    fn home_showing(
+        cx: &mut TestAppContext,
+        world: &World,
+        now: DateTime<Utc>,
+        events: &[(String, String)],
+        history: Vec<Viewed>,
+    ) -> tempfile::TempDir {
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.close_sources(cx);
+                view.show(Shown::Home, cx);
+                let _ = view.set_clock(now.fixed_offset());
+                view.home.set_history(HomeHistory::Ready(history.into()));
+            })
+            .unwrap();
+        let directory = load_m3u(cx, world.window, events, true);
+        // As an Events read's completion does.
+        world
+            .window
+            .update(cx, |view, _, cx| view.dispatch_home_reads(cx))
+            .unwrap();
+        cx.run_until_parked();
+        directory
+    }
+
+    /// Two Events on Orbit Play in Next up, Alpha first, and a match only
+    /// Watch History knows.
+    fn home_with_events(cx: &mut TestAppContext, world: &World) -> tempfile::TempDir {
+        let now = fixture_now();
+        home_showing(
+            cx,
+            world,
+            now,
+            &orbit_play(now),
+            vec![viewed(now, "Ghost FC", "Phantom FC", 1)],
+        )
+    }
+
+    /// When the surface's Sports timer ends, on the test clock.
+    fn deadline(cx: &mut TestAppContext, world: &World) -> Option<Instant> {
+        world.view(cx, |view| view.sports_timer.as_ref().map(|(at, _)| *at))
+    }
+
+    /// Asserts the surface's Sports timer ends `wait` after a moment from
+    /// `armed` to now on the test clock, and returns its end. While a test
+    /// waits on a real loopback request, the test scheduler moves its clock
+    /// by the real time that passes, so when Home set it is known only to
+    /// lie in that stretch.
+    fn assert_armed(
+        cx: &mut TestAppContext,
+        world: &World,
+        armed: Instant,
+        wait: Duration,
+    ) -> Instant {
+        let now = cx.executor().now();
+        let at = deadline(cx, world).expect("a Sports timer");
+        assert!(
+            armed + wait <= at && at <= now + wait,
+            "{wait:?} after a moment in {armed:?}..={now:?}, not {at:?}"
+        );
+        at
+    }
+
+    /// Moves the test clock to `at`.
+    fn advance_to(cx: &mut TestAppContext, at: Instant) {
+        let now = cx.executor().now();
+        cx.executor()
+            .advance_clock(at.saturating_duration_since(now));
+    }
+
+    fn sports(view: &GuideSurface) -> Vec<Option<Sport>> {
+        view.home
+            .rows()
+            .iter()
+            .flat_map(|row| row.cards.iter().filter_map(HomeCard::event))
+            .map(|card| card.sport())
+            .collect()
+    }
+
+    fn for_you(view: &GuideSurface) -> Vec<String> {
+        (view.home.rows().iter())
+            .filter(|row| row.kind == HomeRow::ForYou)
+            .flat_map(|row| row.cards.iter().filter_map(HomeCard::event))
+            .filter_map(|card| card.sides().map(|(home, _)| home.to_owned()))
+            .collect()
+    }
+
+    /// Where a Sport suffix was last drawn in `place`: its line, the value
+    /// before it, and the suffix, found by the text it draws. GPUI records
+    /// it only where its debug assertions are on.
+    struct Drawn {
+        line: Bounds<Pixels>,
+        value: Bounds<Pixels>,
+        suffix: Bounds<Pixels>,
+    }
+
+    fn bounds(visual: &mut VisualTestContext, selector: String) -> Option<Bounds<Pixels>> {
+        visual.debug_bounds(Box::leak(selector.into_boxed_str()))
+    }
+
+    fn drawn(cx: &mut TestAppContext, world: &World, place: &str, suffix: &str) -> Option<Drawn> {
+        world.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(world.window.into(), cx);
+        let line = bounds(&mut visual, format!("{place} line {suffix}"));
+        let value = bounds(&mut visual, format!("{place} value {suffix}"));
+        let drawn = bounds(&mut visual, format!("{place} suffix {suffix}"));
+        let found = line.zip(value).zip(drawn);
+        assert!(
+            found.is_some() || !cfg!(debug_assertions),
+            "{place} draws {suffix:?}"
+        );
+        found.map(|((line, value), suffix)| Drawn {
+            line,
+            value,
+            suffix,
+        })
+    }
+
+    /// Asserts `suffix` was drawn whole on the first, shown, row of its
+    /// line in `place`, after its value.
+    fn assert_drawn_whole(cx: &mut TestAppContext, world: &World, place: &str, suffix: &str) {
+        let Some(Drawn {
+            line,
+            value,
+            suffix: drawn,
+        }) = drawn(cx, world, place, suffix)
+        else {
+            return;
+        };
+        assert_eq!(
+            (drawn.top(), drawn.left()),
+            (line.top(), value.right()),
+            "{place}: {suffix:?} at {drawn:?} after {value:?} on the shown row of {line:?}"
+        );
+        assert!(drawn.right() <= line.right(), "{place}: {suffix:?} not cut");
+        assert!(drawn.size.width > gpui::px(0.));
+    }
+
+    fn send(cx: &mut TestAppContext, world: &World, input: PlatformInput) {
+        cx.update_window(world.window.into(), |_, window, cx| {
+            window.dispatch_event(input, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn home_asks_about_what_it_presents_five_seconds_after_its_events_and_labels_them(
+        cx: &mut TestAppContext,
+    ) {
+        let fake = answering([
+            FOOTBALL,
+            r#""state":"ready","sport":"equestrian","confidence":0.8"#,
+        ]);
+        let world = World::open(
+            cx,
+            FormFactor::Television,
+            (1920., 1080.),
+            Some(&fake.address),
+        );
+        let armed = cx.executor().now();
+        let _directory = home_with_events(cx, &world);
+        let due = assert_armed(cx, &world, armed, Duration::from_secs(5));
+        advance_to(cx, due - Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(asked(&fake).is_empty(), "not before five seconds");
+
+        cx.executor().advance_clock(Duration::from_millis(1));
+        world.wait_until(cx, |view| sports(view).iter().all(Option::is_some));
+        let asked = asked(&fake);
+        assert_eq!(asked.len(), 1);
+        for presented in ["Alpha FC", "Beta FC", "Gamma FC", "Delta FC"] {
+            assert!(asked[0].contains(presented), "{}", asked[0]);
+        }
+        for history in ["Ghost", "Phantom"] {
+            assert!(!asked[0].contains(history), "Watch History is never sent");
+        }
+        assert_eq!(world.view(cx, |view| view.home.diagnostics().sports), 2);
+        assert_eq!(
+            world.view(cx, sports),
+            [Some(Sport::Football), Some(Sport::Equestrian)]
+        );
+
+        // Drawn whole on the service line of a card and, for the focused
+        // card, in the band.
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                assert!(view.home.set_focus(HomeFocus::Card {
+                    row: HomeRow::NextUp,
+                    index: 0,
+                }));
+                cx.notify();
+            })
+            .unwrap();
+        assert_drawn_whole(cx, &world, "card", "\u{a0}· likely football");
+        assert_drawn_whole(cx, &world, "band", "\u{a0}· likely football");
+        assert_eq!(deadline(cx, &world), None, "nothing is left to ask");
+        cx.executor().advance_clock(Duration::from_secs(3_600));
+        cx.run_until_parked();
+        assert_eq!(self::asked(&fake).len(), 1);
+    }
+
+    /// The answer to Home's first read: Alpha pending for 30 seconds,
+    /// Gamma football; and then Alpha's, ice hockey. A completion that
+    /// changes nothing drawn asks for no repaint, so each completion a test
+    /// waits on here changes a label.
+    fn pending_then_ready() -> Fake {
+        answering([r#""state":"pending","retryAfterSeconds":30"#, FOOTBALL])
+    }
+
+    fn alpha_is_ice_hockey(fake: &Fake) {
+        let ready = r#""state":"ready","sport":"ice_hockey","confidence":0.7"#;
+        let body = format!(r#"{{"results":[{{"key":"0",{ready}}}]}}"#);
+        fake.answer("200 OK", JSON, &body);
+    }
+
+    #[gpui::test]
+    fn a_pending_answer_is_asked_again_after_the_wait_it_names(cx: &mut TestAppContext) {
+        let fake = pending_then_ready();
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        let _directory = home_with_events(cx, &world);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        let armed = cx.executor().now();
+        world.wait_until(cx, |view| sports(view) == [None, Some(Sport::Football)]);
+        alpha_is_ice_hockey(&fake);
+        let due = assert_armed(cx, &world, armed, Duration::from_secs(30));
+        advance_to(cx, due - Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(deadline(cx, &world), Some(due), "the wait is not over");
+        assert_eq!(asked(&fake).len(), 1);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        world.wait_until(cx, |view| sports(view).iter().all(Option::is_some));
+        let asked = asked(&fake);
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1].contains("Alpha FC") && !asked[1].contains("Gamma FC"));
+        assert_eq!(deadline(cx, &world), None, "nothing is left to ask");
+    }
+
+    #[gpui::test]
+    fn a_hidden_surface_keeps_its_deadline_and_waits_only_what_remains(cx: &mut TestAppContext) {
+        let fake = pending_then_ready();
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        let _directory = home_with_events(cx, &world);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        world.wait_until(cx, |view| sports(view) == [None, Some(Sport::Football)]);
+        alpha_is_ice_hockey(&fake);
+        let due = deadline(cx, &world).expect("Alpha's wait");
+        advance_to(cx, due - Duration::from_secs(10));
+        cx.run_until_parked();
+
+        // Hidden for five seconds, then shown again.
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.catalog_update(None, crate::Phase::Ready, 0, None, false, cx);
+            })
+            .unwrap();
+        assert_eq!(deadline(cx, &world), None, "inactive");
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.activation = Some(2);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(deadline(cx, &world), Some(due), "the same deadline");
+        assert_eq!(asked(&fake).len(), 1);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        world.wait_until(cx, |view| sports(view).iter().all(Option::is_some));
+        assert_eq!(asked(&fake).len(), 2);
+    }
+
+    /// A request the Hub could not take (a 429 with the wait it names, a
+    /// 503 with none) settles nothing and changes nothing drawn: the next
+    /// timer is armed with no repaint.
+    #[gpui::test]
+    fn a_completion_that_changes_nothing_drawn_arms_the_timer_without_a_repaint(
+        cx: &mut TestAppContext,
+    ) {
+        for (status, headers, wait) in [
+            ("429 Too Many Requests", "Retry-After: 30\r\n", 30),
+            ("503 Service Unavailable", "", 10),
+        ] {
+            let fake = Fake::start(status, headers, "");
+            let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+            let _directory = home_with_events(cx, &world);
+            // Home's read, taken and sent here so that its outcome is
+            // handed over below.
+            let (read, (sent, request)) = world
+                .window
+                .update(cx, |view, _, cx| {
+                    let now = cx.background_executor().now() + Duration::from_secs(5);
+                    view.home.sports_timer_fired(now);
+                    let Ok([HomeRead::Sports(read)]) = <[_; 1]>::try_from(view.home.take_reads())
+                    else {
+                        panic!("one Sports read");
+                    };
+                    let permit = view.hub.permit().expect("a saved Hub");
+                    let request = (view.catalog.hub())
+                        .and_then(|hub| hub.enrich(permit, read.events()))
+                        .expect("the Hub takes the request");
+                    (read, request)
+                })
+                .unwrap();
+            let enriched = cx.foreground_executor().clone().block_test(request);
+            assert!(enriched.is_some(), "{status}: an outcome");
+            cx.run_until_parked();
+            let view = world.window.root(cx).unwrap();
+            let notified = Rc::new(Cell::new(0));
+            let _observing = cx.update(|cx| {
+                let notified = Rc::clone(&notified);
+                cx.observe(&view, move |_, _| notified.set(notified.get() + 1))
+            });
+            let armed = cx.executor().now();
+            world
+                .window
+                .update(cx, |view, _, cx| {
+                    view.sports_read_finished(read, sent, enriched, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(notified.get(), 0, "{status}: no repaint");
+            assert_eq!(
+                deadline(cx, &world),
+                Some(armed + Duration::from_secs(wait)),
+                "{status}"
+            );
+            assert_eq!(asked(&fake).len(), 1);
+        }
+    }
+
+    #[gpui::test]
+    fn no_timer_runs_without_a_hub_before_the_first_frame_or_while_inactive(
+        cx: &mut TestAppContext,
+    ) {
+        let wants = |cx: &mut TestAppContext, world: &World| {
+            (world.window)
+                .update(cx, |view, _, cx| {
+                    let now = cx.background_executor().now();
+                    view.home.arm_sports_timer(now).is_some()
+                })
+                .unwrap()
+        };
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), None);
+        world
+            .window
+            .update(cx, |view, _, _| view.arrival.presented = false)
+            .unwrap();
+        let _directory = home_with_events(cx, &world);
+        assert!(!wants(cx, &world));
+        assert_eq!(deadline(cx, &world), None);
+
+        let fake = answering([r#""state":"unknown""#, r#""state":"unknown""#]);
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        world
+            .window
+            .update(cx, |view, _, _| view.arrival.presented = false)
+            .unwrap();
+        let _directory = home_with_events(cx, &world);
+        let armed = cx.executor().now();
+        assert!(wants(cx, &world));
+        assert_eq!(deadline(cx, &world), None, "no frame yet");
+        host_event(cx, world.window, HostEvent::Presented);
+        assert_armed(cx, &world, armed, Duration::from_secs(5));
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                view.catalog_update(None, crate::Phase::Ready, 0, None, false, cx);
+            })
+            .unwrap();
+        assert_eq!(deadline(cx, &world), None, "inactive");
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        assert!(asked(&fake).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_refused_token_turns_sport_off_until_a_check_succeeds(cx: &mut TestAppContext) {
+        const REFUSED: &str = r#"{"error":{"code":"unauthorized","message":"no"}}"#;
+        const ALLOWED: &str = r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#;
+        let fake = Fake::start("401 Unauthorized", "", REFUSED);
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        let _directory = home_with_events(cx, &world);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        world.wait_until(cx, |view| {
+            view.hub.status() == HubStatus::Failed(HubError::Refused)
+        });
+        assert_eq!(asked(&fake).len(), 1);
+        assert_eq!(world.view(cx, |view| view.hub.permit()), None);
+        assert_eq!(deadline(cx, &world), None);
+
+        // A Test that fails otherwise leaves the token refused.
+        fake.answer("502 Bad Gateway", "", "");
+        world.catalog.hub().unwrap().test();
+        world.wait_until(cx, |view| {
+            view.hub.status() == HubStatus::Failed(HubError::Unexpected)
+        });
+        assert_eq!(world.view(cx, |view| view.hub.permit()), None);
+        cx.executor().advance_clock(Duration::from_secs(3_600));
+        cx.run_until_parked();
+        assert_eq!(asked(&fake).len(), 1, "nothing is asked again");
+
+        // One that succeeds starts Sport over, after the first wait.
+        fake.answer(
+            "200 OK",
+            JSON,
+            &format!(r#"{{"results":[{{"key":"0",{FOOTBALL}}},{{"key":"1",{FOOTBALL}}}]}}"#),
+        );
+        fake.answer_checks("405 Method Not Allowed", "Allow: POST\r\n", ALLOWED);
+        let armed = cx.executor().now();
+        world.catalog.hub().unwrap().test();
+        world.wait_until(cx, |view| view.hub.status() == HubStatus::Connected);
+        let due = assert_armed(cx, &world, armed, Duration::from_secs(5));
+        advance_to(cx, due);
+        world.wait_until(cx, |view| sports(view).iter().all(Option::is_some));
+        assert_eq!(asked(&fake).len(), 2);
+    }
+
+    fn touch(phase: TouchPhase, position: Point<Pixels>) -> PlatformInput {
+        PlatformInput::Touch(TouchEvent {
+            id: TouchId(0),
+            phase,
+            position,
+            predicted_position: None,
+            force: None,
+        })
+    }
+
+    /// An answer that comes under a finger moves no card: the tap opens the
+    /// card it pressed. On a phone, a finger reaches the surface as raw
+    /// touch, never as a mouse press.
+    #[gpui::test]
+    fn a_tap_on_a_phone_opens_the_card_it_pressed_whatever_answer_came_under_it(
+        cx: &mut TestAppContext,
+    ) {
+        let fake = answering([FOOTBALL, FOOTBALL]);
+        let world = World::open(cx, FormFactor::Handheld, (412., 915.), Some(&fake.address));
+        let now = fixture_now();
+        // Alpha, a watched team, is three hours off; Gamma, on now, would
+        // go before it once football weighs.
+        let _directory = home_showing(
+            cx,
+            &world,
+            now,
+            &[
+                event(now, "Alpha FC", "Beta FC", 180),
+                event(now, "Gamma FC", "Delta FC", 10),
+            ],
+            vec![
+                viewed(now, "Alpha FC", "One FC", 1),
+                viewed(now, "Two FC", "Alpha FC", 2),
+            ],
+        );
+        assert_eq!(world.view(cx, for_you), ["Alpha FC"]);
+        let alpha = find(cx, world.window, |hit| {
+            hit == Some(HitTarget::Home(HomeFocus::Card {
+                row: HomeRow::ForYou,
+                index: 0,
+            }))
+        });
+        send(cx, &world, touch(TouchPhase::Started, alpha));
+        cx.executor().advance_clock(Duration::from_secs(5));
+        world.wait_until(cx, |view| sports(view).iter().all(Option::is_some));
+        assert_eq!(world.view(cx, for_you), ["Alpha FC"], "nothing moved");
+        send(cx, &world, touch(TouchPhase::Ended, alpha));
+        let chosen = world.view(cx, |view| {
+            (view.home.chooser())
+                .and_then(|(_, card)| card.sides().map(|(home, _)| home.to_owned()))
+        });
+        assert_eq!(chosen.as_deref(), Some("Alpha FC"), "the tap opens Alpha");
+    }
+
+    /// A refused token that comes under a finger moves no card either: the
+    /// labels go in place, and the tap opens the card it pressed, a card
+    /// For you held only by its Sport.
+    #[gpui::test]
+    fn a_tap_on_a_phone_opens_the_card_it_pressed_whatever_refusal_came_under_it(
+        cx: &mut TestAppContext,
+    ) {
+        const REFUSED: &str = r#"{"error":{"code":"unauthorized","message":"no"}}"#;
+        // Alpha and Gamma football; the Epsilon Cup, asked last, pending,
+        // so that a second request goes out and is refused.
+        let pending = r#""state":"pending","retryAfterSeconds":30"#;
+        let body = format!(
+            r#"{{"results":[{{"key":"0",{FOOTBALL}}},{{"key":"1",{FOOTBALL}}},{{"key":"2",{pending}}}]}}"#
+        );
+        let fake = Fake::start("200 OK", JSON, &body);
+        let world = World::open(cx, FormFactor::Handheld, (412., 915.), Some(&fake.address));
+        let now = fixture_now();
+        let _directory = home_showing(
+            cx,
+            &world,
+            now,
+            &[
+                // Both far enough off that a tap opens the Carrier
+                // chooser, which says which card it opened.
+                event(now, "Alpha FC", "Beta FC", 180),
+                event(now, "Gamma FC", "Delta FC", 150),
+                event(now, "Epsilon Cup", "Zeta Cup", 200),
+            ],
+            vec![
+                viewed(now, "Alpha FC", "One FC", 1),
+                viewed(now, "Two FC", "Alpha FC", 2),
+            ],
+        );
+        cx.executor().advance_clock(Duration::from_secs(5));
+        world.wait_until(cx, |view| {
+            sports(view).iter().filter(|sport| sport.is_some()).count() >= 2
+        });
+        // The next minute's rebuild gives Gamma For you's Sport tier.
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                let _ = view.set_clock((now + TimeDelta::minutes(1)).fixed_offset());
+                view.sync_view(cx);
+            })
+            .unwrap();
+        let held = world.view(cx, for_you);
+        let index = held.iter().position(|home| home == "Gamma FC");
+        let index = index.unwrap_or_else(|| panic!("Gamma by its Sport in {held:?}"));
+        let gamma = find(cx, world.window, |hit| {
+            hit == Some(HitTarget::Home(HomeFocus::Card {
+                row: HomeRow::ForYou,
+                index,
+            }))
+        });
+
+        fake.answer("401 Unauthorized", "", REFUSED);
+        let due = deadline(cx, &world).expect("the Epsilon Cup's wait");
+        advance_to(cx, due - Duration::from_millis(100));
+        cx.run_until_parked();
+        send(cx, &world, touch(TouchPhase::Started, gamma));
+        advance_to(cx, due);
+        world.wait_until(cx, |view| {
+            view.hub.status() == HubStatus::Failed(HubError::Refused)
+        });
+        assert_eq!(asked(&fake).len(), 2, "the second request was refused");
+        assert!(world.view(cx, sports).iter().all(Option::is_none));
+        assert_eq!(world.view(cx, for_you), held, "nothing moved");
+        send(cx, &world, touch(TouchPhase::Ended, gamma));
+        let chosen = world.view(cx, |view| {
+            (view.home.chooser())
+                .and_then(|(_, card)| card.sides().map(|(home, _)| home.to_owned()))
+        });
+        assert_eq!(chosen.as_deref(), Some("Gamma FC"), "the tap opens Gamma");
+    }
+
+    /// Home on a `form_factor` window of `size`, its two Events, as
+    /// `events` lists them at a time, labelled as `states` give, once the
+    /// Hub has answered.
+    fn labelled(
+        cx: &mut TestAppContext,
+        form_factor: FormFactor,
+        size: (f32, f32),
+        events: impl Fn(DateTime<Utc>) -> [(String, String); 2],
+        states: [&str; 2],
+    ) -> (Fake, World, tempfile::TempDir) {
+        let fake = answering(states);
+        let world = World::open(cx, form_factor, size, Some(&fake.address));
+        let now = fixture_now();
+        let directory = home_showing(cx, &world, now, &events(now), Vec::new());
+        cx.executor().advance_clock(Duration::from_secs(5));
+        world.wait_until(cx, |view| sports(view).iter().all(Option::is_some));
+        (fake, world, directory)
+    }
+
+    /// Two matches on Orbit Play, as the provider lists most Events.
+    fn orbit_play(now: DateTime<Utc>) -> [(String, String); 2] {
+        [
+            listed(now, "Alpha FC", "Beta FC", "Orbit Play", 5),
+            listed(now, "Gamma FC", "Delta FC", "Orbit Play", 10),
+        ]
+    }
+
+    const SIZES: [(FormFactor, (f32, f32)); 3] = [
+        (FormFactor::Television, (1920., 1080.)),
+        (FormFactor::Desktop, (1280., 720.)),
+        (FormFactor::Handheld, (412., 915.)),
+    ];
+
+    #[gpui::test]
+    fn a_card_names_the_sport_on_its_service_line_on_every_form_factor(cx: &mut TestAppContext) {
+        for (form_factor, size) in SIZES {
+            let (_fake, world, _directory) =
+                labelled(cx, form_factor, size, orbit_play, [FOOTBALL, FOOTBALL]);
+            assert_drawn_whole(cx, &world, "card", "\u{a0}· likely football");
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_service_name_keeps_its_line_and_the_sport_goes(cx: &mut TestAppContext) {
+        const LONG: &str = "Northern Lights Championship Sports Extra XYZ SE";
+        const CUE: &str = r#""state":"ready","sport":"cue_darts","confidence":0.9"#;
+        for (form_factor, size) in SIZES {
+            let long = |now| {
+                let in_long = |(_, name): (String, String)| (LONG.to_owned(), name);
+                [
+                    in_long(event(now, "Alpha FC", "Beta FC", 5)),
+                    in_long(event(now, "Gamma FC", "Delta FC", 10)),
+                ]
+            };
+            let (_fake, world, _directory) = labelled(cx, form_factor, size, long, [CUE, CUE]);
+            let Some(Drawn {
+                line,
+                value,
+                suffix,
+            }) = drawn(cx, &world, "card", "\u{a0}· likely cue sports or darts")
+            else {
+                continue;
+            };
+            assert!(
+                suffix.top() >= line.bottom(),
+                "{form_factor:?}: the suffix goes"
+            );
+            // The service name is drawn as with no Sport: from the line's
+            // start, whole if it fits and cut at the line's end if not.
+            assert_eq!((value.top(), value.left()), (line.top(), line.left()));
+            assert!(value.right() <= line.right(), "{form_factor:?}");
+        }
+    }
+
+    const REJECTED: &str = r#""state":"rejected""#;
+
+    /// Saves `address` from the Sources sheet over Home, and returns what
+    /// the sheet then says.
+    fn save_over_home(
+        cx: &mut TestAppContext,
+        world: &World,
+        address: &str,
+    ) -> Option<&'static str> {
+        world
+            .window
+            .update(cx, |view, _, cx| view.open_sources(cx))
+            .unwrap();
+        world.open_drafts(cx);
+        world.type_into(cx, DraftField::HubAddress);
+        world.type_into(cx, DraftField::HubToken);
+        super::submit_hub(world, cx, address, TOKEN);
+        let said = world.feedback(cx);
+        world
+            .window
+            .update(cx, |view, _, cx| view.close_sources(cx))
+            .unwrap();
+        cx.run_until_parked();
+        said
+    }
+
+    /// A Save that fails, or that saves the settings already saved, leaves
+    /// the Hub's permission as it was, and Home keeps what it learned: a
+    /// label stays drawn and a rejected Event is not sent again. Only other
+    /// settings start Sport over.
+    #[gpui::test]
+    fn only_a_save_of_other_settings_makes_home_forget_its_answers(cx: &mut TestAppContext) {
+        let fake = answering([FOOTBALL, REJECTED]);
+        fake.answer_checks(super::ACCEPTED.0, super::ACCEPTED.1, super::ACCEPTED.2);
+        let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+        let _directory = home_with_events(cx, &world);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        world.wait_until(cx, |view| sports(view) == [Some(Sport::Football), None]);
+        assert_eq!(deadline(cx, &world), None, "nothing is left to ask");
+
+        // Each Save is judged on its own, right after it.
+        let unreachable = Fake::start("502 Bad Gateway", "", "");
+        for (after, address, saved) in [
+            ("a failed Save", &unreachable.address, false),
+            ("the same settings saved", &fake.address, true),
+        ] {
+            let said = save_over_home(cx, &world, address);
+            assert_eq!(said == Some("Hub saved."), saved, "{after}: {said:?}");
+            assert_eq!(
+                world.view(cx, sports),
+                [Some(Sport::Football), None],
+                "{after}"
+            );
+            assert_drawn_whole(cx, &world, "card", "\u{a0}· likely football");
+            assert_eq!(deadline(cx, &world), None, "{after}");
+        }
+        cx.executor().advance_clock(Duration::from_secs(3_600));
+        cx.run_until_parked();
+        assert_eq!(
+            asked(&fake).len(),
+            1,
+            "the rejected Event is not sent again"
+        );
+
+        let other = Fake::start(super::ACCEPTED.0, super::ACCEPTED.1, super::ACCEPTED.2);
+        let armed = cx.executor().now();
+        assert_eq!(
+            save_over_home(cx, &world, &other.address),
+            Some("Hub saved.")
+        );
+        assert_eq!(world.view(cx, sports), [None, None]);
+        assert_armed(cx, &world, armed, Duration::from_secs(5));
+    }
+
+    /// A Quality Variant's chip sits right after the service name. The
+    /// Sport follows the chip when all three fit, and goes whole when not.
+    #[gpui::test]
+    fn a_cards_quality_chip_follows_its_service_name_and_the_sport_the_chip(
+        cx: &mut TestAppContext,
+    ) {
+        const GOLF: &str = r#""state":"ready","sport":"golf","confidence":0.9"#;
+        const CUE: &str = r#""state":"ready","sport":"cue_darts","confidence":0.9"#;
+        let uhd = |now| {
+            [
+                listed(now, "4K: Alpha FC", "Beta FC", "Orbit Play", 5),
+                listed(now, "4K: Gamma FC", "Delta FC", "Orbit Play", 10),
+            ]
+        };
+        for (form_factor, size) in SIZES {
+            for (state, suffix, fits) in [
+                (GOLF, "\u{a0}· likely golf", true),
+                (CUE, "\u{a0}· likely cue sports or darts", false),
+            ] {
+                let (_fake, world, _directory) =
+                    labelled(cx, form_factor, size, uhd, [state, state]);
+                let Some(Drawn {
+                    line,
+                    value,
+                    suffix: drawn,
+                }) = drawn(cx, &world, "card", suffix)
+                else {
+                    continue;
+                };
+                let mut visual = VisualTestContext::from_window(world.window.into(), cx);
+                let chip = bounds(&mut visual, "card chip UHD".to_owned()).expect("a UHD chip");
+                assert_eq!(value.left(), line.left(), "{form_factor:?}");
+                let gap = chip.left() - value.right();
+                assert!(
+                    gap > px(0.) && gap < px(16.),
+                    "{form_factor:?}: the chip right after the name, not {gap:?} on"
+                );
+                assert!(
+                    chip.top() >= line.top() && chip.bottom() <= line.bottom(),
+                    "{form_factor:?}: the chip on the shown row"
+                );
+                if fits {
+                    assert_eq!(
+                        (drawn.top(), drawn.left()),
+                        (line.top(), chip.right()),
+                        "{form_factor:?}: {suffix:?} after the chip"
+                    );
+                    assert!(drawn.right() <= line.right(), "{form_factor:?}: not cut");
+                } else {
+                    assert!(
+                        drawn.top() >= line.bottom(),
+                        "{form_factor:?}: the suffix goes"
+                    );
+                }
+            }
+        }
+    }
 }

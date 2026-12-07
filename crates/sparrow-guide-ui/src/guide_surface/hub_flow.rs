@@ -298,8 +298,12 @@ impl GuideSurface {
     }
 
     pub(super) fn hub_state_changed(&mut self, state: HubState, cx: &mut Context<Self>) {
+        let followed = self.hub.permit();
         self.hub = state;
         self.reconcile_hub_focus();
+        if self.hub.permit() != followed {
+            self.follow_hub_on_home(cx);
+        }
         cx.notify();
     }
 
