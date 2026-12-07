@@ -175,14 +175,16 @@ Reading a snapshot:
   guide is there unless the app predates it:
    "guide":{"screen":"home","homeState":"ready","focus":"home:nextUp:0",
    "channel":412,"rows":{"forYou":2,"watched":3,"startedRecently":0,"nextUp":5,"later":11},
-   "history":"ready","hub":{"state":"ok","contactAgeSeconds":180,"sports":2,
-   "sharing":true,"sentAgeSeconds":60,"readAgeSeconds":30}}
+   "history":"ready","followed":1,"hub":{"state":"ok","contactAgeSeconds":180,
+   "sports":2,"sharing":true,"sentAgeSeconds":60,"readAgeSeconds":30},
+   "follows":{"state":"ready","teams":3,"phrases":1,"records":5}}
   screen is the screen under the toolbar, home or guide. homeState is loading,
   ready, empty or readFailed; rows counts Home's cards per row. On Home, focus
   is a row and card (home:nextUp:0, :more on a "+N" chip), a Carrier sheet
-  entry and member (home:carriers:1:0 or home:carriers:close), a toolbar
-  control (home:toolbar:switch), home:openGuide or home:none; on the Guide it
-  is the Guide's focus kind, such as Channel, or Dock. channel is the focused
+  entry and member (home:carriers:1:0), Follow row (home:carriers:follow:0)
+  or its Close (home:carriers:close), a toolbar control (home:toolbar:switch),
+  home:openGuide or home:none; on the Guide it is the Guide's focus kind,
+  such as Channel, or Dock. channel is the focused
   Channel Number, on Home the focused card's default Channel. history is
   loading, ready or off. hub is there unless the app predates the Hub: state
   is loading, off (no Hub set up), unchecked, checking, removing, ok,
@@ -197,6 +199,12 @@ Reading a snapshot:
   holds no Event, service or Channel text, no Sport per Event, no Hub
   address or token, no device id, no read position and no Watch History
   record or count.
+  followed counts Home's cards drawn with the mark of a followed Event.
+  follows is this device's list: state is loading, ready or off (it could
+  not be read, so it is off for this run), teams and phrases count active
+  team and title Follows, and records counts what the list keeps, removed
+  Follows among them. An app from before Follows leaves both out. Neither
+  holds a Follow's text or which Events are followed.
 
 Phases:
 ${table(PHASES)}

@@ -27,7 +27,9 @@ use sparrow_installed_playback::{
     watch_history::{WatchPolicy, record_watch_history},
 };
 
-use crate::{GuideDiagnostics, HubDiagnostics, PlaybackHost, WorkflowDiagnostics};
+use crate::{
+    FollowsDiagnostics, GuideDiagnostics, HubDiagnostics, PlaybackHost, WorkflowDiagnostics,
+};
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::search::{SearchCompletion, SearchRead};
 use tokio::{
@@ -457,6 +459,12 @@ impl Catalog {
     /// cannot report more labels than cards.
     pub fn hub_diagnostics(&self, sports: u16) -> HubDiagnostics {
         HubDiagnostics::of(&self.state.hub_state.borrow(), sports)
+    }
+
+    /// What this run's Follows hold now, for every diagnostic that names
+    /// them.
+    pub fn follows_diagnostics(&self) -> FollowsDiagnostics {
+        FollowsDiagnostics::of(&self.state.follows.borrow())
     }
 
     fn ensure_worker(&self) -> Option<&Worker> {

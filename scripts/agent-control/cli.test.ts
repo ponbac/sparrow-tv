@@ -42,6 +42,14 @@ describe("Agent Control snapshot fixture", () => {
     delete (older.result.guide.rows as { watched?: number }).watched;
     expect<unknown>(parseAgentWireResponse(older)).toEqual(older);
   });
+
+  test("a snapshot from an app before Follows still parses", () => {
+    const older: { result: { guide: { followed?: number; follows?: unknown } } } =
+      structuredClone(fixture);
+    delete older.result.guide.followed;
+    delete older.result.guide.follows;
+    expect<unknown>(parseAgentWireResponse(older)).toEqual(older);
+  });
 });
 
 describe("Agent Control CLI failures name the fix", () => {

@@ -18,7 +18,7 @@ use sparrow_tv_guide::{
 };
 
 use super::{
-    GuideSurface, HubDiagnostics,
+    FollowsDiagnostics, GuideSurface, HubDiagnostics,
     hub_flow::{self, HubDraft},
 };
 use sparrow_hub_client::{HubRevision, HubState};
@@ -1139,12 +1139,15 @@ impl GuideSurface {
                     source.diagnostics = if source.diagnostics.is_some() {
                         None
                     } else {
+                        let home = self.home.diagnostics();
                         status.as_deref().map(|status| {
                             safe_source_diagnostics(
                                 status,
                                 self.screen.families().len(),
                                 self.screen.group_roster().len(),
-                                (self.catalog).hub_diagnostics(self.home.diagnostics().sports),
+                                home.followed,
+                                self.catalog.follows_diagnostics(),
+                                self.catalog.hub_diagnostics(home.sports),
                             )
                         })
                     };
@@ -1490,6 +1493,8 @@ fn safe_source_diagnostics(
     status: &CatalogStatus,
     families: usize,
     groups: usize,
+    followed: u16,
+    follows: FollowsDiagnostics,
     hub: HubDiagnostics,
 ) -> String {
     let configuration = status.configuration();
@@ -1517,6 +1522,8 @@ fn safe_source_diagnostics(
     }
     lines.push(format!("guide.loaded-families={families}"));
     lines.push(format!("guide.loaded-groups={groups}"));
+    lines.push(format!("home.followed={followed}"));
+    lines.extend(follows.lines());
     lines.push(format!("hub.state={}", hub.state));
     lines.push(format!("hub.contact-age-seconds={}", hub.age()));
     lines.push(format!("hub.sports={}", hub.sports));

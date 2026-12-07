@@ -872,7 +872,7 @@ pub(super) mod tests {
         assert_eq!(
             fields,
             format!(
-                "screen=home home_state=ready home_rows=0,1,0,2,0 home_focus=home:watched:0 history={}",
+                "screen=home home_state=ready home_rows=0,1,0,2,0 home_focus=home:watched:0 history={} home_followed=0",
                 guide.home.history
             )
         );

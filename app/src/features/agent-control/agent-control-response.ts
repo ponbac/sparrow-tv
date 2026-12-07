@@ -80,6 +80,18 @@ const guide = z.object({
       readAgeSeconds: count.nullable().optional(),
     })
     .optional(),
+  // Home's cards drawn with the mark of a followed Event, and this device's
+  // Follows. Both optional so the CLI still reads an app from before
+  // Follows. Never a Follow's text or which Events are followed.
+  followed: count.optional(),
+  follows: z
+    .object({
+      state: z.enum(["loading", "ready", "off"]),
+      teams: count,
+      phrases: count,
+      records: count,
+    })
+    .optional(),
 });
 const snapshot = z.object({
   _tag: z.literal("snapshot"),

@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sparrow_core::{CatalogAccess, ChannelSummary, PageLimit, PageRequest, SearchTerm};
-use sparrow_guide_ui::{Catalog, GuideDiagnostics, HubDiagnostics, Phase};
+use sparrow_guide_ui::{Catalog, FollowsDiagnostics, GuideDiagnostics, HubDiagnostics, Phase};
 use sparrow_installed_playback::tv::{
     TvPlaybackCommand, TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget,
 };
@@ -453,7 +453,11 @@ impl Dispatcher {
     async fn snapshot(&self) -> Response {
         let guide = || {
             let (guide, _) = self.catalog.guide_diagnostics();
-            guide_json(&guide, self.catalog.hub_diagnostics(guide.home.sports))
+            guide_json(
+                &guide,
+                self.catalog.hub_diagnostics(guide.home.sports),
+                self.catalog.follows_diagnostics(),
+            )
         };
         let idle = || {
             json!({
@@ -603,10 +607,11 @@ fn phase_name(snapshot: &TvPlaybackSnapshot) -> &'static str {
     }
 }
 
-/// The shown screen, Home and the Hub, as allowlisted names, counts and a
-/// Channel Number. Never Event, service, Channel or Watch History text, and
-/// never the Hub's address, its token or this device's id there.
-fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics) -> Value {
+/// The shown screen, Home, the Hub and the Follows, as allowlisted names,
+/// counts and a Channel Number. Never Event, service, Channel, Watch History
+/// or Follow text, and never the Hub's address, its token or this device's
+/// id there.
+fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics, follows: FollowsDiagnostics) -> Value {
     let rows: serde_json::Map<String, Value> = guide
         .home_rows()
         .into_iter()
@@ -619,6 +624,7 @@ fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics) -> Value {
         "channel": guide.channel,
         "rows": rows,
         "history": guide.home.history,
+        "followed": guide.home.followed,
         "hub": {
             "state": hub.state,
             "contactAgeSeconds": hub.contact_age_seconds,
@@ -626,6 +632,12 @@ fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics) -> Value {
             "sharing": hub.sharing,
             "sentAgeSeconds": hub.sent_age_seconds,
             "readAgeSeconds": hub.read_age_seconds,
+        },
+        "follows": {
+            "state": follows.state,
+            "teams": follows.teams,
+            "phrases": follows.phrases,
+            "records": follows.records,
         },
     })
 }

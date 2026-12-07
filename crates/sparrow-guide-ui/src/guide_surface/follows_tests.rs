@@ -1161,3 +1161,60 @@ fn a_followed_playing_event_keeps_its_look_and_its_tune(cx: &mut TestAppContext)
     }
     assert_eq!(layer(cx, window), Layer::Screen);
 }
+
+/// The Activity dump and the Follows’ own diagnostics
+/// count Follows and marked cards, and never name a followed side or title.
+#[gpui::test]
+fn diagnostics_count_follows_and_never_name_one(cx: &mut TestAppContext) {
+    let (window, _directory, edits) = answering(cx, FormFactor::Desktop, (1280., 720.), &matches());
+    // A Sport Follow is kept, though this build matches nothing on it.
+    let mut kept = follows(&["Alpha FC"]);
+    let now = chrono::Utc::now();
+    let phrase = FollowTarget::Phrase(FollowText::stored("Orbit Cup").unwrap());
+    let sport = FollowTarget::Sport(sparrow_core::SportId::new("xyz_ball").unwrap());
+    for target in [phrase, sport] {
+        assert_eq!(kept.set(&target, FollowState::Active, now), Ok(true));
+    }
+    edits.publish(FollowsState::Ready(Arc::new(kept)));
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let (guide, follows, marked) = window
+        .update(cx, |view, _, _| {
+            let marked = (view.home.rows().iter())
+                .flat_map(|row| &row.cards)
+                .filter_map(HomeCard::event)
+                .filter(|card| card.followed())
+                .count();
+            let (guide, _) = view.catalog.guide_diagnostics();
+            (guide, view.catalog.follows_diagnostics(), marked)
+        })
+        .unwrap();
+    assert!(marked > 0);
+    assert_eq!(usize::from(guide.home.followed), marked);
+    assert_eq!(
+        follows,
+        crate::FollowsDiagnostics {
+            state: "ready",
+            teams: 1,
+            phrases: 1,
+            records: 3,
+        }
+    );
+    let dump = format!("{} {}", guide.home_fields(), follows.follows_fields());
+    assert!(
+        dump.ends_with(&format!(
+            " home_followed={marked} follows=ready follows_teams=1 follows_phrases=1 \
+             follows_records=3"
+        )),
+        "{dump}"
+    );
+
+    // Copy diagnostics carries the same counts: see
+    // `diagnostics_name_the_hubs_state_and_never_its_address_or_token`.
+    let text = format!("{dump}\n{follows:?}").to_lowercase();
+    for name in ["alpha", "beta", "gamma", "orbit cup", "xyz_ball"] {
+        assert!(!text.contains(name), "{name} in {text}");
+    }
+}

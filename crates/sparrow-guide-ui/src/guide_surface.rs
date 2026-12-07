@@ -191,6 +191,55 @@ impl HubDiagnostics {
     }
 }
 
+/// What this device's Follows hold, for diagnostics: whether they could be
+/// read, and how many there are. Never a Follow's text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FollowsDiagnostics {
+    /// `loading`, `ready` or `off`.
+    pub state: &'static str,
+    /// Active team Follows.
+    pub teams: usize,
+    /// Active title Follows.
+    pub phrases: usize,
+    /// Records kept, removed Follows among them.
+    pub records: usize,
+}
+
+impl FollowsDiagnostics {
+    pub(crate) fn of(follows: &sparrow_installed_catalog::FollowsState) -> Self {
+        use sparrow_installed_catalog::FollowsState;
+        let (state, follows) = match follows {
+            FollowsState::Loading => ("loading", None),
+            FollowsState::Ready(follows) => ("ready", Some(follows)),
+            FollowsState::Off => ("off", None),
+        };
+        Self {
+            state,
+            teams: follows.map_or(0, |follows| follows.active_teams().count()),
+            phrases: follows.map_or(0, |follows| follows.active_phrases().count()),
+            records: follows.map_or(0, |follows| follows.records().len()),
+        }
+    }
+
+    /// The Follows fields of the Shield Activity dump.
+    pub fn follows_fields(&self) -> String {
+        format!(
+            "follows={} follows_teams={} follows_phrases={} follows_records={}",
+            self.state, self.teams, self.phrases, self.records,
+        )
+    }
+
+    /// The Follows lines of Copy diagnostics.
+    fn lines(&self) -> [String; 4] {
+        [
+            format!("follows.state={}", self.state),
+            format!("follows.teams={}", self.teams),
+            format!("follows.phrases={}", self.phrases),
+            format!("follows.records={}", self.records),
+        ]
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct WorkflowDiagnostics {
     pub search: SearchView,
@@ -230,11 +279,12 @@ impl GuideDiagnostics {
     pub fn home_fields(&self) -> String {
         let rows = self.home.rows.map(|count| count.to_string()).join(",");
         format!(
-            "screen={} home_state={} home_rows={rows} home_focus={} history={}",
+            "screen={} home_state={} home_rows={rows} home_focus={} history={} home_followed={}",
             self.screen,
             self.home.state.name(),
             home_focus_name(&self.home),
             self.home.history,
+            self.home.followed,
         )
     }
 

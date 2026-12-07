@@ -18,6 +18,7 @@
       "channel": null,
       "rows": { "forYou": 0, "watched": 0, "startedRecently": 0, "nextUp": 0, "later": 0 },
       "history": "loading",
+      "followed": 0,
       "hub": {
         "state": "unchecked",
         "contactAgeSeconds": null,
@@ -25,7 +26,8 @@
         "sharing": false,
         "sentAgeSeconds": null,
         "readAgeSeconds": null
-      }
+      },
+      "follows": { "state": "ready", "teams": 0, "phrases": 0, "records": 0 }
     }
   }
 }
