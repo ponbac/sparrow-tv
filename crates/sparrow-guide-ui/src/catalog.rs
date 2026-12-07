@@ -14,13 +14,13 @@ use sparrow_bounded_blocking::BoundedBlocking;
 use sparrow_channel_icons::disk::DiskCache;
 use sparrow_core::{
     BackgroundRefreshCancel, BackgroundRefreshResult, BootstrapDiagnostics, CatalogAccess,
-    CatalogStatus, CoreError, CoreEvent, CoreScheduleIntent, InputField, LifecycleSignal,
-    RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
+    CatalogStatus, CoreError, CoreEvent, CoreScheduleIntent, FollowState, FollowTarget, InputField,
+    LifecycleSignal, RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
 };
 use sparrow_hub_client::{Hub, HubState, NoHub};
 use sparrow_installed_catalog::{
-    GuidePreferenceChange, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
-    WatchHistoryState,
+    Durability, FollowsError, FollowsState, GuidePreferenceChange, InstalledCatalog,
+    SavedSourceLocations, SourceConfigurationUpdate, WatchHistoryState,
 };
 use sparrow_installed_playback::{
     tv::{TvPlaybackCommand, TvPlaybackRunner},
@@ -137,6 +137,8 @@ struct State {
     variant_preferences: watch::Sender<Arc<VariantPreferences>>,
     /// Follows the installed catalog's Watch History on the foreground path.
     watch_history: watch::Sender<WatchHistoryState>,
+    /// Follows the installed catalog's Follows on the foreground path.
+    follows: watch::Sender<FollowsState>,
     /// Set once the foreground catalog is open, and before its Watch
     /// History is forwarded: the Hub, or [`NoHub`] when it did not start.
     hub: OnceLock<Result<Hub, NoHub>>,
@@ -270,6 +272,11 @@ enum Command {
         /// the clear until it resolves.
         received: ReceivedForgotten,
     },
+    SetFollow {
+        target: FollowTarget,
+        want: FollowState,
+        completed: oneshot::Sender<Result<Durability, FollowsError>>,
+    },
     #[cfg(feature = "fixture")]
     Seed {
         m3u: String,
@@ -307,6 +314,7 @@ impl Catalog {
                 searches: BoundedBlocking::serial(),
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
                 watch_history: watch::channel(WatchHistoryState::Loading).0,
+                follows: watch::channel(FollowsState::Loading).0,
                 hub: OnceLock::new(),
                 start_hub,
                 hub_state: watch::channel(HubState::LOADING).0,
@@ -575,6 +583,34 @@ impl Catalog {
     /// Whether Watch History is loading, ready or off.
     pub(super) fn watch_history(&self) -> watch::Receiver<WatchHistoryState> {
         self.state.watch_history.subscribe()
+    }
+
+    /// Whether Follows are loading, ready or off, and each list an edit
+    /// publishes.
+    pub(super) fn follows(&self) -> watch::Receiver<FollowsState> {
+        self.state.follows.subscribe()
+    }
+
+    /// Follows as last published.
+    pub(super) fn current_follows(&self) -> FollowsState {
+        self.state.follows.borrow().clone()
+    }
+
+    /// Makes the Follow with `target`'s identity `want`, one edit at a
+    /// time. Resolves once [`Self::follows`] publishes the outcome: on
+    /// `Ok`, the Follows published by then hold the edit.
+    pub(super) fn set_follow(
+        &self,
+        target: FollowTarget,
+        want: FollowState,
+    ) -> Option<oneshot::Receiver<Result<Durability, FollowsError>>> {
+        let (completed, result) = oneshot::channel();
+        self.send(Command::SetFollow {
+            target,
+            want,
+            completed,
+        })
+        .then_some(result)
     }
 
     /// A Guide surface presented its first frame.
@@ -1122,6 +1158,25 @@ impl State {
                 }
             }
         });
+        // Follows load here only, after the status, and never on the
+        // headless refresh.
+        let mut follows = catalog.subscribe_follows();
+        let (forwarded, loaded) = (Arc::clone(&self), Arc::clone(&catalog));
+        tokio::spawn(async move {
+            if loaded.load_follows().await.is_err() {
+                log::warn!("Follows are off for this run");
+            }
+        });
+        let source = Arc::clone(&catalog);
+        tokio::spawn(async move {
+            loop {
+                follows.mark_unchanged();
+                forwarded.forward_follows(&source);
+                if follows.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
 
         loop {
             tokio::select! {
@@ -1146,6 +1201,14 @@ impl State {
                     Some(Command::ReconcileStatus) => self.publish_status(core.status(), true),
                     Some(Command::ClearWatchHistory { completed, received }) => {
                         self.clear_watch_history(&catalog, completed, received);
+                    }
+                    Some(Command::SetFollow { target, want, completed }) => {
+                        let (state, catalog) = (Arc::clone(&self), Arc::clone(&catalog));
+                        tokio::spawn(async move {
+                            state.set_follow(&catalog, target, want, |outcome| {
+                                let _ = completed.send(outcome);
+                            }).await;
+                        });
                     }
                     #[cfg(feature = "fixture")]
                     Some(Command::Seed { m3u, epg, completed }) => self.seed_fixture(&catalog, m3u, epg, completed),
@@ -1375,6 +1438,33 @@ impl State {
             let previous = state.snapshot;
             update(&mut state.snapshot);
             state.snapshot != previous
+        });
+    }
+
+    /// Makes a Follow edit, publishes its outcome, then answers it with
+    /// `answer`: whichever of the two the surface sees first, the answer
+    /// finds the outcome published.
+    async fn set_follow(
+        &self,
+        catalog: &Arc<InstalledCatalog>,
+        target: FollowTarget,
+        want: FollowState,
+        answer: impl FnOnce(Result<Durability, FollowsError>),
+    ) {
+        let outcome = catalog.set_follow(target, want, Utc::now()).await;
+        self.forward_follows(catalog);
+        answer(outcome);
+    }
+
+    /// Publishes the installed catalog's Follows as they are now. Each
+    /// call reads them inside the send, so two callers cannot publish them
+    /// out of order, and the same list is not published twice.
+    fn forward_follows(&self, catalog: &InstalledCatalog) {
+        self.follows.send_if_modified(|published| {
+            let current = catalog.follows();
+            let changed = *published != current;
+            *published = current;
+            changed
         });
     }
 

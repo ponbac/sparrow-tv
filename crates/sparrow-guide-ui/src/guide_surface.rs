@@ -21,7 +21,9 @@ use sparrow_tv_guide::{
         GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GroupVisibilityChange, GuideMode, GuideRead,
         GuideScreen, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ScreenNotice, ToolbarFocus,
     },
-    home::{HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState},
+    home::{
+        CarrierPosition, HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState,
+    },
     now_focus::{Direction, NowFocus},
     preview::{DescriptionPage, PreviewProgramme},
     search::{SearchDebounce, SearchView},
@@ -215,8 +217,11 @@ impl GuideDiagnostics {
 /// not its index, because empty rows are not drawn.
 fn home_focus_name(home: &HomeDiagnostics) -> String {
     match (home.carriers, home.focus) {
-        (Some(Some((entry, member))), _) => format!("home:carriers:{entry}:{member}"),
-        (Some(None), _) => "home:carriers:close".to_owned(),
+        (Some(CarrierPosition::Member(entry, member)), _) => {
+            format!("home:carriers:{entry}:{member}")
+        }
+        (Some(CarrierPosition::Follow(slot)), _) => format!("home:carriers:follow:{slot}"),
+        (Some(CarrierPosition::Close), _) => "home:carriers:close".to_owned(),
         (None, HomeFocus::None) => "home:none".to_owned(),
         (None, HomeFocus::Toolbar(control)) => {
             let control = match control {
@@ -245,6 +250,7 @@ impl Default for GuideDiagnostics {
                 history: HomeHistory::Loading.name(),
                 channel: None,
                 sports: 0,
+                followed: 0,
             },
             mode: GuideMode::Now,
             focus: None,
@@ -333,6 +339,9 @@ pub struct GuideSurface {
     _hub_updates: Task<()>,
     /// The one timer Home's Sports reads wait on, and the moment it ends.
     sports_timer: Option<(Instant, Task<()>)>,
+    _follows_updates: Task<()>,
+    /// The one Follow edit pending, until its reply.
+    follow_edit: Option<Task<()>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -539,9 +548,20 @@ impl GuideSurface {
                 }
             }
         });
+        let mut follows = catalog.follows();
+        let follows_state = follows.borrow_and_update().clone();
+        let follows_updates = cx.spawn(async move |view, cx| {
+            while follows.changed().await.is_ok() {
+                follows.mark_unchanged();
+                if view.update(cx, |view, cx| view.take_follows(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         let mut hub_states = catalog.hub_state();
         let hub = hub_states.borrow_and_update().clone();
         let mut home = HomeScreen::new(now.to_utc());
+        home.set_follows(home_ui::home_follows(&follows_state));
         // What an earlier run kept ranks from the first Home when the Hub
         // has read it by now; read later, it waits for Home's next rebuild,
         // as a page does.
@@ -627,6 +647,8 @@ impl GuideSurface {
             hub,
             _hub_updates: hub_updates,
             sports_timer: None,
+            _follows_updates: follows_updates,
+            follow_edit: None,
         }
     }
 

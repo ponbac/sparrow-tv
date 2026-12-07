@@ -1,5 +1,5 @@
 use sparrow_guide_ui::HubDiagnostics;
-use sparrow_tv_guide::home::{HomeDiagnostics, HomeFocus, HomeRow, HomeState};
+use sparrow_tv_guide::home::{CarrierPosition, HomeDiagnostics, HomeFocus, HomeRow, HomeState};
 use tokio::{io::AsyncBufReadExt, net::TcpListener};
 
 use super::*;
@@ -211,6 +211,7 @@ fn the_guide_object_names_home_and_its_focus() {
             history: "ready",
             channel: Some(7),
             sports: 0,
+            followed: 0,
         },
         focus: None,
         channel: Some(7),
@@ -245,12 +246,20 @@ fn the_guide_object_names_home_and_its_focus() {
     );
     let sheet = GuideDiagnostics {
         home: HomeDiagnostics {
-            carriers: Some(Some((1, 0))),
+            carriers: Some(CarrierPosition::Member(1, 0)),
             ..home.home
         },
         ..home
     };
     assert_eq!(guide_json(&sheet, OFF)["focus"], "home:carriers:1:0");
+    let follow = GuideDiagnostics {
+        home: HomeDiagnostics {
+            carriers: Some(CarrierPosition::Follow(1)),
+            ..home.home
+        },
+        ..home
+    };
+    assert_eq!(guide_json(&follow, OFF)["focus"], "home:carriers:follow:1");
     let guide = GuideDiagnostics {
         screen: "guide",
         focus: Some("Channel"),

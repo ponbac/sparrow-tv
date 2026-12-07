@@ -327,13 +327,16 @@ fn shown_for(card: &EventCard) -> TimeDelta {
 /// each non-empty row in drawing order, indices into `cards`. Only For you
 /// reads a Sport: the time rows hold every Event whatever it is guessed to
 /// be.
+/// With `following` false nothing is followed, and For you is chosen as it
+/// was before Follows.
 pub(crate) fn rows(
     cards: &[EventCard],
     affinity: &Affinity,
+    following: bool,
     now: DateTime<Utc>,
 ) -> Vec<(HomeRow, Vec<usize>)> {
     let mut rows = Vec::new();
-    rows.push((HomeRow::ForYou, for_you(cards, affinity, now)));
+    rows.push((HomeRow::ForYou, for_you(cards, affinity, following, now)));
     for (row, cap) in [
         (HomeRow::StartedRecently, STARTED_CAP),
         (HomeRow::NextUp, NEXT_UP_CAP),
@@ -385,18 +388,26 @@ pub(crate) fn in_for_you_window(card: &EventCard, now: DateTime<Utc>) -> bool {
 /// Why For you holds an Event, in the order its places are given.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Tier {
+    /// The owner follows a side or the title.
+    Followed,
     /// The owner watches a side or the title.
     Scored,
     /// The owner watches its Sport.
     Sport,
 }
 
-/// For you: Events with a score, then Events of a Sport the owner watches
-/// in the places those leave, so a Sport, a guess, never takes the place of
-/// an Event the owner's history chose. Then ordered: what can be watched
-/// now first, then by tier, score, the latest contributing viewing, start
-/// and key. Each Event For you could hold is scored once.
-fn for_you(cards: &[EventCard], affinity: &Affinity, now: DateTime<Utc>) -> Vec<usize> {
+/// For you: followed Events, then Events with a score in the places those
+/// leave, then Events of a Sport the owner watches in the places left, so
+/// a guess never takes the place of an Event the owner chose or watched.
+/// Each Event is admitted once, by its first tier. Then ordered: what can
+/// be watched now first, then by tier, score, the latest contributing
+/// viewing, start and key. Each Event For you could hold is scored once.
+fn for_you(
+    cards: &[EventCard],
+    affinity: &Affinity,
+    following: bool,
+    now: DateTime<Utc>,
+) -> Vec<usize> {
     // With no Hub no card has a Sport: then the Sport pass does not run.
     let mut labelled = false;
     let eligible: Vec<(usize, Option<Weight>)> = cards
@@ -409,37 +420,65 @@ fn for_you(cards: &[EventCard], affinity: &Affinity, now: DateTime<Utc>) -> Vec<
             (index, score.filter(|weight| weight.score > 0.))
         })
         .collect();
-    let order = |a: &(usize, Tier, Weight), b: &(usize, Tier, Weight)| {
+    let order = |a: &Ranked, b: &Ranked| {
         for_you_order((&cards[a.0], a.1, a.2), (&cards[b.0], b.1, b.2), now)
     };
-    let mut chosen: Vec<(usize, Tier, Weight)> = eligible
-        .iter()
-        .filter_map(|&(index, score)| Some((index, Tier::Scored, score?)))
-        .collect();
-    chosen.sort_by(order);
-    chosen.truncate(FOR_YOU_CAP);
-    // With no place left there is nothing to fill.
-    if chosen.len() < FOR_YOU_CAP && labelled {
-        let sports = sport_weights(cards, &eligible);
-        let mut guessed: Vec<(usize, Tier, Weight)> = eligible
+    let mut chosen: Vec<Ranked> = Vec::new();
+    let admit = |mut tier: Vec<Ranked>, chosen: &mut Vec<Ranked>| {
+        tier.sort_by(order);
+        tier.truncate(FOR_YOU_CAP - chosen.len());
+        chosen.extend(tier);
+    };
+    let followed = |index: usize| following && cards[index].followed();
+    if following {
+        admit(
+            eligible
+                .iter()
+                .filter(|&&(index, _)| followed(index))
+                .map(|&(index, score)| (index, Tier::Followed, score))
+                .collect(),
+            &mut chosen,
+        );
+    }
+    admit(
+        eligible
             .iter()
-            .filter(|(_, score)| score.is_none())
-            .filter_map(|&(index, _)| {
-                let weight = sports.get(&cards[index].sport()?)?;
-                Some((index, Tier::Sport, *weight))
-            })
-            .collect();
-        guessed.sort_by(order);
-        guessed.truncate(FOR_YOU_CAP - chosen.len());
-        chosen.extend(guessed);
+            .filter(|&&(index, _)| !followed(index))
+            .filter_map(|&(index, score)| Some((index, Tier::Scored, Some(score?))))
+            .collect(),
+        &mut chosen,
+    );
+    // With no place left there is nothing to fill.
+    let guessing = chosen.len() < FOR_YOU_CAP && labelled;
+    if guessing {
+        let sports = sport_weights(cards, &eligible);
+        admit(
+            eligible
+                .iter()
+                .filter(|&&(index, score)| score.is_none() && !followed(index))
+                .filter_map(|&(index, _)| {
+                    let weight = sports.get(&cards[index].sport()?)?;
+                    Some((index, Tier::Sport, Some(*weight)))
+                })
+                .collect(),
+            &mut chosen,
+        );
+    }
+    // One tier alone is in order already.
+    if following || guessing {
         chosen.sort_by(order);
     }
     chosen.into_iter().map(|(index, ..)| index).collect()
 }
 
+/// A card For you holds: its index, its tier and its weight. Only a
+/// followed Event can lack a weight.
+type Ranked = (usize, Tier, Option<Weight>);
+
 /// How much the owner watches each Sport: the Sports of the eligible
 /// Events that score by side or title, each weighted by that score. A
-/// sport with no team or title the owner comes back to weighs nothing.
+/// sport with no team or title the owner comes back to weighs nothing, and
+/// following adds nothing: this is a reading of history only.
 fn sport_weights(
     cards: &[EventCard],
     eligible: &[(usize, Option<Weight>)],
@@ -457,26 +496,45 @@ fn sport_weights(
 }
 
 /// The one comparator For you uses: what can be watched now first, then
-/// tier, score, most recent contributing viewing, start ascending, Event
-/// key. Text never decides.
+/// tier, score (a followed Event without one after those with one), most
+/// recent contributing viewing, start ascending, Event key. Text never
+/// decides.
 fn for_you_order(
-    (a, a_tier, a_weight): (&EventCard, Tier, Weight),
-    (b, b_tier, b_weight): (&EventCard, Tier, Weight),
+    (a, a_tier, a_weight): (&EventCard, Tier, Option<Weight>),
+    (b, b_tier, b_weight): (&EventCard, Tier, Option<Weight>),
     now: DateTime<Utc>,
 ) -> Ordering {
     let later = |card: &EventCard| card.starts_at() > now + NEXT_UP_WITHIN;
+    let weights = || match (a_weight, b_weight) {
+        (Some(a), Some(b)) => b
+            .score
+            .total_cmp(&a.score)
+            .then_with(|| b.last.cmp(&a.last)),
+        (a, b) => b.is_some().cmp(&a.is_some()),
+    };
     later(a)
         .cmp(&later(b))
         .then_with(|| a_tier.cmp(&b_tier))
-        .then_with(|| b_weight.score.total_cmp(&a_weight.score))
-        .then_with(|| b_weight.last.cmp(&a_weight.last))
+        .then_with(weights)
         .then_with(|| a.starts_at().cmp(&b.starts_at()))
         .then_with(|| a.key().cmp(b.key()))
 }
 
-/// Which Events a time row over its cap keeps: one on a watched service,
-/// then more Carriers, then a start closer to now, then the key.
+/// Which Events a time row over its cap keeps: followed ones, the earliest
+/// first, then one on a watched service, then more Carriers, then a start
+/// closer to now, then the key.
 fn keep_order(a: &EventCard, b: &EventCard, affinity: &Affinity, now: DateTime<Utc>) -> Ordering {
+    match (a.followed(), b.followed()) {
+        (true, true) => {
+            return a
+                .starts_at()
+                .cmp(&b.starts_at())
+                .then_with(|| a.key().cmp(b.key()));
+        }
+        (true, false) => return Ordering::Less,
+        (false, true) => return Ordering::Greater,
+        (false, false) => {}
+    }
     let watched = |card: &EventCard| {
         card.entries()
             .iter()

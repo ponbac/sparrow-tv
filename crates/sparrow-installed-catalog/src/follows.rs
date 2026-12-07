@@ -54,7 +54,7 @@ const ENVELOPE_BYTES: usize = 64;
 const MAX_FOLLOWS_BYTES: usize = Follows::MAX * MAX_ENCODED_RECORD_BYTES + ENVELOPE_BYTES;
 
 /// Whether Follows can be read and changed in this run.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FollowsState {
     /// Not read yet.
     Loading,

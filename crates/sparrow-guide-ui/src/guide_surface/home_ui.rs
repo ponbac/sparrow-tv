@@ -7,12 +7,12 @@ use chrono::{DateTime, TimeDelta, Utc};
 use gpui::{Context, Window};
 use sparrow_core::{CatalogAccess, ReceivedViewing, SportsFailure};
 use sparrow_hub_client::{Enriched, HubReceivedViewings, HubState};
-use sparrow_installed_catalog::WatchHistoryState;
+use sparrow_installed_catalog::{Durability, FollowsError, FollowsState, WatchHistoryState};
 use sparrow_tv_guide::{
     guide_screen::{ScreenKey, ToolbarFocus},
     home::{
-        HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeScreen, SportsRead, Viewed,
-        ViewedSubject,
+        FollowPress, HomeAction, HomeFocus, HomeFollows, HomeHistory, HomeJump, HomeRead,
+        HomeScreen, SportsRead, Viewed, ViewedSubject,
     },
 };
 
@@ -65,6 +65,22 @@ pub(super) fn toolbar_controls(
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// The words for a Follow edit that failed before the file was replaced.
+pub(super) const FOLLOW_NOT_SAVED: &str = "Couldn’t save that. Nothing changed.";
+/// The file was replaced but its directory sync failed.
+pub(super) const FOLLOW_UNCERTAIN: &str = "Changed for now. It may be lost after a restart.";
+/// The edit would add a record past the bound.
+pub(super) const FOLLOWS_FULL: &str = "This device’s Follows list is full.";
+
+/// Follows as Home reads them.
+pub(super) fn home_follows(state: &FollowsState) -> HomeFollows {
+    match state {
+        FollowsState::Loading => HomeFollows::Loading,
+        FollowsState::Ready(follows) => HomeFollows::ready(follows),
+        FollowsState::Off => HomeFollows::Off,
+    }
 }
 
 /// How long after this device's clock a received viewing may have ended
@@ -341,8 +357,60 @@ impl GuideSurface {
             HomeAction::Search => self.open_inline_search(false, window, cx),
             HomeAction::Update => self.open_sources_on_update(cx),
             HomeAction::Sources => self.open_sources(cx),
+            HomeAction::Follow(press) => self.follow(press, cx),
         }
         self.sync_view(cx);
+    }
+
+    /// Writes a Follow row's press: one edit pending at a time, and a press
+    /// on any Follow row while it is pending is ignored. The press holds
+    /// its target and the state wanted, so it finishes as pressed whatever
+    /// the sheet or the catalog do meanwhile. The catalog publishes the
+    /// outcome before it replies, so whichever of the two the surface sees
+    /// first, the reply ends the pending edit with the outcome on screen.
+    fn follow(&mut self, press: FollowPress, cx: &mut Context<Self>) {
+        if self.follow_edit.is_some() {
+            return;
+        }
+        let Some(reply) = self.catalog.set_follow(press.target, press.want) else {
+            self.show_feedback(Some(FOLLOW_NOT_SAVED), cx);
+            return;
+        };
+        self.follow_edit = Some(cx.spawn(async move |view, cx| {
+            let outcome = reply.await;
+            let _ = view.update(cx, |view, cx| {
+                view.follow_edit = None;
+                view.take_follows(cx);
+                match outcome {
+                    // An edit that lands clears an earlier one's words.
+                    Ok(Ok(Durability::Durable)) => {
+                        let words = [FOLLOW_NOT_SAVED, FOLLOW_UNCERTAIN, FOLLOWS_FULL];
+                        if view.feedback.is_some_and(|shown| words.contains(&shown)) {
+                            view.show_feedback(None, cx);
+                        }
+                    }
+                    Ok(Ok(Durability::Uncertain)) => view.show_feedback(Some(FOLLOW_UNCERTAIN), cx),
+                    Ok(Err(FollowsError::Full)) => view.show_feedback(Some(FOLLOWS_FULL), cx),
+                    Ok(Err(_)) => view.show_feedback(Some(FOLLOW_NOT_SAVED), cx),
+                    // The catalog worker stopped and dropped the edit: it
+                    // says nothing, and the row shows what the store holds.
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Gives Home the Follows the catalog now publishes: Home ranks from
+    /// them at once, or holds them under an open sheet. Follows that change
+    /// nothing Home shows, such as a reply's after its publication, cost no
+    /// redraw.
+    pub(super) fn take_follows(&mut self, cx: &mut Context<Self>) {
+        let follows = self.catalog.current_follows();
+        if self.home.set_follows(home_follows(&follows)) {
+            self.sync_view(cx);
+            cx.notify();
+        }
     }
 
     /// A press on Home: focus its target without revealing focus, then

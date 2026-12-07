@@ -3,8 +3,8 @@
 use sparrow_core::{CatalogGeneration, ChannelId};
 
 use super::{
-    CarrierChooser, CarrierFocus, ChipLines, Content, HomeCard, HomeRow, HomeRowView, HomeScreen,
-    HomeState,
+    CarrierChooser, CarrierFocus, ChipLines, Content, FollowPress, HomeCard, HomeRow, HomeRowView,
+    HomeScreen, HomeState,
 };
 use crate::{
     guide_screen::{ScreenKey, ToolbarControls, ToolbarFocus},
@@ -83,6 +83,8 @@ pub enum HomeAction {
     Search,
     Update,
     Sources,
+    /// Activate on a Follow row: write this edit. The sheet stays open.
+    Follow(FollowPress),
 }
 
 /// The keys that move focus further than an arrow does.
@@ -215,7 +217,7 @@ impl HomeScreen {
     /// Moves focus by a [`HomeJump`]. Returns whether it moved.
     pub fn jump(&mut self, jump: HomeJump) -> bool {
         self.touched = true;
-        if self.chooser.is_some() || self.on_toolbar {
+        if self.sheet.is_some() || self.on_toolbar {
             return false;
         }
         let Some(Content::Card {
@@ -252,7 +254,7 @@ impl HomeScreen {
 
     pub fn press(&mut self, key: ScreenKey, playing: Option<&ChannelId>) -> HomeAction {
         self.touched = true;
-        if self.chooser.is_some() {
+        if self.sheet.is_some() {
             return self.chooser_press(key);
         }
         match key {
@@ -264,15 +266,41 @@ impl HomeScreen {
         }
     }
 
-    /// Closes the Carrier sheet. Returns whether it was open.
+    /// Closes the Carrier sheet, and ranks from any Follows held while it
+    /// was open, in this same step. Returns whether it was open. Every way
+    /// the sheet closes comes here, or to the rebuild or generation change
+    /// that shuts it the same way.
     pub fn close_chooser(&mut self) -> bool {
-        self.chooser.take().is_some()
+        let shut = self.shut_sheet();
+        if shut.owes_rebuild {
+            self.rebuild();
+        }
+        shut.open
+    }
+
+    /// Opens the focused Event card's sheet on its first Follow row that
+    /// takes focus, else on its close button. Returns whether it opened:
+    /// not on the toolbar, Open the guide or a Channel card, not over a
+    /// sheet already open, and not on a card from an older generation,
+    /// where Activate is unavailable too.
+    pub fn open_follow_sheet(&mut self) -> bool {
+        if self.sheet.is_some() || self.on_toolbar || self.stale() {
+            return false;
+        }
+        let Some(HomeCard::Event(card)) = self.focused_card() else {
+            return false;
+        };
+        let card = card.clone();
+        let sheet = self.follows_of(&card);
+        self.touched = true;
+        self.open_sheet(CarrierChooser::open_on_follow(&card, sheet.rows()));
+        true
     }
 
     /// Moves focus to a control under the pointer without scrolling.
     /// Returns false when it is not on Home.
     pub fn set_focus(&mut self, focus: HomeFocus) -> bool {
-        if self.chooser.is_some() {
+        if self.sheet.is_some() {
             return false;
         }
         let content = match focus {
@@ -314,17 +342,16 @@ impl HomeScreen {
         true
     }
 
-    /// Focuses a member of the open Carrier sheet, or its close button.
+    /// Focuses a Follow row, a member or Close in the open Carrier sheet.
+    /// Returns whether the focus is one the sheet has and takes.
     pub fn set_chooser_focus(&mut self, focus: CarrierFocus) -> bool {
-        let Some(chooser) = &self.chooser else {
+        let Some((_, card)) = self.chooser() else {
             return false;
         };
-        let Some(card) = self.card_for(chooser.event()).cloned() else {
-            return false;
-        };
-        self.chooser
-            .as_mut()
-            .is_some_and(|chooser| chooser.set_focus(&card, focus))
+        let card = card.clone();
+        let rows = self.follows_of(&card);
+        (self.sheet.as_mut())
+            .is_some_and(|sheet| sheet.chooser.set_focus(&card, rows.rows(), focus))
     }
 
     /// Scrolls the rows under the pointer. Returns whether they moved.
@@ -445,30 +472,39 @@ impl HomeScreen {
             }),
             _ => {
                 // Nothing has started or opens soon: choose a Carrier.
-                self.chooser = Some(CarrierChooser::open(card));
+                self.open_sheet(CarrierChooser::open(card));
                 HomeAction::None
             }
         }
     }
 
     fn chooser_press(&mut self, key: ScreenKey) -> HomeAction {
-        let Some(chooser) = &self.chooser else {
+        let Some(sheet) = &self.sheet else {
             return HomeAction::None;
         };
+        let chooser = &sheet.chooser;
         let Some(card) = self.card_for(chooser.event()).cloned() else {
-            self.chooser = None;
+            self.close_chooser();
             return HomeAction::None;
         };
+        let rows = self.follows_of(&card);
         match key {
             ScreenKey::Arrow(direction) => {
-                if let Some(chooser) = &mut self.chooser {
-                    chooser.arrow(&card, direction, self.metrics.chips);
+                if let Some(sheet) = &mut self.sheet {
+                    sheet
+                        .chooser
+                        .arrow(&card, rows.rows(), direction, self.metrics.chips);
                 }
                 HomeAction::None
             }
             ScreenKey::Activate => {
                 let focus = chooser.focus().clone();
-                self.chooser = None;
+                if let CarrierFocus::Follow(slot) = focus {
+                    return (rows.rows().get(slot))
+                        .and_then(|row| row.press())
+                        .map_or(HomeAction::None, HomeAction::Follow);
+                }
+                self.close_chooser();
                 match (focus, self.generation) {
                     (CarrierFocus::Member(_), _) if self.stale() => HomeAction::Unavailable,
                     (CarrierFocus::Member(channel), Some(generation)) => {

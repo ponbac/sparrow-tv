@@ -8,6 +8,7 @@
 //! the catalog knows a listed start, not what is on air.
 
 mod entries;
+mod follows;
 mod navigation;
 pub mod policy;
 mod ranking;
@@ -24,6 +25,10 @@ use sparrow_core::{
 };
 
 pub use entries::{CarrierChooser, CarrierFocus, ChipLines, Entry, EventCard, Member};
+pub use follows::{
+    FollowLabel, FollowNote, FollowPress, FollowRow, FollowRowState, Followed, HomeFollows,
+    SheetFollows,
+};
 pub use navigation::{HomeAction, HomeFocus, HomeJump, HomeMetrics, HomeTune};
 pub use ranking::{HomeHistory, Viewed, ViewedSubject};
 pub use read::{EventsCompletion, EventsRead};
@@ -191,6 +196,16 @@ pub enum HomeRead {
     Sports(SportsRead),
 }
 
+/// Where the open Carrier sheet's focus is, as diagnostics name it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CarrierPosition {
+    Close,
+    /// A Follow row, by its slot.
+    Follow(usize),
+    /// An entry and a member.
+    Member(usize, usize),
+}
+
 /// Allowlisted diagnostics: no Event, service or Channel text, and no
 /// Watch History record count. Focus names a row by its kind, not its
 /// index, because empty rows are not drawn.
@@ -200,15 +215,16 @@ pub struct HomeDiagnostics {
     /// Cards per row, in [`HomeRow::ALL`] order.
     pub rows: [u16; 5],
     pub focus: HomeFocus,
-    /// The open Carrier sheet's focus, which holds the keys over `focus`:
-    /// an entry and a member, or `None` on its close button.
-    pub carriers: Option<Option<(usize, usize)>>,
+    /// The open Carrier sheet's focus, which holds the keys over `focus`.
+    pub carriers: Option<CarrierPosition>,
     pub history: &'static str,
     /// The focused card's Channel Number: an Event card's default member's,
     /// or a Channel card's.
     pub channel: Option<u32>,
     /// Cards drawn with a Sport label. Never which Sport.
     pub sports: u16,
+    /// Cards drawn with the mark of a followed Event. Never which.
+    pub followed: u16,
 }
 
 #[derive(Default)]
@@ -241,6 +257,22 @@ enum Content {
     OpenGuide,
 }
 
+/// The open Event sheet. Follows published while it is open are held in
+/// it: only its rows read them, and Home takes them only as it closes (see
+/// [`HomeScreen::shut_sheet`]), so none outlive it.
+struct OpenSheet {
+    chooser: CarrierChooser,
+    held: Option<HomeFollows>,
+}
+
+/// What closing the sheet leaves: whether it was open, and whether the
+/// Follows it held change what Home ranks, so Home owes a rebuild.
+#[must_use = "rebuild Home when `owes_rebuild` is set, or name the rebuild that follows"]
+struct Shut {
+    open: bool,
+    owes_rebuild: bool,
+}
+
 /// Home: the start screen, rows of Event cards chosen from the catalog's
 /// Events by start time and by Watch History, and a row of the Channels
 /// Watch History names, beside the Guide.
@@ -260,6 +292,8 @@ pub struct HomeScreen {
     /// [`Self::stage_history`]).
     staged: Option<HomeHistory>,
     affinity: Affinity,
+    /// The Follows Home ranks from and marks cards by.
+    follows: HomeFollows,
     exclusions: HashSet<String>,
     sports: SportsState,
     /// The Quality Variant a Channel card tunes and shows the schedule of,
@@ -267,7 +301,7 @@ pub struct HomeScreen {
     preferences: Arc<VariantPreferences>,
     watched: WatchedState,
     rows: Vec<HomeRowView>,
-    chooser: Option<CarrierChooser>,
+    sheet: Option<OpenSheet>,
     /// The toolbar holds focus; content focus is remembered beside it.
     on_toolbar: bool,
     toolbar: ToolbarFocus,
@@ -294,12 +328,13 @@ impl HomeScreen {
             history: HomeHistory::Loading,
             staged: None,
             affinity: Affinity::default(),
+            follows: HomeFollows::Loading,
             exclusions: HashSet::new(),
             sports: SportsState::default(),
             preferences: Arc::default(),
             watched: WatchedState::default(),
             rows: Vec::new(),
-            chooser: None,
+            sheet: None,
             on_toolbar: false,
             toolbar: ToolbarFocus::Search,
             toolbar_controls: ToolbarControls::default(),
@@ -316,8 +351,9 @@ impl HomeScreen {
     /// scrolling: the rows, the state, whether Open the guide follows the
     /// rows, the metrics and the cards' Sport labels. It advances on every
     /// rebuild, on every change of the metrics, on a change of the
-    /// toolbar's controls that adds or removes Open the guide, and when a
-    /// drawn card's Sport label changes in place.
+    /// toolbar's controls that adds or removes Open the guide, when a
+    /// drawn card's Sport label changes in place, and when Follows are held
+    /// under the open sheet, whose rows read them.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -348,8 +384,103 @@ impl HomeScreen {
 
     /// The open Carrier sheet and its card.
     pub fn chooser(&self) -> Option<(&CarrierChooser, &EventCard)> {
-        let chooser = self.chooser.as_ref()?;
+        let chooser = &self.sheet.as_ref()?.chooser;
         Some((chooser, self.card_for(chooser.event())?))
+    }
+
+    /// The open sheet's Follow rows, from the newest Follows published.
+    pub fn sheet_follows(&self) -> Option<SheetFollows> {
+        let (_, card) = self.chooser()?;
+        Some(self.follows_of(card))
+    }
+
+    fn follows_of(&self, card: &EventCard) -> SheetFollows {
+        let held = self.sheet.as_ref().and_then(|sheet| sheet.held.as_ref());
+        SheetFollows::of(card, held.unwrap_or(&self.follows))
+    }
+
+    /// Follows as the store now publishes them. With no sheet open Home
+    /// ranks and marks from them at once. While the Event sheet is open
+    /// they are held: its rows read them, but no row of Home is rebuilt
+    /// from them, whatever else rebuilds Home meanwhile, so a card does
+    /// not move under the sheet the viewer is using. The sheet's one way
+    /// out applies them (see [`Self::shut_sheet`]).
+    ///
+    /// Returns whether anything Home shows or will show changed: what it
+    /// ranks and marks from, or what the open sheet's rows read. When
+    /// nothing did, Home's revision stays and its host has nothing to
+    /// redraw.
+    pub fn set_follows(&mut self, follows: HomeFollows) -> bool {
+        let Some(sheet) = &self.sheet else {
+            let changed = self.adopt_follows(follows);
+            if changed {
+                self.rebuild();
+            }
+            return changed;
+        };
+        let ranks_alike = sheet
+            .held
+            .as_ref()
+            .unwrap_or(&self.follows)
+            .ranks_like(&follows);
+        let rows = self.sheet_follows();
+        if let Some(sheet) = &mut self.sheet {
+            sheet.held = Some(follows);
+        }
+        if ranks_alike && self.sheet_follows() == rows {
+            return false;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.resolve_chooser();
+        true
+    }
+
+    /// Makes `follows` Home's own. Returns whether Home ranks or marks
+    /// otherwise by them, and so must rebuild.
+    fn adopt_follows(&mut self, follows: HomeFollows) -> bool {
+        let changed = !self.follows.ranks_like(&follows);
+        self.follows = follows;
+        changed
+    }
+
+    /// Opens the Event sheet with `chooser`'s focus.
+    fn open_sheet(&mut self, chooser: CarrierChooser) {
+        debug_assert!(self.sheet.is_none(), "one sheet at a time");
+        self.sheet = Some(OpenSheet {
+            chooser,
+            held: None,
+        });
+    }
+
+    /// Finds the open sheet's focus again on its card and the newest
+    /// Follow rows. Returns whether the card is still on Home.
+    fn resolve_chooser(&mut self) -> bool {
+        let Some(card) = (self.sheet.as_ref())
+            .and_then(|sheet| self.card_for(sheet.chooser.event()))
+            .cloned()
+        else {
+            return false;
+        };
+        let rows = self.follows_of(&card);
+        if let Some(sheet) = &mut self.sheet {
+            sheet.chooser.resolve(&card, rows.rows());
+        }
+        true
+    }
+
+    /// Closes the sheet, the one way out by every path, and takes the
+    /// Follows it held as Home's own.
+    fn shut_sheet(&mut self) -> Shut {
+        let Some(sheet) = self.sheet.take() else {
+            return Shut {
+                open: false,
+                owes_rebuild: false,
+            };
+        };
+        Shut {
+            open: true,
+            owes_rebuild: (sheet.held).is_some_and(|follows| self.adopt_follows(follows)),
+        }
     }
 
     pub fn take_reads(&mut self) -> Vec<HomeRead> {
@@ -370,7 +501,8 @@ impl HomeScreen {
         let generation = status.generation();
         if generation != self.generation {
             self.generation = generation;
-            self.chooser = None;
+            // The rebuild that ends this call is the one owed.
+            let _ = self.shut_sheet();
             self.read = ReadState {
                 next_id: self.read.next_id,
                 ..ReadState::default()
@@ -572,16 +704,18 @@ impl HomeScreen {
             state: self.state(),
             rows,
             focus: self.focus(),
-            carriers: self.chooser().map(|(chooser, card)| chooser.position(card)),
+            carriers: self.chooser().map(|(chooser, card)| match chooser.focus() {
+                CarrierFocus::Close => CarrierPosition::Close,
+                CarrierFocus::Follow(slot) => CarrierPosition::Follow(*slot),
+                CarrierFocus::Member(_) => chooser
+                    .position(card)
+                    .map_or(CarrierPosition::Close, |(entry, member)| {
+                        CarrierPosition::Member(entry, member)
+                    }),
+            }),
             history: self.history.name(),
-            sports: u16::try_from(
-                self.rows
-                    .iter()
-                    .flat_map(|row| &row.cards)
-                    .filter(|card| card.event().is_some_and(|card| card.sport().is_some()))
-                    .count(),
-            )
-            .unwrap_or(u16::MAX),
+            sports: self.count_events(|card| card.sport().is_some()),
+            followed: self.count_events(EventCard::followed),
             channel: self.focused_card().and_then(|card| match card {
                 HomeCard::Event(card) => card
                     .default_member()
@@ -589,6 +723,14 @@ impl HomeScreen {
                 HomeCard::Channel(card) => Some(card.family().number()),
             }),
         }
+    }
+
+    /// Drawn Event cards that `holds`, one per row a card is drawn in.
+    fn count_events(&self, holds: impl Fn(&EventCard) -> bool) -> u16 {
+        let count = (self.rows.iter().flat_map(|row| &row.cards))
+            .filter(|card| card.event().is_some_and(&holds))
+            .count();
+        u16::try_from(count).unwrap_or(u16::MAX)
     }
 
     /// The Event rows come from an older generation, whose first read has
@@ -716,19 +858,27 @@ impl HomeScreen {
         let mut cards: Vec<EventCard> = self
             .events
             .iter()
-            .filter_map(|event| EventCard::fold(event, &self.exclusions, &self.affinity, self.now))
+            .filter_map(|event| {
+                EventCard::fold(
+                    event,
+                    &self.exclusions,
+                    &self.affinity,
+                    &self.follows,
+                    self.now,
+                )
+            })
             .collect();
         if !self.sports.on() {
             // A card is folded unlabelled, and with no Hub there is nothing
             // to label it with or ask about.
-            let chosen = ranking::rows(&cards, &self.affinity, self.now);
+            let chosen = ranking::rows(&cards, &self.affinity, self.follows.following(), self.now);
             return (cards, chosen);
         }
         let (sports, now) = (&self.sports, self.now);
         let texts: Vec<Option<EventText>> = (cards.iter_mut())
             .map(|card| label(sports, now, card))
             .collect();
-        let chosen = ranking::rows(&cards, &self.affinity, self.now);
+        let chosen = ranking::rows(&cards, &self.affinity, self.follows.following(), self.now);
         self.sports.sync(sport_candidates(&cards, &texts, &chosen));
         (cards, chosen)
     }
@@ -775,18 +925,10 @@ impl HomeScreen {
         }
         let old = std::mem::replace(&mut self.rows, rows);
         self.replace_focus(&old);
-        if let Some(chooser) = &mut self.chooser {
-            let key = chooser.event().clone();
-            match self
-                .rows
-                .iter()
-                .flat_map(|row| row.cards.iter())
-                .filter_map(HomeCard::event)
-                .find(|card| card.key() == &key)
-            {
-                Some(card) => chooser.resolve(card),
-                None => self.chooser = None,
-            }
+        // A card that left every row closes its sheet, and Home takes
+        // held Follows at once.
+        if self.sheet.is_some() && !self.resolve_chooser() && self.shut_sheet().owes_rebuild {
+            self.rebuild();
         }
     }
 }
