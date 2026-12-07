@@ -20,7 +20,10 @@ mod text;
 mod watched;
 
 pub use events::{EventCarrier, EventKey, EventQuery, EventSides, EventSummary};
-pub use hub::{EventText, Sport, SportAnswer, SportsFailure, SportsOutcome};
+pub use hub::{
+    EventText, HubBackoff, Screened, SharedViewing, Sport, SportAnswer, SportsFailure,
+    SportsOutcome, SubjectText, ViewingFields,
+};
 pub use profile::{CarriedEvent, ChannelProfile};
 use programmes::parse_instant;
 pub use programmes::{

@@ -17,7 +17,7 @@ use reqwest::{
     redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
-use sparrow_core::{EventText, Sport, SportAnswer};
+use sparrow_core::{EventText, Screened, Sport, SportAnswer};
 use sparrow_installed_catalog::HubSettings;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -93,17 +93,19 @@ pub(crate) struct EnrichBody {
     events: usize,
 }
 
+/// Its text is only what the outbound screen made: no plain string can
+/// take a field.
 #[derive(Serialize)]
 struct WireEvent<'a> {
     key: String,
-    title: &'a str,
+    title: &'a Screened,
     #[serde(skip_serializing_if = "Option::is_none")]
-    home: Option<&'a str>,
+    home: Option<&'a Screened>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    away: Option<&'a str>,
+    away: Option<&'a Screened>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    label: Option<&'a str>,
-    group: &'a str,
+    label: Option<&'a Screened>,
+    group: &'a Screened,
 }
 
 impl EnrichBody {
