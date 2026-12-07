@@ -21,6 +21,8 @@ use tokio::{
     sync::{oneshot, watch},
 };
 
+mod enrich;
+
 use crate::{
     Hub, HubActivity, HubCheck, HubChecking, HubClient, HubError, HubRevision, HubSaveError,
     HubState, HubStatus, Pending, SavedHub, Store,
@@ -43,8 +45,24 @@ pub(crate) enum Reply {
     Never,
 }
 
+/// The length of a request whose head has arrived: its head and the body
+/// its `Content-Length` declares.
+fn request_length(received: &[u8]) -> Option<usize> {
+    let head = received.windows(4).position(|end| end == b"\r\n\r\n")? + 4;
+    let body = String::from_utf8_lossy(&received[..head])
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    Some(head + body)
+}
+
 /// A Hub on loopback that answers each connection with the next reply and
-/// records the request head of every connection, also of those that come
+/// records every request, head and body, also of the connections that come
 /// after the replies ran out, which it then closes unanswered.
 pub(crate) struct Fake {
     address: String,
@@ -62,16 +80,18 @@ impl Fake {
                 let reply = replies.lock().unwrap().pop_front();
                 let record = record.clone();
                 tokio::spawn(async move {
-                    let mut head = Vec::new();
-                    let mut chunk = [0; 1024];
-                    while !head.ends_with(b"\r\n\r\n") {
+                    let mut request = Vec::new();
+                    let mut chunk = [0; 4096];
+                    let mut wanted = None;
+                    while wanted.is_none_or(|wanted| request.len() < wanted) {
                         match stream.read(&mut chunk).await {
                             Ok(0) | Err(_) => return,
-                            Ok(read) => head.extend_from_slice(&chunk[..read]),
+                            Ok(read) => request.extend_from_slice(&chunk[..read]),
                         }
+                        wanted = wanted.or_else(|| request_length(&request));
                     }
                     record.send_modify(|requests| {
-                        requests.push(String::from_utf8_lossy(&head).into_owned());
+                        requests.push(String::from_utf8_lossy(&request).into_owned());
                     });
                     let bytes = match reply {
                         None => return,

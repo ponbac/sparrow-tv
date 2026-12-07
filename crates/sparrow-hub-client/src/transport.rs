@@ -4,26 +4,39 @@
 //! provider's redirects and must never see the token, and this one must never
 //! see a Source. It follows no redirect, so the token cannot be carried to
 //! another origin, uses no proxy, asks for and decodes no compressed body, so
-//! the body cap counts the bytes on the wire, and speaks HTTP/1 only, whose
+//! the body caps count the bytes on the wire, and speaks HTTP/1 only, whose
 //! limits are the ones this crate reasons about.
 
 use std::time::Duration;
 
 use reqwest::{
-    Client, Response, StatusCode,
-    header::{ACCEPT_ENCODING, ALLOW, AUTHORIZATION, HeaderMap, HeaderValue},
+    Client, RequestBuilder, Response, StatusCode,
+    header::{
+        ACCEPT_ENCODING, ALLOW, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER,
+    },
     redirect::Policy,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use sparrow_core::{EventText, Sport, SportAnswer};
 use sparrow_installed_catalog::HubSettings;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// The check reads only the Hub's error envelope.
 const MAX_CHECK_BODY_BYTES: usize = 16 * 1024;
-/// The Hub authenticates before it looks at the method, so a GET of a route
-/// that only takes POST tests the token and reads no data.
-const CHECK_ROUTE: &str = "/v1/events/enrich";
+/// The route that tells which Sport each Event is. The Hub authenticates
+/// before it looks at the method, so the check GETs it: that tests the
+/// token and reads no data.
+const ENRICH_ROUTE: &str = "/v1/events/enrich";
+/// The most Events one enrich request carries: the Hub's limit.
+const MAX_ENRICH_ITEMS: usize = 200;
+/// The most bytes of one enrich request. The Hub refuses a body over
+/// 256 KiB before it reads a field, and 200 Events at their longest, with
+/// every quote escaped, would pass that.
+const MAX_ENRICH_REQUEST_BYTES: usize = 220 * 1024;
+/// An enrich answer: 200 results of at most about 100 bytes each, or an
+/// error that names at most 20 issues.
+const MAX_ENRICH_BODY_BYTES: usize = 64 * 1024;
 
 /// Why a check found no working connection. Holds no address, token or body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -37,6 +50,21 @@ pub enum HubError {
     #[error("the Hub gave an answer this version does not understand")]
     Unexpected,
 }
+
+/// Why an enrich request settled none of its Events. Holds no text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EnrichError {
+    /// The Hub refused the token.
+    Refused,
+    /// No answer this version understands: unreachable, slow, failing or
+    /// nonsense. `wait`: the Hub said how long to wait before asking again.
+    Failed { wait: Option<Duration> },
+}
+
+const FAILED: EnrichError = EnrichError::Failed { wait: None };
+
+/// How long a Hub that is not configured is left alone.
+const MISCONFIGURED_WAIT: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone)]
 pub(crate) struct HubClient {
@@ -56,6 +84,74 @@ fn tls_config() -> Option<rustls::ClientConfig> {
     .with_no_client_auth();
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     Some(tls)
+}
+
+/// The body of one enrich request, and how many Events it holds: the
+/// first ones asked about, as many as fit.
+pub(crate) struct EnrichBody {
+    bytes: Vec<u8>,
+    events: usize,
+}
+
+#[derive(Serialize)]
+struct WireEvent<'a> {
+    key: String,
+    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    away: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
+    group: &'a str,
+}
+
+impl EnrichBody {
+    /// How many of the Events asked about the body holds: the first ones.
+    pub(crate) const fn events(&self) -> usize {
+        self.events
+    }
+
+    /// Packs `events` in order, by count and by bytes. Each Event's key is
+    /// its index, so nothing of the device leaves with it. The first Event
+    /// always fits, so a request for any Events holds at least one. `None`
+    /// for no Events.
+    pub(crate) fn pack(events: &[EventText]) -> Option<Self> {
+        const HEAD: &[u8] = br#"{"events":["#;
+        const TAIL: &[u8] = b"]}";
+        let mut bytes = HEAD.to_vec();
+        let mut packed = 0;
+        for (index, event) in events.iter().take(MAX_ENRICH_ITEMS).enumerate() {
+            let item = serde_json::to_vec(&WireEvent {
+                key: index.to_string(),
+                title: event.title(),
+                home: event.sides().map(|(home, _)| home),
+                away: event.sides().map(|(_, away)| away),
+                label: event.label(),
+                group: event.group(),
+            })
+            .ok()?;
+            let comma = usize::from(packed > 0);
+            if packed > 0
+                && bytes.len() + comma + item.len() + TAIL.len() > MAX_ENRICH_REQUEST_BYTES
+            {
+                break;
+            }
+            if comma > 0 {
+                bytes.push(b',');
+            }
+            bytes.extend_from_slice(&item);
+            packed += 1;
+        }
+        if packed == 0 {
+            return None;
+        }
+        bytes.extend_from_slice(TAIL);
+        Some(Self {
+            bytes,
+            events: packed,
+        })
+    }
 }
 
 impl HubClient {
@@ -89,6 +185,22 @@ impl HubClient {
         Some(Self { client })
     }
 
+    /// A request to the enrich route with the token, which is marked
+    /// sensitive so no log or `Debug` of the request shows it.
+    fn authorized(
+        &self,
+        settings: &HubSettings,
+        request: impl FnOnce(&Client, reqwest::Url) -> RequestBuilder,
+    ) -> Option<RequestBuilder> {
+        let mut authorization = HeaderValue::from_str(&settings.token().authorization()).ok()?;
+        authorization.set_sensitive(true);
+        Some(
+            request(&self.client, settings.address().route(ENRICH_ROUTE))
+                .header(AUTHORIZATION, authorization)
+                .header(ACCEPT_ENCODING, "identity"),
+        )
+    }
+
     /// Asks the Hub whether it accepts the token. Only the Hub's own answer,
     /// a structured 405 that allows POST alone, counts as connected: an
     /// address that reaches anything else cannot pass.
@@ -98,14 +210,9 @@ impl HubClient {
     /// answer that trickles a body is not understood at once rather than
     /// timing out as unreachable.
     pub(crate) async fn check(&self, settings: &HubSettings) -> Result<(), HubError> {
-        let mut authorization = HeaderValue::from_str(&settings.token().authorization())
-            .map_err(|_| HubError::Unexpected)?;
-        authorization.set_sensitive(true);
         let request = self
-            .client
-            .get(settings.address().route(CHECK_ROUTE))
-            .header(AUTHORIZATION, authorization)
-            .header(ACCEPT_ENCODING, "identity");
+            .authorized(settings, Client::get)
+            .ok_or(HubError::Unexpected)?;
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = request.send().await.map_err(|_| HubError::Unreachable)?;
             match response.status() {
@@ -125,6 +232,57 @@ impl HubClient {
         })
         .await
         .unwrap_or(Err(HubError::Unreachable))
+    }
+
+    /// Asks the Hub which Sport each Event in `body` is. Each answer is
+    /// keyed by the index of its Event among those packed: one for each on
+    /// a 200, and `Rejected` for each a well-formed 400 names. Every wait
+    /// has the request's ceiling, and the answer is read under its cap.
+    pub(crate) async fn enrich(
+        &self,
+        settings: &HubSettings,
+        body: EnrichBody,
+    ) -> Result<Vec<(usize, SportAnswer)>, EnrichError> {
+        let events = body.events;
+        let request = self
+            .authorized(settings, Client::post)
+            .ok_or(FAILED)?
+            .header(CONTENT_TYPE, "application/json")
+            .body(body.bytes);
+        tokio::time::timeout(REQUEST_TIMEOUT, async {
+            let response = request.send().await.map_err(|_| FAILED)?;
+            match response.status() {
+                StatusCode::UNAUTHORIZED => Err(EnrichError::Refused),
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                    Err(EnrichError::Failed {
+                        wait: retry_after(response.headers()),
+                    })
+                }
+                StatusCode::INTERNAL_SERVER_ERROR => {
+                    let read = read_capped(response, MAX_ENRICH_BODY_BYTES).await;
+                    let misconfigured = read
+                        .as_deref()
+                        .and_then(error_envelope)
+                        .is_some_and(|envelope| envelope.error.code == "misconfigured");
+                    Err(EnrichError::Failed {
+                        wait: misconfigured.then_some(MISCONFIGURED_WAIT),
+                    })
+                }
+                status @ (StatusCode::OK | StatusCode::BAD_REQUEST) => {
+                    let read = read_capped(response, MAX_ENRICH_BODY_BYTES)
+                        .await
+                        .ok_or(FAILED)?;
+                    if status == StatusCode::OK {
+                        answers(&read, events).ok_or(FAILED)
+                    } else {
+                        invalid(&read, events).ok_or(FAILED)
+                    }
+                }
+                _ => Err(FAILED),
+            }
+        })
+        .await
+        .unwrap_or(Err(FAILED))
     }
 }
 
@@ -150,25 +308,193 @@ struct ErrorBody {
     code: String,
 }
 
-/// The `error.code` of the Hub's error envelope, read as a stream that stops
-/// at the cap. A body that is not the envelope has none.
-async fn error_code(mut response: Response) -> Result<Option<String>, HubError> {
+/// A 400 `invalid_request` as the Hub's contract states it in full: the
+/// error's message, and each issue's path and message. Only this shape
+/// rejects an Event for good.
+#[derive(Deserialize)]
+struct InvalidEnvelope {
+    error: InvalidBody,
+}
+
+#[derive(Deserialize)]
+struct InvalidBody {
+    code: String,
+    #[expect(dead_code, reason = "required by the contract, never shown")]
+    message: String,
+    issues: Vec<Issue>,
+}
+
+#[derive(Deserialize)]
+struct Issue {
+    path: String,
+    #[expect(dead_code, reason = "required by the contract, never shown")]
+    message: String,
+}
+
+/// The body, read as a stream that stops at `cap` bytes. `None` when it
+/// is longer or the stream fails.
+async fn read_capped(mut response: Response, cap: usize) -> Option<Vec<u8>> {
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_CHECK_BODY_BYTES as u64)
+        .is_some_and(|length| length > cap as u64)
     {
-        return Err(HubError::Unexpected);
+        return None;
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| HubError::Unexpected)? {
-        if chunk.len() > MAX_CHECK_BODY_BYTES - body.len() {
-            return Err(HubError::Unexpected);
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > cap - body.len() {
+            return None;
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(serde_json::from_slice::<ErrorEnvelope>(&body)
-        .ok()
-        .map(|envelope| envelope.error.code))
+    Some(body)
+}
+
+fn error_envelope(body: &[u8]) -> Option<ErrorEnvelope> {
+    serde_json::from_slice(body).ok()
+}
+
+/// The `error.code` of the Hub's error envelope. A body that is not the
+/// envelope has none.
+async fn error_code(response: Response) -> Result<Option<String>, HubError> {
+    let body = read_capped(response, MAX_CHECK_BODY_BYTES)
+        .await
+        .ok_or(HubError::Unexpected)?;
+    Ok(error_envelope(&body).map(|envelope| envelope.error.code))
+}
+
+/// A `Retry-After` given in seconds, taken at a day at most. A date is not
+/// read: the device's clock may be wrong.
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let seconds: u64 = headers
+        .get(RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds).min(LONGEST_RETRY))
+}
+
+#[derive(Deserialize)]
+struct WireAnswers {
+    results: Vec<WireResult>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+enum WireResult {
+    Ready {
+        key: String,
+        sport: String,
+        confidence: f64,
+    },
+    Unknown {
+        key: String,
+    },
+    Pending {
+        key: String,
+        #[serde(rename = "retryAfterSeconds")]
+        retry_after_seconds: f64,
+    },
+    Rejected {
+        key: String,
+    },
+}
+
+/// The longest wait a `pending` answer is taken at.
+const LONGEST_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// One answer for each of the `events` asked about, keyed by its index.
+/// `None` unless every key is one of theirs and answered once, with states,
+/// confidences and waits as the Hub sends them.
+fn answers(body: &[u8], events: usize) -> Option<Vec<(usize, SportAnswer)>> {
+    let wire: WireAnswers = serde_json::from_slice(body).ok()?;
+    let mut answers = vec![None; events];
+    for result in wire.results {
+        let (key, answer) = match result {
+            WireResult::Ready {
+                key,
+                sport,
+                confidence,
+            } => {
+                if !(0. ..=1.).contains(&confidence) {
+                    return None;
+                }
+                (key, SportAnswer::Ready(Sport::from_wire(&sport)))
+            }
+            WireResult::Unknown { key } => (key, SportAnswer::Unknown),
+            WireResult::Pending {
+                key,
+                retry_after_seconds,
+            } => {
+                if !(retry_after_seconds.is_finite() && retry_after_seconds >= 0.) {
+                    return None;
+                }
+                let retry_after =
+                    Duration::from_secs_f64(retry_after_seconds.min(LONGEST_RETRY.as_secs_f64()));
+                (key, SportAnswer::Pending { retry_after })
+            }
+            WireResult::Rejected { key } => (key, SportAnswer::Rejected),
+        };
+        let slot = answers.get_mut(index(&key)?)?;
+        if slot.replace(answer).is_some() {
+            return None;
+        }
+    }
+    answers
+        .into_iter()
+        .enumerate()
+        .map(|(index, answer)| Some((index, answer?)))
+        .collect()
+}
+
+/// The most issues a 400 lists (`hub/src/http.ts`, `issuesOf`).
+const MAX_ISSUES: usize = 20;
+
+/// The fields of one enrich item, as an issue's path may name them.
+const ITEM_FIELDS: [&str; 6] = ["key", "title", "home", "away", "label", "group"];
+
+/// An index key as this client writes them: digits, no sign or leading zero.
+fn index(key: &str) -> Option<usize> {
+    let canonical =
+        key == "0" || (!key.starts_with('0') && key.bytes().all(|b| b.is_ascii_digit()));
+    canonical.then(|| key.parse().ok()).flatten()
+}
+
+/// `Rejected` for each Event a 400 `invalid_request` names. `None`, a
+/// failure that rejects nothing, unless the body is the contract's
+/// envelope in full, holds one to [`MAX_ISSUES`] issues, and every issue's
+/// whole path is one the contract can give: one of the `events` asked
+/// about by its index, alone or with one of its fields
+/// (`events.<index>`, `events.<index>.title`).
+fn invalid(body: &[u8], events: usize) -> Option<Vec<(usize, SportAnswer)>> {
+    let envelope: InvalidEnvelope = serde_json::from_slice(body).ok()?;
+    let issues = &envelope.error.issues;
+    if envelope.error.code != "invalid_request" || !(1..=MAX_ISSUES).contains(&issues.len()) {
+        return None;
+    }
+    let mut indices = issues
+        .iter()
+        .map(|issue| {
+            let mut path = issue.path.split('.');
+            let (Some("events"), Some(at), field, None) =
+                (path.next(), path.next(), path.next(), path.next())
+            else {
+                return None;
+            };
+            let field_known = field.is_none_or(|field| ITEM_FIELDS.contains(&field));
+            index(at).filter(|&index| index < events && field_known)
+        })
+        .collect::<Option<Vec<usize>>>()?;
+    indices.sort_unstable();
+    indices.dedup();
+    Some(
+        indices
+            .into_iter()
+            .map(|index| (index, SportAnswer::Rejected))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -354,6 +680,87 @@ mod tests {
         let address = format!("http://{}", closed.local_addr().unwrap());
         let settings = HubSettings::from_draft(None, &address, TOKEN).unwrap();
         assert_eq!(client.check(&settings).await, Err(HubError::Unreachable));
+    }
+
+    #[test]
+    fn a_request_is_packed_by_count_and_by_bytes() {
+        let packed = |body: &EnrichBody| {
+            let parsed: serde_json::Value = serde_json::from_slice(&body.bytes).unwrap();
+            parsed["events"].as_array().unwrap().len()
+        };
+        let small = EventText::screen("Alpha FC", None, None, "").unwrap();
+        let body = EnrichBody::pack(&vec![small; 250]).unwrap();
+        assert_eq!((body.events, packed(&body)), (200, 200));
+
+        // The longest Events the Hub takes, each quote of which the body
+        // escapes: 200 of them would pass the Hub's limit.
+        let quotes = |bytes: usize| "\"".repeat(bytes);
+        let (side, other) = (quotes(150), quotes(150));
+        let longest = EventText::screen(
+            &quotes(300),
+            Some((&side, &other)),
+            Some(&quotes(150)),
+            &quotes(150),
+        )
+        .unwrap();
+        let body = EnrichBody::pack(&vec![longest.clone(); 200]).unwrap();
+        assert!(body.bytes.len() <= MAX_ENRICH_REQUEST_BYTES);
+        assert!((1..200).contains(&body.events), "{}", body.events);
+        assert_eq!(packed(&body), body.events);
+        let one = EnrichBody::pack(&[longest]).unwrap();
+        assert_eq!(one.events, 1);
+        assert!(EnrichBody::pack(&[]).is_none());
+    }
+
+    /// Real time runs until the fake has the request; paused time then runs
+    /// the request's timeout as soon as nothing else can run.
+    #[tokio::test]
+    async fn an_enrich_request_is_judged_by_its_status_and_ends_at_its_ceiling() {
+        let client = HubClient::new().unwrap();
+        let events = [EventText::screen("Alpha FC", None, None, "").unwrap()];
+        let refused = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 64\r\n\r\n{";
+        let fake = Fake::start(vec![Reply::Stalled(refused.as_bytes().to_vec())]).await;
+        let body = EnrichBody::pack(&events).unwrap();
+        let settings = fake.settings();
+        let enriched = tokio::time::timeout(Duration::from_secs(5), client.enrich(&settings, body));
+        assert_eq!(enriched.await, Ok(Err(EnrichError::Refused)));
+
+        // A wait the Hub states is believed.
+        let busy = |status: &str, after: &str| {
+            Reply::Now(
+                format!("HTTP/1.1 {status}\r\nRetry-After: {after}\r\nContent-Length: 0\r\n\r\n")
+                    .into_bytes(),
+            )
+        };
+        let misconfigured = r#"{"error":{"code":"misconfigured","message":"no"}}"#;
+        let fake = Fake::start(vec![
+            busy("429 Too Many Requests", "120"),
+            busy("503 Service Unavailable", "30"),
+            busy("503 Service Unavailable", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            answer("500 Internal Server Error", "", misconfigured),
+            answer("500 Internal Server Error", "", "{}"),
+        ])
+        .await;
+        let settings = fake.settings();
+        for wait in [Some(120), Some(30), None, Some(3_600), None] {
+            let body = EnrichBody::pack(&events).unwrap();
+            assert_eq!(
+                client.enrich(&settings, body).await,
+                Err(EnrichError::Failed {
+                    wait: wait.map(Duration::from_secs)
+                })
+            );
+        }
+
+        let fake = Fake::start(vec![Reply::Never]).await;
+        let settings = fake.settings();
+        let body = EnrichBody::pack(&events).unwrap();
+        let enriching = client.clone();
+        let enrich = tokio::spawn(async move { enriching.enrich(&settings, body).await });
+        fake.received(1).await;
+        tokio::time::pause();
+        assert_eq!(enrich.await.unwrap(), Err(FAILED));
+        tokio::time::resume();
     }
 
     #[tokio::test]
