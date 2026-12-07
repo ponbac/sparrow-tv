@@ -24,7 +24,7 @@ use sparrow_tv_guide::{
     search::SearchView,
 };
 
-use super::{GuideSurface, Layer};
+use super::{GuideSurface, Layer, Shown};
 use crate::{
     ClipboardTarget, FormFactor, HostKey, PlaybackHost,
     guide_view::{
@@ -490,6 +490,7 @@ impl PlaybackUi {
         reduce_motion: bool,
         picture_reveal: Duration,
         focus_visible: bool,
+        home: bool,
         render: impl FnOnce(&PlaybackOverlay<'_>) -> R,
     ) -> Option<R> {
         let now = minute.now.to_utc();
@@ -562,7 +563,7 @@ impl PlaybackUi {
                 .filter(|_| self.state.pending_zap.is_none()),
             attempt: self.state.recovery_attempts,
             audio_track: self.selected_audio_track().map(AudioTrack::display_name),
-            quality: selected.quality.map(quality_name),
+            quality: selected.quality.map(ChannelQuality::label),
             copy_label: self.copy.label(),
             feedback,
             focus: if self.fullscreen() {
@@ -574,6 +575,7 @@ impl PlaybackUi {
             volume: self.state.controls.volume,
             muted: self.state.controls.muted,
             embedded: self.live_picture.is_some(),
+            home,
         }))
     }
 
@@ -602,12 +604,14 @@ impl PlaybackUi {
         frame: FullscreenFrame,
         picture_reveal: Duration,
         show_live_picture: bool,
+        home: bool,
     ) -> Option<Div> {
         self.overlay(
             minute,
             reduce_motion,
             picture_reveal,
             layout.focus_visible,
+            home,
             |overlay| {
                 if overlay.still.is_some()
                     && let Some(handoff) = self.state.still_handoff.clone()
@@ -710,9 +714,7 @@ impl PlaybackUi {
                     .variants()
                     .iter()
                     .filter_map(|variant| {
-                        variant
-                            .variant()
-                            .map(|variant| quality_name(variant.quality()))
+                        variant.variant().map(|variant| variant.quality().label())
                     })
                     .collect(),
             ),
@@ -872,6 +874,9 @@ impl GuideSurface {
             self.playback.dock_focus = false;
         }
         if entering {
+            // Fullscreen hides the Carrier sheet: it closes rather than keep
+            // the keys under the picture.
+            self.home.close_chooser();
             self.playback.dock_focus = false;
             self.playback.controls_visible = false;
             self.playback.control = None;
@@ -1265,6 +1270,13 @@ impl GuideSurface {
                 self.pocket.leave_watch(PocketMode::Watch);
                 self.restore_guide_after_playback(false, cx);
             }
+            // Back from Home's toolbar returns to its rows.
+            _ if self.shown == Shown::Home
+                && matches!(self.screen_key_focus(), ScreenFocus::Toolbar(_)) =>
+            {
+                self.home.focus_content();
+                self.sync_view(cx);
+            }
             // Back from Search on the toolbar returns to the playing row.
             _ if self.screen_key_focus() == ScreenFocus::Toolbar(ToolbarFocus::Search) => {
                 self.restore_guide_after_playback(false, cx);
@@ -1282,7 +1294,10 @@ impl GuideSurface {
             .as_ref()
             .or(self.playback.state.last_played.as_ref())
             .map(|target| &target.channel);
-        self.screen.restore_playback_focus(channel, preserve_origin);
+        // Home keeps its focus: tuning never moved it.
+        if self.shown == Shown::Guide {
+            self.screen.restore_playback_focus(channel, preserve_origin);
+        }
         self.sync_view(cx);
     }
 
@@ -1348,7 +1363,7 @@ impl GuideSurface {
         }
         if self.playback.docked()
             && key == ScreenKey::Arrow(Direction::Left)
-            && self.toolbar_focus() == Some(ToolbarFocus::Search)
+            && self.toolbar_focus() == Some(self.leftmost_toolbar())
         {
             self.playback.dock_focus = true;
             cx.notify();
@@ -1558,7 +1573,15 @@ impl GuideSurface {
                     Some((subject.family.generation(), channel.id().clone()))
                 });
                 if let Some((generation, channel)) = choice {
-                    self.tune(generation, channel, true, false, cx);
+                    self.tune(
+                        generation,
+                        channel,
+                        tuning::TuneAs {
+                            prefer_quality: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
                 }
                 self.playback.menu = None;
             }
@@ -1586,7 +1609,15 @@ impl GuideSurface {
                     Some((subject.family.generation(), channel.id().clone()))
                 });
                 if let Some((generation, channel)) = choice {
-                    self.tune(generation, channel, true, false, cx);
+                    self.tune(
+                        generation,
+                        channel,
+                        tuning::TuneAs {
+                            prefer_quality: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
                 }
             }
             PlayerClick::Zap(direction) => self.zap(direction, false, cx),
@@ -1851,15 +1882,6 @@ fn family_order<'a>(
             .iter()
             .filter(move |candidate| candidate.id() != channel.id()),
     )
-}
-
-fn quality_name(quality: ChannelQuality) -> &'static str {
-    match quality {
-        ChannelQuality::Sd => "SD",
-        ChannelQuality::Hd => "HD",
-        ChannelQuality::Fhd => "FHD",
-        ChannelQuality::Uhd => "UHD",
-    }
 }
 
 fn playback_diagnostics(state: &TvPlaybackSnapshot) -> Option<String> {

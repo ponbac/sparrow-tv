@@ -377,6 +377,40 @@ async fn retune_releases_the_exact_picture_before_the_latest_target_and_ignores_
     assert_eq!(owner.snapshot.phase, Phase::Starting);
 }
 
+/// `(selected, Stopping)` is a switch to the selected Channel: the owner
+/// starts it once the old session stops, while a Tune of it fills the
+/// screen. Home's card for that Channel therefore sends nothing.
+#[tokio::test]
+async fn a_tune_of_the_channel_being_switched_to_fills_the_screen() {
+    for tune_again in [false, true] {
+        let (_fixture, mut owner) = setup();
+        visible(&mut owner, 1).await;
+        tune(&mut owner, target(1)).await;
+        owner
+            .command(Command::Tune {
+                target: target(2),
+                repeat: false,
+            })
+            .await;
+        assert_eq!(owner.snapshot.phase, Phase::Stopping);
+        assert_eq!(owner.snapshot.selected, Some(target(2)));
+        if tune_again {
+            owner
+                .command(Command::Tune {
+                    target: target(2),
+                    repeat: false,
+                })
+                .await;
+        }
+        assert!(owner.drive().await);
+        assert_eq!(owner.snapshot.phase, Phase::Starting);
+        open(&mut owner).await;
+        assert!(owner.drive().await);
+        assert_eq!(owner.snapshot.selected, Some(target(2)));
+        assert_eq!(owner.snapshot.controls.fullscreen, tune_again);
+    }
+}
+
 #[tokio::test]
 async fn cleanup_without_confirmation_blocks_new_provider_connections_until_a_successful_stop() {
     let (fixture, mut owner) = setup();

@@ -4,6 +4,7 @@ mod board_focus;
 mod families;
 pub mod group_chooser;
 pub mod guide_screen;
+pub mod home;
 pub mod now_focus;
 mod pages;
 pub mod preview;

@@ -2,13 +2,15 @@
 //! replay the previous scene while independently painted decorations move.
 use super::*;
 use gpui::{Entity, StyleRefinement, WeakEntity};
-use guide_view::{Layout, SlideFrame, arrival::Wave};
+use guide_view::{Layout, SlideFrame, arrival::Wave, home::EventPreview};
+use sparrow_tv_guide::home::HomeFocus;
 
 #[derive(Clone, Copy)]
 enum Section {
     Band,
     Lane,
     Board,
+    Home,
 }
 
 struct SectionView {
@@ -35,9 +37,11 @@ impl Render for SectionView {
                     .key
                     .as_ref()
                     .and_then(|key| key.marker.as_ref());
+                let home = frame.shown == Shown::Home;
                 let section = match self.section {
                     Section::Band if layout.compact_pocket() => guide_view::pocket_toolbar(
                         layout,
+                        guide_view::pocket_tools(home),
                         frame.band_focus,
                         match frame.hover {
                             ScreenFocus::Toolbar(toolbar) => Some(toolbar),
@@ -74,9 +78,32 @@ impl Render for SectionView {
                                 .and_then(|key| key.update_pill.as_deref()),
                             update_badge: frame.update_badge,
                             refresh: frame.refresh,
+                            home,
+                            event: owner
+                                .sections
+                                .band
+                                .key
+                                .as_ref()
+                                .and_then(|key| key.event.as_ref()),
                         },
                         &owner.icons,
                         wave,
+                    ),
+                    Section::Home => guide_view::home::render(
+                        layout,
+                        guide_view::home::HomeView {
+                            home: &owner.home,
+                            focus: frame.home_focus,
+                            hover: frame.home_hover,
+                            marker: owner
+                                .sections
+                                .home
+                                .key
+                                .as_ref()
+                                .and_then(|key| key.marker.as_ref()),
+                            now: minute.now.to_utc(),
+                        },
+                        &owner.icons,
                     ),
                     Section::Lane => match owner.screen.mode() {
                         GuideMode::Now => {
@@ -162,6 +189,7 @@ impl<K: PartialEq> Cached<K> {
                 Section::Band => "band",
                 Section::Lane => "lane",
                 Section::Board => "board",
+                Section::Home => "home",
             },
             view: cx.new(|_| SectionView { owner, section }),
             key: None,
@@ -222,6 +250,25 @@ struct BandInputs {
     update_pill: Option<String>,
     update_badge: bool,
     refresh: guide_view::SourcesRefresh,
+    shown: Shown,
+    event: Option<EventPreview>,
+}
+
+#[derive(PartialEq)]
+struct HomeInputs {
+    area: [u32; 4],
+    /// Everything Home draws besides focus, scroll and the clock: its rows,
+    /// state and metrics, and whether the toolbar leaves Open the guide
+    /// after the rows. See `HomeScreen::revision`.
+    revision: u64,
+    focus: HomeFocus,
+    hover: Option<HomeFocus>,
+    /// The rows' vertical offset, then each row's first card, as bits.
+    scroll: Vec<u32>,
+    marker: Option<guide_view::playing_marker::PlayingMarker>,
+    translucent: bool,
+    now: i64,
+    icons: u64,
 }
 
 #[derive(PartialEq)]
@@ -281,6 +328,10 @@ pub(super) struct GuideFrame {
     pub rail_scroll: f32,
     pub update_badge: bool,
     pub refresh: guide_view::SourcesRefresh,
+    pub shown: Shown,
+    /// Home's focus to draw, and the Home control under the pointer.
+    pub home_focus: HomeFocus,
+    pub home_hover: Option<HomeFocus>,
 }
 
 impl GuideFrame {
@@ -296,6 +347,7 @@ pub(super) struct Sections {
     band: Cached<BandInputs>,
     lane: Cached<LaneInputs>,
     board: Cached<BoardInputs>,
+    home: Cached<HomeInputs>,
     frame: Option<GuideFrame>,
 }
 
@@ -305,6 +357,7 @@ impl Sections {
             band: Cached::new(Section::Band, cx),
             lane: Cached::new(Section::Lane, cx),
             board: Cached::new(Section::Board, cx),
+            home: Cached::new(Section::Home, cx),
             frame: None,
         }
     }
@@ -315,6 +368,7 @@ impl Sections {
     pub(super) fn guide(
         &mut self,
         screen: &GuideScreen,
+        home: &HomeScreen,
         preview: Option<&guide_view::PreviewSelection>,
         description: Option<&SharedString>,
         icons: &ChannelIcons,
@@ -357,6 +411,7 @@ impl Sections {
         };
         let now = minute.now.timestamp();
         let viewing = screen.viewing_instant().map(|instant| instant.timestamp());
+        let shown_home = frame.shown == Shown::Home;
         let band = self.band.element(
             BandInputs {
                 area: area(layout),
@@ -365,17 +420,50 @@ impl Sections {
                 docked,
                 inline_search,
                 translucent,
-                preview: preview.cloned(),
-                description: description.cloned(),
+                preview: preview.cloned().filter(|_| !shown_home),
+                description: description.cloned().filter(|_| !shown_home),
                 now,
                 icons: icons.revision(),
                 update_pill,
                 update_badge: frame.update_badge,
                 refresh: frame.refresh,
+                shown: frame.shown,
+                event: home
+                    .focused_card()
+                    .filter(|_| shown_home && !layout.compact_pocket())
+                    .map(|card| EventPreview::new(card, minute.now.to_utc())),
             },
             arriving || ticking,
             viewport,
         );
+        let root = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .font_family(guide_view::SAIRA)
+            .text_color(layout.guide_text())
+            .child(band);
+        if shown_home {
+            let home = self.home.element(
+                HomeInputs {
+                    area: area(layout),
+                    revision: home.revision(),
+                    focus: frame.home_focus,
+                    hover: frame.home_hover,
+                    scroll: std::iter::once(home.scroll_offset())
+                        .chain(home.rows().iter().map(|row| row.first))
+                        .map(f32::to_bits)
+                        .collect(),
+                    marker,
+                    translucent,
+                    now,
+                    icons: icons.revision(),
+                },
+                arriving,
+                viewport,
+            );
+            return root.child(home);
+        }
         let lane = self.lane.element(
             LaneInputs {
                 area: area(layout),
@@ -424,14 +512,6 @@ impl Sections {
             arriving || sliding || ticking,
             viewport,
         );
-        div()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .font_family(guide_view::SAIRA)
-            .text_color(layout.guide_text())
-            .child(band)
-            .child(lane)
-            .child(board)
+        root.child(lane).child(board)
     }
 }

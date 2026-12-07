@@ -17,10 +17,11 @@
 
 use sparrow_tv_guide::{
     guide_screen::{ScreenFocus, ToolbarFocus},
+    home::HomeFocus,
     search::SearchView,
 };
 
-use super::GuideSurface;
+use super::{GuideSurface, Shown};
 use crate::guide_view::PocketMode;
 
 /// A layer of the Guide surface that takes input, topmost first.
@@ -31,6 +32,8 @@ pub(super) enum Layer {
     /// The Sources sheet.
     Sources,
     Search,
+    /// Home's Carrier sheet.
+    Carriers,
     /// The Choose groups sheet.
     Groups,
     /// The fullscreen picture with its band and menus.
@@ -44,9 +47,12 @@ pub(super) enum Layer {
 }
 
 impl Layer {
-    /// Sources, Search or Choose groups.
+    /// Sources, Search, the Carrier sheet or Choose groups.
     pub(super) fn is_sheet(self) -> bool {
-        matches!(self, Self::Sources | Self::Search | Self::Groups)
+        matches!(
+            self,
+            Self::Sources | Self::Search | Self::Carriers | Self::Groups
+        )
     }
 }
 
@@ -60,6 +66,8 @@ impl GuideSurface {
             Some(Layer::Sources)
         } else if self.search.state().view() != SearchView::Closed {
             Some(Layer::Search)
+        } else if self.carrier_sheet_open() {
+            Some(Layer::Carriers)
         } else if self.screen.group_chooser().is_some() {
             Some(Layer::Groups)
         } else {
@@ -94,24 +102,45 @@ impl GuideSurface {
 
     /// The shown screen's focused toolbar control.
     pub(super) fn toolbar_focus(&self) -> Option<ToolbarFocus> {
-        match self.screen.focus() {
-            ScreenFocus::Toolbar(control) => Some(control),
-            _ => None,
+        match self.shown {
+            Shown::Home => self.home.toolbar_focus(),
+            Shown::Guide => match self.screen.focus() {
+                ScreenFocus::Toolbar(control) => Some(control),
+                _ => None,
+            },
         }
     }
 
     /// Focuses a control on the shown screen's toolbar. Returns false when
     /// that control is not on screen.
     pub(super) fn set_toolbar_focus(&mut self, control: ToolbarFocus) -> bool {
-        self.screen.set_focus(ScreenFocus::Toolbar(control))
+        match self.shown {
+            Shown::Home => self.home.set_focus(HomeFocus::Toolbar(control)),
+            Shown::Guide => self.screen.set_focus(ScreenFocus::Toolbar(control)),
+        }
+    }
+
+    /// The toolbar control Left leaves for the dock: the shown screen's
+    /// leftmost.
+    pub(super) fn leftmost_toolbar(&self) -> ToolbarFocus {
+        match self.shown {
+            Shown::Home => self.home.toolbar().first(),
+            Shown::Guide => self.screen.toolbar().first(),
+        }
     }
 
     /// The shown screen's keyboard focus, or none while the dock holds it.
+    /// Home reports only its toolbar's.
     pub(super) fn screen_key_focus(&self) -> ScreenFocus {
         if self.playback.dock_focused() {
-            ScreenFocus::None
-        } else {
-            self.screen.focus()
+            return ScreenFocus::None;
+        }
+        match self.shown {
+            Shown::Home => self
+                .home
+                .toolbar_focus()
+                .map_or(ScreenFocus::None, ScreenFocus::Toolbar),
+            Shown::Guide => self.screen.focus(),
         }
     }
 }
@@ -131,14 +160,16 @@ pub(super) mod tests {
     use sparrow_tv_guide::{
         group_chooser::GroupChooserFocus,
         guide_screen::{GuideRead, GuideScreen, LaneFocus, ScreenFocus, ToolbarFocus},
+        home::HomeRead,
         now_focus::NowFocus,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    use super::Layer;
+    use super::{Layer, Shown};
     use crate::{
         Catalog, FormFactor, GuideHost, GuideSurface, HostEvent, HostKey,
         guide_surface::{
+            home_ui,
             playback_ui::tests::{RecordingHost, playing_snapshot},
             pointer_ui::HitTarget,
         },
@@ -161,11 +192,32 @@ pub(super) mod tests {
     fn surface_on(
         cx: &mut TestAppContext,
         host: Rc<RecordingHost>,
+        size: (f32, f32),
+    ) -> WindowHandle<GuideSurface> {
+        let window = launch(cx, host, size);
+        show_guide(cx, window);
+        window
+    }
+
+    /// The surface as it opens, on Home, with an activated catalog and
+    /// nothing loaded.
+    pub(in crate::guide_surface) fn launch(
+        cx: &mut TestAppContext,
+        host: Rc<RecordingHost>,
+        size: (f32, f32),
+    ) -> WindowHandle<GuideSurface> {
+        launch_on(cx, host, size, Arc::new(Catalog::new(None)))
+    }
+
+    /// [`launch`] on `catalog`.
+    pub(in crate::guide_surface) fn launch_on(
+        cx: &mut TestAppContext,
+        host: Rc<RecordingHost>,
         (width, height): (f32, f32),
+        catalog: Arc<Catalog>,
     ) -> WindowHandle<GuideSurface> {
         cx.update(|cx| cx.set_reduce_motion(true));
         let host: Rc<dyn GuideHost> = host;
-        let catalog = Arc::new(Catalog::new(None));
         let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
         cx.simulate_window_resize(window.into(), size(px(width), px(height)));
         // The catalog's first publication, with no activation, comes first.
@@ -181,8 +233,23 @@ pub(super) mod tests {
         window
     }
 
+    /// Shows the Guide over Home, the screen the surface opens on, for the
+    /// tests of the Guide itself.
+    pub(in crate::guide_surface) fn show_guide(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) {
+        window
+            .update(cx, |view, _, cx| view.show(Shown::Guide, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
     /// A Guide with a Channel playing in the dock and focus on Search.
-    fn docked(cx: &mut TestAppContext, form_factor: FormFactor) -> WindowHandle<GuideSurface> {
+    pub(in crate::guide_surface) fn docked(
+        cx: &mut TestAppContext,
+        form_factor: FormFactor,
+    ) -> WindowHandle<GuideSurface> {
         let window = surface(cx, form_factor, (1280., 720.));
         window
             .update(cx, |view, _, cx| {
@@ -194,18 +261,29 @@ pub(super) mod tests {
         window
     }
 
-    fn host_event(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, event: HostEvent) {
+    pub(in crate::guide_surface) fn host_event(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        event: HostEvent,
+    ) {
         window
             .update(cx, |view, window, cx| view.host_event(event, window, cx))
             .unwrap();
         cx.run_until_parked();
     }
 
-    fn remote(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, key: HostKey) {
+    pub(in crate::guide_surface) fn remote(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        key: HostKey,
+    ) {
         host_event(cx, window, HostEvent::Key { key, held: false });
     }
 
-    fn layer(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> Layer {
+    pub(in crate::guide_surface) fn layer(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) -> Layer {
         window.update(cx, |view, _, _| view.top_layer()).unwrap()
     }
 
@@ -248,7 +326,11 @@ pub(super) mod tests {
             .unwrap()
     }
 
-    fn click(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, position: Point<Pixels>) {
+    pub(in crate::guide_surface) fn click(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        position: Point<Pixels>,
+    ) {
         for event in [
             PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Left,
@@ -281,12 +363,46 @@ pub(super) mod tests {
         channels: usize,
         groups: usize,
     ) -> tempfile::TempDir {
+        let channels: Vec<_> = (0..channels)
+            .map(|index| {
+                (
+                    format!("Group {:02}", index % groups),
+                    format!("Fjord {index}"),
+                )
+            })
+            .collect();
+        let directory = load_m3u(cx, window, &channels, true);
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.screen.groups().len(), groups)
+            })
+            .unwrap();
+        directory
+    }
+
+    /// Loads invented Channels, as Channel Group and name pairs, into the
+    /// Guide from a loopback M3U, and into Home too when `home` is set.
+    pub(in crate::guide_surface) fn load_m3u(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        channels: &[(String, String)],
+        home: bool,
+    ) -> tempfile::TempDir {
+        let (directory, catalog) = fixture_catalog(channels);
+        show_catalog(cx, window, &catalog, home);
+        directory
+    }
+
+    /// An installed catalog of invented Channels, as Channel Group and name
+    /// pairs, loaded from a loopback M3U.
+    pub(in crate::guide_surface) fn fixture_catalog(
+        channels: &[(String, String)],
+    ) -> (tempfile::TempDir, Arc<InstalledCatalog>) {
         let mut m3u = String::from("#EXTM3U\n");
-        for index in 0..channels {
+        for (index, (group, name)) in channels.iter().enumerate() {
             m3u.push_str(&format!(
-                "#EXTINF:-1 group-title=\"Group {:02}\",Fjord {index}\n\
-                 https://fixture.invalid/{index}.ts\n",
-                index % groups
+                "#EXTINF:-1 group-title=\"{group}\",{name}\n\
+                 https://fixture.invalid/{index}.ts\n"
             ));
         }
         let directory = tempfile::TempDir::new().unwrap();
@@ -320,6 +436,16 @@ pub(super) mod tests {
             server.await.unwrap();
             catalog
         });
+        (directory, catalog)
+    }
+
+    /// Reads `catalog` into the Guide, and into Home too when `home` is set.
+    pub(in crate::guide_surface) fn show_catalog(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        catalog: &InstalledCatalog,
+        home: bool,
+    ) {
         let core = catalog.core();
         window
             .update(cx, |view, _, cx| {
@@ -346,20 +472,50 @@ pub(super) mod tests {
                         }
                     }
                 }
-                assert_eq!(screen.groups().len(), groups);
                 view.screen = screen;
+                if home {
+                    view.home.catalog_status(&core.status());
+                    loop {
+                        let reads = view.home.take_reads();
+                        if reads.is_empty() {
+                            break;
+                        }
+                        for read in reads {
+                            match read {
+                                HomeRead::Status => view.home.catalog_status(&core.status()),
+                                HomeRead::Events(read) => {
+                                    view.home.events_completed(read.run(core));
+                                }
+                            }
+                        }
+                    }
+                }
                 cx.notify();
             })
             .unwrap();
         cx.run_until_parked();
-        directory
     }
 
     #[gpui::test]
     fn each_sheet_takes_keys_back_and_channel_keys_but_not_stop_or_pause(cx: &mut TestAppContext) {
-        for sheet in [Layer::Sources, Layer::Search, Layer::Groups] {
+        for sheet in [
+            Layer::Sources,
+            Layer::Search,
+            Layer::Groups,
+            Layer::Carriers,
+        ] {
             let window = docked(cx, FormFactor::Television);
-            open_sheet(cx, window, sheet);
+            let _catalog = (sheet == Layer::Carriers).then(|| {
+                let catalog = home_ui::tests::load_events(cx, window);
+                window
+                    .update(cx, |view, _, cx| view.show(Shown::Home, cx))
+                    .unwrap();
+                home_ui::tests::open_carriers(cx, window, 0);
+                catalog
+            });
+            if sheet != Layer::Carriers {
+                open_sheet(cx, window, sheet);
+            }
             window
                 .update(cx, |view, _, _| {
                     if sheet == Layer::Search {
@@ -385,6 +541,10 @@ pub(super) mod tests {
                             assert_eq!(view.source_focus(), Some(SourceFocus::Backdrop));
                         }
                         Layer::Search => assert_eq!(view.search.focus(), SearchFocus::Clear),
+                        Layer::Carriers => {
+                            let (chooser, card) = view.home.chooser().unwrap();
+                            assert_eq!(chooser.position(card), Some((1, 0)), "Down moves along");
+                        }
                         _ => assert_ne!(
                             view.screen.group_chooser().unwrap().focus(),
                             GroupChooserFocus::Filter,
@@ -580,8 +740,10 @@ pub(super) mod tests {
                 .unwrap()
         };
         let search = ScreenFocus::Toolbar(ToolbarFocus::Search);
+        let switch = ScreenFocus::Toolbar(ToolbarFocus::Switch);
 
-        // Left from the toolbar's leftmost control enters the dock.
+        // Left from the toolbar's leftmost control, the Switch, enters the
+        // dock.
         cx.simulate_keystrokes(window.into(), "right");
         assert_eq!(
             focused(cx),
@@ -590,12 +752,14 @@ pub(super) mod tests {
         cx.simulate_keystrokes(window.into(), "left");
         assert_eq!(focused(cx), (false, search));
         cx.simulate_keystrokes(window.into(), "left");
-        assert_eq!(focused(cx), (true, search));
+        assert_eq!(focused(cx), (false, switch));
+        cx.simulate_keystrokes(window.into(), "left");
+        assert_eq!(focused(cx), (true, switch));
 
         // With the dock focused an arrow belongs to the player: it leaves
         // the dock without moving the Guide.
         cx.simulate_keystrokes(window.into(), "down");
-        assert_eq!(focused(cx), (false, search));
+        assert_eq!(focused(cx), (false, switch));
         cx.simulate_keystrokes(window.into(), "left enter");
         window
             .update(cx, |view, _, _| {
@@ -606,7 +770,7 @@ pub(super) mod tests {
 
         // A click on a visible card takes focus from the dock and tunes it.
         cx.simulate_keystrokes(window.into(), "left");
-        assert_eq!(focused(cx), (true, search));
+        assert_eq!(focused(cx), (true, switch));
         let card = ScreenFocus::Board(NowFocus::Channel(1));
         let at = find(cx, window, |hit| hit == Some(HitTarget::Screen(card)));
         click(cx, window, at);

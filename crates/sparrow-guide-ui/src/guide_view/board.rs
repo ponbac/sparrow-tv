@@ -807,12 +807,7 @@ pub(super) fn quality_chip(
         (false, false, true) => (rgb(TEXT), rgba(0xeef3f824), rgba(0xeef3f899)),
         (false, false, false) => (rgba(0xeef3f8bd), rgba(0), rgba(0xeef3f842)),
     };
-    let label = match quality {
-        ChannelQuality::Sd => "SD",
-        ChannelQuality::Hd => "HD",
-        ChannelQuality::Fhd => "FHD",
-        ChannelQuality::Uhd => "UHD",
-    };
+    let label = quality.label();
     layout
         .text(SAIRA, 16., 16., 700.)
         .flex_none()

@@ -502,7 +502,7 @@ fn details_block(
     block.id("pocket-details").overflow_y_scroll()
 }
 
-/// Previous Channel, back to the Guide, next Channel. The background runs
+/// Previous Channel, back to the shown screen, next Channel. The background runs
 /// into the gesture inset; the buttons stay above it.
 fn channel_bar(
     layout: Layout,
@@ -583,7 +583,7 @@ fn channel_bar(
             .items_center()
             .gap(layout.px(10.))
             .child(layout.icon(GUIDE, 24., rgb(ON_ICE)))
-            .child("Guide"),
+            .child(if playback.home { "Home" } else { "Guide" }),
         pointer,
         PlayerClick::Guide,
     );

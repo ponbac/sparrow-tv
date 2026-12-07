@@ -13,8 +13,9 @@ use sparrow_tv_guide::{
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
     guide_screen::{
         GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GroupVisibilityChange, GuideMode, GuideRead,
-        GuideScreen, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus,
+        GuideScreen, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ScreenNotice, ToolbarFocus,
     },
+    home::{HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState},
     now_focus::{Direction, NowFocus},
     preview::{DescriptionPage, PreviewProgramme},
     search::{SearchDebounce, SearchView},
@@ -30,6 +31,7 @@ use crate::{
     search_flow::{SearchEffect, SearchFlow},
 };
 
+mod home_ui;
 mod input;
 mod playback_ui;
 mod pocket_ui;
@@ -38,6 +40,7 @@ mod search_ui;
 mod sections;
 mod setup_ui;
 mod source_flow;
+use home_ui::Shown;
 use input::Layer;
 use playback_ui::PlaybackUi;
 use pointer_ui::PointerState;
@@ -47,10 +50,19 @@ const PREVIEW_DWELL: Duration = Duration::from_millis(300);
 const FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
 const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_millis(2500);
 
+/// Allowlisted Guide and Home diagnostics: indexes, counts and names from
+/// fixed sets, never Event, service, Channel or Watch History text.
 #[derive(Clone, Copy)]
 pub struct GuideDiagnostics {
+    /// The shown screen: `home` or `guide`.
+    pub screen: &'static str,
+    pub home: HomeDiagnostics,
     pub mode: GuideMode,
-    pub focus: &'static str,
+    /// The Guide's focus, the dock's or the group sheet's: `None` while
+    /// Home's own focus holds the keys, which `home` names.
+    pub focus: Option<&'static str>,
+    /// The focused Channel's number: on Home, the focused card's default
+    /// member's.
     pub channel: Option<u32>,
     pub group_index: Option<usize>,
     pub chip_index: Option<usize>,
@@ -91,11 +103,67 @@ impl Default for WorkflowDiagnostics {
     }
 }
 
+impl GuideDiagnostics {
+    /// Home's cards per row, by row name.
+    pub fn home_rows(&self) -> [(&'static str, u16); 4] {
+        std::array::from_fn(|slot| (HomeRow::ALL[slot].name(), self.home.rows[slot]))
+    }
+
+    /// The screen and Home fields of the Shield Activity dump.
+    pub fn home_fields(&self) -> String {
+        let rows = self.home.rows.map(|count| count.to_string()).join(",");
+        format!(
+            "screen={} home_state={} home_rows={rows} home_focus={} history={}",
+            self.screen,
+            self.home.state.name(),
+            home_focus_name(&self.home),
+            self.home.history,
+        )
+    }
+
+    /// The control that holds the keys, as every diagnostic names it.
+    pub fn focus_name(&self) -> String {
+        self.focus
+            .map_or_else(|| home_focus_name(&self.home), str::to_owned)
+    }
+}
+
+/// Home's focus as every diagnostic names it. A row is named by its kind,
+/// not its index, because empty rows are not drawn.
+fn home_focus_name(home: &HomeDiagnostics) -> String {
+    match (home.carriers, home.focus) {
+        (Some(Some((entry, member))), _) => format!("home:carriers:{entry}:{member}"),
+        (Some(None), _) => "home:carriers:close".to_owned(),
+        (None, HomeFocus::None) => "home:none".to_owned(),
+        (None, HomeFocus::Toolbar(control)) => {
+            let control = match control {
+                ToolbarFocus::Switch => "switch",
+                ToolbarFocus::Search => "search",
+                ToolbarFocus::Update => "update",
+                ToolbarFocus::Sources => "sources",
+            };
+            format!("home:toolbar:{control}")
+        }
+        (None, HomeFocus::Card { row, index }) => format!("home:{}:{index}", row.name()),
+        (None, HomeFocus::More { row, index }) => format!("home:{}:{index}:more", row.name()),
+        (None, HomeFocus::OpenGuide) => "home:openGuide".to_owned(),
+    }
+}
+
 impl Default for GuideDiagnostics {
     fn default() -> Self {
         Self {
+            screen: home_ui::START.name(),
+            home: HomeDiagnostics {
+                state: HomeState::Loading,
+                rows: [0; 4],
+                focus: HomeFocus::None,
+                carriers: None,
+                history: HomeHistory::Loading.name(),
+                channel: None,
+            },
             mode: GuideMode::Now,
-            focus: "None",
+            focus: None,
             channel: None,
             group_index: None,
             chip_index: None,
@@ -116,13 +184,17 @@ pub struct GuideSurface {
     insets: Insets,
     catalog: Arc<Catalog>,
     sections: sections::Sections,
+    /// The screen under the toolbar.
+    shown: Shown,
     screen: GuideScreen,
+    home: HomeScreen,
+    carrier_viewport: guide_view::SheetViewport,
     focus: FocusHandle,
     group_slide: guide_view::GroupSlide,
     arrival: guide_view::arrival::Arrival,
     now_lane: guide_view::LaneViewport,
     timeline_rail: guide_view::RailViewport,
-    group_viewport: guide_view::GroupViewport,
+    group_viewport: guide_view::SheetViewport,
     loaded_exclusions: bool,
     pending_exclusions: Option<u64>,
     pending_ambient: Option<(bool, Task<()>)>,
@@ -249,9 +321,12 @@ impl GuideSurface {
         let initial_layout =
             guide_view::Layout::placed(profile, viewport, insets, Default::default());
         screen.set_board_metrics(initial_layout.m.board);
-        screen.set_update_toolbar_visible(
+        screen.set_toolbar(&home_ui::toolbar_controls(
+            initial_layout,
+            false,
             update.shows_indicator() && guide_view::band::fits_update_pill(initial_layout, false),
-        );
+            Shown::Guide,
+        ));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut playback = PlaybackUi::default();
@@ -354,11 +429,14 @@ impl GuideSurface {
         });
         let mut history = catalog.watch_history();
         let watch_history = history.borrow_and_update().clone();
+        let mut home = HomeScreen::new(now.to_utc());
+        home.set_history(home_ui::home_history(&watch_history));
         let watch_history_updates = cx.spawn(async move |view, cx| {
             while history.changed().await.is_ok() {
                 let state = history.borrow_and_update().clone();
                 if view
                     .update(cx, |view, cx| {
+                        view.home.set_history(home_ui::home_history(&state));
                         view.watch_history = state;
                         cx.notify();
                     })
@@ -374,13 +452,16 @@ impl GuideSurface {
             insets,
             catalog,
             sections: sections::Sections::new(cx),
+            shown: home_ui::START,
             screen,
+            home,
+            carrier_viewport: Default::default(),
             focus,
             group_slide: Default::default(),
             arrival: Default::default(),
             now_lane: guide_view::LaneViewport::default(),
             timeline_rail: guide_view::RailViewport::default(),
-            group_viewport: guide_view::GroupViewport::default(),
+            group_viewport: guide_view::SheetViewport::default(),
             loaded_exclusions: false,
             pending_exclusions: None,
             pending_ambient: None,
@@ -466,6 +547,7 @@ impl GuideSurface {
 
         if phase == Phase::StartupFailed {
             self.screen.catalog_open_failed();
+            self.home.catalog_open_failed();
             cx.notify();
             return;
         }
@@ -517,11 +599,12 @@ impl GuideSurface {
                 && let Some(exclusions) = self.catalog.group_exclusions()
             {
                 self.loaded_exclusions = true;
-                self.screen.set_group_exclusions(exclusions);
+                self.set_group_exclusions(exclusions);
             }
             self.status_revision = Some(revision);
             self.sources_refreshing = refreshing;
             self.screen.catalog_status(status);
+            self.home.catalog_status(status);
             self.setup_catalog(status, cx);
             self.icons.set_generation(self.screen.generation());
             self.refresh_playback_subject(cx);
@@ -563,6 +646,7 @@ impl GuideSurface {
         if self.setup.is_some()
             || self.source.is_some()
             || self.screen.group_chooser().is_some()
+            || self.carrier_sheet_open()
             || self.search.state().view() == SearchView::Desk
             || (self.playback.fullscreen() && !self.playback.controls_visible())
             || clock <= previous
@@ -597,7 +681,14 @@ impl GuideSurface {
             }
         }
         self.now = clock;
+        self.home.set_clock(clock.to_utc());
         self.screen.set_clock(clock.to_utc(), *clock.offset())
+    }
+
+    /// Hidden Channel Groups apply to the Guide and to Home's Carriers.
+    fn set_group_exclusions(&mut self, exclusions: HashSet<String>) {
+        self.home.set_exclusions(exclusions.clone());
+        self.screen.set_group_exclusions(exclusions);
     }
 
     fn observe_playback(&mut self, cx: &mut Context<Self>) {
@@ -745,7 +836,20 @@ impl GuideSurface {
                 self.sync_update_state(window, layout);
                 cx.notify();
             }
-            HostEvent::Back if self.activation.is_none() => self.host.finish(window),
+            // Before activation only Home's way to the Guide, and Back from
+            // it, work: see `press`.
+            HostEvent::Back if self.activation.is_none() => {
+                if self.shown == home_ui::START {
+                    self.host.finish(window);
+                } else {
+                    self.show(home_ui::START, cx);
+                }
+            }
+            HostEvent::Key { key, held } if self.activation.is_none() => {
+                if let Some(key) = remote_navigation(key, held) {
+                    self.press(key, held, window, cx);
+                }
+            }
             _ if self.activation.is_none() => {}
             // Setup owns the remote: media, channel and held keys stop here.
             HostEvent::Key { key, held } if self.top_layer() == Layer::Setup => {
@@ -771,7 +875,10 @@ impl GuideSurface {
                 }
                 if let Some(key) = remote_navigation(key, held) {
                     self.press(key, held, window, cx);
-                } else if matches!(key, HostKey::Activate) && self.top_layer() == Layer::Screen {
+                } else if matches!(key, HostKey::Activate)
+                    && self.top_layer() == Layer::Screen
+                    && self.shown == Shown::Guide
+                {
                     self.guide_tune(true, cx);
                 }
             }
@@ -818,13 +925,23 @@ impl GuideSurface {
     }
 
     fn press(&mut self, key: ScreenKey, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.activation.is_none() || self.active_editor.is_some() || self.source_editor_open() {
+        if self.active_editor.is_some() || self.source_editor_open() {
+            return;
+        }
+        if self.activation.is_none() {
+            // A catalog that failed to start never activates the surface.
+            // Home's Open the guide needs no catalog, so it still works;
+            // everything that does stays shut.
+            if key == ScreenKey::Activate && self.offers_unactivated_guide() {
+                self.show(Shown::Guide, cx);
+            }
             return;
         }
         self.minute_tick = None;
         self.icons.note_navigation();
         self.group_viewport.follow_focus();
         self.search_viewport.follow_focus();
+        self.carrier_viewport.follow_focus();
         match self.top_layer() {
             Layer::Setup => return self.setup_key(key, window, cx),
             Layer::Sources => return self.source_key(key, window, cx),
@@ -836,10 +953,17 @@ impl GuideSurface {
             // Watch has no keyboard focus of its own, and the Guide it is
             // drawn in place of must not move.
             Layer::Watch => return,
+            Layer::Carriers => return self.home_key(key, window, cx),
             // `GuideScreen` moves focus in its own Choose groups sheet.
             Layer::Groups => {}
             Layer::Screen => {
-                if self.dock_key(key, cx) || self.screen_activate(key, repeat, window, cx) {
+                if self.dock_key(key, cx) {
+                    return;
+                }
+                if self.shown == Shown::Home {
+                    return self.home_key(key, window, cx);
+                }
+                if self.screen_activate(key, repeat, window, cx) {
                     return;
                 }
             }
@@ -906,6 +1030,7 @@ impl GuideSurface {
             Some(ToolbarFocus::Search) => self.open_inline_search(repeat, window, cx),
             Some(ToolbarFocus::Update) => self.open_sources_on_update(cx),
             Some(ToolbarFocus::Sources) => self.open_sources(cx),
+            Some(ToolbarFocus::Switch) => self.show(Shown::Home, cx),
             None => return false,
         }
         true
@@ -975,7 +1100,7 @@ impl GuideSurface {
         }
         self.pending_exclusions = None;
         if let Some(exclusions) = self.catalog.group_exclusions() {
-            self.screen.set_group_exclusions(exclusions);
+            self.set_group_exclusions(exclusions);
             self.refresh_playback_subject(cx);
         }
         self.sync_search_preferences(cx);
@@ -1008,7 +1133,7 @@ impl GuideSurface {
             return None;
         }
         if let Some(exclusions) = self.catalog.group_exclusions() {
-            self.screen.set_group_exclusions(exclusions);
+            self.set_group_exclusions(exclusions);
             self.refresh_playback_subject(cx);
         }
         Some("Couldn’t save channel groups.")
@@ -1055,6 +1180,7 @@ impl GuideSurface {
     }
 
     fn dispatch_reads(&mut self, cx: &Context<Self>) {
+        self.dispatch_home_reads(cx);
         for read in self.screen.take_reads() {
             let task = match read {
                 GuideRead::Status => {
@@ -1257,7 +1383,9 @@ const fn control_name(control: SetupControl) -> &'static str {
     }
 }
 
-fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDiagnostics {
+fn guide_diagnostics(surface: &GuideSurface, focused_dock: Option<u32>) -> GuideDiagnostics {
+    let screen = &surface.screen;
+    let home = surface.home.diagnostics();
     let chooser_focus = screen.group_chooser().map(|chooser| match chooser.focus() {
         GroupChooserFocus::Close => ("GroupClose", None),
         GroupChooserFocus::Filter => ("GroupFilter", None),
@@ -1267,6 +1395,7 @@ fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDi
     });
     let (focus, family, group_index, chip_index, programme_index) = match screen.focus() {
         ScreenFocus::None => ("None", None, None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Switch) => ("Switch", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None, None),
@@ -1289,15 +1418,24 @@ fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDi
             ("Retry", None, None, None, None)
         }
     };
-    let channel = family
-        .and_then(|index| screen.families().get(index))
-        .map(|row| row.number());
+    let (focus, family) = match surface.shown {
+        Shown::Home => (None, None),
+        Shown::Guide => (Some(focus), family),
+    };
+    let channel = match surface.shown {
+        Shown::Home => home.channel,
+        Shown::Guide => family
+            .and_then(|index| screen.families().get(index))
+            .map(|row| row.number()),
+    };
     let focused_control = focused_dock.map_or((focus, channel, group_index), |number| {
-        ("Dock", Some(number), None)
+        (Some("Dock"), Some(number), None)
     });
     let (focus, channel, group_index) =
-        chooser_focus.map_or(focused_control, |(focus, row)| (focus, None, row));
+        chooser_focus.map_or(focused_control, |(focus, row)| (Some(focus), None, row));
     GuideDiagnostics {
+        screen: surface.shown.name(),
+        home,
         mode: screen.mode(),
         focus,
         channel,
@@ -1330,7 +1468,23 @@ impl GuideSurface {
     fn toolbar_covered(&self) -> bool {
         self.sources_sheet_open()
             || self.screen.group_chooser().is_some()
+            || self.carrier_sheet_open()
             || self.search.state().view() == SearchView::Desk
+    }
+
+    /// Whether Home's Carrier sheet is open over Home.
+    pub(super) fn carrier_sheet_open(&self) -> bool {
+        self.shown == Shown::Home && self.home.chooser().is_some()
+    }
+
+    /// The backdrop holds still under a sheet, except under Sources while
+    /// its backdrop preview is focused, and before activation.
+    fn backdrop_paused(&self) -> bool {
+        self.activation.is_none()
+            || self.search.state().view() == SearchView::Desk
+            || (self.sources_sheet_open() && !self.backdrop_preview_focused())
+            || self.screen.group_chooser().is_some()
+            || self.carrier_sheet_open()
     }
 
     pub(super) fn band_update_badge(&self, layout: guide_view::Layout) -> bool {
@@ -1339,7 +1493,7 @@ impl GuideSurface {
 
     fn sync_update_state(&mut self, window: &Window, layout: guide_view::Layout) {
         let pill_visible = self.band_update_pill_visible(layout);
-        self.screen.set_update_toolbar_visible(pill_visible);
+        self.sync_home_layout(layout, pill_visible);
         if let Some(editor) = self.active_editor.as_mut()
             && editor.target == TextTarget::Search
             && self.search.state().view() == SearchView::Inline
@@ -1499,19 +1653,28 @@ impl GuideSurface {
             return search.render(&self.icons);
         }
         let guide_visible = self.search.state().view() != SearchView::Desk;
-        let preview = self
-            .presented_preview
-            .as_ref()
-            .filter(|_| guide_visible)
-            .and_then(|preview| guide_view::family_icon(&preview.family));
+        let home = self.shown == Shown::Home;
+        let guide_area = self.guide_layout(window);
+        let preview = if home {
+            self.home
+                .focused_card()
+                .and_then(|card| card.shown_member().channel().icon())
+        } else {
+            self.presented_preview
+                .as_ref()
+                .and_then(|preview| guide_view::family_icon(&preview.family))
+        }
+        .filter(|_| guide_visible);
         let visible = self.screen.visible_families(0);
         let overscan = self.screen.visible_families(3);
         let guide_icons = visible
             .clone()
             .chain(visible.end..overscan.end)
             .chain(overscan.start..visible.start)
-            .take_while(|_| guide_visible)
+            .take_while(|_| guide_visible && !home)
             .filter_map(|index| guide_view::family_icon(&self.screen.families()[index]));
+        let home_icons = guide_view::home::visible_icons(guide_area, &self.home)
+            .take_while(|_| guide_visible && home);
         self.icons.reconcile(
             self.playback
                 .channel_icon()
@@ -1522,6 +1685,7 @@ impl GuideSurface {
                 .chain(preview)
                 .chain(search.visible_icons())
                 .chain(guide_icons)
+                .chain(home_icons)
                 .map(ChannelIcon::as_str),
             Some(window),
             cx,
@@ -1593,7 +1757,7 @@ impl Render for GuideSurface {
         self.sync_ambient(cx.reduce_motion());
         self.schedule_preview_frame(window, cx);
         *self.catalog.guide.lock().unwrap() =
-            guide_diagnostics(&self.screen, self.playback.focused_dock_channel());
+            guide_diagnostics(self, self.playback.focused_dock_channel());
         *self.catalog.workflows.lock().unwrap() = WorkflowDiagnostics {
             search: self.search.state().view(),
             channel_results: self.search.state().channels().len(),
@@ -1687,6 +1851,7 @@ impl Render for GuideSurface {
             frame,
             self.picture_reveal_duration(),
             self.activation.is_some() && (self.playback.fullscreen() || !self.dock_hidden()),
+            self.shown == Shown::Home,
         );
         let root = root.relative().overflow_hidden().bg(rgb(guide_view::INK));
         let glow = self
@@ -1705,16 +1870,31 @@ impl Render for GuideSurface {
                 })
                 .children(player);
         }
-        if let Some(loading) = self
-            .arrival
-            .loading(&self.screen, layout, cx.reduce_motion())
-        {
+        let shown = self.shown;
+        let loading = match shown {
+            Shown::Guide => self.screen.notice() == Some(ScreenNotice::Loading),
+            Shown::Home => self.home.state() == HomeState::Loading,
+        };
+        let (screen, home) = (&self.screen, &self.home);
+        if let Some(loading) = self.arrival.loading(
+            loading,
+            || match shown {
+                Shown::Guide => guide_view::arrival::loading_status(screen),
+                Shown::Home => guide_view::home::loading_status(home).to_owned(),
+            },
+            layout,
+            cx.reduce_motion(),
+        ) {
             return root.child(loading);
         }
         let wave = self.arrival.frame(window, cx.reduce_motion());
         let selected = self.playback.docked() || self.playback.fullscreen();
         let icon = if selected {
             self.playback.channel_icon()
+        } else if self.shown == Shown::Home {
+            self.home
+                .focused_card()
+                .and_then(|card| card.shown_member().channel().icon())
         } else {
             self.presented_preview
                 .as_ref()
@@ -1728,11 +1908,7 @@ impl Render for GuideSurface {
             tint,
             self.tint_dwell.is_some() && !self.playback.docked(),
             layout,
-            cx.reduce_motion()
-                || self.activation.is_none()
-                || self.search.state().view() == SearchView::Desk
-                || (self.sources_sheet_open() && !self.backdrop_preview_focused())
-                || self.screen.group_chooser().is_some(),
+            cx.reduce_motion() || self.backdrop_paused(),
         );
         let slide = self.group_slide.frame(
             window,
@@ -1747,9 +1923,18 @@ impl Render for GuideSurface {
             cx.reduce_motion() || self.toolbar_covered(),
         );
         let band_focus = layout.shown_focus(self.screen_key_focus());
+        let home_focus = match self.home.focus() {
+            focus @ (HomeFocus::Card { .. } | HomeFocus::More { .. } | HomeFocus::OpenGuide)
+                if layout.focus_visible && !self.playback.dock_focused() =>
+            {
+                focus
+            }
+            _ => HomeFocus::None,
+        };
         let guide = (!watch).then(|| {
             self.sections.guide(
                 &self.screen,
+                &self.home,
                 self.presented_preview.as_ref(),
                 self.description.as_ref(),
                 &self.icons,
@@ -1780,6 +1965,12 @@ impl Render for GuideSurface {
                     rail_scroll: self.timeline_rail.position(),
                     update_badge,
                     refresh,
+                    shown: self.shown,
+                    home_focus,
+                    home_hover: match self.pointer.hover {
+                        Some(pointer_ui::HitTarget::Home(focus)) => Some(focus),
+                        _ => None,
+                    },
                 },
                 minute,
             )
@@ -1789,7 +1980,7 @@ impl Render for GuideSurface {
             .child(glow())
             .children(guide.map(|guide| in_area(guide_area, guide)))
             .when(!watch && !selected, |root| {
-                root.children(guide_view::idle_band(layout))
+                root.children(guide_view::idle_band(layout, self.shown == Shown::Home))
             })
             .when(frame.fullscreen > 0., |root| {
                 root.child(
@@ -1815,6 +2006,15 @@ impl Render for GuideSurface {
                             &mut self.group_viewport,
                             self.active_editor
                                 .is_some_and(|editor| editor.target == TextTarget::GroupFilter),
+                        )
+                        .map(|sheet| in_area(sheet_area, sheet)),
+                    )
+                    .children(
+                        guide_view::carrier_sheet(
+                            sheet_area,
+                            self.home.chooser().filter(|_| self.carrier_sheet_open()),
+                            &mut self.carrier_viewport,
+                            self.now.to_utc(),
                         )
                         .map(|sheet| in_area(sheet_area, sheet)),
                     )
@@ -1858,7 +2058,10 @@ mod update_tests {
     use sparrow_tv_guide::setup::SetupField;
 
     use super::*;
-    use crate::{ClipboardTarget, TextEditorHost, UpdatePhase, UpdateSnapshot};
+    use crate::{
+        ClipboardTarget, TextEditorHost, UpdatePhase, UpdateSnapshot,
+        guide_surface::input::tests::show_guide,
+    };
 
     pub(super) struct UpdateTestHost {
         form_factor: FormFactor,
@@ -1944,6 +2147,7 @@ mod update_tests {
         let host_trait: Rc<dyn GuideHost> = host.clone();
         let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
         cx.run_until_parked();
+        show_guide(cx, window);
 
         // Activate and open inline Search with a long query while editing.
         window
@@ -2110,6 +2314,7 @@ mod update_tests {
         let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
         cx.simulate_window_resize(window.into(), size(px(600.), px(900.)));
         cx.run_until_parked();
+        show_guide(cx, window);
 
         window
             .update(cx, |view, window, cx| {

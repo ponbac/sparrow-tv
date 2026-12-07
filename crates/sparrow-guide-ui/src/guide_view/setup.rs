@@ -535,7 +535,7 @@ const fn action_label(control: SetupControl, guide_ready: bool) -> &'static str 
         SetupControl::Load => "Load channels",
         SetupControl::TryAgain => "Try again",
         SetupControl::ChangeSources => "Change sources",
-        SetupControl::OpenGuide if guide_ready => "Open the guide",
+        SetupControl::OpenGuide if guide_ready => "Start watching",
         SetupControl::OpenGuide => "Finishing the guide…",
         SetupControl::Field | SetupControl::Clear => "",
     }

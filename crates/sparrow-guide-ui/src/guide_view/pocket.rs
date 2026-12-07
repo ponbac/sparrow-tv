@@ -26,13 +26,43 @@ pub(crate) enum PocketTool {
     Groups,
     Appearance,
     Sources,
+    /// Shows the Guide from Home.
+    Switch,
 }
 
+impl PocketTool {
+    /// The toolbar control this tool is on the keyboard. Choose groups and
+    /// Appearance stay pointer-only on the compact toolbar.
+    pub(crate) fn keyed(self) -> Option<sparrow_tv_guide::guide_screen::ToolbarFocus> {
+        use sparrow_tv_guide::guide_screen::ToolbarFocus;
+        match self {
+            Self::Search => Some(ToolbarFocus::Search),
+            Self::Switch => Some(ToolbarFocus::Switch),
+            Self::Sources => Some(ToolbarFocus::Sources),
+            Self::Groups | Self::Appearance => None,
+        }
+    }
+}
+
+/// The buttons right of the Search pill: the Guide's, and Home's, where
+/// the Guide takes Choose groups' place.
 const TOOLS: [PocketTool; 3] = [
     PocketTool::Groups,
     PocketTool::Appearance,
     PocketTool::Sources,
 ];
+const TOOLS_HOME: [PocketTool; 3] = [
+    PocketTool::Switch,
+    PocketTool::Appearance,
+    PocketTool::Sources,
+];
+
+/// The buttons the compact toolbar draws right of the Search pill, on Home
+/// or on the Guide.
+pub(crate) fn tools(home: bool) -> [PocketTool; 3] {
+    if home { TOOLS_HOME } else { TOOLS }
+}
+const GUIDE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M9 10v10"/></svg>"#;
 
 fn bounds(layout: Layout) -> [f32; 4] {
     [
@@ -44,7 +74,11 @@ fn bounds(layout: Layout) -> [f32; 4] {
 }
 
 /// The toolbar control under a Guide-region point, mirroring `toolbar`.
-pub(crate) fn toolbar_hit(layout: Layout, [x, y]: [f32; 2]) -> Option<PocketTool> {
+pub(crate) fn toolbar_hit(
+    layout: Layout,
+    tools: [PocketTool; 3],
+    [x, y]: [f32; 2],
+) -> Option<PocketTool> {
     let [left, top, width, height] = bounds(layout);
     if !(top..top + height).contains(&y) || !(left..left + width).contains(&x) {
         return None;
@@ -54,14 +88,16 @@ pub(crate) fn toolbar_hit(layout: Layout, [x, y]: [f32; 2]) -> Option<PocketTool
         return Some(PocketTool::Search);
     }
     let slot = ((x - buttons) / (BUTTON + GAP)).floor();
-    TOOLS
+    tools
         .get(slot.max(0.) as usize)
         .copied()
         .filter(|_| x - buttons - slot * (BUTTON + GAP) < BUTTON)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn toolbar(
     layout: Layout,
+    tools: [PocketTool; 3],
     focus: ScreenFocus,
     hover: Option<ToolbarFocus>,
     minute: super::MinuteFrame<'_>,
@@ -72,6 +108,7 @@ pub(crate) fn toolbar(
     let [left, top, width, height] = bounds(layout);
     let search_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Search);
     let sources_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Sources);
+    let switch_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Switch);
     let search = div()
         .h(layout.px(height))
         .flex_1()
@@ -106,7 +143,16 @@ pub(crate) fn toolbar(
                 )
         });
     let button = |tool: PocketTool| {
-        let focused = tool == PocketTool::Sources && sources_focus;
+        let focused = match tool {
+            PocketTool::Sources => sources_focus,
+            PocketTool::Switch => switch_focus,
+            _ => false,
+        };
+        let hovered = match tool {
+            PocketTool::Sources => hover == Some(ToolbarFocus::Sources),
+            PocketTool::Switch => hover == Some(ToolbarFocus::Switch),
+            _ => false,
+        };
         let ink = if focused {
             rgb(ON_ICE)
         } else if tool == PocketTool::Sources && refresh.active() {
@@ -123,6 +169,7 @@ pub(crate) fn toolbar(
                 )
                 .into_any_element(),
             PocketTool::Appearance => layout.icon(APPEARANCE, 26., ink).into_any_element(),
+            PocketTool::Switch => layout.icon(GUIDE, 26., ink).into_any_element(),
             PocketTool::Sources | PocketTool::Search => {
                 sources_mark::render(layout, 26., ink, refresh)
             }
@@ -140,10 +187,9 @@ pub(crate) fn toolbar(
             } else {
                 layout.surface(CELL_ELAPSED)
             })
-            .when(
-                !focused && tool == PocketTool::Sources && hover == Some(ToolbarFocus::Sources),
-                |button| button.child(super::hover_rim(layout, BUTTON / 2.)),
-            )
+            .when(!focused && hovered, |button| {
+                button.child(super::hover_rim(layout, BUTTON / 2.))
+            })
             .child(icon)
             .when(update_badge && tool == PocketTool::Sources, |button| {
                 button.child(
@@ -164,7 +210,7 @@ pub(crate) fn toolbar(
         .items_center()
         .gap(layout.px(GAP))
         .child(search)
-        .children(TOOLS.map(button))
+        .children(tools.map(button))
         .child(
             div()
                 .w(layout.px(CLOCK_WIDTH))
@@ -177,7 +223,7 @@ pub(crate) fn toolbar(
 
 /// The picture band before anything plays: the wordmark where the picture
 /// will dock, and a prompt beside or under it.
-pub(crate) fn idle_band(layout: Layout) -> Option<Div> {
+pub(crate) fn idle_band(layout: Layout, home: bool) -> Option<Div> {
     let pocket = layout.pocket().filter(|pocket| pocket.compact())?;
     let [x, y, w, h] = layout.m.dock;
     let [ix, iy, iw, ih] = pocket.info?;
@@ -230,7 +276,11 @@ pub(crate) fn idle_band(layout: Layout) -> Option<Div> {
                             .text(SAIRA_TITLE, 28., 34., 650.)
                             .text_color(layout.guide_text())
                             .truncate()
-                            .child("Pick a channel"),
+                            .child(if home {
+                                "Pick something to watch"
+                            } else {
+                                "Pick a channel"
+                            }),
                     )
                     .child(
                         layout
@@ -264,26 +314,31 @@ mod tests {
         let right = 686. - POCKET_GUTTER;
         let first = right - TRAILING_WIDTH + GAP;
         assert_eq!(
-            toolbar_hit(layout, [POCKET_GUTTER + 5., y]),
+            toolbar_hit(layout, TOOLS, [POCKET_GUTTER + 5., y]),
             Some(PocketTool::Search)
         );
         assert_eq!(
-            toolbar_hit(layout, [first + 5., y]),
+            toolbar_hit(layout, TOOLS, [first + 5., y]),
             Some(PocketTool::Groups)
         );
         assert_eq!(
-            toolbar_hit(layout, [first + BUTTON + GAP + 5., y]),
+            toolbar_hit(layout, TOOLS, [first + BUTTON + GAP + 5., y]),
             Some(PocketTool::Appearance)
         );
         assert_eq!(
-            toolbar_hit(layout, [first + 2. * (BUTTON + GAP) + 5., y]),
+            toolbar_hit(layout, TOOLS, [first + 2. * (BUTTON + GAP) + 5., y]),
             Some(PocketTool::Sources)
         );
         // The gaps, the clock and the rows outside the toolbar take no press.
-        assert_eq!(toolbar_hit(layout, [first + BUTTON + 2., y]), None);
-        assert_eq!(toolbar_hit(layout, [right - 10., y]), None);
+        assert_eq!(toolbar_hit(layout, TOOLS, [first + BUTTON + 2., y]), None);
+        assert_eq!(toolbar_hit(layout, TOOLS, [right - 10., y]), None);
+        // Home's toolbar puts Switch where the Guide's has Choose groups.
         assert_eq!(
-            toolbar_hit(layout, [POCKET_GUTTER + 5., BAND_TOP - 2.]),
+            toolbar_hit(layout, TOOLS_HOME, [first + 5., y]),
+            Some(PocketTool::Switch)
+        );
+        assert_eq!(
+            toolbar_hit(layout, TOOLS, [POCKET_GUTTER + 5., BAND_TOP - 2.]),
             None
         );
     }

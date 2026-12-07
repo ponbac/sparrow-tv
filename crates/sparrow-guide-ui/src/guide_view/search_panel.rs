@@ -324,7 +324,10 @@ impl InlineGeometry {
                 super::pocket::TRAILING_WIDTH,
             )
         } else {
+            // Switch keeps the toolbar's left end.
             let (x, width) = panel_bounds(layout, docked);
+            let switch = super::band::switch_reserved(layout, docked);
+            let (x, width) = (x + switch, width - switch);
             let pill = if update_pill {
                 super::band::UPDATE_PILL_RESERVED
             } else {
@@ -1175,15 +1178,15 @@ mod tests {
                 size(px(1920.), px(1080.)),
                 1.,
                 true,
-                [474, 27, 1097, 58],
-                [778, 27, 793, 58],
+                [626, 27, 945, 58],
+                [930, 27, 641, 58],
             ),
             (
                 size(px(480.), px(20.)),
                 2.,
                 false,
-                [237, 14, 548, 26],
-                [389, 14, 396, 26],
+                [313, 14, 472, 26],
+                [465, 14, 320, 26],
             ),
         ] {
             let layout = Layout::new(Profile::Tv, viewport);
@@ -1192,8 +1195,10 @@ mod tests {
             let idle_with_update = InlineGeometry::new(layout, false, true);
             let [picture_x, _, picture_width, _] =
                 picture_rect(layout, pixel_scale, FullscreenFrame::default());
-            assert_eq!(idle.x, 420.);
-            assert_eq!(docked.x, 724.);
+            // The Switch control keeps the toolbar's left end.
+            let switch = |docked| super::super::band::switch_reserved(layout, docked);
+            assert_eq!(idle.x, 420. + switch(false));
+            assert_eq!(docked.x, 724. + switch(true));
             assert_eq!(idle.x + idle.width, docked.x + docked.width);
             assert_eq!(
                 idle.width - idle_with_update.width,

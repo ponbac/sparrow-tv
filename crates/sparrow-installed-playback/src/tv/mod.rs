@@ -448,6 +448,20 @@ impl TvPlaybackRunner {
         (runner, ViewingSignals(signals), ViewingFeed(viewings))
     }
 
+    /// A runner with no playback owner whose commands the returned receiver
+    /// takes, for testing what sends them.
+    #[cfg(feature = "test-support")]
+    pub fn taking_commands() -> (Self, mpsc::Receiver<TvPlaybackCommand>) {
+        let (commands, taken) = mpsc::channel(8);
+        let runner = Self {
+            pending_viewports: Arc::default(),
+            commands,
+            snapshot: watch::channel(TvPlaybackSnapshot::default()).1,
+            viewings: None,
+        };
+        (runner, taken)
+    }
+
     /// Waits until the recorder has applied every viewing signal the owner
     /// sent before this call. Call it after [`Self::stop`] so the closed
     /// viewing is on disk. Returns at once when no recorder is attached or

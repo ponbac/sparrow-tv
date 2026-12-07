@@ -172,6 +172,18 @@ Reading a snapshot:
   use wait --media-advancing.
   diagnostics never holds a Playback Source, URL or token. channelName comes
   from the viewer's own catalog; keep it out of public issues.
+  guide is there unless the app predates it:
+   "guide":{"screen":"home","homeState":"ready","focus":"home:nextUp:0",
+   "channel":412,"rows":{"forYou":2,"startedRecently":0,"nextUp":5,"later":11},
+   "history":"ready"}
+  screen is the screen under the toolbar, home or guide. homeState is loading,
+  ready, empty or readFailed; rows counts Home's cards per row. On Home, focus
+  is a row and card (home:nextUp:0, :more on a "+N" chip), a Carrier sheet
+  entry and member (home:carriers:1:0 or home:carriers:close), a toolbar
+  control (home:toolbar:switch), home:openGuide or home:none; on the Guide it
+  is the Guide's focus kind, such as Channel, or Dock. channel is the focused
+  Channel Number, on Home the focused card's default Channel. history is
+  loading, ready or off. guide holds no Event, service or Channel text.
 
 Phases:
 ${table(PHASES)}

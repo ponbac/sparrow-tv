@@ -1,10 +1,7 @@
 //! The first usable Guide claims the entrance for the lifetime of the process.
 use super::{DIM, ICE, INK, Layout, SAIRA, SAIRA_TITLE, TEXT, playback::signal_mark};
 use gpui::{Animation, AnimationExt, Div, Window, div, prelude::*, rgb, rgba};
-use sparrow_tv_guide::{
-    PageStatus,
-    guide_screen::{GuideScreen, ScreenNotice},
-};
+use sparrow_tv_guide::{PageStatus, guide_screen::GuideScreen};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -45,18 +42,19 @@ impl Arrival {
         running
     }
 
+    /// The lockup while the shown screen is `loading`, with its `status`
+    /// line, until the first arrival.
     pub(crate) fn loading(
         &mut self,
-        screen: &GuideScreen,
+        loading: bool,
+        status: impl FnOnce() -> String,
         layout: Layout,
         reduced: bool,
     ) -> Option<Div> {
-        if ARRIVED.load(Ordering::Relaxed)
-            || (self.presented && screen.notice() != Some(ScreenNotice::Loading))
-        {
+        if ARRIVED.load(Ordering::Relaxed) || (self.presented && !loading) {
             return None;
         }
-        let status = loading_status(screen);
+        let status = status();
         if self.presented && !reduced {
             self.pulse_since.get_or_insert_with(Instant::now);
         } else {
@@ -139,7 +137,7 @@ impl Wave {
     }
 }
 
-fn loading_status(screen: &GuideScreen) -> String {
+pub(crate) fn loading_status(screen: &GuideScreen) -> String {
     if screen.group_roster_status() == Some(PageStatus::Complete) {
         let channels: usize = screen
             .group_roster()

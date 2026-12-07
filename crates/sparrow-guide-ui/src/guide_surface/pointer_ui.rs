@@ -10,16 +10,19 @@ use sparrow_core::ChannelDirection;
 use sparrow_tv_guide::{
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
     guide_screen::{GuideMode, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus},
+    home::HomeFocus,
     now_focus::{Direction, NowFocus},
     search::SearchView,
     setup::SetupControl,
     timeline_focus::TimelineFocus,
 };
 
-use super::{GuideSurface, Layer, TextTarget};
+use super::{GuideSurface, Layer, Shown, TextTarget, home_ui};
 use crate::{
     FormFactor,
-    guide_view::{self, Layout, PocketMode, PocketTool, Pointer, SearchHit, SourceFocus},
+    guide_view::{
+        self, CarrierHit, Layout, PocketMode, PocketTool, Pointer, SearchHit, SourceFocus,
+    },
     search_flow::SearchFocus,
 };
 
@@ -27,9 +30,9 @@ use crate::{
 const LINE: f32 = 44.;
 /// Pointer travel, in logical pixels, that counts as moving over the picture.
 const REVEAL_TRAVEL: f32 = 3.;
-/// Pointer travel, in logical pixels, that turns a press on a Channel Group
-/// pill into a drag of the lane.
-const LANE_DRAG_SLOP: f32 = 4.;
+/// Pointer travel, in logical pixels, that turns a held press into a drag of
+/// the Now lane or of Home's rows.
+const DRAG_SLOP: f32 = 4.;
 
 fn search_shortcut(key: &str, control: bool) -> bool {
     key == "/" || (control && matches!(key, "f" | "k"))
@@ -41,6 +44,10 @@ pub(super) enum HitTarget {
     /// A control on the shown screen's toolbar.
     Toolbar(ToolbarFocus),
     Screen(ScreenFocus),
+    /// A card, its "+N" chip, or the Open the guide button on Home.
+    Home(HomeFocus),
+    /// A control in Home's Carrier sheet.
+    Carrier(CarrierHit),
     /// The docked picture and its caption.
     Dock,
     /// The fullscreen picture.
@@ -70,21 +77,36 @@ pub(super) struct PointerState {
     pan: f32,
     /// What the last press landed on, so a double press needs both on one target.
     pub(super) last_press: Option<HitTarget>,
-    /// A press on a Now lane pill, held until it is released or dragged.
-    lane_press: Option<LanePress>,
+    /// A press held until it is released or dragged.
+    press: Option<Press>,
 }
 
-/// A press on a Channel Group pill. Released in place it selects the group;
-/// moved past the slop it drags the lane instead and selects nothing.
-#[derive(Clone, Copy)]
-enum LanePress {
-    /// Not yet past the slop. Released on `focus`, it selects that group.
-    Held {
-        focus: Option<ScreenFocus>,
-        origin: Point<Pixels>,
-    },
-    /// The lane follows the pointer; `x` is where it last followed it to.
-    Dragging { x: Pixels },
+/// A press on something that scrolls under the pointer: the Now lane's
+/// pills sideways, Home's rows both ways. Released within the slop it
+/// activates what it landed on; moved past it, it drags and activates
+/// nothing.
+struct Press {
+    origin: Point<Pixels>,
+    on: Pressed,
+    /// Where the last drag step ended, once the pointer left the slop.
+    dragged: Option<Point<Pixels>>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Pressed {
+    /// The Now lane; a pill a release selects, or none between pills.
+    Lane(Option<ScreenFocus>),
+    /// Home; what a release activates, or none between cards.
+    Home(Option<HomeTap>),
+}
+
+/// A Home control as it was pressed: the Event under it and the catalog
+/// generation, so a rebuild that puts something else there cancels the tap.
+#[derive(Clone, PartialEq)]
+struct HomeTap {
+    focus: HomeFocus,
+    event: Option<sparrow_core::EventKey>,
+    generation: Option<sparrow_core::CatalogGeneration>,
 }
 
 impl PointerState {
@@ -129,7 +151,7 @@ impl GuideSurface {
         }
         self.pointer.window_active = active;
         if !active {
-            self.pointer.lane_press = None;
+            self.pointer.press = None;
             self.disarm_clear_history(cx);
         }
         if self.playback.fullscreen() {
@@ -204,7 +226,15 @@ impl GuideSurface {
             return guide_view::setup_hit(area, window, &panel, area.local(point))
                 .map(HitTarget::Setup);
         }
-        self.activation?;
+        if self.activation.is_none() {
+            // As for keys, only Home's Open the guide works before activation.
+            let guide = layout.region(layout.m.guide);
+            return (layer == Layer::Screen && self.shown == Shown::Home)
+                .then(|| guide_view::home::hit(guide, &self.home, guide.local(point)))
+                .flatten()
+                .filter(|focus| *focus == HomeFocus::OpenGuide)
+                .map(HitTarget::Home);
+        }
         let sheet = layout.region(layout.m.sheet);
         let sheet_point = sheet.local(point);
         // Pocket sheets fill their region; a press outside it closes them too.
@@ -231,6 +261,14 @@ impl GuideSurface {
                 return Some(
                     self.source_sheet_target(sheet, sheet_point)
                         .map_or(HitTarget::Scrim, HitTarget::Source),
+                )
+                .filter(scrim);
+            }
+            Layer::Carriers => {
+                let (_, card) = self.home.chooser()?;
+                return Some(
+                    guide_view::carrier_sheet_hit(sheet, card, &self.carrier_viewport, sheet_point)
+                        .map_or(HitTarget::Scrim, HitTarget::Carrier),
                 )
                 .filter(scrim);
             }
@@ -281,14 +319,19 @@ impl GuideSurface {
         }
         let guide = layout.region(layout.m.guide);
         let point = guide.local(point);
+        let home = self.shown == Shown::Home;
         if layout.compact_pocket() {
-            if let Some(tool) = guide_view::pocket_toolbar_hit(guide, point) {
+            let tools = guide_view::pocket_tools(home);
+            if let Some(tool) = guide_view::pocket_toolbar_hit(guide, tools, point) {
                 return Some(HitTarget::Tool(tool));
             }
         } else if let Some(toolbar) =
             guide_view::band::toolbar_hit(guide, window, docked, update_pill_visible, point)
         {
             return Some(HitTarget::Toolbar(toolbar));
+        }
+        if home {
+            return guide_view::home::hit(guide, &self.home, point).map(HitTarget::Home);
         }
         let time_chips = self.time_chips_shown(window);
         if self.hours_shown(window) {
@@ -367,17 +410,23 @@ impl GuideSurface {
             // Sub-threshold motion still causes the platform to restore a hidden cursor.
             self.arm_fullscreen_idle(cx, false);
         }
-        if self.pointer.lane_press.is_some() {
-            // A release the window could not see, or a layer or mode that
-            // took the lane away, ends the press.
-            if event.pressed_button != Some(MouseButton::Left)
+        if let Some(press) = &self.pointer.press {
+            // A release the window could not see, or a layer, mode or screen
+            // that took the pressed surface away, ends the press.
+            let gone = event.pressed_button != Some(MouseButton::Left)
                 || self.pointer_layer() != Layer::Screen
-                || self.screen.mode() != GuideMode::Now
-                || self.hours_shown(window)
-            {
-                self.pointer.lane_press = None;
-            } else if self.drag_lane(event.position, window) {
-                cx.notify();
+                || match press.on {
+                    Pressed::Lane(_) => {
+                        self.shown != Shown::Guide
+                            || self.screen.mode() != GuideMode::Now
+                            || self.hours_shown(window)
+                    }
+                    Pressed::Home(_) => self.shown != Shown::Home,
+                };
+            if gone {
+                self.pointer.press = None;
+            } else if self.drag(event.position, window) {
+                self.sync_view(cx);
             }
         }
         let hover = self.hit_test(window, event.position);
@@ -387,20 +436,29 @@ impl GuideSurface {
         }
     }
 
-    /// Moves the Now lane with a held pointer. Returns whether it moved.
-    fn drag_lane(&mut self, position: Point<Pixels>, window: &Window) -> bool {
-        let last_x = match self.pointer.lane_press {
-            Some(LanePress::Held { origin, .. })
-                if (position - origin).magnitude() >= f64::from(LANE_DRAG_SLOP) =>
-            {
-                // The first step carries the slop too, so the pill stays under the pointer.
-                origin.x
-            }
-            Some(LanePress::Dragging { x }) => x,
-            _ => return false,
+    /// Moves what a held press is on with the pointer, once it leaves the
+    /// slop. Returns whether it moved.
+    fn drag(&mut self, position: Point<Pixels>, window: &Window) -> bool {
+        let Some(press) = &mut self.pointer.press else {
+            return false;
         };
-        self.pointer.lane_press = Some(LanePress::Dragging { x: position.x });
-        let travel = f32::from(last_x - position.x);
+        let last = match press.dragged {
+            Some(last) => last,
+            // The first step carries the slop too, so what was pressed
+            // stays under the pointer.
+            None if (position - press.origin).magnitude() >= f64::from(DRAG_SLOP) => press.origin,
+            None => return false,
+        };
+        press.dragged = Some(position);
+        match press.on {
+            Pressed::Lane(_) => self.drag_lane(last.x - position.x, window),
+            Pressed::Home(_) => self.drag_home(last, position, window),
+        }
+    }
+
+    /// Moves the Now lane by `travel`. Returns whether it moved.
+    fn drag_lane(&mut self, travel: Pixels, window: &Window) -> bool {
+        let travel = f32::from(travel);
         if travel == 0. {
             return false;
         }
@@ -418,7 +476,45 @@ impl GuideSurface {
         self.now_lane.position() != before
     }
 
-    /// Ends a press on a lane pill: one that never dragged selects its group.
+    /// Moves Home's rows from `last` to `position`: up and down, and the
+    /// row under the pointer sideways. Returns whether they moved.
+    fn drag_home(&mut self, last: Point<Pixels>, position: Point<Pixels>, window: &Window) -> bool {
+        let layout = self.layout(window);
+        let guide = layout.region(layout.m.guide);
+        let travel = |from: Pixels, to: Pixels| f32::from(from - to) / layout.unit;
+        let row = guide_view::home::row_hit(
+            guide,
+            &self.home,
+            guide.local([
+                f32::from(last.x) / layout.unit,
+                f32::from(last.y) / layout.unit,
+            ]),
+        );
+        let mut moved = self.home.scroll_by(travel(last.y, position.y));
+        if let Some(row) = row {
+            moved |= self.home.scroll_row_by(row, travel(last.x, position.x));
+        }
+        moved
+    }
+
+    /// What a press on Home's `focus` holds.
+    fn home_tap(&self, focus: HomeFocus) -> HomeTap {
+        let event = match focus {
+            HomeFocus::Card { row, index } | HomeFocus::More { row, index } => {
+                self.home.card(row, index).map(|card| card.key().clone())
+            }
+            HomeFocus::None | HomeFocus::Toolbar(_) | HomeFocus::OpenGuide => None,
+        };
+        HomeTap {
+            focus,
+            event,
+            generation: self.home.generation(),
+        }
+    }
+
+    /// Ends a held press. One released within the slop of where it began
+    /// activates what it landed on, if that is still there. A coarse
+    /// pointer reports no moves, so the release's own position decides.
     pub(super) fn mouse_up(
         &mut self,
         event: &MouseUpEvent,
@@ -428,12 +524,25 @@ impl GuideSurface {
         if event.button != MouseButton::Left {
             return;
         }
-        if let Some(LanePress::Held {
-            focus: Some(focus), ..
-        }) = self.pointer.lane_press.take()
-            && self.hit_test(window, event.position) == Some(HitTarget::Screen(focus))
+        let Some(press) = self.pointer.press.take() else {
+            return;
+        };
+        if press.dragged.is_some()
+            || (event.position - press.origin).magnitude() >= f64::from(DRAG_SLOP)
         {
-            self.activate_screen(focus, window, cx);
+            return;
+        }
+        let hit = self.hit_test(window, event.position);
+        match press.on {
+            Pressed::Lane(Some(focus)) if hit == Some(HitTarget::Screen(focus)) => {
+                self.activate_screen(focus, window, cx);
+            }
+            Pressed::Home(Some(tap))
+                if hit == Some(HitTarget::Home(tap.focus)) && self.home_tap(tap.focus) == tap =>
+            {
+                self.activate_home(tap.focus, window, cx);
+            }
+            _ => {}
         }
     }
 
@@ -458,7 +567,7 @@ impl GuideSurface {
             return;
         }
         self.cancel_arrival(cx);
-        self.pointer.lane_press = None;
+        self.pointer.press = None;
         let target = self.hit_test(window, event.position);
         // Only a press on a control can confirm a clear.
         if !matches!(target, Some(HitTarget::Source(_))) {
@@ -492,13 +601,20 @@ impl GuideSurface {
             }
         }
         let Some(target) = target else {
-            // Between the lane's pills a press can only drag.
-            if self.over_lane_groups(window, event.position) {
-                self.pointer.lane_press = Some(LanePress::Held {
-                    focus: None,
-                    origin: event.position,
-                });
-            }
+            // Between Home's cards, or the lane's pills, a press can only
+            // drag.
+            let on = if self.pointer_layer() == Layer::Screen && self.shown == Shown::Home {
+                self.over_home(window, event.position)
+                    .then_some(Pressed::Home(None))
+            } else {
+                self.over_lane_groups(window, event.position)
+                    .then_some(Pressed::Lane(None))
+            };
+            self.pointer.press = on.map(|on| Press {
+                origin: event.position,
+                on,
+                dragged: None,
+            });
             cx.notify();
             return;
         };
@@ -560,9 +676,10 @@ impl GuideSurface {
             HitTarget::Screen(
                 focus @ ScreenFocus::GroupLane(LaneFocus::All | LaneFocus::Group(_)),
             ) if self.screen.mode() == GuideMode::Now => {
-                self.pointer.lane_press = Some(LanePress::Held {
-                    focus: Some(focus),
+                self.pointer.press = Some(Press {
                     origin: event.position,
+                    on: Pressed::Lane(Some(focus)),
+                    dragged: None,
                 });
             }
             // The Update pill stays beside inline Search, which it closes.
@@ -576,6 +693,16 @@ impl GuideSurface {
             HitTarget::Toolbar(control) => {
                 self.activate_screen(ScreenFocus::Toolbar(control), window, cx);
             }
+            // Home's rows scroll under a held pointer, so a card waits for
+            // the release to tell a tap from a drag.
+            HitTarget::Home(focus) => {
+                self.pointer.press = Some(Press {
+                    origin: event.position,
+                    on: Pressed::Home(Some(self.home_tap(focus))),
+                    dragged: None,
+                });
+            }
+            HitTarget::Carrier(hit) => self.activate_carrier(hit, window, cx),
             HitTarget::Screen(focus) => self.activate_screen(focus, window, cx),
         }
         cx.notify();
@@ -646,6 +773,25 @@ impl GuideSurface {
         let guide_shown = layer == Layer::Screen;
         let mut moved = false;
         match target {
+            Some(HitTarget::Carrier(_)) | None if layer == Layer::Carriers && in_sheet => {
+                if let Some(rows) = self.scroll_rows(dy, guide_view::CARRIER_PITCH, pixels) {
+                    self.carrier_viewport.scroll(rows);
+                    moved = true;
+                }
+            }
+            Some(HitTarget::Home(_)) | None if guide_shown && self.shown == Shown::Home => {
+                if !guide_view::home::in_region(guide, point) {
+                    return;
+                }
+                // A touch drag arrives as wheel travel: it is no tap.
+                self.pointer.press = None;
+                moved = self.home.scroll_by(dy);
+                if dx != 0.
+                    && let Some(row) = guide_view::home::row_hit(guide, &self.home, point)
+                {
+                    moved |= self.home.scroll_row_by(row, dx);
+                }
+            }
             Some(HitTarget::Picture | HitTarget::Band) => {
                 // Only wheel notches change the volume, so trackpad noise cannot.
                 if let ScrollDelta::Lines(lines) = event.delta
@@ -737,6 +883,7 @@ impl GuideSurface {
     /// scroll through, gaps and padding included.
     fn over_lane_groups(&self, window: &Window, position: Point<Pixels>) -> bool {
         if self.screen.mode() != GuideMode::Now
+            || self.shown != Shown::Guide
             || self.pointer_layer() != Layer::Screen
             || self.hours_shown(window)
         {
@@ -769,8 +916,17 @@ impl GuideSurface {
         cx: &mut Context<Self>,
     ) -> bool {
         let layer = self.top_layer();
-        if !self.pointer_host() || self.activation.is_none() || layer == Layer::Setup {
+        if !self.pointer_host() || layer == Layer::Setup {
             return false;
+        }
+        if self.activation.is_none() {
+            // Before activation only Home's way to the Guide works, so
+            // Escape leaves the Guide that way as Back does: see `press`.
+            let back = event.keystroke.key == "escape" && !event.is_held;
+            if back && self.shown != home_ui::START {
+                self.show(home_ui::START, cx);
+            }
+            return back;
         }
         let modifiers = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
@@ -792,6 +948,9 @@ impl GuideSurface {
                     let effect = self.search.activate(SearchFocus::Field);
                     self.search_effect(effect, Some((window, false)), cx);
                 } else if !sheet && self.set_toolbar_focus(ToolbarFocus::Search) {
+                    // The Activate below is Search's: a focused dock would
+                    // take it as its own and go fullscreen.
+                    self.clear_dock_focus();
                     if layer == Layer::Watch {
                         // Search opens over Watch, which takes no keys itself.
                         self.open_inline_search(false, window, cx);
@@ -815,6 +974,10 @@ impl GuideSurface {
                 self.set_volume_step(if key == "-" { -0.05 } else { 0.05 });
                 self.reveal_player_controls(cx);
             }
+            "pageup" | "pagedown" | "home" | "end" if guide_keys && self.shown == Shown::Home => {
+                self.home_page_key(key, cx);
+            }
+            "tab" if guide_keys && self.shown == Shown::Home => self.home_next_region(cx),
             "pageup" | "pagedown" if guide_keys => {
                 let metrics = self.screen.board_metrics();
                 let geometry = metrics.board(self.screen.mode());
@@ -848,7 +1011,9 @@ impl GuideSurface {
             "tab" if guide_keys => self.next_region(modifiers.shift, cx),
             // Watch takes them so they reach neither the hidden Guide nor the host.
             "pageup" | "pagedown" | "home" | "end" | "tab" if layer == Layer::Watch => {}
-            "up" | "down" if modifiers.control && !self.playback.fullscreen() => {
+            "up" | "down"
+                if modifiers.control && !self.playback.fullscreen() && layer != Layer::Carriers =>
+            {
                 let direction = if key == "up" {
                     ChannelDirection::Previous
                 } else {
@@ -921,6 +1086,10 @@ impl GuideSurface {
                 let effect = self.search.back();
                 self.search_effect(effect, Some((window, false)), cx);
             }
+            Layer::Carriers => {
+                self.home.close_chooser();
+                self.sync_view(cx);
+            }
             Layer::Groups => {
                 self.screen.group_chooser_intent(GroupChooserIntent::Close);
                 self.retire_query_editor();
@@ -928,7 +1097,14 @@ impl GuideSurface {
             }
             Layer::Screen if self.hours_shown(window) => self.toggle_hours(cx),
             layer @ (Layer::Fullscreen | Layer::Watch | Layer::Screen) => {
-                return self.playback_back(layer, cx);
+                if self.playback_back(layer, cx) {
+                    return true;
+                }
+                // Back from the other screen shows the one the app opens on.
+                if layer != Layer::Screen || self.shown == home_ui::START {
+                    return false;
+                }
+                self.show(home_ui::START, cx);
             }
         }
         true
@@ -964,6 +1140,7 @@ mod tests {
         let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
         cx.simulate_window_resize(window.into(), size(px(width), px(height)));
         cx.run_until_parked();
+        input::tests::show_guide(cx, window);
         window
             .update(cx, |view, _, cx| {
                 view.activation = Some(1);
@@ -1299,7 +1476,7 @@ mod tests {
         window
             .update(cx, |view, _, _| {
                 assert_eq!(view.top_layer(), Layer::Watch);
-                assert!(view.pointer.lane_press.is_none());
+                assert!(view.pointer.press.is_none());
             })
             .unwrap();
     }

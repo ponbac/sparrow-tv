@@ -1,0 +1,2049 @@
+//! Home beside the Guide: which screen is shown, Home's keys, pointer and
+//! actions, its reads, and Watch History as it ranks it.
+
+use gpui::{Context, Window};
+use sparrow_installed_catalog::WatchHistoryState;
+use sparrow_tv_guide::{
+    guide_screen::{ScreenKey, ToolbarFocus},
+    home::{HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, Viewed, ViewedSubject},
+};
+
+use super::{GuideSurface, Layer};
+use crate::guide_view::{self, CarrierHit};
+
+/// The screen under the band's toolbar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Shown {
+    Home,
+    Guide,
+}
+
+impl Shown {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Guide => "guide",
+        }
+    }
+}
+
+/// The screen the surface opens on, and that Back returns to.
+pub(super) const START: Shown = Shown::Home;
+
+/// The toolbar controls the keyboard steps along on `shown`, left to right:
+/// those its toolbar draws on `layout` that take keys. The compact Pocket
+/// toolbar draws Search and then its tools; a wider band draws the Switch
+/// first where it fits, and the update pill when it shows.
+pub(super) fn toolbar_controls(
+    layout: guide_view::Layout,
+    docked: bool,
+    update_pill: bool,
+    shown: Shown,
+) -> Vec<ToolbarFocus> {
+    if layout.compact_pocket() {
+        let tools = guide_view::pocket_tools(shown == Shown::Home);
+        return std::iter::once(ToolbarFocus::Search)
+            .chain(tools.into_iter().filter_map(guide_view::PocketTool::keyed))
+            .collect();
+    }
+    let switch = guide_view::band::fits_switch(layout, docked).then_some(ToolbarFocus::Switch);
+    let update = update_pill.then_some(ToolbarFocus::Update);
+    [
+        switch,
+        Some(ToolbarFocus::Search),
+        update,
+        Some(ToolbarFocus::Sources),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Watch History as Home ranks it. The text stays in memory only.
+pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
+    match state {
+        WatchHistoryState::Loading => HomeHistory::Loading,
+        WatchHistoryState::Off => HomeHistory::Off,
+        WatchHistoryState::Ready(history) => HomeHistory::Ready(
+            history
+                .records()
+                .iter()
+                .map(|record| {
+                    let channel = record.channel();
+                    Viewed {
+                        ended_at: record.ended_at(),
+                        watched_seconds: record.watched_seconds(),
+                        group: channel.group().to_owned(),
+                        subject: channel.subject().map(|subject| ViewedSubject {
+                            title: subject.title().to_owned(),
+                            sides: subject
+                                .home()
+                                .zip(subject.away())
+                                .map(|(home, away)| (home.to_owned(), away.to_owned())),
+                            label: subject.label().map(str::to_owned),
+                            starts_at: subject.starts_at(),
+                        }),
+                    }
+                })
+                .collect(),
+        ),
+    }
+}
+
+impl GuideSurface {
+    /// Shows `shown`. The dock gives up focus, so the next key acts on
+    /// the screen in view.
+    pub(super) fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        self.pointer.hover = None;
+        self.clear_dock_focus();
+        if shown == Shown::Home {
+            self.home.focus_content();
+        }
+        self.sync_view(cx);
+        // `sync_view` repaints only an activated surface, and Open the guide
+        // works before activation.
+        cx.notify();
+    }
+
+    /// Home's geometry, and the toolbar controls each screen steps along on
+    /// this layout.
+    pub(super) fn sync_home_layout(&mut self, layout: guide_view::Layout, update_pill: bool) {
+        let mut metrics = guide_view::home::metrics(layout.region(layout.m.guide));
+        metrics.chips = guide_view::carrier_chip_lines(layout.region(layout.m.sheet));
+        self.home.set_metrics(metrics);
+        let docked = self.playback.docked();
+        self.home
+            .set_toolbar(&toolbar_controls(layout, docked, update_pill, Shown::Home));
+        self.screen
+            .set_toolbar(&toolbar_controls(layout, docked, update_pill, Shown::Guide));
+    }
+
+    /// Whether a window point lies in Home's region. Beside or under it, as
+    /// in a short landscape phone's picture column, the gap under the
+    /// toolbar or a bottom inset, nothing of Home is drawn, so a drag or
+    /// wheel travel there does not scroll it.
+    pub(super) fn over_home(&self, window: &Window, position: gpui::Point<gpui::Pixels>) -> bool {
+        let layout = self.layout(window);
+        let guide = layout.region(layout.m.guide);
+        let point = guide.local([
+            f32::from(position.x) / layout.unit,
+            f32::from(position.y) / layout.unit,
+        ]);
+        guide_view::home::in_region(guide, point)
+    }
+
+    /// Whether Home shows and focuses Open the guide, the one control that
+    /// works before activation.
+    pub(super) fn offers_unactivated_guide(&self) -> bool {
+        self.shown == Shown::Home
+            && self.top_layer() == Layer::Screen
+            && self.home.focus() == HomeFocus::OpenGuide
+    }
+
+    /// Keys on Home and on its Carrier sheet.
+    pub(super) fn home_key(&mut self, key: ScreenKey, window: &mut Window, cx: &mut Context<Self>) {
+        let playing = self.home_playing();
+        let action = self.home.press(key, playing.as_ref());
+        self.home_action(action, window, cx);
+    }
+
+    fn home_action(&mut self, action: HomeAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            HomeAction::None => {}
+            HomeAction::Tune(tune) => self.home_tune(tune, cx),
+            HomeAction::Unavailable => {
+                self.show_feedback(Some("This action is unavailable."), cx);
+            }
+            HomeAction::ShowGuide => self.show(Shown::Guide, cx),
+            HomeAction::Search => self.open_inline_search(false, window, cx),
+            HomeAction::Update => self.open_sources_on_update(cx),
+            HomeAction::Sources => self.open_sources(cx),
+        }
+        self.sync_view(cx);
+    }
+
+    /// A press on Home: focus its target without revealing focus, then
+    /// Activate it.
+    pub(super) fn activate_home(
+        &mut self,
+        focus: HomeFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_dock_focus();
+        if self.home.set_focus(focus) {
+            self.home_key(ScreenKey::Activate, window, cx);
+        }
+    }
+
+    /// A press in the open Carrier sheet.
+    pub(super) fn activate_carrier(
+        &mut self,
+        hit: CarrierHit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self.home.chooser().and_then(|(_, card)| hit.focus(card));
+        if let Some(focus) = focus
+            && self.home.set_chooser_focus(focus)
+        {
+            self.home_key(ScreenKey::Activate, window, cx);
+        }
+    }
+
+    /// Page keys move Home a screen of rows; Home and End reach the ends of
+    /// the focused row. Keys act on what is in view, so the dock gives up
+    /// focus.
+    pub(super) fn home_page_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.clear_dock_focus();
+        self.home.jump(match key {
+            "pageup" => HomeJump::PageUp,
+            "pagedown" => HomeJump::PageDown,
+            "home" => HomeJump::RowStart,
+            _ => HomeJump::RowEnd,
+        });
+        self.sync_view(cx);
+    }
+
+    /// Tab moves between Home's toolbar and its rows.
+    pub(super) fn home_next_region(&mut self, cx: &mut Context<Self>) {
+        self.clear_dock_focus();
+        if self.home.toolbar_focus().is_some() {
+            self.home.focus_content();
+        } else {
+            self.set_toolbar_focus(ToolbarFocus::Search);
+        }
+        self.sync_view(cx);
+    }
+
+    /// Sends Home's queued reads, its Events read first.
+    pub(super) fn dispatch_home_reads(&mut self, cx: &Context<Self>) {
+        for read in self.home.take_reads() {
+            let read = match read {
+                HomeRead::Status => {
+                    self.catalog.reconcile_status();
+                    continue;
+                }
+                HomeRead::Events(read) => read,
+            };
+            let unavailable = read.unavailable();
+            let Some(task) = self.catalog.read(move |core| read.run(core)) else {
+                self.home.events_completed(unavailable);
+                continue;
+            };
+            cx.spawn(async move |view, cx| {
+                let completion = task.await.unwrap_or(unavailable);
+                let _ = view.update(cx, |view, cx| {
+                    let before = view.home.revision();
+                    view.home.events_completed(completion);
+                    if view.home.revision() != before {
+                        view.sync_view(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// The Guide region's layout.
+    pub(super) fn guide_layout(&self, window: &Window) -> guide_view::Layout {
+        let layout = self.layout(window);
+        layout.region(layout.m.guide)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use chrono::{TimeDelta, Timelike, Utc};
+    use gpui::{
+        AppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+        TestAppContext, WindowHandle, point, px,
+    };
+    use sparrow_core::{ChannelDirection, ChannelId};
+    use std::sync::Arc;
+
+    use sparrow_installed_playback::tv::{
+        TvPlaybackCommand as Command, TvPlaybackPhase, TvPlaybackRunner,
+    };
+    use sparrow_tv_guide::{
+        guide_screen::{ScreenFocus, ScreenKey, ToolbarFocus},
+        home::{HomeFocus, HomeRow, HomeState},
+        now_focus::Direction,
+    };
+
+    use super::Shown;
+    use crate::{
+        Catalog, FormFactor, HostEvent, HostKey,
+        guide_surface::{
+            GuideSurface, Layer,
+            input::tests::{
+                click, docked, find, fixture_catalog, host_event, launch, launch_on, layer,
+                load_m3u, remote, show_catalog, surface,
+            },
+            playback_ui::tests::{RecordingHost, playing_snapshot},
+            pointer_ui::HitTarget,
+        },
+        guide_view::{CarrierHit, PocketMode},
+    };
+
+    const ORBIT: &str = "Orbit Play XYZ SE";
+    const TIDE: &str = "Tidecast XYZ SE";
+    const FIRST: HomeFocus = HomeFocus::Card {
+        row: HomeRow::NextUp,
+        index: 0,
+    };
+
+    /// A status-first Event Channel name for a match `minutes` from now.
+    fn event(home: &str, away: &str, minutes: i64) -> String {
+        let now = Utc::now()
+            .with_second(0)
+            .unwrap()
+            .with_nanosecond(0)
+            .unwrap();
+        let starts = now + TimeDelta::minutes(minutes);
+        format!(
+            "NEXT | {home} VS {away} | {} UTC",
+            starts.format("%a %d %b %H:%M")
+        )
+    }
+
+    /// Two Events in Next up, both opening soon enough to tune; the first is
+    /// on two services.
+    fn events() -> [(String, String); 3] {
+        [
+            (ORBIT, event("Alpha FC", "Beta FC", 5)),
+            (TIDE, event("Alpha FC", "Beta FC", 5)),
+            (ORBIT, event("Gamma FC", "Delta FC", 10)),
+        ]
+        .map(|(group, name)| (group.to_owned(), name))
+    }
+
+    /// [`events`] in the Guide and on Home.
+    pub(in crate::guide_surface) fn load_events(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) -> tempfile::TempDir {
+        let directory = load_m3u(cx, window, &events(), true);
+        let rows = window
+            .update(cx, |view, _, _| view.home.rows().len())
+            .unwrap();
+        assert_eq!(rows, 1, "both Events are in Next up");
+        directory
+    }
+
+    /// The first card's first Carrier.
+    fn first_channel(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> ChannelId {
+        card_channel(cx, window, 0)
+    }
+
+    /// The first Carrier of Next up's card at `index`.
+    fn card_channel(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        index: usize,
+    ) -> ChannelId {
+        window
+            .update(cx, |view, _, _| {
+                let card = view.home.card(HomeRow::NextUp, index).unwrap();
+                card.entries()[0].members()[0].channel().id().clone()
+            })
+            .unwrap()
+    }
+
+    /// Focuses Next up's card at `index` and activates it.
+    fn activate_card(
+        view: &mut GuideSurface,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<GuideSurface>,
+        index: usize,
+    ) {
+        assert!(view.home.set_focus(HomeFocus::Card {
+            row: HomeRow::NextUp,
+            index,
+        }));
+        view.home_key(ScreenKey::Activate, window, cx);
+    }
+
+    fn shown(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> Shown {
+        window.update(cx, |view, _, _| view.shown).unwrap()
+    }
+
+    fn feedback(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) -> Option<&'static str> {
+        window.update(cx, |view, _, _| view.feedback).unwrap()
+    }
+
+    /// Shows Home from the Guide with the toolbar's Switch.
+    fn switch_to_home(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.set_toolbar_focus(ToolbarFocus::Switch));
+            })
+            .unwrap();
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(shown(cx, window), Shown::Home);
+    }
+
+    #[gpui::test]
+    fn the_surface_opens_on_home_and_back_from_the_guide_returns_there(cx: &mut TestAppContext) {
+        let host = RecordingHost::new(FormFactor::Television);
+        let window = launch(cx, host.clone(), (1920., 1080.));
+        let _catalog = load_events(cx, window);
+        assert_eq!(shown(cx, window), Shown::Home);
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, FIRST);
+
+        // Home's "Guide" button, then Back from the Guide.
+        remote(cx, window, HostKey::Arrow(Direction::Up));
+        remote(cx, window, HostKey::Arrow(Direction::Left));
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(shown(cx, window), Shown::Guide);
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(shown(cx, window), Shown::Home);
+        assert_eq!(host.finishes(), 0);
+
+        // Back from Home's toolbar returns to its rows; Back on the rows
+        // leaves the app.
+        remote(cx, window, HostKey::Arrow(Direction::Up));
+        host_event(cx, window, HostEvent::Back);
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, FIRST);
+        assert_eq!(host.finishes(), 0);
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(shown(cx, window), Shown::Home);
+        assert_eq!(host.finishes(), 1);
+    }
+
+    /// The Shield dump's Home fields name what is shown and hold no Event,
+    /// service or Channel text.
+    #[gpui::test]
+    fn the_dump_reports_home_by_name_only(cx: &mut TestAppContext) {
+        let window = launch(
+            cx,
+            RecordingHost::new(FormFactor::Television),
+            (1920., 1080.),
+        );
+        let channels = [
+            (
+                "Marker Play XYZ SE",
+                event("Markerhome FC", "Markeraway FC", 5),
+            ),
+            (
+                "Marker Play XYZ SE",
+                event("Markerthird FC", "Markerfourth FC", 10),
+            ),
+        ]
+        .map(|(group, name)| (group.to_owned(), name));
+        let _catalog = load_m3u(cx, window, &channels, true);
+        let (diagnostics, number) = window
+            .update(cx, |view, _, cx| {
+                cx.notify();
+                let number = view.home.card(HomeRow::NextUp, 0).unwrap().entries()[0].members()[0]
+                    .channel()
+                    .number();
+                (view.catalog.clone(), number)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (guide, _) = diagnostics.guide_diagnostics();
+        assert_eq!(guide.focus_name(), "home:nextUp:0");
+        assert_eq!(guide.channel, Some(number));
+        let fields = guide.home_fields();
+        assert_eq!(
+            fields,
+            format!(
+                "screen=home home_state=ready home_rows=0,0,2,0 home_focus=home:nextUp:0 history={}",
+                guide.home.history
+            )
+        );
+        assert!(!fields.to_lowercase().contains("marker"), "{fields}");
+    }
+
+    /// The Guide's open row of hours stays with the Guide.
+    #[gpui::test]
+    fn back_on_home_passes_over_the_guides_hours(cx: &mut TestAppContext) {
+        let host = RecordingHost::new(FormFactor::Handheld);
+        let window = launch(cx, host.clone(), (412., 915.));
+        let _catalog = load_events(cx, window);
+        window
+            .update(cx, |view, window, cx| {
+                view.show(Shown::Guide, cx);
+                view.toggle_hours(cx);
+                assert!(view.hours_shown(window));
+                view.show(Shown::Home, cx);
+            })
+            .unwrap();
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(host.finishes(), 1);
+    }
+
+    #[gpui::test]
+    fn the_switch_shows_home_and_the_guide_in_turn(cx: &mut TestAppContext) {
+        let window = surface(cx, FormFactor::Television, (1920., 1080.));
+        let _catalog = load_events(cx, window);
+        assert_eq!(shown(cx, window), Shown::Guide);
+
+        switch_to_home(cx, window);
+        // Home opens on its content, not on the Switch that showed it.
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, FIRST);
+
+        // Up reaches the toolbar's Search, and Left the Switch, which shows
+        // the Guide again.
+        remote(cx, window, HostKey::Arrow(Direction::Up));
+        remote(cx, window, HostKey::Arrow(Direction::Left));
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, HomeFocus::Toolbar(ToolbarFocus::Switch));
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(shown(cx, window), Shown::Guide);
+
+        // Activate on a card tunes it; this surface has no player.
+        switch_to_home(cx, window);
+        assert_eq!(feedback(cx, window), None);
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(feedback(cx, window), Some("Playback is unavailable."));
+        assert_eq!(shown(cx, window), Shown::Home);
+    }
+
+    #[gpui::test]
+    fn the_search_shortcut_opens_search_from_a_home_card(cx: &mut TestAppContext) {
+        let window = surface(cx, FormFactor::Desktop, (1280., 720.));
+        let _catalog = load_events(cx, window);
+        switch_to_home(cx, window);
+        cx.simulate_keystrokes(window.into(), "ctrl-k");
+        assert_eq!(layer(cx, window), Layer::Search);
+        cx.simulate_keystrokes(window.into(), "escape");
+        assert_eq!(layer(cx, window), Layer::Screen);
+        assert_eq!(shown(cx, window), Shown::Home);
+    }
+
+    /// With the dock focused, the Search shortcut opens Search on Home and
+    /// on the Guide: the dock does not take it as its own Activate.
+    #[gpui::test]
+    fn the_search_shortcut_opens_search_from_the_dock(cx: &mut TestAppContext) {
+        for screen in [Shown::Home, Shown::Guide] {
+            for keys in ["ctrl-k", "/"] {
+                let host = RecordingHost::new(FormFactor::Desktop);
+                let (window, _catalog) = docked_home(cx, host);
+                window
+                    .update(cx, |view, _, cx| view.show(screen, cx))
+                    .unwrap();
+                enter_dock(cx, window);
+                cx.simulate_keystrokes(window.into(), keys);
+                assert_eq!(layer(cx, window), Layer::Search, "{keys} on {screen:?}");
+                let fullscreen = window
+                    .update(cx, |view, _, _| {
+                        view.playback.attempted(&Command::Fullscreen)
+                    })
+                    .unwrap();
+                assert!(!fullscreen, "{keys} on {screen:?}");
+            }
+        }
+    }
+
+    /// Home with a Channel playing in the dock and focus on its Search.
+    fn docked_home(
+        cx: &mut TestAppContext,
+        host: std::rc::Rc<RecordingHost>,
+    ) -> (WindowHandle<GuideSurface>, tempfile::TempDir) {
+        let window = launch(cx, host, (1280., 720.));
+        let catalog = load_events(cx, window);
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                assert!(view.set_toolbar_focus(ToolbarFocus::Search));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        (window, catalog)
+    }
+
+    fn dock_focused(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> bool {
+        window
+            .update(cx, |view, _, _| view.playback.dock_focused())
+            .unwrap()
+    }
+
+    /// Left from the leftmost toolbar control, the Switch, enters the dock.
+    fn enter_dock(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.set_toolbar_focus(ToolbarFocus::Switch));
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "left");
+        assert!(
+            dock_focused(cx, window),
+            "Left from the Switch enters the dock"
+        );
+    }
+
+    #[gpui::test]
+    fn left_from_homes_switch_enters_the_dock(cx: &mut TestAppContext) {
+        let host = RecordingHost::new(FormFactor::Desktop);
+        let (window, _catalog) = docked_home(cx, host.clone());
+        cx.simulate_keystrokes(window.into(), "left");
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, HomeFocus::Toolbar(ToolbarFocus::Switch));
+        assert!(!dock_focused(cx, window));
+        cx.simulate_keystrokes(window.into(), "left");
+        assert!(
+            dock_focused(cx, window),
+            "Left from the Switch enters the dock"
+        );
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.screen_key_focus(), ScreenFocus::None);
+            })
+            .unwrap();
+        // Back with the dock focused is Back on Home: it leaves the app.
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(shown(cx, window), Shown::Home);
+        assert_eq!(host.finishes(), 1);
+    }
+
+    /// Back from the Guide with the dock focused shows Home with its card
+    /// focused, so Activate tunes the card rather than fill the screen.
+    #[gpui::test]
+    fn back_from_the_guide_leaves_the_dock_behind(cx: &mut TestAppContext) {
+        let host = RecordingHost::new(FormFactor::Desktop);
+        let (window, _catalog) = docked_home(cx, host.clone());
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.set_toolbar_focus(ToolbarFocus::Switch));
+            })
+            .unwrap();
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(shown(cx, window), Shown::Guide);
+        enter_dock(cx, window);
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(shown(cx, window), Shown::Home);
+        assert!(!dock_focused(cx, window));
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, FIRST);
+        remote(cx, window, HostKey::Activate);
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.playback.attempted(&Command::Fullscreen));
+            })
+            .unwrap();
+        assert_eq!(host.finishes(), 0);
+    }
+
+    /// Keys that move Home take focus out of the dock.
+    #[gpui::test]
+    fn homes_page_keys_and_tab_leave_the_dock(cx: &mut TestAppContext) {
+        let (window, _catalog) = docked_home(cx, RecordingHost::new(FormFactor::Desktop));
+        for key in ["pageup", "pagedown", "home", "end", "tab"] {
+            enter_dock(cx, window);
+            cx.simulate_keystrokes(window.into(), key);
+            assert!(!dock_focused(cx, window), "{key}");
+        }
+    }
+
+    /// Home and End reach a row's ends, and a page key a screen of rows
+    /// away at the same slot, through the surface's keys.
+    #[gpui::test]
+    fn homes_page_keys_move_focus(cx: &mut TestAppContext) {
+        let window = launch(cx, RecordingHost::new(FormFactor::Desktop), (1280., 720.));
+        let _catalog = load_four(cx, window);
+        let focus =
+            |cx: &mut TestAppContext| window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        let (kinds, page) = window
+            .update(cx, |view, window, _| {
+                let metrics = crate::guide_view::home::metrics(view.guide_layout(window));
+                let kinds: Vec<_> = view.home.rows().iter().map(|row| row.kind).collect();
+                (
+                    kinds,
+                    ((metrics.height / metrics.row_pitch).floor() as usize).max(1),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            kinds,
+            [HomeRow::StartedRecently, HomeRow::NextUp, HomeRow::Later]
+        );
+        window
+            .update(cx, |view, _, _| assert!(view.home.set_focus(FIRST)))
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "end");
+        assert_eq!(
+            focus(cx),
+            HomeFocus::Card {
+                row: HomeRow::NextUp,
+                index: 3
+            }
+        );
+        cx.simulate_keystrokes(window.into(), "home");
+        assert_eq!(focus(cx), FIRST);
+        cx.simulate_keystrokes(window.into(), "pagedown");
+        let row = kinds[(1 + page).min(kinds.len() - 1)];
+        assert_eq!(focus(cx), HomeFocus::Card { row, index: 0 });
+    }
+
+    /// A press on a card while the dock has focus tunes the card.
+    #[gpui::test]
+    fn a_click_on_a_card_takes_focus_from_the_dock(cx: &mut TestAppContext) {
+        let (window, _catalog) = docked_home(cx, RecordingHost::new(FormFactor::Desktop));
+        enter_dock(cx, window);
+        let card = find(cx, window, |hit| hit == Some(HitTarget::Home(FIRST)));
+        click(cx, window, card);
+        assert!(!dock_focused(cx, window));
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.home.focus(), FIRST);
+                assert!(!view.playback.attempted(&Command::Fullscreen));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_carrier_sheet_takes_back_and_channel_keys(cx: &mut TestAppContext) {
+        let window = docked(cx, FormFactor::Desktop);
+        let _catalog = load_events(cx, window);
+        switch_to_home(cx, window);
+        // The first card is on two services: Right reaches its "+1".
+        remote(cx, window, HostKey::Arrow(Direction::Right));
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(
+            focus,
+            HomeFocus::More {
+                row: HomeRow::NextUp,
+                index: 0
+            }
+        );
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(layer(cx, window), Layer::Carriers);
+
+        remote(cx, window, HostKey::Channel(ChannelDirection::Next));
+        cx.simulate_keystrokes(window.into(), "ctrl-down");
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.playback.zapped(), "the sheet swallows Channel keys");
+            })
+            .unwrap();
+        assert_eq!(layer(cx, window), Layer::Carriers);
+
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(layer(cx, window), Layer::Screen);
+        assert_eq!(shown(cx, window), Shown::Home);
+    }
+
+    #[gpui::test]
+    fn the_carrier_sheet_closes_from_its_close_button(cx: &mut TestAppContext) {
+        let window = surface(cx, FormFactor::Desktop, (1280., 720.));
+        let _catalog = load_events(cx, window);
+        switch_to_home(cx, window);
+        let more = find(cx, window, |hit| {
+            matches!(hit, Some(HitTarget::Home(HomeFocus::More { .. })))
+        });
+        click(cx, window, more);
+        assert_eq!(layer(cx, window), Layer::Carriers);
+        let close = find(cx, window, |hit| {
+            hit == Some(HitTarget::Carrier(crate::guide_view::CarrierHit::Close))
+        });
+        click(cx, window, close);
+        assert_eq!(layer(cx, window), Layer::Screen);
+    }
+
+    fn drag(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        from: gpui::Point<gpui::Pixels>,
+        to: gpui::Point<gpui::Pixels>,
+    ) {
+        let events = [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Default::default(),
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: to,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+        ];
+        for event in events {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    /// A window point inside what Home paints at `rect`, in Home's region:
+    /// a quarter in from its left, clear of a card's "+N" chip, and halfway
+    /// down.
+    fn painted(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        rect: impl FnOnce(crate::guide_view::Layout, &sparrow_tv_guide::home::HomeScreen) -> [f32; 4],
+    ) -> gpui::Point<gpui::Pixels> {
+        window
+            .update(cx, |view, window, _| {
+                let layout = view.layout(window);
+                let guide = layout.region(layout.m.guide);
+                let [left, top, ..] = crate::guide_view::home::region(guide);
+                let [x, y, width, height] = rect(guide, &view.home);
+                point(
+                    px((guide.origin[0] + left + x + width / 4.) * layout.unit),
+                    px((guide.origin[1] + top + y + height / 2.) * layout.unit),
+                )
+            })
+            .unwrap()
+    }
+
+    /// Where a Next up card is painted.
+    fn painted_card(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        index: usize,
+    ) -> gpui::Point<gpui::Pixels> {
+        painted(cx, window, |layout, home| {
+            crate::guide_view::home::card_rect(layout, home, 0, index)
+        })
+    }
+
+    fn pointer(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, event: PlatformInput) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn press(at: gpui::Point<gpui::Pixels>) -> PlatformInput {
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        })
+    }
+
+    fn release(at: gpui::Point<gpui::Pixels>) -> PlatformInput {
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Default::default(),
+            click_count: 1,
+        })
+    }
+
+    const SECOND: HomeFocus = HomeFocus::Card {
+        row: HomeRow::NextUp,
+        index: 1,
+    };
+
+    #[gpui::test]
+    fn a_click_on_a_card_tunes_and_a_drag_from_it_does_not(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Desktop, (1280., 720.));
+        let at = painted_card(cx, window, 1);
+        // A drag that ends on the card it began on is still no tap.
+        drag(cx, window, at, point(at.x + px(20.), at.y));
+        assert!(
+            sent_tunes(cx, &mut commands, false).is_empty(),
+            "a drag tunes nothing"
+        );
+
+        let at = painted_card(cx, window, 1);
+        click(cx, window, at);
+        let second = card_channel(cx, window, 1);
+        assert_eq!(sent_tunes(cx, &mut commands, true), [second]);
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, SECOND);
+    }
+
+    /// A phone's touch moves arrive as wheel travel, not as pointer moves,
+    /// so the release alone tells a drag from a tap.
+    #[gpui::test]
+    fn a_phone_tap_tunes_and_a_release_away_from_the_press_does_not(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Handheld, (915., 412.));
+        let at = painted_card(cx, window, 1);
+        pointer(cx, window, press(at));
+        pointer(cx, window, release(point(at.x + px(12.), at.y)));
+        assert!(
+            sent_tunes(cx, &mut commands, false).is_empty(),
+            "a drag tunes nothing"
+        );
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, FIRST);
+
+        pointer(cx, window, press(at));
+        pointer(cx, window, release(at));
+        let second = card_channel(cx, window, 1);
+        assert_eq!(sent_tunes(cx, &mut commands, true), [second]);
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, SECOND);
+    }
+
+    /// A press holds the Event under it: when another Event takes the
+    /// card's place in the same catalog, or a new catalog arrives, before
+    /// the release, nothing tunes.
+    #[gpui::test]
+    fn a_tap_whose_card_changed_under_it_tunes_nothing(cx: &mut TestAppContext) {
+        let channels = [
+            (ORBIT, event("Alpha FC", "Beta FC", 5)),
+            (TIDE, event("Gamma FC", "Delta FC", 6)),
+            (ORBIT, event("Epsilon FC", "Zeta FC", 7)),
+        ]
+        .map(|(group, name)| (group.to_owned(), name));
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes_on(cx, FormFactor::Desktop, (1280., 720.), &channels);
+        let at = painted_card(cx, window, 1);
+        let held = card_channel(cx, window, 1);
+        pointer(cx, window, press(at));
+        // Hiding the held Event's group, in the same catalog, moves the next
+        // Event into its place.
+        window
+            .update(cx, |view, _, cx| {
+                let generation = view.home.generation();
+                view.set_group_exclusions([TIDE.to_owned()].into());
+                view.sync_view(cx);
+                assert_eq!(view.home.generation(), generation);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let moved_in = card_channel(cx, window, 1);
+        assert_ne!(moved_in, held);
+        pointer(cx, window, release(at));
+        assert!(
+            sent_tunes(cx, &mut commands, false).is_empty(),
+            "another Event took the card's place"
+        );
+
+        // Unchanged, the same press tunes.
+        pointer(cx, window, press(at));
+        pointer(cx, window, release(at));
+        assert_eq!(sent_tunes(cx, &mut commands, true), [moved_in]);
+
+        // The same Events in a newer catalog.
+        pointer(cx, window, press(at));
+        let _newer = load_m3u(cx, window, &channels, true);
+        pointer(cx, window, release(at));
+        assert!(sent_tunes(cx, &mut commands, false).is_empty());
+        assert_eq!(
+            feedback(cx, window),
+            None,
+            "the catalog changed under the press"
+        );
+    }
+
+    /// A Home surface on the Events of [`load_events`], whose catalog's
+    /// playback runner takes the commands the surface sends.
+    fn surface_taking_tunes(
+        cx: &mut TestAppContext,
+        form: FormFactor,
+        size: (f32, f32),
+    ) -> (
+        WindowHandle<GuideSurface>,
+        tempfile::TempDir,
+        tokio::sync::mpsc::Receiver<Command>,
+    ) {
+        surface_taking_tunes_on(cx, form, size, &events())
+    }
+
+    /// A Home surface on `channels`, whose catalog's playback runner takes
+    /// the commands the surface sends.
+    fn surface_taking_tunes_on(
+        cx: &mut TestAppContext,
+        form: FormFactor,
+        size: (f32, f32),
+        channels: &[(String, String)],
+    ) -> (
+        WindowHandle<GuideSurface>,
+        tempfile::TempDir,
+        tokio::sync::mpsc::Receiver<Command>,
+    ) {
+        // A tune's lookup runs on the catalog worker's runtime, which wakes
+        // the surface's task from its own thread.
+        cx.executor().allow_parking();
+        let (directory, installed) = fixture_catalog(channels);
+        let (runner, commands) = TvPlaybackRunner::taking_commands();
+        let catalog = Arc::new(Catalog::attached(Arc::clone(&installed), runner));
+        let window = launch_on(cx, RecordingHost::new(form), size, catalog);
+        show_catalog(cx, window, &installed, true);
+        (window, directory, commands)
+    }
+
+    /// The Channels of the tunes the runner took, waiting a moment for the
+    /// catalog's query when `expected`.
+    fn sent_tunes(
+        cx: &mut TestAppContext,
+        commands: &mut tokio::sync::mpsc::Receiver<Command>,
+        expected: bool,
+    ) -> Vec<ChannelId> {
+        let mut tunes = Vec::new();
+        for _ in 0..if expected { 400 } else { 40 } {
+            cx.run_until_parked();
+            while let Ok(command) = commands.try_recv() {
+                if let Command::Tune { target, .. } = command {
+                    tunes.push(target.channel);
+                }
+            }
+            if !tunes.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        tunes
+    }
+
+    fn select(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        channel: Option<&ChannelId>,
+        phase: TvPlaybackPhase,
+    ) {
+        window
+            .update(cx, |view, _, cx| {
+                let mut snapshot = playing_snapshot(false, phase);
+                if let Some(channel) = channel {
+                    snapshot.selected.as_mut().unwrap().channel = channel.clone();
+                }
+                view.playback_update(snapshot, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn mode(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> PocketMode {
+        window.update(cx, |view, _, _| view.pocket_mode()).unwrap()
+    }
+
+    const PORTRAIT: (f32, f32) = (412., 915.);
+
+    /// A portrait phone opens Watch when the viewer tunes from Home, as
+    /// from the Guide and Search: the owner acknowledges no command, so
+    /// Watch shows whatever is selected until the owner switches.
+    #[gpui::test]
+    fn a_portrait_phone_opens_watch_when_a_card_tunes(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Handheld, PORTRAIT);
+        // Another Channel plays.
+        select(cx, window, None, TvPlaybackPhase::Playing);
+        let channel = first_channel(cx, window);
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(mode(cx, window), PocketMode::Watch);
+        assert_eq!(sent_tunes(cx, &mut commands, true), [channel]);
+    }
+
+    /// The Guide and Search open Watch by the same rule as Home's cards.
+    #[gpui::test]
+    fn the_guide_and_search_open_watch_when_they_tune(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Handheld, PORTRAIT);
+        select(cx, window, None, TvPlaybackPhase::Playing);
+        let channel = first_channel(cx, window);
+        window
+            .update(cx, |view, _, cx| {
+                view.show(Shown::Guide, cx);
+                assert!(view.screen.set_focus(ScreenFocus::Board(
+                    sparrow_tv_guide::now_focus::NowFocus::Channel(0)
+                )));
+                assert!(view.guide_tune(false, cx));
+            })
+            .unwrap();
+        assert_eq!(mode(cx, window), PocketMode::Watch, "the Guide");
+        assert_eq!(sent_tunes(cx, &mut commands, true).len(), 1);
+
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.pocket.leave_watch(PocketMode::Watch));
+                let generation = view.screen.generation().unwrap();
+                view.search_tune(
+                    sparrow_tv_guide::search::SearchTune {
+                        generation,
+                        channel: channel.clone(),
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        assert_eq!(mode(cx, window), PocketMode::Watch, "Search");
+        assert_eq!(sent_tunes(cx, &mut commands, true), [channel]);
+    }
+
+    /// Of two cards activated before either lookup completes, only the
+    /// second is tuned: the viewer's last choice wins.
+    #[gpui::test]
+    fn of_two_cards_activated_at_once_only_the_second_tunes(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Desktop, (1280., 720.));
+        let [first, second] = [0, 1].map(|index| card_channel(cx, window, index));
+        assert_ne!(first, second);
+        window
+            .update(cx, |view, window, cx| {
+                activate_card(view, window, cx, 0);
+                activate_card(view, window, cx, 1);
+            })
+            .unwrap();
+        assert_eq!(sent_tunes(cx, &mut commands, true), [second]);
+        assert!(sent_tunes(cx, &mut commands, false).is_empty());
+    }
+
+    /// Opening a Carrier sheet chooses nothing yet, so a tune whose lookup
+    /// still runs is sent, as a Guide tune is when Search opens after it.
+    #[gpui::test]
+    fn opening_a_carrier_sheet_keeps_an_earlier_tune(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Desktop, (1280., 720.));
+        let later = card_channel(cx, window, 1);
+        window
+            .update(cx, |view, window, cx| {
+                activate_card(view, window, cx, 1);
+                assert!(view.home.set_focus(HomeFocus::More {
+                    row: HomeRow::NextUp,
+                    index: 0,
+                }));
+                view.home_key(ScreenKey::Activate, window, cx);
+            })
+            .unwrap();
+        assert_eq!(layer(cx, window), Layer::Carriers);
+        assert_eq!(sent_tunes(cx, &mut commands, true), [later]);
+    }
+
+    /// A Carrier that is stopping or failed is not playing: it does not
+    /// take the card's tune from the default member. A playing one does.
+    #[gpui::test]
+    fn only_a_playing_carrier_chooses_the_member_a_card_tunes(cx: &mut TestAppContext) {
+        let failed = TvPlaybackPhase::Failed {
+            failure: sparrow_installed_playback::tv::TvPlaybackFailure::SourceUnavailable,
+            can_restart: true,
+        };
+        for phase in [TvPlaybackPhase::Stopping, failed, TvPlaybackPhase::Playing] {
+            let (window, _catalog, mut commands) =
+                surface_taking_tunes(cx, FormFactor::Television, (1920., 1080.));
+            let (default, other) = window
+                .update(cx, |view, _, _| {
+                    let card = view.home.card(HomeRow::NextUp, 0).unwrap();
+                    let member = |entry: usize| card.entries()[entry].members()[0].channel().id();
+                    assert_eq!(card.default_member().unwrap().channel().id(), member(0));
+                    (member(0).clone(), member(1).clone())
+                })
+                .unwrap();
+            select(cx, window, Some(&other), phase);
+            remote(cx, window, HostKey::Activate);
+            let tuned = if phase == TvPlaybackPhase::Playing {
+                &other
+            } else {
+                &default
+            };
+            assert_eq!(
+                sent_tunes(cx, &mut commands, true),
+                std::slice::from_ref(tuned),
+                "{phase:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_selected_channels_card_shows_watch_on_a_portrait_phone_without_a_tune(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Handheld, PORTRAIT);
+        let channel = first_channel(cx, window);
+        select(cx, window, Some(&channel), TvPlaybackPhase::Playing);
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(mode(cx, window), PocketMode::Watch);
+        assert!(sent_tunes(cx, &mut commands, false).is_empty());
+    }
+
+    /// The commands the runner took, by kind.
+    fn sent_commands(
+        cx: &mut TestAppContext,
+        commands: &mut tokio::sync::mpsc::Receiver<Command>,
+    ) -> Vec<std::mem::Discriminant<Command>> {
+        let mut sent = Vec::new();
+        for _ in 0..40 {
+            cx.run_until_parked();
+            while let Ok(command) = commands.try_recv() {
+                sent.push(std::mem::discriminant(&command));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        sent
+    }
+
+    /// `(selected, Stopping)` is the owner switching to that Channel, which
+    /// it starts once the old session stops. Its card sends nothing, since
+    /// the owner turns a same-Channel tune into Fullscreen
+    /// (`a_tune_of_the_channel_being_switched_to_fills_the_screen` pins the
+    /// owner's side), and on a portrait phone shows Watch.
+    #[gpui::test]
+    fn the_card_of_the_channel_being_switched_to_sends_nothing(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Television, (1920., 1080.));
+        let channel = first_channel(cx, window);
+        select(cx, window, Some(&channel), TvPlaybackPhase::Stopping);
+        remote(cx, window, HostKey::Activate);
+        assert!(sent_commands(cx, &mut commands).is_empty());
+
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Handheld, PORTRAIT);
+        let channel = first_channel(cx, window);
+        select(cx, window, Some(&channel), TvPlaybackPhase::Stopping);
+        remote(cx, window, HostKey::Activate);
+        assert!(sent_commands(cx, &mut commands).is_empty());
+        assert_eq!(mode(cx, window), PocketMode::Watch);
+    }
+
+    /// A card activated while another card's lookup runs supersedes it,
+    /// even when it sends nothing itself.
+    #[gpui::test]
+    fn an_activation_that_sends_nothing_still_drops_an_earlier_lookup(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Handheld, PORTRAIT);
+        let playing = card_channel(cx, window, 0);
+        select(cx, window, Some(&playing), TvPlaybackPhase::Playing);
+        window
+            .update(cx, |view, window, cx| {
+                activate_card(view, window, cx, 1);
+                activate_card(view, window, cx, 0);
+            })
+            .unwrap();
+        assert_eq!(mode(cx, window), PocketMode::Watch);
+        assert!(sent_tunes(cx, &mut commands, false).is_empty());
+    }
+
+    /// The selected Channel's failure is shown again, never tuned over.
+    #[gpui::test]
+    fn the_failed_channels_card_shows_its_failure(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Television, (1920., 1080.));
+        let channel = first_channel(cx, window);
+        let failed = || TvPlaybackPhase::Failed {
+            failure: sparrow_installed_playback::tv::TvPlaybackFailure::SourceUnavailable,
+            can_restart: true,
+        };
+        select(cx, window, Some(&channel), failed());
+        remote(cx, window, HostKey::Activate);
+        let mut sent = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            sent.push(std::mem::discriminant(&command));
+        }
+        assert_eq!(sent, [std::mem::discriminant(&Command::Fullscreen)]);
+        assert!(sent_tunes(cx, &mut commands, false).is_empty());
+
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes(cx, FormFactor::Handheld, PORTRAIT);
+        let channel = first_channel(cx, window);
+        select(cx, window, Some(&channel), failed());
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(mode(cx, window), PocketMode::Watch);
+        assert!(sent_tunes(cx, &mut commands, false).is_empty());
+    }
+
+    /// Four Events in Next up, which a phone cannot show at once, one
+    /// started and one Later.
+    fn load_four(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> tempfile::TempDir {
+        let channels: Vec<_> = (0..4)
+            .map(|index| {
+                (
+                    ORBIT.to_owned(),
+                    event(&format!("Team{index} FC"), "Rival FC", 5 + index),
+                )
+            })
+            .chain([
+                (ORBIT.to_owned(), event("Early FC", "Rival FC", -10)),
+                (ORBIT.to_owned(), event("Late FC", "Rival FC", 180)),
+            ])
+            .collect();
+        load_m3u(cx, window, &channels, true)
+    }
+
+    /// What Home's hit test finds at a point in Home's own region.
+    fn home_hit(view: &GuideSurface, window: &gpui::Window, [x, y]: [f32; 2]) -> Option<HomeFocus> {
+        let layout = view.layout(window);
+        let guide = layout.region(layout.m.guide);
+        let [left, top, ..] = crate::guide_view::home::region(guide);
+        crate::guide_view::home::hit(guide, &view.home, [x + left, y + top])
+    }
+
+    #[gpui::test]
+    fn presses_beside_below_or_left_of_what_home_draws_hit_nothing(cx: &mut TestAppContext) {
+        let window = launch(cx, RecordingHost::new(FormFactor::Handheld), (915., 412.));
+        let _catalog = load_four(cx, window);
+        window
+            .update(cx, |view, window, _| {
+                let layout = view.layout(window);
+                let guide = layout.region(layout.m.guide);
+                let metrics = crate::guide_view::home::metrics(guide);
+                // The row scrolled by exactly one card draws from its second.
+                assert!(view.home.scroll_row_by(HomeRow::NextUp, metrics.card_pitch));
+                assert_eq!(view.home.rows()[1].first, 1.);
+                let [gutter, card_top, _, card_height] =
+                    crate::guide_view::home::card_rect(guide, &view.home, 1, 1);
+                let y = card_top + card_height / 2.;
+                assert!(home_hit(view, window, [gutter + 2., y]).is_some());
+                // The first card is off screen to the left: neither the
+                // gutter nor the picture column beside Home reaches it.
+                assert_eq!(home_hit(view, window, [1., y]), None);
+                assert_eq!(home_hit(view, window, [-20., y]), None);
+                // Below Home's region nothing of it is drawn, though the
+                // next row's card runs on there.
+                let [_, later_top, _, later_height] =
+                    crate::guide_view::home::card_rect(guide, &view.home, 2, 0);
+                let below = (metrics.height + 1.).max(later_top + 1.);
+                assert!(below < later_top + later_height, "{below} {later_top}");
+                assert_eq!(home_hit(view, window, [gutter + 2., below]), None);
+                let region = crate::guide_view::home::region(guide);
+                let guide_point = [gutter + 2., below + region[1]];
+                assert_eq!(
+                    crate::guide_view::home::row_hit(guide, &view.home, guide_point),
+                    None
+                );
+            })
+            .unwrap();
+        // The lower row's card is drawn, running on below Home's region.
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        let (unit, region_bottom) = window
+            .update(cx, |view, window, _| {
+                let layout = view.layout(window);
+                let guide = layout.region(layout.m.guide);
+                let [_, top, _, height] = crate::guide_view::home::region(guide);
+                (layout.unit, (guide.origin[1] + top + height) * layout.unit)
+            })
+            .unwrap();
+        let Some(card) = painted_bounds(cx, window, crate::guide_view::home::card_selector(2, 0))
+        else {
+            return;
+        };
+        assert!(f32::from(card.top()) < region_bottom - unit);
+        assert!(f32::from(card.bottom()) > region_bottom);
+    }
+
+    /// Where the element of a debug selector was painted, in window pixels.
+    /// GPUI records it only where its debug assertions are on.
+    fn painted_bounds(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        selector: String,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let bounds =
+            gpui::VisualTestContext::from_window(window.into(), cx).debug_bounds(selector.leak());
+        assert!(
+            bounds.is_some() || !cfg!(debug_assertions),
+            "the element is drawn"
+        );
+        bounds
+    }
+
+    /// Home's scroll offset and each row's first card.
+    fn home_scroll(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> Vec<f32> {
+        window
+            .update(cx, |view, _, _| {
+                std::iter::once(view.home.scroll_offset())
+                    .chain(view.home.rows().iter().map(|row| row.first))
+                    .collect()
+            })
+            .unwrap()
+    }
+
+    fn wheel(at: gpui::Point<gpui::Pixels>, [x, y]: [f32; 2]) -> PlatformInput {
+        PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        })
+    }
+
+    /// Points the pointer finds nothing at, outside Home's region and in
+    /// it, with Home's region in window pixels as `[left, top, right,
+    /// bottom]`.
+    fn empty_points(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) -> (Vec<[f32; 2]>, gpui::Point<gpui::Pixels>, [f32; 4]) {
+        window
+            .update(cx, |view, window, _| {
+                let size = window.viewport_size();
+                let mut points = Vec::new();
+                for y in (0..f32::from(size.height) as i32).step_by(6) {
+                    for x in (0..f32::from(size.width) as i32).step_by(6) {
+                        let at = point(px(x as f32), px(y as f32));
+                        if view.hit_test(window, at).is_none() {
+                            points.push(at);
+                        }
+                    }
+                }
+                let (inside, outside): (Vec<_>, Vec<_>) = points
+                    .into_iter()
+                    .partition(|at| view.over_home(window, *at));
+                let layout = view.layout(window);
+                let guide = layout.region(layout.m.guide);
+                let [left, top, width, height] = crate::guide_view::home::region(guide);
+                let [x, y] = [guide.origin[0] + left, guide.origin[1] + top];
+                let home = [x, y, x + width, y + height].map(|edge| edge * layout.unit);
+                let outside = outside
+                    .into_iter()
+                    .map(|at| [f32::from(at.x), f32::from(at.y)])
+                    .collect();
+                (outside, inside[inside.len() / 2], home)
+            })
+            .unwrap()
+    }
+
+    /// The middle one of `points` that `wanted` accepts.
+    fn one_of(points: &[[f32; 2]], wanted: impl Fn([f32; 2]) -> bool, region: &str) -> [f32; 2] {
+        let matching: Vec<_> = points.iter().copied().filter(|at| wanted(*at)).collect();
+        assert!(!matching.is_empty(), "no empty point in {region}");
+        matching[matching.len() / 2]
+    }
+
+    /// Outside Home's region, in the picture column of a short landscape
+    /// phone, the gap under its toolbar or a bottom inset, a drag or wheel
+    /// travel leaves Home's scroll alone; inside it, they scroll Home.
+    #[gpui::test]
+    fn only_gestures_in_homes_region_scroll_it(cx: &mut TestAppContext) {
+        // A phone takes drags as wheel travel.
+        let window = launch(cx, RecordingHost::new(FormFactor::Handheld), (915., 412.));
+        let _catalog = load_four(cx, window);
+        window
+            .update(cx, |view, window, cx| {
+                let insets = crate::host::Insets {
+                    bottom: 40.,
+                    ..Default::default()
+                };
+                view.host_event(HostEvent::Insets(insets), window, cx);
+                view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (outside, inside, [left, top, right, bottom]) = empty_points(cx, window);
+        let across = |x: f32| x > left && x < right;
+        let along = |y: f32| y > top && y < bottom;
+        let beside = one_of(
+            &outside,
+            |[x, y]| x < left && along(y),
+            "the picture column",
+        );
+        // The sample row just above Home's top, under the toolbar.
+        let under = |y: f32| y < top && y >= top - 6.;
+        let gap = one_of(
+            &outside,
+            |[x, y]| under(y) && across(x),
+            "the gap under the toolbar",
+        );
+        let below = one_of(
+            &outside,
+            |[x, y]| y > bottom && across(x),
+            "the bottom inset",
+        );
+        let before = home_scroll(cx, window);
+        for [x, y] in [beside, gap, below] {
+            pointer(cx, window, wheel(point(px(x), px(y)), [-90., -90.]));
+            assert_eq!(home_scroll(cx, window), before, "at {x}, {y}");
+        }
+        pointer(cx, window, wheel(inside, [0., -90.]));
+        assert_ne!(home_scroll(cx, window), before, "inside, travel scrolls");
+
+        // A desktop window drags with the mouse: from the gap under the
+        // toolbar nothing moves.
+        let window = launch(cx, RecordingHost::new(FormFactor::Desktop), (1280., 560.));
+        let _catalog = load_four(cx, window);
+        let (outside, inside, [left, top, right, _]) = empty_points(cx, window);
+        let before = home_scroll(cx, window);
+        let [x, y] = one_of(
+            &outside,
+            |[x, y]| y < top && y >= top - 6. && x > left && x < right,
+            "the gap under the toolbar",
+        );
+        let gap = point(px(x), px(y));
+        let up = |at: gpui::Point<gpui::Pixels>| point(at.x, at.y - px(90.));
+        drag(cx, window, gap, up(gap));
+        pointer(cx, window, wheel(gap, [0., -90.]));
+        assert_eq!(home_scroll(cx, window), before, "at {gap:?}");
+        drag(cx, window, inside, up(inside));
+        assert_ne!(home_scroll(cx, window), before, "inside, a drag scrolls");
+    }
+
+    /// One Event on Carriers of one service a minute apart, one per quality
+    /// prefix, so its one entry's chips each name their own start.
+    fn one_service(qualities: &[&str]) -> Vec<(String, String)> {
+        qualities
+            .iter()
+            .enumerate()
+            .map(|(index, quality)| {
+                let name = event("Alpha FC", "Beta FC", 5 + index as i64);
+                (
+                    ORBIT.to_owned(),
+                    name.replacen("| ", &format!("| {quality}"), 1),
+                )
+            })
+            .collect()
+    }
+
+    /// Opens a Next up card's Carrier sheet from its "+N" chip.
+    pub(in crate::guide_surface) fn open_carriers(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        index: usize,
+    ) {
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.home.set_focus(HomeFocus::More {
+                    row: HomeRow::NextUp,
+                    index,
+                }));
+            })
+            .unwrap();
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(layer(cx, window), Layer::Carriers);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+    }
+
+    fn chooser_focus(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) -> Option<(usize, usize)> {
+        window
+            .update(cx, |view, _, _| {
+                let (chooser, card) = view.home.chooser().unwrap();
+                chooser.position(card)
+            })
+            .unwrap()
+    }
+
+    /// Every chip the remote can focus is drawn where a press reaches it,
+    /// however many there are: on the TV five chips with their own starts
+    /// run past one line, on a tablet three do.
+    #[gpui::test]
+    fn every_chip_of_the_carrier_sheet_can_be_focused_and_pressed(cx: &mut TestAppContext) {
+        for (form, size, qualities) in [
+            (
+                FormFactor::Television,
+                (1920., 1080.),
+                &["", "SD: ", "HD: ", "FHD: ", "4K: "][..],
+            ),
+            (
+                FormFactor::Handheld,
+                (600., 900.),
+                &["", "HD: ", "4K: "][..],
+            ),
+        ] {
+            let window = launch(cx, RecordingHost::new(form), size);
+            let _catalog = load_m3u(cx, window, &one_service(qualities), true);
+            open_carriers(cx, window, 0);
+            let members = window
+                .update(cx, |view, _, _| {
+                    let (_, card) = view.home.chooser().unwrap();
+                    assert_eq!(card.entries().len(), 1, "one service");
+                    assert!(card.entries()[0].mixed_starts());
+                    card.entries()[0].members().len()
+                })
+                .unwrap();
+            assert_eq!(members, qualities.len(), "{size:?}");
+            // The sheet opens on the highest quality, the last chip; the
+            // remote reaches each chip in turn, and each is under a press.
+            assert_eq!(chooser_focus(cx, window), Some((0, members - 1)));
+            for _ in 1..members {
+                remote(cx, window, HostKey::Arrow(Direction::Left));
+            }
+            for member in 0..members {
+                if member > 0 {
+                    remote(cx, window, HostKey::Arrow(Direction::Right));
+                }
+                assert_eq!(chooser_focus(cx, window), Some((0, member)), "{size:?}");
+                // A press on the chip, drawn inside the sheet, reaches it.
+                find(cx, window, |hit| {
+                    hit == Some(HitTarget::Carrier(CarrierHit::Member(0, member)))
+                });
+            }
+        }
+    }
+
+    /// The member whose chip is drawn nearest below `at`, straight down.
+    fn chip_below(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        at: gpui::Point<gpui::Pixels>,
+        from: usize,
+    ) -> Option<usize> {
+        window
+            .update(cx, |view, window, _| {
+                (1..200).find_map(|step| {
+                    let below = point(at.x, at.y + px(step as f32 * 2.));
+                    match view.hit_test(window, below) {
+                        Some(HitTarget::Carrier(CarrierHit::Member(0, member)))
+                            if member != from =>
+                        {
+                            Some(member)
+                        }
+                        _ => None,
+                    }
+                })
+            })
+            .unwrap()
+    }
+
+    /// Up and Down move by drawn line inside an entry whose chips wrap:
+    /// Down from the first line focuses the chip drawn right under it, and
+    /// Up from there returns, then reaches the close button.
+    #[gpui::test]
+    fn up_and_down_move_by_drawn_line_across_wrapped_chips(cx: &mut TestAppContext) {
+        let qualities = ["", "SD: ", "HD: ", "FHD: ", "4K: "];
+        let window = launch(
+            cx,
+            RecordingHost::new(FormFactor::Television),
+            (1920., 1080.),
+        );
+        let _catalog = load_m3u(cx, window, &one_service(&qualities), true);
+        open_carriers(cx, window, 0);
+        for _ in 1..qualities.len() {
+            remote(cx, window, HostKey::Arrow(Direction::Left));
+        }
+        assert_eq!(chooser_focus(cx, window), Some((0, 0)));
+        let first = find(cx, window, |hit| {
+            hit == Some(HitTarget::Carrier(CarrierHit::Member(0, 0)))
+        });
+        let below = chip_below(cx, window, first, 0).expect("the chips wrap");
+        assert!(below > 1, "the first line holds more than one chip");
+        remote(cx, window, HostKey::Arrow(Direction::Down));
+        assert_eq!(chooser_focus(cx, window), Some((0, below)));
+        remote(cx, window, HostKey::Arrow(Direction::Up));
+        assert_eq!(chooser_focus(cx, window), Some((0, 0)));
+        remote(cx, window, HostKey::Arrow(Direction::Up));
+        assert_eq!(chooser_focus(cx, window), None, "the close button");
+    }
+
+    const SERVICES: usize = 20;
+
+    /// Two Events in Next up, each on more services than a Carrier sheet
+    /// shows at once.
+    fn many_services() -> Vec<(String, String)> {
+        ["Alpha FC", "Gamma FC"]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(at, home)| {
+                (0..SERVICES).map(move |service| {
+                    (
+                        format!("Service{service} XYZ SE"),
+                        event(home, "Rival FC", 5 + at as i64),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// What the Carrier sheet's hit test finds at a point in the sheet area.
+    fn sheet_hit(
+        view: &GuideSurface,
+        window: &gpui::Window,
+        point: [f32; 2],
+    ) -> Option<CarrierHit> {
+        let layout = view.layout(window);
+        let sheet = layout.region(layout.m.sheet);
+        let (_, card) = view.home.chooser()?;
+        crate::guide_view::carrier_sheet_hit(sheet, card, &view.carrier_viewport, point)
+    }
+
+    #[gpui::test]
+    fn a_closed_carrier_sheet_forgets_its_scroll(cx: &mut TestAppContext) {
+        let window = launch(cx, RecordingHost::new(FormFactor::Desktop), (1920., 1080.));
+        let _catalog = load_m3u(cx, window, &many_services(), true);
+        open_carriers(cx, window, 0);
+        assert_eq!(chooser_focus(cx, window), Some((0, 0)));
+        // The wheel takes the first sheet's list down, away from its focus.
+        window
+            .update(cx, |view, _, _| view.carrier_viewport.scroll(8.))
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let close = find(cx, window, |hit| {
+            hit == Some(HitTarget::Carrier(CarrierHit::Close))
+        });
+        click(cx, window, close);
+        assert_eq!(layer(cx, window), Layer::Screen);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        // The next card's sheet, opened by pointer, shows its own focus.
+        let more = find(cx, window, |hit| {
+            hit == Some(HitTarget::Home(HomeFocus::More {
+                row: HomeRow::NextUp,
+                index: 1,
+            }))
+        });
+        click(cx, window, more);
+        assert_eq!(layer(cx, window), Layer::Carriers);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(chooser_focus(cx, window), Some((0, 0)));
+        find(cx, window, |hit| {
+            hit == Some(HitTarget::Carrier(CarrierHit::Member(0, 0)))
+        });
+    }
+
+    #[gpui::test]
+    fn the_carrier_sheet_hits_only_what_it_draws(cx: &mut TestAppContext) {
+        let window = launch(
+            cx,
+            RecordingHost::new(FormFactor::Television),
+            (1920., 1080.),
+        );
+        let _catalog = load_m3u(cx, window, &many_services(), true);
+        open_carriers(cx, window, 0);
+        window
+            .update(cx, |view, window, _| {
+                let layout = view.layout(window);
+                let sheet = layout.region(layout.m.sheet);
+                let x = sheet.width - sheet.sheet_width() / 2.;
+                // The last entry in sight is cut by the sheet's bottom: it is
+                // drawn there, so a press there reaches it, and below the
+                // sheet nothing does.
+                let bottom = sheet.height - 2.;
+                let Some(CarrierHit::Member(last, 0)) = sheet_hit(view, window, [x, bottom]) else {
+                    panic!("an entry at the sheet's bottom");
+                };
+                assert!(last + 1 < SERVICES, "more entries follow below the sheet");
+                assert_eq!(sheet_hit(view, window, [x, sheet.height + 20.]), None);
+            })
+            .unwrap();
+    }
+
+    /// The entry the sheet's bottom cuts is drawn there, and a press on
+    /// its visible part chooses it. At this window's height the sheet's
+    /// bottom falls inside an entry.
+    #[gpui::test]
+    fn the_carrier_sheets_cut_entry_is_drawn_and_takes_a_press(cx: &mut TestAppContext) {
+        let (window, _catalog, mut commands) =
+            surface_taking_tunes_on(cx, FormFactor::Desktop, (1920., 1000.), &many_services());
+        open_carriers(cx, window, 0);
+        let (last, channel, unit, sheet_bottom, at) = window
+            .update(cx, |view, window, _| {
+                let layout = view.layout(window);
+                let sheet = layout.region(layout.m.sheet);
+                let x = sheet.width - sheet.sheet_width() / 2.;
+                let y = sheet.height - 2.;
+                let Some(CarrierHit::Member(last, 0)) = sheet_hit(view, window, [x, y]) else {
+                    panic!("an entry at the sheet's bottom");
+                };
+                let (_, card) = view.home.chooser().unwrap();
+                let channel = card.entries()[last].members()[0].channel().id().clone();
+                let [left, top] = sheet.origin;
+                let bottom = (top + sheet.height) * layout.unit;
+                let at = point(px((left + x) * layout.unit), px((top + y) * layout.unit));
+                (last, channel, layout.unit, bottom, at)
+            })
+            .unwrap();
+        // Where GPUI records painted bounds, the entry is drawn across the
+        // sheet's bottom, under the point pressed below.
+        if let Some(entry) =
+            painted_bounds(cx, window, crate::guide_view::carrier_entry_selector(last))
+        {
+            assert!(f32::from(entry.top()) < sheet_bottom - unit, "{entry:?}");
+            assert!(f32::from(entry.bottom()) > sheet_bottom, "{entry:?}");
+            assert!(entry.contains(&at), "{entry:?} {at:?}");
+        }
+        click(cx, window, at);
+        assert_eq!(sent_tunes(cx, &mut commands, true), [channel]);
+    }
+
+    /// Focus moved down a list of entries is revealed, however tall the
+    /// entries above it are.
+    #[gpui::test]
+    fn the_carrier_sheet_reveals_the_focused_entry(cx: &mut TestAppContext) {
+        let window = launch(
+            cx,
+            RecordingHost::new(FormFactor::Television),
+            (1920., 1080.),
+        );
+        let _catalog = load_m3u(cx, window, &many_services(), true);
+        open_carriers(cx, window, 0);
+        for entry in 1..SERVICES {
+            remote(cx, window, HostKey::Arrow(Direction::Down));
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            assert_eq!(chooser_focus(cx, window), Some((entry, 0)));
+            let layout = window
+                .update(cx, |view, window, _| view.layout(window))
+                .unwrap();
+            let sheet = layout.region(layout.m.sheet);
+            let x = sheet.width - sheet.sheet_width() / 2.;
+            // The whole entry is in view: hits at the top and bottom of it.
+            let rows: Vec<_> = (0..(sheet.height as usize))
+                .filter(|y| {
+                    window
+                        .update(cx, |view, window, _| {
+                            sheet_hit(view, window, [x, *y as f32])
+                                == Some(CarrierHit::Member(entry, 0))
+                        })
+                        .unwrap()
+                })
+                .collect();
+            assert!(rows.len() >= 119, "entry {entry} shows {} rows", rows.len());
+        }
+    }
+
+    /// The Carrier sheet stills what moves under it, as the other sheets do.
+    #[gpui::test]
+    fn an_open_carrier_sheet_holds_the_minute_the_toolbar_and_the_backdrop(
+        cx: &mut TestAppContext,
+    ) {
+        let window = launch(cx, RecordingHost::new(FormFactor::Desktop), (1280., 720.));
+        let _catalog = load_events(cx, window);
+        open_carriers(cx, window, 0);
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.toolbar_covered());
+                assert!(view.backdrop_paused());
+                let clock = view.now + TimeDelta::seconds(60);
+                view.minute_boundary(clock);
+                assert!(
+                    view.minute_tick.is_none(),
+                    "no minute animation under the sheet"
+                );
+                assert!(view.home.close_chooser());
+                assert!(!view.toolbar_covered());
+                assert!(!view.backdrop_paused());
+                view.minute_boundary(clock + TimeDelta::seconds(60));
+                assert!(view.minute_tick.is_some());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn fullscreen_closes_the_carrier_sheet(cx: &mut TestAppContext) {
+        let window = launch(cx, RecordingHost::new(FormFactor::Desktop), (1280., 720.));
+        let _catalog = load_events(cx, window);
+        open_carriers(cx, window, 0);
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!chooser_open(cx, window));
+        assert_ne!(layer(cx, window), Layer::Carriers);
+    }
+
+    fn chooser_open(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> bool {
+        window
+            .update(cx, |view, _, _| view.home.chooser().is_some())
+            .unwrap()
+    }
+
+    /// A catalog that failed to start before the surface was ever activated.
+    fn failed_before_activation(
+        cx: &mut TestAppContext,
+        host: std::rc::Rc<RecordingHost>,
+    ) -> WindowHandle<GuideSurface> {
+        let window = launch(cx, host, (1280., 720.));
+        window
+            .update(cx, |view, _, cx| {
+                view.catalog_update(None, crate::Phase::StartupFailed, 0, None, false, cx);
+                assert_eq!(view.activation, None);
+                assert_eq!(view.home.state(), HomeState::ReadFailed);
+                assert_eq!(view.home.focus(), HomeFocus::OpenGuide);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+    }
+
+    /// Open the guide, and Back, work on a surface whose catalog failed to
+    /// start before activation; nothing that needs the catalog does.
+    #[gpui::test]
+    fn open_the_guide_works_before_activation_after_a_failed_start(cx: &mut TestAppContext) {
+        let host = RecordingHost::new(FormFactor::Desktop);
+        let window = failed_before_activation(cx, host.clone());
+        assert_eq!(drawn(cx, window), "home");
+        host_event(
+            cx,
+            window,
+            HostEvent::Key {
+                key: HostKey::Activate,
+                held: false,
+            },
+        );
+        assert_eq!(drawn(cx, window), "guide");
+        escape(cx, window);
+        assert_eq!(drawn(cx, window), "home");
+
+        let button = painted(cx, window, |layout, home| {
+            crate::guide_view::home::button_bounds(layout, home).unwrap()
+        });
+        click(cx, window, button);
+        assert_eq!(drawn(cx, window), "guide");
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(drawn(cx, window), "home");
+        escape(cx, window);
+        assert_eq!(drawn(cx, window), "home");
+        assert_eq!(host.finishes(), 0, "Escape does not leave the app");
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(host.finishes(), 1);
+    }
+
+    /// The screen the surface last drew.
+    fn drawn(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> &'static str {
+        window
+            .update(cx, |view, _, _| view.catalog.guide.lock().unwrap().screen)
+            .unwrap()
+    }
+
+    fn escape(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+        let event = gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window
+            .update(cx, |view, window, cx| view.key(&event, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The shown screen's focused toolbar control, if any.
+    fn toolbar_focus(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) -> Option<ToolbarFocus> {
+        window
+            .update(cx, |view, _, _| match view.shown {
+                Shown::Home => match view.home.focus() {
+                    HomeFocus::Toolbar(control) => Some(control),
+                    _ => None,
+                },
+                Shown::Guide => match view.screen.focus() {
+                    ScreenFocus::Toolbar(control) => Some(control),
+                    _ => None,
+                },
+            })
+            .unwrap()
+    }
+
+    /// The compact toolbar's tools a pointer finds across the top of the
+    /// window.
+    fn drawn_tools(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) -> Vec<crate::guide_view::PocketTool> {
+        window
+            .update(cx, |view, window, _| {
+                let mut tools = Vec::new();
+                for y in (0..200).step_by(4) {
+                    for x in (0..412).step_by(4) {
+                        let at = point(px(x as f32), px(y as f32));
+                        if let Some(HitTarget::Tool(tool)) = view.hit_test(window, at)
+                            && !tools.contains(&tool)
+                        {
+                            tools.push(tool);
+                        }
+                    }
+                }
+                tools
+            })
+            .unwrap()
+    }
+
+    /// The compact toolbar's keys step only along the controls it draws:
+    /// Search and Sources on the Guide, which draws Choose groups where
+    /// Home draws the Switch, and Search, the Switch and Sources on Home.
+    #[gpui::test]
+    fn the_compact_toolbars_keys_reach_only_what_it_draws(cx: &mut TestAppContext) {
+        use ToolbarFocus::{Search, Sources, Switch};
+        let window = launch(cx, RecordingHost::new(FormFactor::Handheld), PORTRAIT);
+        let _catalog = load_events(cx, window);
+        for (screen, keyed) in [
+            (Shown::Home, [Search, Switch, Sources].as_slice()),
+            (Shown::Guide, [Search, Sources].as_slice()),
+        ] {
+            window
+                .update(cx, |view, _, cx| {
+                    view.show(screen, cx);
+                    assert!(view.set_toolbar_focus(Search));
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let drawn = drawn_tools(cx, window);
+            let mut walked = vec![Search];
+            for direction in [[Direction::Right; 3], [Direction::Left; 3]].concat() {
+                remote(cx, window, HostKey::Arrow(direction));
+                let focus = toolbar_focus(cx, window).expect("the toolbar keeps focus");
+                assert!(
+                    drawn.iter().any(|tool| tool.keyed() == Some(focus)),
+                    "{focus:?} is not drawn on {screen:?}"
+                );
+                if walked.last() != Some(&focus) {
+                    walked.push(focus);
+                }
+            }
+            let back: Vec<_> = keyed.iter().rev().skip(1).copied().collect();
+            assert_eq!(walked, [keyed, &back].concat(), "on {screen:?}");
+        }
+    }
+
+    /// Without the Switch, as on a tablet with a Channel docked, a populated
+    /// Home still reaches the Guide: Open the guide follows its last row.
+    #[gpui::test]
+    fn a_tablet_without_the_switch_opens_the_guide_from_below_the_rows(cx: &mut TestAppContext) {
+        let window = launch(cx, RecordingHost::new(FormFactor::Handheld), (600., 900.));
+        let _catalog = load_events(cx, window);
+        window
+            .update(cx, |view, window, cx| {
+                view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                let layout = view.layout(window);
+                view.sync_update_state(window, layout);
+                assert!(view.playback.docked());
+                assert!(!view.home.toolbar().contains(ToolbarFocus::Switch));
+                assert!(!view.screen.toolbar().contains(ToolbarFocus::Switch));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // By remote: Down from the last row, then Activate.
+        remote(cx, window, HostKey::Arrow(Direction::Down));
+        let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+        assert_eq!(focus, HomeFocus::OpenGuide);
+        remote(cx, window, HostKey::Activate);
+        assert_eq!(shown(cx, window), Shown::Guide);
+        host_event(cx, window, HostEvent::Back);
+        assert_eq!(shown(cx, window), Shown::Home);
+
+        // By pointer, at the button as painted.
+        let button = painted(cx, window, |layout, home| {
+            crate::guide_view::home::button_bounds(layout, home).unwrap()
+        });
+        click(cx, window, button);
+        assert_eq!(shown(cx, window), Shown::Guide);
+    }
+
+    /// An Events read the catalog worker cannot run leaves Home failed, with
+    /// Open the guide, not loading for ever.
+    #[gpui::test]
+    fn a_read_the_worker_cannot_run_fails_home(cx: &mut TestAppContext) {
+        let window = launch(cx, RecordingHost::new(FormFactor::Desktop), (1280., 720.));
+        let (_directory, installed) = fixture_catalog(&events());
+        window
+            .update(cx, |view, _, cx| {
+                view.home.catalog_status(&installed.core().status());
+                assert_eq!(view.home.state(), HomeState::Loading);
+                view.dispatch_home_reads(cx);
+                assert_eq!(view.home.state(), HomeState::ReadFailed);
+                assert!(view.home.offers_open_guide());
+            })
+            .unwrap();
+    }
+}

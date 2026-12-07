@@ -299,6 +299,17 @@ impl Catalog {
         }
     }
 
+    /// A catalog already open on `installed` with `runner` attached, for
+    /// tests that send real playback commands.
+    #[cfg(test)]
+    pub(crate) fn attached(installed: Arc<InstalledCatalog>, runner: TvPlaybackRunner) -> Self {
+        let catalog = Self::new(None);
+        catalog.ensure_worker();
+        assert!(catalog.state.catalog.set(installed).is_ok());
+        assert!(catalog.state.runner.set(runner).is_ok());
+        catalog
+    }
+
     pub(crate) fn playback(&self) -> Option<&dyn PlaybackHost> {
         self.state.playback.as_deref()
     }

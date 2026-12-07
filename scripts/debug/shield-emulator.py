@@ -20,7 +20,7 @@ APK = Path(__file__).resolve().parents[2] / "app/src-shield/android/app/build/ou
 def dump(adb):
     output = subprocess.check_output([*adb, "shell", "dumpsys", "activity", ACTIVITY,
                                       "--sparrow-guide"], text=True)
-    return next((line.strip() for line in output.splitlines() if "sparrow-shield-v3 " in line), "")
+    return next((line.strip() for line in output.splitlines() if "sparrow-shield-v4 " in line), "")
 
 
 def start(sdk, adb, port, gpu):

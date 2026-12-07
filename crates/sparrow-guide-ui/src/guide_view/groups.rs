@@ -10,7 +10,7 @@ use super::{
     close_button,
 };
 
-use super::layout::RowScroll;
+use super::layout::SheetViewport;
 
 const PADDING: f32 = 30.;
 const FILTER_Y: f32 = 116.;
@@ -22,32 +22,6 @@ const LIST_Y: f32 = 190.;
 const ROW_HEIGHT: f32 = 60.;
 const ROW_PITCH: f32 = ROW_HEIGHT + 4.;
 
-pub(in super::super) struct GroupViewport {
-    scroll: RowScroll,
-    /// Cleared by the scroll wheel; the next key press reveals focus again.
-    follow_focus: bool,
-}
-
-impl Default for GroupViewport {
-    fn default() -> Self {
-        Self {
-            scroll: RowScroll::default(),
-            follow_focus: true,
-        }
-    }
-}
-
-impl GroupViewport {
-    pub(in super::super) fn scroll(&mut self, rows: f32) {
-        self.scroll.advance(rows);
-        self.follow_focus = false;
-    }
-
-    pub(in super::super) fn follow_focus(&mut self) {
-        self.follow_focus = true;
-    }
-}
-
 fn capacity(layout: Layout) -> usize {
     ((layout.height - LIST_Y - 60.) / ROW_PITCH).floor().max(1.) as usize
 }
@@ -56,7 +30,7 @@ fn capacity(layout: Layout) -> usize {
 pub(in super::super) fn group_sheet_hit(
     layout: Layout,
     screen: &GuideScreen,
-    viewport: &GroupViewport,
+    viewport: &SheetViewport,
     [x, y]: [f32; 2],
 ) -> Option<GroupChooserFocus> {
     let chooser = screen.group_chooser()?;
@@ -132,21 +106,19 @@ pub(in super::super) fn group_filter_rect(
 pub(in super::super) fn group_sheet(
     layout: Layout,
     screen: &GuideScreen,
-    viewport: &mut GroupViewport,
+    viewport: &mut SheetViewport,
     editing: bool,
 ) -> Option<Div> {
     let Some(chooser) = screen.group_chooser() else {
-        viewport.scroll = RowScroll::default();
+        *viewport = SheetViewport::default();
         return None;
     };
     let focus = chooser.focus();
     let rows = chooser.matches().len() + 1;
     let capacity = capacity(layout);
-    viewport.scroll.reveal(
-        rows,
-        capacity,
-        focus.row().filter(|_| viewport.follow_focus),
-    );
+    viewport
+        .scroll
+        .reveal(rows, capacity, focus.row().filter(|_| viewport.following()));
     let first = viewport.scroll.first();
     let clipped = viewport.scroll.clipped(ROW_PITCH);
     let end = (first + capacity + 1 + usize::from(clipped > 0.)).min(rows);

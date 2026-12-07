@@ -20,7 +20,12 @@ pub(super) const TOOLBAR_HEIGHT: f32 = 58.;
 const TOOLBAR_GAP: f32 = 20.;
 pub(super) const UPDATE_PILL_WIDTH: f32 = 184.;
 pub(super) const UPDATE_PILL_RESERVED: f32 = UPDATE_PILL_WIDTH + TOOLBAR_GAP;
+/// One width for both of the Switch control's labels.
+const SWITCH_WIDTH: f32 = 132.;
+const SWITCH_RESERVED: f32 = SWITCH_WIDTH + TOOLBAR_GAP;
 const MIN_SEARCH_WIDTH_WITH_PILL: f32 = 220.;
+/// The narrowest Search field the Switch control may leave beside it.
+const MIN_SEARCH_WIDTH: f32 = 160.;
 const PREVIEW_TOP: f32 = 101.;
 const NO_GUIDE_DATA: &str = "No guide data. The channel still plays.";
 const UPDATE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>"#;
@@ -42,16 +47,24 @@ pub(crate) fn render(
         update_pill,
         update_badge,
         refresh,
+        home,
+        event,
     } = band;
+    let subject = match event {
+        Some(event) => Some((event.number, event.icon.as_ref(), event.service.as_str())),
+        None => shown.map(|preview| {
+            let family = &preview.family;
+            (family.number(), family_icon(family), family.title())
+        }),
+    };
+    let preview = match (event, shown) {
+        (Some(event), _) => Some(event_preview(layout, event, icons, docked)),
+        (None, Some(shown)) => Some(preview(layout, shown, minute, description, icons, docked)),
+        (None, None) => None,
+    };
     div()
         .when(!docked, |band| {
-            band.child(wave.enter(
-                layout,
-                poster(layout, shown.map(|preview| &preview.family), icons),
-                0.,
-                -52.,
-                0.,
-            ))
+            band.child(wave.enter(layout, poster(layout, subject, icons), 0., -52., 0.))
         })
         .child(wave.enter(
             layout,
@@ -65,19 +78,14 @@ pub(crate) fn render(
                 update_pill,
                 update_badge,
                 refresh,
+                if home { "Guide" } else { "Home" },
             ),
             42.,
             0.,
             -30.,
         ))
-        .when_some(shown, |band, shown| {
-            band.child(wave.enter(
-                layout,
-                preview(layout, shown, minute, description, icons, docked),
-                84.,
-                0.,
-                22.,
-            ))
+        .when_some(preview, |band, preview| {
+            band.child(wave.enter(layout, preview, 84., 0., 22.))
         })
 }
 
@@ -85,6 +93,28 @@ pub(crate) fn render(
 fn poster_size(layout: Layout) -> (f32, f32) {
     let [_, _, width, height] = layout.m.dock;
     (width * 21. / 40., height + 44.)
+}
+
+/// Whether the full-band toolbar draws the Switch control: only where Search
+/// keeps a usable width beside it. A narrow tablet's docked toolbar leaves
+/// it out, as the compact Pocket toolbar does on the Guide.
+pub(crate) fn fits_switch(layout: Layout, docked: bool) -> bool {
+    !layout.compact_pocket() && panel_fits_switch(layout.region(layout.m.guide), docked)
+}
+
+/// `fits_switch` on the band's own region.
+fn panel_fits_switch(region: Layout, docked: bool) -> bool {
+    let (_, width) = panel_bounds(region, docked);
+    width >= SWITCH_RESERVED + super::search_panel::INLINE_TRAILING_WIDTH + MIN_SEARCH_WIDTH
+}
+
+/// The toolbar width the Switch control and its gap take in a band region.
+pub(super) fn switch_reserved(region: Layout, docked: bool) -> f32 {
+    if panel_fits_switch(region, docked) {
+        SWITCH_RESERVED
+    } else {
+        0.
+    }
 }
 
 pub(super) fn panel_bounds(layout: Layout, docked: bool) -> (f32, f32) {
@@ -105,7 +135,8 @@ pub(crate) fn fits_update_pill(layout: Layout, docked: bool) -> bool {
     let guide = layout.region(layout.m.guide);
     let (_, width) = panel_bounds(guide, docked);
     width
-        >= super::search_panel::INLINE_TRAILING_WIDTH
+        >= SWITCH_RESERVED
+            + super::search_panel::INLINE_TRAILING_WIDTH
             + UPDATE_PILL_RESERVED
             + MIN_SEARCH_WIDTH_WITH_PILL
 }
@@ -120,6 +151,12 @@ pub(crate) fn toolbar_hit(
 ) -> Option<ToolbarFocus> {
     let (left, width) = panel_bounds(layout, docked);
     if !(BAND_TOP..BAND_TOP + TOOLBAR_HEIGHT).contains(&y) || !(left..left + width).contains(&x) {
+        return None;
+    }
+    if panel_fits_switch(layout, docked) && x < left + SWITCH_WIDTH {
+        return Some(ToolbarFocus::Switch);
+    }
+    if x < left + switch_reserved(layout, docked) {
         return None;
     }
     let measure = |family, text: &'static str, size, weight| {
@@ -155,8 +192,34 @@ fn toolbar(
     update_pill: Option<&str>,
     update_badge: bool,
     refresh: SourcesRefresh,
+    switch_label: &'static str,
 ) -> Div {
     let (left, width) = panel_bounds(layout, docked);
+    let switch_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Switch);
+    let switch_ink = if switch_focus {
+        rgb(ON_ICE)
+    } else {
+        layout.guide_text()
+    };
+    let switch = layout
+        .text(SAIRA, 20., 28., 600.)
+        .text_color(switch_ink)
+        .relative()
+        .w(layout.px(SWITCH_WIDTH))
+        .h(layout.px(48.))
+        .rounded_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(if switch_focus {
+            rgb(ICE)
+        } else if hover == Some(ToolbarFocus::Switch) {
+            super::layout_hover_fill()
+        } else {
+            layout.surface(CELL)
+        })
+        .child(switch_label);
     let search_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Search);
     let update_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Update);
     let sources_focus = focus == ScreenFocus::Toolbar(ToolbarFocus::Sources);
@@ -264,15 +327,18 @@ fn toolbar(
         .flex()
         .items_center()
         .gap(layout.px(TOOLBAR_GAP))
+        .when(panel_fits_switch(layout, docked), |bar| bar.child(switch))
         .child(search)
         .when_some(update, |bar, pill| bar.child(pill))
         .child(sources)
         .child(minute.clock(layout, 30.).ml(layout.px(6.)))
 }
 
+/// The idle poster: the previewed Channel Number, icon and name, or the
+/// wordmark.
 fn poster(
     layout: Layout,
-    family: Option<&sparrow_tv_guide::GuideFamily>,
+    subject: Option<(u32, Option<&sparrow_core::ChannelIcon>, &str)>,
     icons: &ChannelIcons,
 ) -> Div {
     let (poster_width, poster_height) = poster_size(layout);
@@ -300,7 +366,7 @@ fn poster(
                 .border(layout.px(1.))
                 .border_color(rgba(FAINT)),
         );
-    let Some(family) = family else {
+    let Some((number, icon, title)) = subject else {
         return poster.child(
             layout
                 .rect(30., poster_height - 114., poster_width - 60., 84.)
@@ -316,9 +382,9 @@ fn poster(
             plate(
                 layout,
                 Plate::Poster,
-                family.number(),
+                number,
                 false,
-                family_icon(family).and_then(|icon| icons.get(icon)),
+                icon.and_then(|icon| icons.get(icon)),
             )
             .absolute()
             .left(layout.px(30.))
@@ -331,9 +397,84 @@ fn poster(
                     layout
                         .text(SAIRA_TITLE, 36., 52., 700.)
                         .truncate()
-                        .child(family.title().to_owned()),
+                        .child(title.to_owned()),
                 ),
         )
+}
+
+/// The focused Home card: when it starts, its sides or title, where it is
+/// on, and where else. It never says the Event is live.
+fn event_preview(
+    layout: Layout,
+    event: &super::home::EventPreview,
+    icons: &ChannelIcons,
+    docked: bool,
+) -> Div {
+    let (left, width) = panel_bounds(layout, docked);
+    let lines = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(
+            layout
+                .text(SAIRA, 20., 30., 600.)
+                .truncate()
+                .text_color(if event.started {
+                    rgb(ICE)
+                } else {
+                    layout.secondary(DIM)
+                })
+                .child(event.kicker.clone()),
+        )
+        .child(
+            layout
+                .text(SAIRA_PREVIEW, 66., 68.64, 700.)
+                .mt(layout.px(4.))
+                .truncate()
+                .child(event.heading.clone()),
+        )
+        .child(
+            layout
+                .text(SAIRA, 20., 30., 500.)
+                .mt(layout.px(10.))
+                .truncate()
+                .text_color(layout.secondary(DIM))
+                .child(event.line.clone()),
+        )
+        .children(event.also.clone().map(|also| {
+            layout
+                .text(SAIRA, 20., 28., 400.)
+                .mt(layout.px(4.))
+                .truncate()
+                .text_color(layout.secondary(super::MUTE))
+                .child(also)
+        }));
+    let preview = layout
+        .rect(
+            left,
+            PREVIEW_TOP,
+            width,
+            layout.band_bottom() - PREVIEW_TOP - 12.,
+        )
+        .flex()
+        .gap(layout.px(24.))
+        .when(layout.profile != super::Profile::Tv, |preview| {
+            preview.overflow_hidden()
+        });
+    if docked {
+        preview
+            .child(plate(
+                layout,
+                Plate::Preview,
+                event.number,
+                false,
+                event.icon.as_ref().and_then(|icon| icons.get(icon)),
+            ))
+            .child(lines)
+    } else {
+        preview.child(lines)
+    }
 }
 
 fn preview(
