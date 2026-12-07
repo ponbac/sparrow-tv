@@ -13,6 +13,7 @@ use crate::{
         AndroidPlaybackControls, AndroidPlaybackError, AndroidPlaybackIdentity,
         AndroidPlaybackPhase, AndroidPlaybackViewport, AndroidPresentationGate,
     },
+    watch_history::{ViewingReporter, ViewingSignal},
 };
 
 use super::{
@@ -140,6 +141,12 @@ pub(super) struct Owner {
     status_at: Option<Instant>,
     audio_request: Option<AudioTrackId>,
     source_change: Option<oneshot::Receiver<()>>,
+    viewings: Option<ViewingReporter>,
+    /// Whether the last phase change reported was into `Playing`.
+    reported_playing: bool,
+    /// Whether a picture was confirmed since the last reported session end,
+    /// so each end is reported once.
+    confirmed_since_end: bool,
 }
 
 impl Owner {
@@ -172,7 +179,17 @@ impl Owner {
             status_at: None,
             audio_request: None,
             source_change: None,
+            viewings: None,
+            reported_playing: false,
+            confirmed_since_end: false,
         }
+    }
+
+    /// Reports viewing signals into `viewings`, in the order the owner
+    /// changes state.
+    pub(super) fn with_viewing_signals(mut self, viewings: ViewingReporter) -> Self {
+        self.viewings = Some(viewings);
+        self
     }
 
     pub(super) async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
@@ -217,9 +234,11 @@ impl Owner {
             }
         }
         let _ = self.stop_session().await;
+        self.set_idle();
     }
 
     fn publish(&self) {
+        self.debug_assert_phase_reported();
         self.published.send_if_modified(|snapshot| {
             // Sampled status is available to diagnostics on demand.
             snapshot.status = self.snapshot.status;
@@ -243,6 +262,7 @@ impl Owner {
     }
 
     async fn command(&mut self, command: Command) {
+        self.debug_assert_phase_reported();
         self.release_completed_source_change();
         match command {
             Command::HostVisibility {
@@ -316,10 +336,12 @@ impl Owner {
                 self.audio_request = None;
                 self.cancel_deadlines();
                 if self.session.is_some() {
-                    self.snapshot.phase = Phase::Stopping;
+                    self.set_phase(Phase::Stopping);
                 } else {
                     self.set_idle();
                 }
+                // A tune queued behind this stop starts another viewing.
+                self.report_session_end();
                 if let Command::StopConfirmed(stopped) = command {
                     self.publish();
                     self.drive().await;
@@ -373,6 +395,7 @@ impl Owner {
 
     /// Runs reconciliation work that can change the inputs of the next loop.
     async fn drive(&mut self) -> bool {
+        self.debug_assert_phase_reported();
         if self.viewport_pending {
             self.update_viewport().await;
         }
@@ -548,7 +571,7 @@ impl Owner {
         self.transport_revision = revision;
         self.snapshot.transport_token = Some(TvTransportToken(revision));
         if !matches!(self.snapshot.phase, Phase::Recovering { .. }) {
-            self.snapshot.phase = Phase::Starting;
+            self.set_phase(Phase::Starting);
         }
         let now = Instant::now();
         self.start_by = Some(now + START_TIMEOUT);
@@ -631,12 +654,12 @@ impl Owner {
         self.cancel_zap();
         if matches!(self.snapshot.phase, Phase::Paused(_)) {
             if cause == TvPauseCause::User {
-                self.snapshot.phase = Phase::Paused(cause);
+                self.set_phase(Phase::Paused(cause));
             }
             return;
         }
         self.audio_request = None;
-        self.snapshot.phase = Phase::Pausing;
+        self.set_phase(Phase::Pausing);
         if self
             .suspend_session(TvPresentationStop::RetainPicture, None)
             .await
@@ -645,7 +668,7 @@ impl Owner {
             self.cleanup_unconfirmed();
             return;
         }
-        self.snapshot.phase = Phase::Paused(cause);
+        self.set_phase(Phase::Paused(cause));
     }
 
     async fn restart(&mut self) {
@@ -690,7 +713,7 @@ impl Owner {
             return;
         }
         self.cancel_zap();
-        self.snapshot.phase = Phase::ReplacingAudio;
+        self.set_phase(Phase::ReplacingAudio);
         if self
             .suspend_session(TvPresentationStop::RetainPicture, Some(handle))
             .await
@@ -808,7 +831,7 @@ impl Owner {
                 | Phase::ReplacingAudio
                 | Phase::Recovering { .. }
         ) {
-            self.snapshot.phase = Phase::Paused(TvPauseCause::Visibility);
+            self.set_phase(Phase::Paused(TvPauseCause::Visibility));
         }
         Ok(())
     }
@@ -876,8 +899,10 @@ impl Owner {
         }
         self.snapshot.first_picture.get_or_insert(now.into_std());
         self.snapshot.recovery_frame = None;
-        self.snapshot.phase = Phase::Playing;
         self.snapshot.last_played = Some(session.target.clone());
+        // Both clocks are read here, after the wake is acknowledged, so the
+        // viewing never counts time spent waiting for the host.
+        self.set_phase(Phase::Playing);
     }
 
     fn interruption(&self, now: Instant) -> Setback {
@@ -964,10 +989,10 @@ impl Owner {
             .filter(|_| retryable && self.session.is_some())
         {
             self.snapshot.recovery_attempts = attempt + 1;
-            self.snapshot.phase = Phase::Recovering {
+            self.set_phase(Phase::Recovering {
                 attempt: attempt + 1,
                 failure,
-            };
+            });
             let painted = self.wait_for_still().await;
             let stop = if painted
                 || self
@@ -984,7 +1009,7 @@ impl Owner {
                 return;
             }
             if self.snapshot.visible_host.is_none() {
-                self.snapshot.phase = Phase::Paused(TvPauseCause::Visibility);
+                self.set_phase(Phase::Paused(TvPauseCause::Visibility));
                 return;
             }
             let Some(session) = &self.session else {
@@ -1201,7 +1226,7 @@ impl Owner {
         self.snapshot.recovery_attempts = 0;
         self.snapshot.quality_fallback = None;
         if self.session.is_some() {
-            self.snapshot.phase = Phase::Stopping;
+            self.set_phase(Phase::Stopping);
         } else {
             self.ready_to_resume();
         }
@@ -1219,14 +1244,60 @@ impl Owner {
     }
 
     fn ready_to_resume(&mut self) {
-        self.snapshot.phase = if self.snapshot.visible_host.is_some() {
+        self.set_phase(if self.snapshot.visible_host.is_some() {
             Phase::Starting
         } else {
             Phase::Paused(TvPauseCause::Visibility)
-        };
+        });
     }
 
+    /// The only place the phase changes, so every entry to and exit from
+    /// `Playing` is reported.
+    fn set_phase(&mut self, phase: Phase) {
+        self.snapshot.phase = phase;
+        let playing = phase == Phase::Playing;
+        if playing == self.reported_playing {
+            return;
+        }
+        self.reported_playing = playing;
+        let signal = match (playing, &self.session) {
+            (true, Some(session)) => {
+                ViewingSignal::PictureConfirmed(session.target.channel.clone())
+            }
+            (true, None) => return,
+            (false, _) => ViewingSignal::PictureLost,
+        };
+        self.confirmed_since_end |= playing;
+        self.report(signal, Instant::now());
+    }
+
+    /// Stop, idle, a terminal failure and a source change end the session.
+    fn report_session_end(&mut self) {
+        if std::mem::take(&mut self.confirmed_since_end) {
+            self.report(ViewingSignal::SessionEnded, Instant::now());
+        }
+    }
+
+    /// Catches a phase assignment that bypassed [`Self::set_phase`] at the
+    /// next command, reconciliation or publication.
+    fn debug_assert_phase_reported(&self) {
+        debug_assert_eq!(
+            self.reported_playing,
+            self.snapshot.phase == Phase::Playing,
+            "every phase change goes through set_phase"
+        );
+    }
+
+    fn report(&self, signal: ViewingSignal, at: Instant) {
+        if let Some(viewings) = &self.viewings {
+            viewings.report(signal, at.into_std());
+        }
+    }
+
+    /// Ends the Playback Session.
     fn set_idle(&mut self) {
+        self.set_phase(Phase::Idle);
+        self.report_session_end();
         let controls = self.snapshot.controls;
         let visible_host = self.snapshot.visible_host;
         let last_played = self.snapshot.last_played.take();
@@ -1243,11 +1314,13 @@ impl Owner {
         self.cancel_deadlines();
     }
 
+    /// A terminal failure ends the Playback Session.
     fn set_failed(&mut self, failure: Failure) {
-        self.snapshot.phase = Phase::Failed {
+        self.set_phase(Phase::Failed {
             failure,
             can_restart: failure != Failure::CleanupUnconfirmed,
-        };
+        });
+        self.report_session_end();
     }
 
     fn cleanup_unconfirmed(&mut self) {

@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use gpui::{App, Div, KeyDownEvent, RenderImage, Window};
 use sparrow_core::ChannelDirection;
 use sparrow_installed_catalog::{InstalledCatalog, SavedSourceLocations};
-use sparrow_installed_playback::tv::TvPlaybackRunner;
+use sparrow_installed_playback::{tv::TvPlaybackRunner, watch_history::ViewingSignals};
 use sparrow_tv_guide::{guide_screen::ScreenKey, now_focus::Direction, setup::SetupField};
 
 use crate::FormFactor;
@@ -230,7 +230,13 @@ pub struct Insets {
 /// The runner supplies commands and snapshots. These hooks cover presentation
 /// outside GPUI. Embedded playback can deliver LivePicture events instead.
 pub trait PlaybackHost: Send + Sync {
-    fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner>;
+    /// Starts the runner. Its viewing signals, when the host attached a
+    /// Watch History recorder with [`TvPlaybackRunner::spawn_recording`],
+    /// go to the recorder the Guide starts.
+    fn start(
+        &self,
+        catalog: &InstalledCatalog,
+    ) -> Option<(TvPlaybackRunner, Option<ViewingSignals>)>;
     /// An embedded picture can move with GPUI while the renderer keeps an endpoint size.
     fn embedded_picture(&self) -> bool {
         false

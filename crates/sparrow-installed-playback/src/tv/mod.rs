@@ -12,7 +12,9 @@ mod transport;
 
 use std::{future::Future, io::Read, pin::Pin, sync::Arc};
 
-use sparrow_core::{CatalogAccess, ChannelFamily, ChannelId, ChannelQuality, ChannelSummary};
+use sparrow_core::{
+    CatalogAccess, ChannelFamily, ChannelId, ChannelQuality, ChannelSummary, SystemClock,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
@@ -21,6 +23,7 @@ use crate::{
         AndroidPlaybackControls, AndroidPlaybackError, AndroidPlaybackIdentity,
         AndroidPlaybackStatus, AndroidPlaybackViewport,
     },
+    watch_history::{ViewingMessage, ViewingReporter, ViewingSignals},
 };
 
 pub type TvHostId = u64;
@@ -326,14 +329,38 @@ pub struct TvPlaybackRunner {
     pending_viewports: Arc<owner::PendingViewports>,
     commands: mpsc::Sender<TvPlaybackCommand>,
     snapshot: watch::Receiver<TvPlaybackSnapshot>,
+    /// Present only when a Watch History recorder is attached.
+    viewings: Option<mpsc::UnboundedSender<ViewingMessage>>,
 }
 
 impl TvPlaybackRunner {
-    /// Starts one command and timer owner on the caller's Tokio runtime.
+    /// Starts one command and timer owner on the caller's Tokio runtime,
+    /// with no Watch History recorder attached.
     pub fn spawn(
         catalog: CatalogAccess,
         playback: Arc<PlaybackManager>,
         presentation: Arc<dyn TvPresentation>,
+    ) -> Result<Self, TvPlaybackFailure> {
+        Self::spawn_with(catalog, playback, presentation, None)
+    }
+
+    /// Like [`Self::spawn`], with the owner's viewing signals going to the
+    /// returned receiver, which the Watch History recorder takes.
+    pub fn spawn_recording(
+        catalog: CatalogAccess,
+        playback: Arc<PlaybackManager>,
+        presentation: Arc<dyn TvPresentation>,
+    ) -> Result<(Self, ViewingSignals), TvPlaybackFailure> {
+        let (viewings, signals) = mpsc::unbounded_channel();
+        let runner = Self::spawn_with(catalog, playback, presentation, Some(viewings))?;
+        Ok((runner, ViewingSignals(signals)))
+    }
+
+    fn spawn_with(
+        catalog: CatalogAccess,
+        playback: Arc<PlaybackManager>,
+        presentation: Arc<dyn TvPresentation>,
+        viewings: Option<mpsc::UnboundedSender<ViewingMessage>>,
     ) -> Result<Self, TvPlaybackFailure> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| TvPlaybackFailure::PlayerUnavailable)?;
@@ -341,21 +368,52 @@ impl TvPlaybackRunner {
         std::fs::File::open("/dev/urandom")
             .and_then(|mut random| random.read_exact(&mut nonce))
             .map_err(|_| TvPlaybackFailure::PlayerUnavailable)?;
-        let (commands, inbox) = mpsc::channel(32);
         let owner = owner::Owner::new(
             Some(catalog),
             playback,
             presentation,
             u128::from_be_bytes(nonce),
         );
+        Ok(Self::launch(&runtime, owner, viewings))
+    }
+
+    /// Runs `owner` on `runtime`, reporting into `viewings` when given.
+    fn launch(
+        runtime: &tokio::runtime::Handle,
+        mut owner: owner::Owner,
+        viewings: Option<mpsc::UnboundedSender<ViewingMessage>>,
+    ) -> Self {
+        let (commands, inbox) = mpsc::channel(32);
+        if let Some(viewings) = &viewings {
+            // Only a recording owner reads the wall clock.
+            owner = owner.with_viewing_signals(ViewingReporter::new(
+                viewings.clone(),
+                Arc::new(SystemClock),
+            ));
+        }
         let snapshot = owner.published.subscribe();
         let pending_viewports = Arc::clone(&owner.pending_viewports);
         runtime.spawn(owner.run(inbox));
-        Ok(Self {
+        Self {
             commands,
             snapshot,
             pending_viewports,
-        })
+            viewings,
+        }
+    }
+
+    /// Waits until the recorder has applied every viewing signal the owner
+    /// sent before this call. Call it after [`Self::stop`] so the closed
+    /// viewing is on disk. Returns at once when no recorder is attached or
+    /// the recorder has stopped.
+    pub async fn flush_watch_history(&self) {
+        let Some(viewings) = &self.viewings else {
+            return;
+        };
+        let (flushed, acknowledgement) = oneshot::channel();
+        if viewings.send(ViewingMessage::Flush(flushed)).is_ok() {
+            let _ = acknowledgement.await;
+        }
     }
 
     /// Frame samples replace the pending bounds for their host while the owner is busy.

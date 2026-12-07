@@ -21,3 +21,4 @@ pub use selected_transport_stream::{
 };
 
 pub mod tv;
+pub mod watch_history;

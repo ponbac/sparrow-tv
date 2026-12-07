@@ -230,6 +230,21 @@ pub(crate) fn sync_private_directory(directory: &File) -> Result<(), Configurati
     directory.sync_all().map_err(map_write_error)
 }
 
+/// Removes one private regular file and makes the removal durable. Refuses
+/// a symlink, a directory or a file other users can read. A missing file is
+/// already removed.
+pub(crate) fn remove_private_file(root: &Path, name: &str) -> Result<(), ConfigurationStoreError> {
+    let path = root.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => validate_private_regular_file(&metadata)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(ConfigurationStoreError::Unavailable),
+    }
+    let directory = open_private_directory(root)?;
+    fs::remove_file(&path).map_err(|_| ConfigurationStoreError::Unavailable)?;
+    sync_private_directory(&directory)
+}
+
 fn remove_abandoned_pending(path: &Path) -> Result<(), ConfigurationStoreError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {

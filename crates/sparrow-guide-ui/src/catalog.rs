@@ -20,7 +20,10 @@ use sparrow_core::{
 use sparrow_installed_catalog::{
     GuidePreferenceChange, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
 };
-use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
+use sparrow_installed_playback::{
+    tv::{TvPlaybackCommand, TvPlaybackRunner},
+    watch_history::{WatchPolicy, record_watch_history},
+};
 
 use crate::{GuideDiagnostics, PlaybackHost, WorkflowDiagnostics};
 use sparrow_tv_guide::VariantPreferences;
@@ -134,6 +137,11 @@ struct State {
     foreground_attach_count: AtomicU64,
     #[cfg(test)]
     headless_open_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Receives the outcome when the Watch History recorder ends.
+    #[cfg(test)]
+    watch_history_done: Mutex<
+        Option<std::sync::mpsc::Sender<Result<(), sparrow_installed_catalog::WatchHistoryError>>>,
+    >,
 }
 
 enum PreferenceWrite {
@@ -275,6 +283,8 @@ impl Catalog {
                 foreground_attach_count: AtomicU64::new(0),
                 #[cfg(test)]
                 headless_open_hook: Mutex::new(None),
+                #[cfg(test)]
+                watch_history_done: Mutex::new(None),
             }),
             worker: OnceLock::new(),
             foreground_attached: AtomicBool::new(false),
@@ -959,15 +969,34 @@ impl State {
         self.foreground_attach_count.fetch_add(1, Ordering::SeqCst);
         let _ = catalog.load_guide_preferences().await;
         self.publish_variant_preferences(&catalog);
+        let mut signals = None;
         if let Some(host) = self.playback.as_deref()
-            && let Some(runner) = host.start(&catalog)
+            && let Some((runner, viewings)) = host.start(&catalog)
         {
             let _ = self.runner.set(runner);
+            signals = viewings;
         }
         tokio::spawn(Arc::clone(&self).write_preferences(Arc::clone(&catalog), preference_updates));
         let core = catalog.core();
         let mut events = core.subscribe();
         self.publish_status(catalog.status(), false);
+        // Watch History loads only after the status is out, so it never
+        // delays the first Guide frame.
+        let recorded = Arc::clone(&catalog);
+        #[cfg(test)]
+        let recorder_done = self.watch_history_done.lock().unwrap().take();
+        tokio::spawn(async move {
+            let outcome = record_watch_history(recorded, signals, WatchPolicy::STANDARD).await;
+            if let Err(error) = outcome {
+                // Logged from the Guide so that Android's log filter passes
+                // it. The error holds no Channel text.
+                log::warn!("Watch History recording is off for this run: {error}");
+            }
+            #[cfg(test)]
+            if let Some(done) = recorder_done {
+                let _ = done.send(outcome);
+            }
+        });
 
         loop {
             tokio::select! {
@@ -1239,6 +1268,47 @@ mod tests {
             1
         );
         assert_eq!(catalog.diagnostics().0.phase, Phase::Unconfigured);
+    }
+
+    #[test]
+    fn only_the_foreground_path_settles_a_leftover_watch_checkpoint() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let dir = TempDir::new().unwrap();
+        let private = dir.path().join("private-v1");
+        fs::create_dir(&private).unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+        let checkpoint = private.join("watch-open-v1.json");
+        let history = private.join("watch-history-v1.json");
+        let seeded = br#"{"version":1,"viewing":{"id":"6f1c1a7e-3b2d-4c5e-9f8a-0b1c2d3e4f50","startedAt":"2026-12-05T19:40:00.000Z","endedAt":"2026-12-05T19:50:00.000Z","watchedSeconds":600,"channelName":"Fjord Sport","group":"Fjordline"}}"#;
+        fs::write(&checkpoint, seeded).unwrap();
+        fs::set_permissions(&checkpoint, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let catalog = Catalog::new(None);
+        let result = catalog
+            .run_background_refresh(dir.path().to_path_buf(), BackgroundRefreshCancel::new());
+        assert_eq!(result, BackgroundRefreshResult::NotConfigured);
+        assert_eq!(fs::read(&checkpoint).unwrap(), seeded);
+        assert!(!history.exists());
+
+        // Without a playback host, the recorder only loads, then ends.
+        let (done, recorded) = std::sync::mpsc::channel();
+        *catalog.state.watch_history_done.lock().unwrap() = Some(done);
+        catalog.start(dir.path().to_path_buf());
+        assert_eq!(
+            recorded.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Ok(()),
+            "the foreground path runs the recorder"
+        );
+        assert!(!checkpoint.exists());
+        assert!(history.exists());
+        let installed = catalog.state.catalog.get().unwrap();
+        let promoted = installed.watch_history();
+        assert_eq!(promoted.records().len(), 1, "promoted exactly once");
+        assert_eq!(
+            promoted.records()[0].id().as_str(),
+            "6f1c1a7e-3b2d-4c5e-9f8a-0b1c2d3e4f50"
+        );
     }
 
     #[test]
