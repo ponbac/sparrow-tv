@@ -9,12 +9,11 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
-use sparrow_core::{Sport, WatchedChannelKey, watch_history_group};
+use sparrow_core::{Sport, WatchedChannelKey, follow_text, watch_history_group};
 
 use super::{
     HomeRow,
     entries::EventCard,
-    follow_text,
     policy::{
         FADE_HALF_LIFE, FOR_YOU_CAP, LATER_CAP, LATER_WITHIN, NEXT_UP_CAP, NEXT_UP_WITHIN,
         SIDE_MIN_EVENTS, STARTED_CAP, TITLE_MIN_EVENTS, VIEWING_CAP,

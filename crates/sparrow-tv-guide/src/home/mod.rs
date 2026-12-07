@@ -8,7 +8,6 @@
 //! the catalog knows a listed start, not what is on air.
 
 mod entries;
-mod follow_text;
 mod navigation;
 pub mod policy;
 mod ranking;
@@ -37,7 +36,6 @@ use crate::{
     setup::CatalogProgress,
     viewport::VerticalViewport,
 };
-use follow_text::follow_text;
 use policy::{SPORT_CANDIDATES, WATCHED_CAP};
 use ranking::Affinity;
 use read::ReadOutcome;

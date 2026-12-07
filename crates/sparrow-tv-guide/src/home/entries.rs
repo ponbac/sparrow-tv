@@ -9,9 +9,10 @@ use std::{
 use chrono::{DateTime, Utc};
 use sparrow_core::{
     ChannelId, ChannelQuality, ChannelSummary, EventKey, EventSummary, EventText, Sport,
+    follow_text,
 };
 
-use super::{follow_text, policy::EARLY_OPEN, ranking::Affinity};
+use super::{policy::EARLY_OPEN, ranking::Affinity};
 use crate::now_focus::Direction;
 
 /// One visible Carrier, a Channel that lists the Event: its Channel, the
