@@ -16,7 +16,7 @@
       "homeState": "loading",
       "focus": "home:none",
       "channel": null,
-      "rows": { "forYou": 0, "startedRecently": 0, "nextUp": 0, "later": 0 },
+      "rows": { "forYou": 0, "watched": 0, "startedRecently": 0, "nextUp": 0, "later": 0 },
       "history": "loading"
     }
   }

@@ -36,6 +36,12 @@ describe("Agent Control snapshot fixture", () => {
     // The Rust socket test asserts its real snapshot equals this file.
     expect<unknown>(parseAgentWireResponse(fixture)).toEqual(fixture);
   });
+
+  test("a snapshot from an app before Watched before still parses", () => {
+    const older = structuredClone(fixture);
+    delete (older.result.guide.rows as { watched?: number }).watched;
+    expect<unknown>(parseAgentWireResponse(older)).toEqual(older);
+  });
 });
 
 describe("Agent Control CLI failures name the fix", () => {

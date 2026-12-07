@@ -477,6 +477,16 @@ fn event_preview(
     }
 }
 
+/// The debug selector of the preview's description, on it only while it
+/// holds text.
+pub(crate) const DESCRIPTION_SELECTOR: &str = "band-description";
+
+/// The debug selector of the band's preview of the Channel numbered
+/// `number`.
+pub(crate) fn preview_selector(number: u32) -> String {
+    format!("band-preview-{number}")
+}
+
 fn preview(
     layout: Layout,
     shown: &PreviewSelection,
@@ -528,6 +538,7 @@ fn preview(
         .truncate()
         .child(title);
     let (left, width) = panel_bounds(layout, docked);
+    let number = family.number();
     let preview = layout
         .rect(
             left,
@@ -535,6 +546,7 @@ fn preview(
             width,
             layout.band_bottom() - PREVIEW_TOP - 12.,
         )
+        .debug_selector(move || preview_selector(number))
         .flex()
         .flex_col()
         // A short Desktop band drops the later rows, then the description.
@@ -689,6 +701,9 @@ fn preview(
                 .text_color(layout.secondary(DIM))
                 .whitespace_normal()
                 .line_clamp(2)
+                .when(description.is_some_and(|text| !text.is_empty()), |line| {
+                    line.debug_selector(|| DESCRIPTION_SELECTOR.to_owned())
+                })
                 .child(description.cloned().unwrap_or_default()),
         )
         .child(div().mt(layout.px(18.)).children(later))

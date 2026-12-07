@@ -13,6 +13,14 @@ pub struct GuideFamily {
 }
 
 impl GuideFamily {
+    /// One family's rows, as the catalog answers them for one Channel.
+    pub(crate) fn from_rows(rows: &[GuideWindowChannel]) -> Self {
+        debug_assert!(!rows.is_empty());
+        Self {
+            variants: Arc::new(rows.to_vec()),
+        }
+    }
+
     pub fn number(&self) -> u32 {
         self.variants[0].channel().number()
     }

@@ -44,6 +44,10 @@ const guide = z.object({
   channel: count.nullable(),
   rows: z.object({
     forYou: count,
+    // Optional so the CLI still reads an installed app from before Watched
+    // before; the producer always sends it, and its socket test holds it to
+    // the fixture.
+    watched: count.optional(),
     startedRecently: count,
     nextUp: count,
     later: count,

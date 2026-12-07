@@ -61,8 +61,8 @@ pub struct GuideDiagnostics {
     /// The Guide's focus, the dock's or the group sheet's: `None` while
     /// Home's own focus holds the keys, which `home` names.
     pub focus: Option<&'static str>,
-    /// The focused Channel's number: on Home, the focused card's default
-    /// member's.
+    /// The focused Channel's number: on Home, the focused Event card's
+    /// default member's, or the focused Channel card's.
     pub channel: Option<u32>,
     pub group_index: Option<usize>,
     pub chip_index: Option<usize>,
@@ -105,7 +105,7 @@ impl Default for WorkflowDiagnostics {
 
 impl GuideDiagnostics {
     /// Home's cards per row, by row name.
-    pub fn home_rows(&self) -> [(&'static str, u16); 4] {
+    pub fn home_rows(&self) -> [(&'static str, u16); 5] {
         std::array::from_fn(|slot| (HomeRow::ALL[slot].name(), self.home.rows[slot]))
     }
 
@@ -156,7 +156,7 @@ impl Default for GuideDiagnostics {
             screen: home_ui::START.name(),
             home: HomeDiagnostics {
                 state: HomeState::Loading,
-                rows: [0; 4],
+                rows: [0; 5],
                 focus: HomeFocus::None,
                 carriers: None,
                 history: HomeHistory::Loading.name(),
@@ -416,6 +416,7 @@ impl GuideSurface {
                 let preferences = variants.borrow_and_update().clone();
                 if view
                     .update(cx, |view, cx| {
+                        view.home.set_variant_preferences(Arc::clone(&preferences));
                         view.screen.set_variant_preferences(preferences);
                         view.sync_search_preferences(cx);
                         view.sync_view(cx);
@@ -681,7 +682,7 @@ impl GuideSurface {
             }
         }
         self.now = clock;
-        self.home.set_clock(clock.to_utc());
+        self.home.set_clock(clock.to_utc(), *clock.offset());
         self.screen.set_clock(clock.to_utc(), *clock.offset())
     }
 
@@ -1658,7 +1659,7 @@ impl GuideSurface {
         let preview = if home {
             self.home
                 .focused_card()
-                .and_then(|card| card.shown_member().channel().icon())
+                .and_then(guide_view::home::card_icon)
         } else {
             self.presented_preview
                 .as_ref()
@@ -1894,7 +1895,7 @@ impl Render for GuideSurface {
         } else if self.shown == Shown::Home {
             self.home
                 .focused_card()
-                .and_then(|card| card.shown_member().channel().icon())
+                .and_then(guide_view::home::card_icon)
         } else {
             self.presented_preview
                 .as_ref()

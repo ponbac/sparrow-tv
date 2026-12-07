@@ -144,7 +144,7 @@ fn the_guide_object_names_home_and_its_focus() {
         screen: "home",
         home: HomeDiagnostics {
             state: HomeState::Ready,
-            rows: [1, 0, 3, 2],
+            rows: [1, 4, 0, 3, 2],
             focus: HomeFocus::More {
                 row: HomeRow::NextUp,
                 index: 2,
@@ -161,7 +161,7 @@ fn the_guide_object_names_home_and_its_focus() {
         guide_json(&home),
         json!({
             "screen": "home", "homeState": "ready", "focus": "home:nextUp:2:more", "channel": 7,
-            "rows": {"forYou": 1, "startedRecently": 0, "nextUp": 3, "later": 2},
+            "rows": {"forYou": 1, "watched": 4, "startedRecently": 0, "nextUp": 3, "later": 2},
             "history": "ready",
         })
     );

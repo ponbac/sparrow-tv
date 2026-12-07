@@ -746,3 +746,14 @@ fn clear_is_refused_unless_the_history_loaded_as_version_1() {
     assert!(WatchHistoryStore::new().clear(root.path()).is_err());
     assert_eq!(entries(root.path()), [OPEN_FILE]);
 }
+
+#[test]
+fn a_name_and_a_group_are_cut_on_a_character_boundary() {
+    // A four-byte character straddling the limit is cut whole, leaving the
+    // text three bytes short of it.
+    let straddling = |count| format!("{}\u{1F3D2}", "a".repeat(count));
+    let channel = WatchedChannel::new(&straddling(297), &straddling(147), None).unwrap();
+    assert_eq!(channel.name(), "a".repeat(297));
+    assert_eq!(channel.group(), "a".repeat(147));
+    assert!(channel.is_projected());
+}

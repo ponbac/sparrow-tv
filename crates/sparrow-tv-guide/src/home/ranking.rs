@@ -9,6 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
+use sparrow_core::{WatchedChannelKey, watch_history_group};
 
 use super::{
     HomeRow,
@@ -34,8 +35,12 @@ pub struct ViewedSubject {
 pub struct Viewed {
     pub ended_at: DateTime<Utc>,
     pub watched_seconds: u32,
-    /// The exact Channel Group, empty when the Channel had none.
+    /// The Channel Group as Watch History stores it, empty when the
+    /// Channel had none.
     pub group: String,
+    /// The Channel's base name as Watch History stores it, by which Watched
+    /// before finds it again.
+    pub name: String,
     pub subject: Option<ViewedSubject>,
 }
 
@@ -121,16 +126,42 @@ enum Watched {
     Title(String, DateTime<Utc>),
 }
 
-/// The sides and titles the owner watches, and the services they watch on.
+/// The sides and titles the owner watches, the services they watch on, and
+/// the ordinary Channels they watch.
 #[derive(Default)]
 pub(crate) struct Affinity {
     sides: HashMap<String, Weight>,
     titles: HashMap<String, Weight>,
     services: HashMap<(String, Option<String>), f64>,
+    /// Most watched first.
+    channels: Vec<WatchedChannelKey>,
 }
 
 impl Affinity {
     pub(crate) fn new(history: &HomeHistory) -> Self {
+        Self {
+            channels: watched_channels(history),
+            ..Self::events(history)
+        }
+    }
+
+    /// The watched Channels Watched before looks up, most watched first:
+    /// every one outside a hidden group. A key's group is stored as Watch
+    /// History stores text, so a hidden group hides every key it stores
+    /// as, and one Watch History refuses to record hides none.
+    pub(crate) fn watched_keys(&self, exclusions: &HashSet<String>) -> Vec<WatchedChannelKey> {
+        let hidden: HashSet<String> = exclusions
+            .iter()
+            .filter_map(|group| watch_history_group(group))
+            .collect();
+        self.channels
+            .iter()
+            .filter(|key| !hidden.contains(key.group()))
+            .cloned()
+            .collect()
+    }
+
+    fn events(history: &HomeHistory) -> Self {
         #[derive(Default)]
         struct Tally {
             events: HashSet<Watched>,
@@ -207,6 +238,7 @@ impl Affinity {
             sides: counted(sides, SIDE_MIN_EVENTS),
             titles: counted(titles, TITLE_MIN_EVENTS),
             services,
+            channels: Vec::new(),
         }
     }
 
@@ -240,6 +272,47 @@ impl Affinity {
             .copied()
             .unwrap_or(0.)
     }
+}
+
+/// The ordinary Channels viewed, keyed by group and base name exactly as
+/// recorded: by summed weight, then the latest viewing, then group and
+/// name. A record with a subject watched an Event, and is not looked up.
+fn watched_channels(history: &HomeHistory) -> Vec<WatchedChannelKey> {
+    let linear = || {
+        history.records().iter().filter_map(|viewed| {
+            (viewed.subject.is_none() && viewed.watched_seconds > 0)
+                .then_some((viewed, viewed.name.as_str()))
+        })
+    };
+    let Some(newest) = linear().map(|(viewed, _)| viewed.ended_at).max() else {
+        return Vec::new();
+    };
+    let mut tallies: HashMap<(&str, &str), Weight> = HashMap::new();
+    for (viewed, name) in linear() {
+        let record = Weight {
+            score: weight(viewed, newest),
+            last: viewed.ended_at,
+        };
+        if !(record.score.is_finite() && record.score > 0.) {
+            continue;
+        }
+        tallies
+            .entry((viewed.group.as_str(), name))
+            .and_modify(|total| total.add(record))
+            .or_insert(record);
+    }
+    let mut ranked: Vec<_> = tallies.into_iter().collect();
+    ranked.sort_by(|((a_group, a_name), a), ((b_group, b_name), b)| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| b.last.cmp(&a.last))
+            .then_with(|| a_group.cmp(b_group))
+            .then_with(|| a_name.cmp(b_name))
+    });
+    ranked
+        .into_iter()
+        .map(|((group, name), _)| WatchedChannelKey::new(group, name))
+        .collect()
 }
 
 /// How long an Event stays on Home after its start.
@@ -374,6 +447,7 @@ mod tests {
             ended_at: now() - ended,
             watched_seconds: minutes * 60,
             group: "Orbit Play XYZ SE".into(),
+            name: "Orbit Play Event".into(),
             subject,
         }
     }
@@ -494,12 +568,84 @@ mod tests {
         assert_eq!(watched.service("Tidecast XYZ SE", Some("orbit play")), 0.);
     }
 
+    fn tuned(group: &str, name: &str, minutes: u32, ended: TimeDelta) -> Viewed {
+        Viewed {
+            group: group.into(),
+            name: name.into(),
+            ..viewed(minutes, ended, None)
+        }
+    }
+
+    fn keys(affinity: &Affinity, exclusions: &[&str]) -> Vec<(String, String)> {
+        let exclusions = exclusions.iter().map(|group| (*group).to_owned()).collect();
+        affinity
+            .watched_keys(&exclusions)
+            .iter()
+            .map(|key| (key.group().to_owned(), key.name().to_owned()))
+            .collect()
+    }
+
+    fn key(group: &str, name: &str) -> (String, String) {
+        (group.to_owned(), name.to_owned())
+    }
+
+    #[test]
+    fn watched_channels_rank_by_weight_then_latest_viewing_then_group_and_name() {
+        let day = TimeDelta::days(1);
+        let watched = affinity(vec![
+            tuned("XYZ SE", "Tide News", 30, day),
+            tuned("XYZ SE", "Tide News", 30, day * 2),
+            tuned("XYZ SE", "Orbit One", 50, day),
+            // Equal weights a month apart, 45 minutes against 90 faded by
+            // half: the later viewing first, though its name sorts last.
+            tuned("XYZ SE", "Zeta Late", 45, day),
+            tuned("XYZ SE", "Alpha Early", 90, day * 31),
+            // Equal weights on one day: group, then name.
+            tuned("XYZ SE", "Delta Plus", 20, day * 3),
+            tuned("XYZ SE", "Beta Plus", 20, day * 3),
+            tuned("Alpha XYZ SE", "Zeta Plus", 20, day * 3),
+            // An Event viewing, and one not watched.
+            Viewed {
+                name: "Event Channel".into(),
+                ..viewed(90, day, match_of("Alpha FC", "Beta FC", 1))
+            },
+            tuned("XYZ SE", "Idle", 0, day),
+        ]);
+        assert_eq!(
+            keys(&watched, &[]),
+            [
+                key("XYZ SE", "Tide News"),
+                key("XYZ SE", "Orbit One"),
+                key("XYZ SE", "Zeta Late"),
+                key("XYZ SE", "Alpha Early"),
+                key("Alpha XYZ SE", "Zeta Plus"),
+                key("XYZ SE", "Beta Plus"),
+                key("XYZ SE", "Delta Plus"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hidden_group_drops_its_keys() {
+        let hour = TimeDelta::hours(1);
+        let watched = affinity(vec![
+            tuned("Hidden XYZ SE", "Orbit One", 60, hour),
+            tuned("XYZ SE", "Tide News", 60, hour * 2),
+        ]);
+        assert_eq!(keys(&watched, &[]).len(), 2);
+        assert_eq!(
+            keys(&watched, &["Hidden XYZ SE"]),
+            [key("XYZ SE", "Tide News")]
+        );
+    }
+
     #[test]
     fn debug_shows_no_text() {
         let record = viewed(60, TimeDelta::days(1), match_of("Marker FC", "Beta FC", 1));
+        let linear = tuned("Orbit XYZ SE", "Marker One", 60, TimeDelta::days(1));
         let shown = format!(
-            "{record:?} {:?}",
-            HomeHistory::Ready(vec![record.clone()].into())
+            "{record:?} {linear:?} {:?}",
+            HomeHistory::Ready(vec![record.clone(), linear.clone()].into())
         );
         assert!(!shown.contains("Marker"), "{shown}");
         assert!(!shown.contains("Orbit"), "{shown}");

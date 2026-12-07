@@ -53,6 +53,8 @@ pub const TITLE_MIN_EVENTS: usize = 1;
 /// Row caps keep every card within a few presses along its row; For you
 /// is shorter because it is the first row and the others sit below it.
 pub const FOR_YOU_CAP: usize = 12;
+/// Watched before holds as many Channels as For you holds Events.
+pub const WATCHED_CAP: usize = 12;
 pub const STARTED_CAP: usize = 24;
 pub const NEXT_UP_CAP: usize = 24;
 pub const LATER_CAP: usize = 24;
