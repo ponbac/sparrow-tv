@@ -13,9 +13,10 @@ serde_json = "1"
 sparrow-core = { path = "../sparrow-core" }
 sparrow-installed-catalog = { path = "../sparrow-installed-catalog" }
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 webpki-roots = "1"
 
 [dev-dependencies]
+chrono = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }

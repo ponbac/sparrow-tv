@@ -3,185 +3,22 @@
 //! A Hub is a service the owner runs for themselves. Sparrow works fully
 //! without one: nothing here runs on the way to the first frame, a tune, a
 //! catalog refresh, a clear or shutdown. The only requests are the check on
-//! Save and on Test, at most one after start-up, and the enrich requests
-//! Home asks for, one at a time.
+//! Save and on Test, at most one after start-up, the enrich requests Home
+//! asks for, one at a time, and, only while the owner has turned sharing
+//! on, the uploads of this device's Watch History, one pass at a time,
+//! with a check before a run's first pass, which the worker makes like
+//! any other.
 
+mod pace;
+mod presses;
+mod settings;
 mod transport;
-
-mod presses {
-    /// A press of Save or Remove, or the newest one when a check was asked
-    /// for. Only [`Presses`] makes one, and it can only say whether one is
-    /// still the newest: nothing reads a count out of it.
-    #[derive(Debug)]
-    pub(crate) struct Press(u64);
-
-    /// Counts the Save and Remove presses of a run.
-    #[derive(Default)]
-    pub(crate) struct Presses {
-        newest: u64,
-    }
-
-    impl Presses {
-        /// A Save or Remove press: the newest from now on.
-        pub(crate) fn press(&mut self) -> Press {
-            self.newest += 1;
-            Press(self.newest)
-        }
-
-        /// The newest press, for a check asked for now.
-        pub(crate) const fn ask(&self) -> Press {
-            Press(self.newest)
-        }
-
-        pub(crate) const fn is_newest(&self, press: &Press) -> bool {
-            press.0 == self.newest
-        }
-
-        /// Nothing was pressed in this run.
-        pub(crate) const fn none_pressed(&self) -> bool {
-            self.newest == 0
-        }
-    }
-}
-
-mod settings {
-    use std::time::Instant;
-
-    use sparrow_installed_catalog::HubSettings;
-
-    use crate::{HubCheck, HubError, HubPermit, HubRevision};
-
-    pub(crate) enum Setup {
-        Loading,
-        Off,
-        Saved {
-            settings: HubSettings,
-            check: HubCheck,
-            last_contact: Option<Instant>,
-        },
-    }
-
-    /// The saved settings, their last check and their revision. Only the
-    /// methods here change them.
-    pub(crate) struct Settings {
-        setup: Setup,
-        revision: u64,
-        /// The Hub refused the saved token, to a check or to an enrich
-        /// request. Only different settings or a check that succeeds clear
-        /// it; a check that fails otherwise leaves it.
-        refused: bool,
-        /// How many refusals a check that succeeded cleared. With the
-        /// revision it names the permit, so leave given again for the same
-        /// settings is a new permit.
-        cleared: u64,
-    }
-
-    impl Settings {
-        pub(crate) const LOADING: Self = Self {
-            setup: Setup::Loading,
-            revision: 0,
-            refused: false,
-            cleared: 0,
-        };
-
-        pub(crate) const fn setup(&self) -> &Setup {
-            &self.setup
-        }
-
-        pub(crate) const fn revision(&self) -> HubRevision {
-            HubRevision(self.revision)
-        }
-
-        /// Whether `shown` describes the settings saved now.
-        pub(crate) const fn showed(&self, shown: HubRevision) -> bool {
-            shown.0 == self.revision
-        }
-
-        pub(crate) const fn saved_settings(&self) -> Option<&HubSettings> {
-            match &self.setup {
-                Setup::Saved { settings, .. } => Some(settings),
-                Setup::Loading | Setup::Off => None,
-            }
-        }
-
-        /// The one place the settings change. The revision advances when
-        /// they differ from the saved ones. `connected_at`: a check of them
-        /// succeeded then; otherwise they are unchecked.
-        pub(crate) fn replace_settings(
-            &mut self,
-            settings: Option<HubSettings>,
-            connected_at: Option<Instant>,
-        ) {
-            let differs = match (&self.setup, &settings) {
-                (
-                    Setup::Saved {
-                        settings: saved, ..
-                    },
-                    Some(settings),
-                ) => saved != settings,
-                (Setup::Off, None) => false,
-                _ => true,
-            };
-            if differs {
-                self.revision += 1;
-                self.refused = false;
-            }
-            self.setup = match settings {
-                Some(settings) => Setup::Saved {
-                    settings,
-                    check: if connected_at.is_some() {
-                        HubCheck::Connected
-                    } else {
-                        HubCheck::Unchecked
-                    },
-                    last_contact: connected_at,
-                },
-                None => Setup::Off,
-            };
-        }
-
-        /// Records a check of the saved settings. It cannot change them.
-        pub(crate) fn record_check(&mut self, result: Result<(), HubError>, answered: Instant) {
-            if let Setup::Saved {
-                check,
-                last_contact,
-                ..
-            } = &mut self.setup
-            {
-                *check = match result {
-                    Ok(()) => {
-                        *last_contact = Some(answered);
-                        if self.refused {
-                            self.refused = false;
-                            self.cleared += 1;
-                        }
-                        HubCheck::Connected
-                    }
-                    Err(error) => {
-                        self.refused |= error == HubError::Refused;
-                        HubCheck::Failed(error)
-                    }
-                };
-            }
-        }
-
-        /// Leave to ask the saved Hub about Events: a Hub is saved and has
-        /// not refused its token. It is the same while those facts hold,
-        /// whatever else happens, a Save that fails or saves these same
-        /// settings included.
-        pub(crate) fn permit(&self) -> Option<HubPermit> {
-            self.saved_settings().filter(|_| !self.refused)?;
-            Some(HubPermit {
-                revision: self.revision(),
-                cleared: self.cleared,
-            })
-        }
-    }
-}
+mod upload;
+mod worker;
 
 use std::{
+    fmt::{self, Debug, Formatter},
     future::Future,
-    pin::Pin,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -189,7 +26,7 @@ use std::{
 use sparrow_core::{EventText, SportsFailure, SportsOutcome};
 pub use sparrow_installed_catalog::{Durability, HubDraftError};
 use sparrow_installed_catalog::{
-    HubAddress, HubSettings, HubSettingsUnavailable, InstalledCatalog, StoredHub,
+    HubAddress, HubSettings, HubSettingsUnavailable, InstalledCatalog, StoredHub, WatchHistoryState,
 };
 use tokio::{
     runtime::{Builder, Handle, Runtime},
@@ -197,10 +34,13 @@ use tokio::{
     task::AbortHandle,
 };
 
-use presses::{Press, Presses};
-use settings::{Settings, Setup};
+use presses::{Awaited, Press, Presses};
+use settings::{CheckBegan, Checked, Settings, Setup};
 pub use transport::HubError;
-use transport::{EnrichBody, EnrichError, HubClient};
+use transport::{EnrichBody, HubClient, RequestError};
+pub use upload::HistoryClear;
+use upload::UploadPermit;
+use worker::{Command, Store, Worker};
 
 /// How the device's connection to its Hub stands, as diagnostics name it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -246,7 +86,7 @@ pub enum HubCheck {
 }
 
 /// The saved Hub as the sheet and diagnostics see it. Never its token.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SavedHub {
     address: HubAddress,
     check: HubCheck,
@@ -269,7 +109,7 @@ impl SavedHub {
 }
 
 /// Whether a Hub is set up.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HubSetup {
     /// The saved settings have not been read yet.
     Loading,
@@ -303,12 +143,14 @@ pub(crate) enum HubActivity {
 }
 
 /// What the Sources sheet and diagnostics show about the Hub.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HubState {
     setup: HubSetup,
     activity: HubActivity,
     revision: HubRevision,
     permit: Option<HubPermit>,
+    upload: Option<UploadPermit>,
+    sharing: Option<HubSharingStatus>,
 }
 
 impl HubState {
@@ -317,6 +159,8 @@ impl HubState {
         activity: HubActivity::Idle,
         revision: HubRevision(0),
         permit: None,
+        upload: None,
+        sharing: None,
     };
 
     /// No Hub, as when the settings cannot be read or the client cannot start.
@@ -325,12 +169,39 @@ impl HubState {
         activity: HubActivity::Idle,
         revision: HubRevision(1),
         permit: None,
+        upload: None,
+        sharing: None,
     };
 
     /// The saved Hub that may be asked, while it has not refused its
     /// token: see [`HubPermit`].
     pub const fn permit(&self) -> Option<HubPermit> {
         self.permit
+    }
+
+    /// Leave to send this device's Watch History now: see
+    /// [`UploadPermit`]. Nothing else decides it.
+    pub(crate) const fn upload_permit(&self) -> Option<UploadPermit> {
+        self.upload
+    }
+
+    /// How sharing this device's Watch History stands, while the saved
+    /// settings record holds the owner's consent; `None` while it is off.
+    /// It stays on while the Hub refuses the token, and while nothing may
+    /// be sent. Its reason is never the failure [`Self::status`] shows:
+    /// while a check runs, the status shows that instead, and the reason
+    /// shows.
+    pub fn sharing(&self) -> Option<HubSharingStatus> {
+        let mut sharing = self.sharing?;
+        if let HubStatus::Failed(shown) = self.status() {
+            sharing.failed = sharing.failed.filter(|reason| *reason != shown);
+        }
+        Some(sharing)
+    }
+
+    /// When a check of the saved Hub last succeeded, in this run.
+    pub(crate) fn last_contact(&self) -> Option<Instant> {
+        self.saved()?.last_contact
     }
 
     /// The saved settings this state describes. A Save press carries the
@@ -380,11 +251,49 @@ impl HubState {
 
 /// A viewer's press of Save, recorded at the moment of the press with the
 /// saved settings the sheet was showing. It is redeemed once, by
-/// [`Hub::save`].
+/// [`Hub::save`]. Until then no history goes out: its draft may change the
+/// Hub. Dropped unredeemed, or superseded by another press, it stops
+/// holding history back.
 #[derive(Debug)]
 pub struct HubSavePress {
     press: Press,
     shown: HubRevision,
+    draft: DraftAwaited,
+}
+
+/// The draft of a Save press, awaited until it is redeemed or the press
+/// drops unredeemed.
+struct DraftAwaited {
+    /// `None` once redeemed: the queued Save holds history back from then.
+    shared: Option<Arc<Shared>>,
+    awaited: Awaited,
+}
+
+impl Debug for DraftAwaited {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("DraftAwaited")
+    }
+}
+
+impl DraftAwaited {
+    /// The draft came: the wait ends in the caller's locked step, and
+    /// dropping this changes nothing more.
+    fn redeem(mut self, model: &mut Model) {
+        self.shared = None;
+        model.presses.draft_ended(&self.awaited);
+    }
+}
+
+impl Drop for DraftAwaited {
+    /// A press dropped unredeemed: its draft never comes, and history may
+    /// go out again.
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            let mut model = shared.model();
+            model.presses.draft_ended(&self.awaited);
+            shared.publish(&model);
+        }
+    }
 }
 
 /// Which saved Hub answers, while it may: a Hub is saved and has not
@@ -401,6 +310,43 @@ pub struct HubPermit {
     cleared: u64,
 }
 
+/// How sharing stands while it is on: when an upload last succeeded in
+/// this run, why sending is paused or failed, and whether the Hub has
+/// accounted for any of this device's records under the consent in force.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HubSharingStatus {
+    sent_at: Option<Instant>,
+    failed: Option<HubError>,
+    accounted: bool,
+    device_unknown: bool,
+}
+
+impl HubSharingStatus {
+    /// How long ago an upload last succeeded, in this run.
+    pub fn sent_age(&self) -> Option<Duration> {
+        self.sent_at.map(|at| at.elapsed())
+    }
+
+    /// Why sending is paused, or why the last pass failed, until a check
+    /// or a pass clears it: never a failure the Hub's status shows already.
+    pub const fn failed(&self) -> Option<HubError> {
+        self.failed
+    }
+
+    /// Nothing is sent in this run: this device's id could not be read,
+    /// or could not be kept, so no id is made up. A press turning sharing
+    /// on, or a restart, tries again.
+    pub const fn device_unknown(&self) -> bool {
+        self.device_unknown
+    }
+
+    /// Whether the Hub has accounted for any record under the consent in
+    /// force, in this run or an earlier one.
+    pub const fn accounted(&self) -> bool {
+        self.accounted
+    }
+}
+
 /// What an enrich request found: an answer for each Event the Hub settled
 /// or rejected, filed under that Event's text, or why it found none.
 #[derive(Debug)]
@@ -415,6 +361,17 @@ impl Enriched {
     pub fn outcome_for(self, followed: HubPermit) -> Option<SportsOutcome> {
         (self.permit == followed).then_some(self.outcome)
     }
+}
+
+/// Why sharing was not turned on or off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum HubShareError {
+    /// The saved settings are no longer the ones the sheet showed.
+    #[error("the saved Hub settings changed after sharing was pressed")]
+    Changed,
+    /// Nothing was written: sharing stands as it was.
+    #[error(transparent)]
+    Storage(#[from] HubSettingsUnavailable),
 }
 
 /// Why a Save did not store the new settings.
@@ -437,41 +394,8 @@ pub enum HubSaveError {
     Storage(#[from] HubSettingsUnavailable),
 }
 
-/// What the owner reads and writes: the catalog's private store.
-pub(crate) trait Store: Send + Sync + 'static {
-    fn load(&self) -> Pending<Result<Option<HubSettings>, HubSettingsUnavailable>>;
-    fn save(&self, settings: HubSettings) -> Pending<Result<Durability, HubSettingsUnavailable>>;
-    fn remove(&self) -> Pending<Result<Durability, HubSettingsUnavailable>>;
-}
-
-pub(crate) type Pending<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the owner is the one way to the Hub settings"
-)]
-impl Store for Arc<InstalledCatalog> {
-    fn load(&self) -> Pending<Result<Option<HubSettings>, HubSettingsUnavailable>> {
-        let catalog = Arc::clone(self);
-        Box::pin(async move {
-            let stored = catalog.load_hub_settings().await?;
-            Ok(stored.map(|stored| stored.settings().clone()))
-        })
-    }
-
-    fn save(&self, settings: HubSettings) -> Pending<Result<Durability, HubSettingsUnavailable>> {
-        let catalog = Arc::clone(self);
-        // Nothing is shared with a Hub yet, so the record holds no consent.
-        Box::pin(async move { catalog.save_hub_settings(StoredHub::new(settings)).await })
-    }
-
-    fn remove(&self) -> Pending<Result<Durability, HubSettingsUnavailable>> {
-        let catalog = Arc::clone(self);
-        Box::pin(async move { catalog.remove_hub_settings().await })
-    }
-}
-
-/// The one owner of the Hub settings and of every request made with them.
+/// The one owner of the Hub settings, of what is kept about sharing with
+/// the Hub, and of every request made with them.
 ///
 /// One worker holds the settings, runs every check and performs every
 /// write, one command at a time, in the order the commands were queued;
@@ -483,21 +407,46 @@ impl Store for Arc<InstalledCatalog> {
 /// asked for. A write that has begun finishes; the newest press then wins
 /// by running after it.
 ///
+/// Turning sharing on or off is a command too, in press order with the
+/// others: the press closes history's admission at once, the worker writes
+/// the settings record with the consent, and only a write that succeeded
+/// changes the model, so what is published about sharing is what the
+/// record on disk holds. An upload's progress changes the model at once
+/// and queues a write of the position beside the record, which the worker
+/// makes from what the model holds when its turn comes; a position names
+/// the consent it was made under, so it can never turn sharing on.
+///
 /// The worker holds the catalog, so it runs on the catalog's runtime and
 /// ends with it at the latest, like every other task holding the catalog.
-/// Only the request runs on the Hub's own runtime, holding the client and
+/// Only the requests run on the Hub's own runtime, holding the client and
 /// the settings and never the catalog: a host lookup blocks a thread that
 /// no timeout interrupts, so it takes none of the catalog's threads, and
 /// that runtime is left behind at once when the Hub drops.
 pub struct Hub {
-    shared: Arc<Shared>,
     runtime: Option<Runtime>,
+    sides: Sides,
+}
+
+/// What a request beside the worker's commands needs: the model, the Hub's
+/// own runtime, the client, and the live Watch History, which an upload
+/// reads, never the catalog. The upload driver holds a copy; no request is
+/// admitted once the Hub has dropped, so none is spawned on its runtime
+/// after it stopped.
+#[derive(Clone)]
+struct Sides {
+    shared: Arc<Shared>,
+    requests: Handle,
     client: HubClient,
+    history: watch::Receiver<WatchHistoryState>,
 }
 
 struct Shared {
     model: Mutex<Model>,
     state: watch::Sender<HubState>,
+    /// Where a test stands between a pass packing a batch and dispatching
+    /// it, which nothing else can reach: no await lies between them.
+    #[cfg(test)]
+    dispatch: tests::DispatchProbe,
 }
 
 /// Held only between awaits.
@@ -508,19 +457,50 @@ struct Model {
     commands: Option<mpsc::UnboundedSender<Command>>,
     settings: Settings,
     presses: Presses,
-    /// The running request, which a press ends.
+    /// The running check, which a press ends.
     request: Option<Request>,
-    /// The running enrich request, which a press or new settings end. It
-    /// runs beside the worker's commands, never behind them.
-    enrichment: Option<Enrichment>,
-    next_enrichment: u64,
+    /// The running enrich request. It runs beside the worker's commands,
+    /// never behind them, and ends once its permit may not run.
+    enrichment: Option<SideRequest<HubPermit>>,
+    /// The running upload pass, likewise, in a slot of its own: neither
+    /// request waits for or ends the other.
+    upload: Option<SideRequest<UploadPermit>>,
+    next_side: u64,
     /// Remove commands queued or running.
     removals: usize,
     /// Save and Remove commands queued or running. A check of the saved
-    /// Hub never runs in front of one.
+    /// Hub never runs in front of one, and no request beside them runs
+    /// while one waits.
     changes: usize,
-    /// Commands queued or running.
+    /// Commands turning sharing on or off, queued or running. No upload
+    /// pass runs while one waits.
+    sharing_changes: usize,
+    /// Checks of the saved Hub queued or running: Test, the start-up check
+    /// and the upload driver's.
+    checks: usize,
+    /// The upload driver, waiting for the next of those checks to answer.
+    /// Each check that answers tells it; it hears nothing, as when its
+    /// check does not run, once none is left.
+    check_waiters: Vec<oneshot::Sender<Result<Instant, HubError>>>,
+    /// How the last write of the saved settings record in this run ended:
+    /// a press asking for what that write already made shares its result,
+    /// so a second press of Off cannot hide that the first may not be
+    /// kept. Durable until a write says otherwise.
+    record_written: Durability,
+    /// Some window of the host is active. No upload pass runs while none
+    /// is: an Android process kept warm for a background refresh sends
+    /// nothing.
+    hosts_active: bool,
+    /// Commands queued or running, but for the writes of the position.
     pending: usize,
+    /// A write of the position is queued and has not read the model yet:
+    /// another change is written by it.
+    sync_queued: bool,
+    /// Clears of Watch History under way. No upload pass runs while one is:
+    /// one running ends when a clear begins, and none starts until the
+    /// clear has ended, so a record a clear removes is never read for a
+    /// batch after the clear began.
+    clearing: usize,
 }
 
 struct Request {
@@ -528,65 +508,100 @@ struct Request {
     abort: AbortHandle,
 }
 
-struct Enrichment {
+/// A request beside the worker's commands, and the permit it runs under.
+struct SideRequest<P> {
     id: u64,
-    /// The permit it was asked under. It ends when that is not the
-    /// permit any more.
-    permit: HubPermit,
+    permit: P,
     abort: AbortHandle,
 }
 
-/// Clears the enrichment slot when the task holding it ends, unless a
-/// newer request took it.
-struct EnrichmentSlot {
-    shared: Arc<Shared>,
-    id: u64,
+/// The permit a request beside the checks runs under, and whether it may
+/// run now.
+trait SidePermit: Copy + Eq + Send + 'static {
+    /// The one test of whether a request under this permit may run: the
+    /// worker takes commands, no Save or Remove waits and the permit is
+    /// the saved Hub's; for an upload, also that it is under the consent
+    /// in force, a window of the host is active, no change of sharing
+    /// waits, no Save press waits for its draft and no clear of Watch
+    /// History is under way. A request is admitted only when it holds, and
+    /// ends wherever it stops holding.
+    fn may_run(self, model: &Model) -> bool;
+
+    /// Whether a request under this permit may start now: it may run, and
+    /// for an upload, a check of the saved settings succeeded in this run,
+    /// so no run's first request carries a viewing.
+    fn may_start(self, model: &Model) -> bool {
+        self.may_run(model)
+    }
+
+    /// Where the model keeps the running request of this kind.
+    fn slot(model: &mut Model) -> &mut Option<SideRequest<Self>>;
 }
 
-impl Drop for EnrichmentSlot {
-    fn drop(&mut self) {
-        let mut model = self.shared.model();
-        if model
-            .enrichment
-            .as_ref()
-            .is_some_and(|running| running.id == self.id)
-        {
-            model.enrichment = None;
-        }
+impl SidePermit for HubPermit {
+    fn may_run(self, model: &Model) -> bool {
+        model.running() && model.changes == 0 && model.settings.permit() == Some(self)
+    }
+
+    fn slot(model: &mut Model) -> &mut Option<SideRequest<Self>> {
+        &mut model.enrichment
     }
 }
 
-enum Command {
-    Load,
-    /// Test, asked for when `asked` was the newest press.
-    Check {
-        asked: Press,
-    },
-    /// The start-up check, which runs only while nothing has been pressed.
-    StartUpCheck,
-    Save {
-        press: HubSavePress,
-        address: String,
-        token: String,
-        reply: oneshot::Sender<Result<Durability, HubSaveError>>,
-    },
-    Remove {
-        reply: oneshot::Sender<Result<Durability, HubSettingsUnavailable>>,
-    },
-    /// Answers once everything queued before it has run.
-    #[cfg(test)]
-    Settled(oneshot::Sender<()>),
+/// A running request beside the checks, as its task holds it. It frees its
+/// slot however the task ends, a panic included, unless a newer request
+/// took it.
+struct Side<P: SidePermit> {
+    shared: Arc<Shared>,
+    id: u64,
+    kind: std::marker::PhantomData<P>,
 }
 
-/// How a request ended.
-enum Ended<T> {
-    /// The Hub answered, or the request failed on its own, and the answer
-    /// was acted on.
-    Answered(T),
-    /// A press came since the request was asked for.
-    Pressed,
-    /// The Hub's runtime stopped with no press since.
-    Stopped,
+impl<P: SidePermit> Side<P> {
+    /// Runs `step` in one locked step, only while the request still holds
+    /// its slot: no press, no change of settings or sharing, no clear and
+    /// no host going ended it. What the step changed is published in the same step.
+    /// `None`, with nothing run, once the request has ended.
+    ///
+    /// Holding the slot means the permit may still run: every change that
+    /// could stop it ends the request in the same locked step (see
+    /// `Model::end_stale_requests`), and `Shared::publish` asserts it.
+    fn step<R>(&self, step: impl FnOnce(&mut Model) -> R) -> Option<R> {
+        let mut model = self.shared.model();
+        P::slot(&mut model)
+            .as_ref()
+            .is_some_and(|running| running.id == self.id)
+            .then(|| {
+                let stepped = step(&mut model);
+                self.shared.publish_changes(&model);
+                stepped
+            })
+    }
+
+    /// The last step: frees the slot, then runs `step`.
+    fn finish<R>(&self, step: impl FnOnce(&mut Model) -> R) -> Option<R> {
+        self.step(|model| {
+            *P::slot(model) = None;
+            step(model)
+        })
+    }
+
+    /// The Hub refused the token this request carried, which, the request
+    /// still holding its slot, is the saved one: it is marked refused, as
+    /// a check would mark it.
+    fn refused(&self) -> Option<()> {
+        self.finish(Model::refusal)
+    }
+}
+
+impl<P: SidePermit> Drop for Side<P> {
+    fn drop(&mut self) {
+        let mut model = self.shared.model();
+        let slot = P::slot(&mut model);
+        if slot.as_ref().is_some_and(|running| running.id == self.id) {
+            *slot = None;
+        }
+    }
 }
 
 impl Model {
@@ -604,6 +619,52 @@ impl Model {
         sent
     }
 
+    /// Queues a check of the saved Hub, which the worker runs unless a
+    /// press comes first, and counts it.
+    fn queue_check(&mut self, command: Command) -> bool {
+        let queued = self.queue(command);
+        self.checks += usize::from(queued);
+        queued
+    }
+
+    /// What the upload driver waits on when a pass is due and no check of
+    /// the saved settings has succeeded in this run: the next check's
+    /// answer. It joins a check queued or running, or queues one, never a
+    /// second. `None` when the worker has ended.
+    fn await_check(&mut self) -> Option<oneshot::Receiver<Result<Instant, HubError>>> {
+        if self.checks == 0
+            && !self.queue_check(Command::Check {
+                asked: self.presses.ask(),
+            })
+        {
+            return None;
+        }
+        let (waiter, answer) = oneshot::channel();
+        self.check_waiters.push(waiter);
+        Some(answer)
+    }
+
+    /// A check queued or running is done; once none is left, whoever still
+    /// waits on one hears nothing.
+    fn check_done(&mut self) {
+        self.checks -= 1;
+        if self.checks == 0 {
+            self.check_waiters.clear();
+        }
+    }
+
+    /// Queues a write of what is kept about sharing, unless one queued
+    /// has yet to read the model. It is not counted: a Test is not turned
+    /// away while one runs.
+    fn queue_sync_write(&mut self) {
+        if !self.sync_queued {
+            self.sync_queued = self
+                .commands
+                .as_ref()
+                .is_some_and(|commands| commands.send(Command::WriteSync).is_ok());
+        }
+    }
+
     /// Whether the worker still takes commands.
     fn running(&self) -> bool {
         self.commands
@@ -612,47 +673,68 @@ impl Model {
     }
 
     /// A Save or Remove press: the newest from now on. The running request
-    /// and the running enrich request end.
+    /// and the requests beside it end.
     fn press(&mut self) -> Press {
         let press = self.presses.press();
         self.end_request(|_| true);
-        self.end_enrichment();
+        self.end_side_requests();
         press
     }
 
-    fn end_enrichment(&mut self) {
-        if let Some(enrichment) = self.enrichment.take() {
-            enrichment.abort.abort();
+    fn end_side_requests(&mut self) {
+        for abort in [
+            self.enrichment.take().map(|running| running.abort),
+            self.upload.take().map(|running| running.abort),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            abort.abort();
         }
     }
 
-    /// The one way the saved settings are replaced. A request asked under
+    /// Ends each request beside the checks whose permit may no longer run.
+    /// Run wherever a fact [`SidePermit::may_run`] reads changes, it is
+    /// what lets a request that still holds its slot act as the saved
+    /// Hub's.
+    fn end_stale_requests(&mut self) {
+        fn end_stale<P: SidePermit>(model: &mut Model) {
+            let permit = P::slot(model).as_ref().map(|running| running.permit);
+            if permit.is_some_and(|permit| !permit.may_run(model))
+                && let Some(running) = P::slot(model).take()
+            {
+                running.abort.abort();
+            }
+        }
+        end_stale::<HubPermit>(self);
+        end_stale::<UploadPermit>(self);
+    }
+
+    /// The one way the saved record is replaced. A request asked under
     /// another permit ends in the same step.
-    fn replace_settings(&mut self, settings: Option<HubSettings>, connected_at: Option<Instant>) {
-        self.settings.replace_settings(settings, connected_at);
-        self.end_stale_enrichment();
+    fn replace(&mut self, stored: Option<StoredHub>, check: Checked) {
+        self.settings.replace(stored, check);
+        self.end_stale_requests();
     }
 
     /// The one way a check is recorded. A request asked under a permit the
-    /// check withdrew ends in the same step.
-    fn record_check(&mut self, result: Result<(), HubError>, answered: Instant) {
-        self.settings.record_check(result, answered);
-        self.end_stale_enrichment();
+    /// check withdrew ends in the same step. What it established, as
+    /// [`Settings::record_check`] says.
+    fn record_check(
+        &mut self,
+        result: Result<(), HubError>,
+        answered: Instant,
+        began: CheckBegan,
+    ) -> Option<Result<Instant, HubError>> {
+        let recorded = self.settings.record_check(result, answered, began);
+        self.end_stale_requests();
+        recorded
     }
 
-    /// Ends the running enrich request unless it was asked under the
-    /// permit now. Run wherever the permit can change, it is what lets a
-    /// request that still holds its slot read its answer as the saved
-    /// Hub's.
-    fn end_stale_enrichment(&mut self) {
-        let permit = self.settings.permit();
-        if self
-            .enrichment
-            .as_ref()
-            .is_some_and(|running| Some(running.permit) != permit)
-        {
-            self.end_enrichment();
-        }
+    /// The Hub refused the saved token to a request beside the checks.
+    fn refusal(&mut self) {
+        self.settings.refusal();
+        self.end_stale_requests();
     }
 
     /// Ends the running request if `ends` says so of its target.
@@ -675,6 +757,50 @@ impl Model {
         } else {
             HubActivity::Idle
         }
+    }
+
+    /// Leave to upload now, as [`SidePermit::may_run`] decides it.
+    fn upload_permit(&self) -> Option<UploadPermit> {
+        (self.settings.consented_permit()).filter(|permit| permit.may_run(self))
+    }
+}
+
+impl Sides {
+    /// Starts a request beside the worker's commands on the Hub's own
+    /// runtime, when `permit` may start and no request of its kind runs.
+    /// It takes the saved settings in the locked step that admits it, and
+    /// holds its slot until it ends. The future resolves to `None` when the
+    /// request was ended unanswered: by a press, new settings, a refusal,
+    /// a change of sharing, a clear, the last host going, or the Hub
+    /// stopping.
+    fn beside<P: SidePermit, T: Send + 'static, F, R>(
+        &self,
+        permit: P,
+        run: R,
+    ) -> Option<impl Future<Output = Option<T>> + Send + use<P, T, F, R>>
+    where
+        R: FnOnce(Side<P>, HubSettings) -> F,
+        F: Future<Output = Option<T>> + Send + 'static,
+    {
+        let mut model = self.shared.model();
+        if P::slot(&mut model).is_some() || !permit.may_start(&model) {
+            return None;
+        }
+        let settings = model.settings.saved_settings()?.clone();
+        let id = model.next_side;
+        model.next_side += 1;
+        let side = Side {
+            shared: Arc::clone(&self.shared),
+            id,
+            kind: std::marker::PhantomData,
+        };
+        let task = self.requests.spawn(run(side, settings));
+        *P::slot(&mut model) = Some(SideRequest {
+            id,
+            permit,
+            abort: task.abort_handle(),
+        });
+        Some(async move { task.await.ok().flatten() })
     }
 }
 
@@ -711,13 +837,24 @@ impl Hub {
                 presses: Presses::default(),
                 request: None,
                 enrichment: None,
-                next_enrichment: 0,
+                upload: None,
+                next_side: 0,
                 removals: 0,
                 changes: 0,
+                sharing_changes: 0,
+                checks: 0,
+                check_waiters: Vec::new(),
+                record_written: Durability::Durable,
+                hosts_active: false,
                 pending: 0,
+                sync_queued: false,
+                clearing: 0,
             }),
             state,
+            #[cfg(test)]
+            dispatch: tests::DispatchProbe::default(),
         });
+        let history = store.history();
         let worker = Worker {
             shared: Arc::clone(&shared),
             store: Box::new(store),
@@ -727,24 +864,26 @@ impl Hub {
         worker_runtime.spawn(worker.run(queue));
         shared.model().queue(Command::Load);
         Some(Self {
-            shared,
+            sides: Sides {
+                shared,
+                requests: runtime.handle().clone(),
+                client,
+                history,
+            },
             runtime: Some(runtime),
-            client,
         })
     }
 
     /// Asks the saved Hub which Sport each of `events` is, packing as many
     /// of the first ones as one request holds: how many, and the answer.
-    /// `None`, with nothing sent, unless `permit` is the permit now (see
-    /// [`HubState::permit`]), no Save or Remove is queued or running, and
-    /// no enrich request is running: the caller backs off and asks again.
+    /// `None`, with nothing sent, unless `permit` may run (see
+    /// [`HubState::permit`]; no Save or Remove waits) and no enrich request
+    /// is running: the caller backs off and asks again.
     ///
-    /// The request runs on the Hub's own runtime, beside the worker's
-    /// commands, and takes the settings in the locked step that checks the
-    /// permit. A Save or Remove press ends it, as does a Save entering the
-    /// queue or anything that withdraws its permit; the future then
-    /// resolves to `None`, as it does when the Hub stops. A refused token
-    /// marks the saved Hub refused, as a check would.
+    /// A Save or Remove press ends it, as does a Save entering the queue or
+    /// anything that withdraws its permit; the future then resolves to
+    /// `None`, as it does when the Hub stops. A refused token marks the
+    /// saved Hub refused, as a check would.
     pub fn enrich(
         &self,
         permit: HubPermit,
@@ -753,73 +892,70 @@ impl Hub {
         let body = EnrichBody::pack(events)?;
         let sent = body.events();
         let asked = events[..sent].to_vec();
-        let runtime = self.runtime.as_ref()?.handle();
-        let mut model = self.shared.model();
-        let admitted = model.running()
-            && model.changes == 0
-            && model.enrichment.is_none()
-            && model.settings.permit() == Some(permit);
-        if !admitted {
+        let client = self.sides.client.clone();
+        let request = self
+            .sides
+            .beside(permit, move |side, settings| async move {
+                let outcome = match client.enrich(&settings, body).await {
+                    Ok(answers) => Ok(answers
+                        .into_iter()
+                        .map(|(index, answer)| (asked[index].clone(), answer))
+                        .collect()),
+                    Err(RequestError::Refused) => {
+                        side.refused()?;
+                        let outcome = Err(SportsFailure::UNSTATED);
+                        return Some(Enriched { permit, outcome });
+                    }
+                    Err(RequestError::Failed { wait, .. }) => Err(SportsFailure { wait }),
+                };
+                side.finish(|_| ())?;
+                Some(Enriched { permit, outcome })
+            })?;
+        Some((sent, request))
+    }
+
+    /// Turns sharing this device's Watch History with the saved Hub on or
+    /// off, from a sheet showing the settings of `shown`: on, earlier
+    /// viewings are sent too; off, nothing more is, and what was counted is
+    /// forgotten, so turning it on again sends everything again. At once a
+    /// pass running ends and none starts; the change is made in turn with
+    /// the other commands, by writing the settings record, and is published
+    /// only once written. So the state never shows sharing the record does
+    /// not hold. Asking for what already holds, or is being written, does
+    /// nothing and succeeds. The reply says whether what was written may
+    /// not be kept after a restart.
+    ///
+    /// `None`, with nothing queued, while a Save or Remove waits or a Save
+    /// press waits for its draft, from any sheet: the press is ignored, as
+    /// Test is. This is the one place that decides it. The future resolves
+    /// to `None` when the Hub stopped first.
+    pub fn share_history(
+        &self,
+        shown: HubRevision,
+        on: bool,
+    ) -> Option<impl Future<Output = Option<Result<Durability, HubShareError>>> + Send + 'static>
+    {
+        let (reply, answer) = oneshot::channel();
+        let mut model = self.sides.shared.model();
+        if model.changes > 0 || model.presses.awaiting_draft() {
             return None;
         }
-        let settings = model.settings.saved_settings()?.clone();
-        let client = self.client.clone();
-        let id = model.next_enrichment;
-        model.next_enrichment += 1;
-        let shared = Arc::clone(&self.shared);
-        let task = runtime.spawn(async move {
-            // Frees the slot however the task ends, a panic included.
-            let _slot = EnrichmentSlot {
-                shared: Arc::clone(&shared),
-                id,
-            };
-            let outcome = client.enrich(&settings, body).await;
-            let mut model = shared.model();
-            // A press or new settings took the request when they ended it.
-            if model
-                .enrichment
-                .as_ref()
-                .is_none_or(|running| running.id != id)
-            {
-                return None;
-            }
-            // The slot is still this request's, so its permit is still the
-            // permit: the permit changes only where `Model` replaces the
-            // settings or records a check, and both end a request asked
-            // under another permit in the same locked step. `publish`
-            // asserts it, where a break fails a test.
-            model.enrichment = None;
-            let outcome = match outcome {
-                Ok(answers) => Ok(answers
-                    .into_iter()
-                    .map(|(index, answer)| (asked[index].clone(), answer))
-                    .collect()),
-                Err(EnrichError::Refused) => {
-                    // A refusal speaks of the token the request carried,
-                    // which, the permit being current, is the saved one.
-                    model.record_check(Err(HubError::Refused), Instant::now());
-                    shared.publish(&model);
-                    Err(SportsFailure::UNSTATED)
-                }
-                Err(EnrichError::Failed { wait }) => Err(SportsFailure { wait }),
-            };
-            Some(Enriched { permit, outcome })
-        });
-        model.enrichment = Some(Enrichment {
-            id,
-            permit,
-            abort: task.abort_handle(),
-        });
-        Some((sent, async move { task.await.ok().flatten() }))
+        if model.queue(Command::Share { shown, on, reply }) {
+            model.sharing_changes += 1;
+            model.end_stale_requests();
+            self.sides.shared.publish(&model);
+        }
+        drop(model);
+        Some(async move { answer.await.ok() })
     }
 
     /// Checks the saved settings, when nothing else is queued or running.
     /// The status tells how it went.
     pub fn test(&self) {
-        let mut model = self.shared.model();
+        let mut model = self.sides.shared.model();
         if model.pending == 0 && model.settings.saved_settings().is_some() {
             let asked = model.presses.ask();
-            model.queue(Command::Check { asked });
+            model.queue_check(Command::Check { asked });
         }
     }
 
@@ -829,7 +965,7 @@ impl Hub {
     /// waits behind nothing: a command running or queued then is a Test,
     /// which checks them, or a change.
     pub fn check_at_start_up(&self) {
-        let mut model = self.shared.model();
+        let mut model = self.sides.shared.model();
         let due = match model.settings.setup() {
             Setup::Loading => true,
             Setup::Saved {
@@ -839,22 +975,33 @@ impl Hub {
             Setup::Off | Setup::Saved { .. } => false,
         };
         if model.presses.none_pressed() && due {
-            model.queue(Command::StartUpCheck);
+            model.queue_check(Command::StartUpCheck);
         }
     }
 
     /// Records a press of Save on a sheet showing the settings of `shown`.
     /// It is the newest press from now on, and the running request ends.
-    /// Hand the result to [`Self::save`] with the draft. `None`, with
-    /// nothing changed, when the worker has ended: no Save can run.
+    /// Hand the result to [`Self::save`] with the draft; until then, or
+    /// until it drops or another press supersedes it, no history goes out.
+    /// `None`, with nothing changed, when the worker has ended: no Save can
+    /// run.
     pub fn begin_save(&self, shown: HubRevision) -> Option<HubSavePress> {
-        let mut model = self.shared.model();
+        let mut model = self.sides.shared.model();
         if !model.running() {
             return None;
         }
-        let press = model.press();
-        self.shared.publish(&model);
-        Some(HubSavePress { press, shown })
+        let (press, awaited) = model.presses.press_for_draft();
+        model.end_request(|_| true);
+        model.end_side_requests();
+        self.sides.shared.publish(&model);
+        Some(HubSavePress {
+            press,
+            shown,
+            draft: DraftAwaited {
+                shared: Some(Arc::clone(&self.sides.shared)),
+                awaited,
+            },
+        })
     }
 
     /// Checks the settings the two fields describe and stores them if the
@@ -870,27 +1017,44 @@ impl Hub {
         address: String,
         token: String,
     ) -> impl Future<Output = Option<Result<Durability, HubSaveError>>> + Send + 'static {
-        let (reply, answer) = oneshot::channel();
-        let mut model = self.shared.model();
-        if !model.running() {
-            drop(reply);
-        } else if !model.presses.is_newest(&press.press) {
-            let _ = reply.send(Err(HubSaveError::Superseded));
-        } else if model.queue(Command::Save {
+        let HubSavePress {
             press,
-            address,
-            token,
-            reply,
-        }) {
-            model.changes += 1;
-            model.end_request(|target| target == HubChecking::Saved);
-            // An enrich request admitted between the press and the draft
-            // ends here: it would otherwise talk to the old Hub until the
-            // write, and its answer could land on the new settings.
-            model.end_enrichment();
-            self.shared.publish(&model);
+            shown,
+            draft,
+        } = press;
+        let (reply, answer) = oneshot::channel();
+        let mut model = self.sides.shared.model();
+        let mut unredeemed = None;
+        if !model.presses.is_newest(&press) {
+            let _ = reply.send(Err(HubSaveError::Superseded));
+            unredeemed = Some(draft);
+        } else if !model.running() {
+            unredeemed = Some(draft);
+        } else {
+            // Redeemed: from here the queued Save holds history back, and
+            // the state is published once, with it counted.
+            draft.redeem(&mut model);
+            if model.queue(Command::Save {
+                press,
+                shown,
+                address,
+                token,
+                reply,
+            }) {
+                model.changes += 1;
+                model.end_request(|target| target == HubChecking::Saved);
+                // A request admitted between the press and the draft
+                // ends here: it would otherwise talk to the old Hub
+                // until the write, and its answer could land on the new
+                // settings.
+                model.end_stale_requests();
+            }
+            self.sides.shared.publish(&model);
         }
+        // An unredeemed press drops once the lock is released, and stops
+        // holding history back.
         drop(model);
+        drop(unredeemed);
         async move { answer.await.ok() }
     }
 
@@ -902,12 +1066,12 @@ impl Hub {
     ) -> impl Future<Output = Option<Result<Durability, HubSettingsUnavailable>>> + Send + 'static
     {
         let (reply, answer) = oneshot::channel();
-        let mut model = self.shared.model();
+        let mut model = self.sides.shared.model();
         if model.queue(Command::Remove { reply }) {
             model.press();
             model.removals += 1;
             model.changes += 1;
-            self.shared.publish(&model);
+            self.sides.shared.publish(&model);
         }
         drop(model);
         async move { answer.await.ok() }
@@ -919,7 +1083,7 @@ impl Hub {
     /// Resolves once every command queued before it has run.
     fn settled(&self) -> impl Future<Output = ()> + Send + 'static {
         let (reply, answer) = oneshot::channel();
-        self.shared.model().queue(Command::Settled(reply));
+        self.sides.shared.model().queue(Command::Settled(reply));
         async move { answer.await.unwrap() }
     }
 }
@@ -931,7 +1095,13 @@ impl Drop for Hub {
     /// own runtime down in the background, ending a request in flight, and
     /// returns at once: a stalled lookup must not hold up exit.
     fn drop(&mut self) {
-        self.shared.model().commands = None;
+        {
+            let mut model = self.sides.shared.model();
+            model.commands = None;
+            model.end_side_requests();
+            // The upload driver learns of the stop from this.
+            self.sides.shared.publish(&model);
+        }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
@@ -946,318 +1116,58 @@ impl Shared {
     }
 
     fn publish(&self, model: &Model) {
-        // Every change of permit is published, and every one ends an enrich
-        // request asked under another permit in the same locked step (see
-        // `Model::end_stale_enrichment`), which is what lets a request that
-        // still holds its slot take its answer, a refusal included, as the
-        // saved Hub's. Asserted here, on the thread that changed the
-        // settings, rather than in the request's task, where a panic would
-        // read as an ended request.
+        self.state.send_replace(Self::published(model));
+    }
+
+    /// Publishes only what changed, so that a request's answer that
+    /// changes nothing the Hub shows wakes no one.
+    fn publish_changes(&self, model: &Model) {
+        let state = Self::published(model);
+        self.state.send_if_modified(|published| {
+            let changed = *published != state;
+            if changed {
+                *published = state;
+            }
+            changed
+        });
+    }
+
+    fn published(model: &Model) -> HubState {
+        // Every change that could stop a request beside the checks ends it
+        // in the same locked step (see `Model::end_stale_requests`), which
+        // is what lets a request that still holds its slot act on its
+        // answer, a refusal included, as the saved Hub's. Asserted here, on
+        // the thread that made the change, rather than in the request's
+        // task, where a panic would read as an ended request.
         debug_assert!(
-            (model.enrichment.as_ref())
-                .is_none_or(|running| Some(running.permit) == model.settings.permit()),
+            (model.enrichment.as_ref()).is_none_or(|running| running.permit.may_run(model)),
             "an enrich request outlived its permit"
+        );
+        debug_assert!(
+            (model.upload.as_ref()).is_none_or(|running| running.permit.may_run(model)),
+            "an upload outlived its permit"
         );
         let setup = match model.settings.setup() {
             Setup::Loading => HubSetup::Loading,
             Setup::Off => HubSetup::Off,
             Setup::Saved {
-                settings,
+                stored,
                 check,
                 last_contact,
             } => HubSetup::Saved(SavedHub {
-                address: settings.address().clone(),
+                address: stored.settings().address().clone(),
                 check: *check,
                 last_contact: *last_contact,
             }),
         };
-        self.state.send_replace(HubState {
+        HubState {
             setup,
             activity: model.activity(),
             revision: model.settings.revision(),
             permit: model.settings.permit(),
-        });
-    }
-}
-
-/// Runs the commands in the order they were queued.
-struct Worker {
-    shared: Arc<Shared>,
-    store: Box<dyn Store>,
-    client: HubClient,
-    /// The Hub's own runtime, for requests only.
-    requests: Handle,
-}
-
-impl Drop for Worker {
-    /// However the worker ends, with the queue closed or its runtime gone,
-    /// even before it first ran, it takes no more commands, its request
-    /// ends too and the state it leaves claims no activity.
-    fn drop(&mut self) {
-        let mut model = self.shared.model();
-        model.commands = None;
-        model.end_request(|_| true);
-        model.end_enrichment();
-        model.removals = 0;
-        self.shared.publish(&model);
-    }
-}
-
-/// How a Save's work ended, before its last change to the model.
-enum SaveEnd {
-    /// The reply is known. `None`: the Hub stopped.
-    Replied(Option<Result<Durability, HubSaveError>>),
-    /// The settings are written; they become the saved ones when the Save
-    /// is done.
-    Written {
-        candidate: HubSettings,
-        connected_at: Instant,
-        durability: Durability,
-        press: Press,
-    },
-}
-
-impl SaveEnd {
-    fn finish(self, model: &mut Model) -> Option<Result<Durability, HubSaveError>> {
-        match self {
-            Self::Replied(reply) => reply,
-            Self::Written {
-                candidate,
-                connected_at,
-                durability,
-                press,
-            } => {
-                model.replace_settings(Some(candidate), Some(connected_at));
-                Some(if model.presses.is_newest(&press) {
-                    Ok(durability)
-                } else {
-                    Err(HubSaveError::Superseded)
-                })
-            }
+            upload: model.upload_permit(),
+            sharing: model.settings.sharing_status(),
         }
-    }
-}
-
-impl Worker {
-    async fn run(self, mut queue: mpsc::UnboundedReceiver<Command>) {
-        // Each command counts as done before its caller hears of it.
-        while let Some(command) = queue.recv().await {
-            match command {
-                Command::Load => {
-                    let settings = self.load().await;
-                    self.done(|model| model.replace_settings(settings, None));
-                }
-                Command::Check { asked } => {
-                    self.check_saved(Some(asked)).await;
-                    self.done(|_| {});
-                }
-                Command::StartUpCheck => {
-                    self.check_saved(None).await;
-                    self.done(|_| {});
-                }
-                Command::Save {
-                    press,
-                    address,
-                    token,
-                    reply,
-                } => {
-                    let ended = self.save(press, &address, &token).await;
-                    // `None`: the Hub stopped, and the caller hears so.
-                    self.done_and_reply(reply, |model| {
-                        model.changes -= 1;
-                        ended.finish(model)
-                    });
-                }
-                Command::Remove { reply } => {
-                    let removed = self.store.remove().await;
-                    self.done_and_reply(reply, |model| {
-                        if removed.is_ok() {
-                            model.replace_settings(None, None);
-                        }
-                        model.changes -= 1;
-                        model.removals -= 1;
-                        Some(removed)
-                    });
-                }
-                #[cfg(test)]
-                Command::Settled(reply) => {
-                    self.done_and_reply(reply, |_| Some(()));
-                }
-            }
-        }
-    }
-
-    /// Ends a command with its last change to the model: its request is
-    /// over, it no longer counts as running, and the model is published in
-    /// the same step, so whoever sees the result finds the worker idle.
-    fn done<T>(&self, finish: impl FnOnce(&mut Model) -> T) -> T {
-        let mut model = self.shared.model();
-        model.request = None;
-        model.pending -= 1;
-        let finished = finish(&mut model);
-        self.shared.publish(&model);
-        finished
-    }
-
-    /// Ends a command its caller waits on: the state it produced is
-    /// published first, then the reply `finish` gives goes out, if any. So
-    /// whoever handles a Save's or Remove's reply finds that state already
-    /// published; the Guide relies on this.
-    fn done_and_reply<T>(
-        &self,
-        reply: oneshot::Sender<T>,
-        finish: impl FnOnce(&mut Model) -> Option<T>,
-    ) {
-        if let Some(answer) = self.done(finish) {
-            let _ = reply.send(answer);
-        }
-    }
-
-    async fn load(&self) -> Option<HubSettings> {
-        let loaded = self.store.load().await;
-        loaded.unwrap_or_else(|error| {
-            log::warn!("The Hub is off for this run: {error}");
-            None
-        })
-    }
-
-    /// Checks the saved settings. Test, asked for at `asked`, runs unless a
-    /// press came since or a Save or Remove waits. The start-up check
-    /// (`None`) runs only while nothing has been pressed and nothing has
-    /// checked them: a Test or another start-up check may have, since it
-    /// was queued.
-    async fn check_saved(&self, asked: Option<Press>) {
-        let (settings, asked) = {
-            let model = self.shared.model();
-            let Setup::Saved {
-                settings, check, ..
-            } = model.settings.setup()
-            else {
-                return;
-            };
-            let asked = match asked {
-                Some(asked) => asked,
-                None if model.presses.none_pressed() && *check == HubCheck::Unchecked => {
-                    model.presses.ask()
-                }
-                None => return,
-            };
-            (settings.clone(), asked)
-        };
-        // Only this worker changes the settings, so they stay the ones
-        // checked until the check ends.
-        let _ = self
-            .request(
-                settings,
-                HubChecking::Saved,
-                &asked,
-                |model, result, answered| {
-                    model.record_check(result, answered);
-                },
-            )
-            .await;
-    }
-
-    async fn save(&self, save: HubSavePress, address: &str, token: &str) -> SaveEnd {
-        let HubSavePress { press, shown } = save;
-        let candidate = {
-            let model = self.shared.model();
-            if !model.presses.is_newest(&press) {
-                return SaveEnd::Replied(Some(Err(HubSaveError::Superseded)));
-            }
-            let showed_saved = model.settings.showed(shown);
-            let saved = model.settings.saved_settings().filter(|_| showed_saved);
-            match HubSettings::from_draft(saved, address, token) {
-                Ok(candidate) => candidate,
-                // A blank field meant settings that are no longer saved.
-                Err(HubDraftError::AddressRequired | HubDraftError::TokenRequired)
-                    if !showed_saved =>
-                {
-                    return SaveEnd::Replied(Some(Err(HubSaveError::Changed)));
-                }
-                Err(error) => return SaveEnd::Replied(Some(Err(error.into()))),
-            }
-        };
-        let accepted = self
-            .request(
-                candidate.clone(),
-                HubChecking::New,
-                &press,
-                |model, result, answered| {
-                    // A check of the saved settings is the saved Hub's check
-                    // too, whatever the write then does.
-                    if model.settings.saved_settings() == Some(&candidate) {
-                        model.record_check(result, answered);
-                    }
-                    result.map(|()| answered)
-                },
-            )
-            .await;
-        let connected_at = match accepted {
-            Ended::Answered(Ok(answered)) => answered,
-            Ended::Answered(Err(error)) => return SaveEnd::Replied(Some(Err(error.into()))),
-            Ended::Pressed => return SaveEnd::Replied(Some(Err(HubSaveError::Superseded))),
-            Ended::Stopped => return SaveEnd::Replied(None),
-        };
-        // The write began in the step that found no press since this one.
-        match self.store.save(candidate.clone()).await {
-            Ok(durability) => SaveEnd::Written {
-                candidate,
-                connected_at,
-                durability,
-                press,
-            },
-            Err(error) => SaveEnd::Replied(Some(Err(error.into()))),
-        }
-    }
-
-    /// Sends one request, published as `target`, for a command asked for at
-    /// `asked`. Under the model's lock in one step each: it starts only if
-    /// no press came since, and once it ends `accept` acts on the answer
-    /// only if no press ended it. A press aborts it; so does a Save or
-    /// Remove queued behind a check of the saved Hub.
-    async fn request<T>(
-        &self,
-        settings: HubSettings,
-        target: HubChecking,
-        asked: &Press,
-        accept: impl FnOnce(&mut Model, Result<(), HubError>, Instant) -> T,
-    ) -> Ended<T> {
-        let task = {
-            let mut model = self.shared.model();
-            if !model.presses.is_newest(asked)
-                || (target == HubChecking::Saved && model.changes > 0)
-            {
-                return Ended::Pressed;
-            }
-            let client = self.client.clone();
-            let task = self.requests.spawn(async move {
-                let result = client.check(&settings).await;
-                (result, Instant::now())
-            });
-            model.request = Some(Request {
-                target,
-                abort: task.abort_handle(),
-            });
-            self.shared.publish(&model);
-            task
-        };
-        let ended = task.await;
-        let mut model = self.shared.model();
-        // A press took the request when it ended it. Otherwise it stays
-        // published until the command is done.
-        if model.request.is_none() {
-            return Ended::Pressed;
-        }
-        let accepted = match ended {
-            Ok((result, answered)) => accept(&mut model, result, answered),
-            Err(error) if error.is_cancelled() => return Ended::Stopped,
-            // A request that panicked failed on its own.
-            Err(_) => accept(&mut model, Err(HubError::Unexpected), Instant::now()),
-        };
-        // What the answer changed is published in the step that made it.
-        self.shared.publish(&model);
-        Ended::Answered(accepted)
     }
 }
 
