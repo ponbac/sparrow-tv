@@ -16,7 +16,7 @@ use sparrow_tv_guide::{
     timeline_focus::TimelineFocus,
 };
 
-use super::{GuideSurface, TextTarget};
+use super::{GuideSurface, Layer, TextTarget};
 use crate::{
     FormFactor,
     guide_view::{self, Layout, PocketMode, PocketTool, Pointer, SearchHit, SourceFocus},
@@ -38,6 +38,8 @@ fn search_shortcut(key: &str, control: bool) -> bool {
 /// Something a pointer press can act on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum HitTarget {
+    /// A control on the shown screen's toolbar.
+    Toolbar(ToolbarFocus),
     Screen(ScreenFocus),
     /// The docked picture and its caption.
     Dock,
@@ -67,7 +69,7 @@ pub(super) struct PointerState {
     rows: f32,
     pan: f32,
     /// What the last press landed on, so a double press needs both on one target.
-    last_press: Option<HitTarget>,
+    pub(super) last_press: Option<HitTarget>,
     /// A press on a Now lane pill, held until it is released or dragged.
     lane_press: Option<LanePress>,
 }
@@ -178,13 +180,19 @@ impl GuideSurface {
     }
 
     /// The Guide control under a window position.
-    fn hit_test(&mut self, window: &Window, position: Point<Pixels>) -> Option<HitTarget> {
+    pub(super) fn hit_test(
+        &mut self,
+        window: &Window,
+        position: Point<Pixels>,
+    ) -> Option<HitTarget> {
         let layout = self.layout(window);
         let point = [
             f32::from(position.x) / layout.unit,
             f32::from(position.y) / layout.unit,
         ];
-        if let Some(setup) = &self.setup {
+        let layer = self.pointer_layer();
+        if layer == Layer::Setup {
+            let setup = self.setup.as_ref()?;
             let panel = guide_view::SetupPanel {
                 setup,
                 draft: self.setup_draft(),
@@ -197,15 +205,6 @@ impl GuideSurface {
                 .map(HitTarget::Setup);
         }
         self.activation?;
-        if self.playback.fullscreen() {
-            let band = self.playback.controls_visible()
-                && point[1] >= guide_view::playback::band_top(layout);
-            return Some(if band {
-                HitTarget::Band
-            } else {
-                HitTarget::Picture
-            });
-        }
         let sheet = layout.region(layout.m.sheet);
         let sheet_point = sheet.local(point);
         // Pocket sheets fill their region; a press outside it closes them too.
@@ -216,63 +215,80 @@ impl GuideSurface {
                 || y < 0.
                 || y >= sheet.height
         };
-        if self.sources_sheet_open() {
-            return Some(
-                self.source_sheet_target(sheet, sheet_point)
-                    .map_or(HitTarget::Scrim, HitTarget::Source),
-            )
-            .filter(scrim);
-        }
-        if self.screen.group_chooser().is_some() {
-            return Some(
-                guide_view::group_sheet_hit(sheet, &self.screen, &self.group_viewport, sheet_point)
-                    .map_or(HitTarget::Scrim, HitTarget::Chooser),
-            )
-            .filter(scrim);
-        }
         let docked = self.playback.docked() || self.playback.fullscreen();
-        let compact = layout.compact_pocket();
         let update_pill_visible = self.band_update_pill_visible(layout);
-        if self.search.state().view() != SearchView::Closed {
-            if self.search.state().view() == SearchView::Inline && update_pill_visible {
-                let guide = layout.region(layout.m.guide);
-                let guide_point = guide.local(point);
-                if guide_view::band::toolbar_hit(guide, window, docked, true, guide_point)
-                    == Some(ToolbarFocus::Update)
-                {
-                    return Some(HitTarget::Screen(ScreenFocus::Toolbar(
-                        ToolbarFocus::Update,
-                    )));
-                }
+        match layer {
+            Layer::Fullscreen => {
+                let band = self.playback.controls_visible()
+                    && point[1] >= guide_view::playback::band_top(layout);
+                return Some(if band {
+                    HitTarget::Band
+                } else {
+                    HitTarget::Picture
+                });
             }
-            let panel = self.search_panel_inputs(update_pill_visible, None);
-            return match guide_view::search_hit(sheet, &panel, &self.search_viewport, sheet_point) {
-                SearchHit::Control(focus) => Some(HitTarget::Search(focus)),
-                SearchHit::Empty => None,
-                SearchHit::Scrim => Some(HitTarget::Scrim),
-            };
+            Layer::Sources => {
+                return Some(
+                    self.source_sheet_target(sheet, sheet_point)
+                        .map_or(HitTarget::Scrim, HitTarget::Source),
+                )
+                .filter(scrim);
+            }
+            Layer::Groups => {
+                return Some(
+                    guide_view::group_sheet_hit(
+                        sheet,
+                        &self.screen,
+                        &self.group_viewport,
+                        sheet_point,
+                    )
+                    .map_or(HitTarget::Scrim, HitTarget::Chooser),
+                )
+                .filter(scrim);
+            }
+            Layer::Search => {
+                if self.search.state().view() == SearchView::Inline && update_pill_visible {
+                    let guide = layout.region(layout.m.guide);
+                    let guide_point = guide.local(point);
+                    if guide_view::band::toolbar_hit(guide, window, docked, true, guide_point)
+                        == Some(ToolbarFocus::Update)
+                    {
+                        return Some(HitTarget::Toolbar(ToolbarFocus::Update));
+                    }
+                }
+                let panel = self.search_panel_inputs(update_pill_visible, None);
+                return match guide_view::search_hit(
+                    sheet,
+                    &panel,
+                    &self.search_viewport,
+                    sheet_point,
+                ) {
+                    SearchHit::Control(focus) => Some(HitTarget::Search(focus)),
+                    SearchHit::Empty => None,
+                    SearchHit::Scrim => Some(HitTarget::Scrim),
+                };
+            }
+            // Setup returned above.
+            Layer::Setup | Layer::Watch | Layer::Screen => {}
         }
         if self.playback.docked()
             && guide_view::contains(guide_view::playback::dock_bounds(layout), point)
         {
             return Some(HitTarget::Dock);
         }
-        if layout
-            .pocket()
-            .is_some_and(|pocket| pocket.mode == PocketMode::Watch)
-        {
+        if layer == Layer::Watch {
             return None;
         }
         let guide = layout.region(layout.m.guide);
         let point = guide.local(point);
-        if compact {
+        if layout.compact_pocket() {
             if let Some(tool) = guide_view::pocket_toolbar_hit(guide, point) {
                 return Some(HitTarget::Tool(tool));
             }
         } else if let Some(toolbar) =
             guide_view::band::toolbar_hit(guide, window, docked, update_pill_visible, point)
         {
-            return Some(HitTarget::Screen(ScreenFocus::Toolbar(toolbar)));
+            return Some(HitTarget::Toolbar(toolbar));
         }
         let time_chips = self.time_chips_shown(window);
         if self.hours_shown(window) {
@@ -355,7 +371,7 @@ impl GuideSurface {
             // A release the window could not see, or a layer or mode that
             // took the lane away, ends the press.
             if event.pressed_button != Some(MouseButton::Left)
-                || !self.guide_shown()
+                || self.pointer_layer() != Layer::Screen
                 || self.screen.mode() != GuideMode::Now
                 || self.hours_shown(window)
             {
@@ -449,7 +465,7 @@ impl GuideSurface {
             self.disarm_clear_history(cx);
         }
         let double = self.pointer.double_press(target, event.click_count);
-        if target.is_none() && self.search.state().view() != SearchView::Closed {
+        if target.is_none() && self.pointer_layer() == Layer::Search {
             return;
         }
         let editing = match self.active_editor.map(|editor| editor.target) {
@@ -549,25 +565,31 @@ impl GuideSurface {
                     origin: event.position,
                 });
             }
-            HitTarget::Screen(focus) => {
-                if focus == ScreenFocus::Toolbar(ToolbarFocus::Update)
-                    && self.search.state().view() == SearchView::Inline
-                {
-                    let effect = self.search.back();
-                    self.search_effect(effect, Some((window, false)), cx);
-                    self.open_sources_on_update(cx);
-                } else {
-                    self.activate_screen(focus, window, cx);
-                }
+            // The Update pill stays beside inline Search, which it closes.
+            HitTarget::Toolbar(ToolbarFocus::Update)
+                if self.search.state().view() == SearchView::Inline =>
+            {
+                let effect = self.search.back();
+                self.search_effect(effect, Some((window, false)), cx);
+                self.open_sources_on_update(cx);
             }
+            HitTarget::Toolbar(control) => {
+                self.activate_screen(ScreenFocus::Toolbar(control), window, cx);
+            }
+            HitTarget::Screen(focus) => self.activate_screen(focus, window, cx),
         }
         cx.notify();
     }
 
     /// Focuses a Guide control without revealing focus, then activates it.
+    /// A press on the shown screen takes the keyboard focus from the dock.
     fn activate_screen(&mut self, focus: ScreenFocus, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_dock_focus();
-        if self.screen.set_focus(focus) {
+        let focused = match focus {
+            ScreenFocus::Toolbar(control) => self.set_toolbar_focus(control),
+            focus => self.screen.set_focus(focus),
+        };
+        if focused {
             self.press(ScreenKey::Activate, false, window, cx);
         }
     }
@@ -602,12 +624,9 @@ impl GuideSurface {
         if event.modifiers.shift && dx == 0. {
             (dx, dy) = (dy, 0.);
         }
+        let layer = self.pointer_layer();
         // The Watch screen's details block scrolls itself.
-        if layout
-            .pocket()
-            .is_some_and(|pocket| pocket.mode == PocketMode::Watch)
-            && !self.playback.fullscreen()
-        {
+        if layer == Layer::Watch {
             return;
         }
         let target = self.hit_test(window, event.position);
@@ -624,6 +643,7 @@ impl GuideSurface {
         let time_chips = self.time_chips_shown(window);
         let pixels = matches!(event.delta, ScrollDelta::Pixels(_));
         let timeline = self.screen.mode() == GuideMode::Timeline;
+        let guide_shown = layer == Layer::Screen;
         let mut moved = false;
         match target {
             Some(HitTarget::Picture | HitTarget::Band) => {
@@ -635,22 +655,18 @@ impl GuideSurface {
                 }
                 self.reveal_player_controls(cx);
             }
-            Some(HitTarget::Source(_)) | None if self.sources_sheet_open() && in_sheet => {
+            Some(HitTarget::Source(_)) | None if layer == Layer::Sources && in_sheet => {
                 // An armed control scrolled out of view must not stay confirmable.
                 self.disarm_clear_history(cx);
                 moved = self.scroll_sources(sheet, dy);
             }
-            Some(HitTarget::Chooser(_)) | None
-                if self.screen.group_chooser().is_some() && in_sheet =>
-            {
+            Some(HitTarget::Chooser(_)) | None if layer == Layer::Groups && in_sheet => {
                 if let Some(rows) = self.scroll_rows(dy, 64., pixels) {
                     self.group_viewport.scroll(rows);
                     moved = true;
                 }
             }
-            Some(HitTarget::Search(_)) | None
-                if self.search.state().view() != SearchView::Closed =>
-            {
+            Some(HitTarget::Search(_)) | None if layer == Layer::Search => {
                 let view = self.search.state().view();
                 let pitch = if view == SearchView::Desk { 82. } else { 58. };
                 if let Some(rows) = self.scroll_rows(dy, pitch, pixels) {
@@ -661,7 +677,7 @@ impl GuideSurface {
             Some(HitTarget::Screen(ScreenFocus::GroupLane(_))) | None
                 if timeline
                     && (target.is_some()
-                        || (self.guide_shown()
+                        || (guide_shown
                             && guide_view::timeline::rail_scroll_hit(guide, point))) =>
             {
                 if let Some(rows) = self.scroll_rows(dy, 48., pixels) {
@@ -687,8 +703,7 @@ impl GuideSurface {
             }
             Some(HitTarget::Screen(ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_)))
             | None
-                if self.guide_shown()
-                    && point[1] >= guide.m.board.board(self.screen.mode()).top =>
+                if guide_shown && point[1] >= guide.m.board.board(self.screen.mode()).top =>
             {
                 moved = self.screen.scroll_by(dy);
                 if timeline && dx != 0. {
@@ -721,7 +736,10 @@ impl GuideSurface {
     /// The Now lane is on screen and `position` lies in the stretch its pills
     /// scroll through, gaps and padding included.
     fn over_lane_groups(&self, window: &Window, position: Point<Pixels>) -> bool {
-        if self.screen.mode() != GuideMode::Now || !self.guide_shown() || self.hours_shown(window) {
+        if self.screen.mode() != GuideMode::Now
+            || self.pointer_layer() != Layer::Screen
+            || self.hours_shown(window)
+        {
             return false;
         }
         let layout = self.layout(window);
@@ -731,15 +749,6 @@ impl GuideSurface {
             f32::from(position.y) / layout.unit,
         ]);
         guide_view::lane::groups_scroll_hit(guide, window, self.time_chips_shown(window), point)
-    }
-
-    /// The Guide is on screen with no sheet, search or Setup over it.
-    fn guide_shown(&self) -> bool {
-        self.setup.is_none()
-            && !self.playback.fullscreen()
-            && !self.sources_sheet_open()
-            && self.screen.group_chooser().is_none()
-            && self.search.state().view() == SearchView::Closed
     }
 
     fn scroll_rows(&mut self, travel: f32, pitch: f32, pixels: bool) -> Option<f32> {
@@ -759,7 +768,8 @@ impl GuideSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.pointer_host() || self.activation.is_none() || self.setup.is_some() {
+        let layer = self.top_layer();
+        if !self.pointer_host() || self.activation.is_none() || layer == Layer::Setup {
             return false;
         }
         let modifiers = event.keystroke.modifiers;
@@ -768,25 +778,26 @@ impl GuideSurface {
         if modifiers.alt || modifiers.platform || (modifiers.control && !control_key) {
             return false;
         }
-        let sheet = self.sources_sheet_open()
-            || self.screen.group_chooser().is_some()
-            || self.search.state().view() != SearchView::Closed;
+        let sheet = layer.is_sheet();
+        // Shortcuts that move the Guide's own focus.
+        let guide_keys = layer == Layer::Screen;
         match key {
             "escape" if !event.is_held => {
                 self.close_top_layer(window, cx);
             }
             key if search_shortcut(key, modifiers.control) => {
                 self.playback_set_fullscreen(false);
-                if self.search.state().view() != SearchView::Closed {
+                if layer == Layer::Search {
                     self.search_viewport.follow_focus();
                     let effect = self.search.activate(SearchFocus::Field);
                     self.search_effect(effect, Some((window, false)), cx);
-                } else if !sheet
-                    && self
-                        .screen
-                        .set_focus(ScreenFocus::Toolbar(ToolbarFocus::Search))
-                {
-                    self.press(ScreenKey::Activate, false, window, cx);
+                } else if !sheet && self.set_toolbar_focus(ToolbarFocus::Search) {
+                    if layer == Layer::Watch {
+                        // Search opens over Watch, which takes no keys itself.
+                        self.open_inline_search(false, window, cx);
+                    } else {
+                        self.press(ScreenKey::Activate, false, window, cx);
+                    }
                 }
             }
             "f" if !event.is_held && !sheet => {
@@ -804,7 +815,7 @@ impl GuideSurface {
                 self.set_volume_step(if key == "-" { -0.05 } else { 0.05 });
                 self.reveal_player_controls(cx);
             }
-            "pageup" | "pagedown" if !sheet && !self.playback.fullscreen() => {
+            "pageup" | "pagedown" if guide_keys => {
                 let metrics = self.screen.board_metrics();
                 let geometry = metrics.board(self.screen.mode());
                 let rows = (metrics.surface_height - geometry.top) / geometry.pitch;
@@ -817,7 +828,7 @@ impl GuideSurface {
                     self.press(ScreenKey::Arrow(direction), false, window, cx);
                 }
             }
-            "home" | "end" if !sheet && !self.playback.fullscreen() => {
+            "home" | "end" if guide_keys => {
                 let last = self.screen.families().len().checked_sub(1);
                 let family = if key == "home" { Some(0) } else { last };
                 let focus = family.map(|family| match self.screen.mode() {
@@ -834,7 +845,9 @@ impl GuideSurface {
                     self.sync_view(cx);
                 }
             }
-            "tab" if !sheet && !self.playback.fullscreen() => self.next_region(modifiers.shift, cx),
+            "tab" if guide_keys => self.next_region(modifiers.shift, cx),
+            // Watch takes them so they reach neither the hidden Guide nor the host.
+            "pageup" | "pagedown" | "home" | "end" | "tab" if layer == Layer::Watch => {}
             "up" | "down" if modifiers.control && !self.playback.fullscreen() => {
                 let direction = if key == "up" {
                     ChannelDirection::Previous
@@ -851,51 +864,72 @@ impl GuideSurface {
 
     /// Tab moves between the toolbar, the lane and the board.
     fn next_region(&mut self, backwards: bool, cx: &mut Context<Self>) {
-        let lane = ScreenFocus::GroupLane(self.screen.selected_lane());
-        let first = self.screen.visible_families(0).start;
-        let board = match self.screen.mode() {
-            GuideMode::Now => ScreenFocus::Board(NowFocus::Channel(first)),
-            GuideMode::Timeline => ScreenFocus::TimelineBoard(TimelineFocus::Channel(first)),
+        const TOOLBAR: usize = 0;
+        const LANE: usize = 1;
+        const BOARD: usize = 2;
+        let current = if self.toolbar_focus().is_some() {
+            TOOLBAR
+        } else if matches!(self.screen.focus(), ScreenFocus::GroupLane(_)) {
+            LANE
+        } else {
+            BOARD
         };
-        let toolbar = ScreenFocus::Toolbar(ToolbarFocus::Search);
-        let regions = [toolbar, lane, board];
-        let current = match self.screen.focus() {
-            ScreenFocus::Toolbar(_) => 0,
-            ScreenFocus::GroupLane(_) => 1,
-            ScreenFocus::None | ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => 2,
-        };
-        for step in 1..regions.len() {
-            let offset = if backwards {
-                regions.len() - step
+        for step in [1, 2] {
+            let region = if backwards {
+                (current + 3 - step) % 3
             } else {
-                step
+                (current + step) % 3
             };
-            if self
-                .screen
-                .set_focus(regions[(current + offset) % regions.len()])
-            {
+            let focused = match region {
+                TOOLBAR => self.set_toolbar_focus(ToolbarFocus::Search),
+                LANE => {
+                    let lane = self.screen.selected_lane();
+                    self.screen.set_focus(ScreenFocus::GroupLane(lane))
+                }
+                _ => {
+                    let first = self.screen.visible_families(0).start;
+                    self.screen.set_focus(match self.screen.mode() {
+                        GuideMode::Now => ScreenFocus::Board(NowFocus::Channel(first)),
+                        GuideMode::Timeline => {
+                            ScreenFocus::TimelineBoard(TimelineFocus::Channel(first))
+                        }
+                    })
+                }
+            };
+            if focused {
                 break;
             }
         }
         self.sync_view(cx);
     }
 
-    /// Closes the topmost menu, sheet, search or fullscreen picture. Returns
-    /// whether there was one; Back with none open leaves the Guide.
+    /// Steps Setup back, or closes the topmost sheet, menu or fullscreen
+    /// picture. Returns whether there was one; Back with none open leaves
+    /// the Guide.
     pub(super) fn close_top_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.source.is_some() {
-            self.close_sources(cx);
-        } else if self.search.state().view() != SearchView::Closed {
-            let effect = self.search.back();
-            self.search_effect(effect, Some((window, false)), cx);
-        } else if self.screen.group_chooser().is_some() {
-            self.screen.group_chooser_intent(GroupChooserIntent::Close);
-            self.retire_query_editor();
-            self.sync_view(cx);
-        } else if self.hours_shown(window) {
-            self.toggle_hours(cx);
-        } else {
-            return self.playback_back(cx);
+        match self.top_layer() {
+            Layer::Setup => {
+                // Android can pass Back on before it mounts a requested editor,
+                // or before it hands over a submitted draft. Acting on it then
+                // would strand the draft.
+                if !self.setup_settling() {
+                    self.setup_back(window, cx);
+                }
+            }
+            Layer::Sources => self.close_sources(cx),
+            Layer::Search => {
+                let effect = self.search.back();
+                self.search_effect(effect, Some((window, false)), cx);
+            }
+            Layer::Groups => {
+                self.screen.group_chooser_intent(GroupChooserIntent::Close);
+                self.retire_query_editor();
+                self.sync_view(cx);
+            }
+            Layer::Screen if self.hours_shown(window) => self.toggle_hours(cx),
+            layer @ (Layer::Fullscreen | Layer::Watch | Layer::Screen) => {
+                return self.playback_back(layer, cx);
+            }
         }
         true
     }
@@ -911,7 +945,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::{Catalog, guide_surface::playback_ui::tests::RecordingHost};
+    use crate::{
+        Catalog,
+        guide_surface::{input, playback_ui::tests::RecordingHost},
+    };
 
     /// Opens a resting Guide and returns the quads painted with the pointer
     /// away from, then over, the control at `position`.
@@ -950,7 +987,11 @@ mod tests {
         cx.run_until_parked();
         window
             .update(&mut cx, |view, _, _| {
-                assert_eq!(view.pointer.hover, Some(HitTarget::Screen(target)));
+                let hit = match target {
+                    ScreenFocus::Toolbar(control) => HitTarget::Toolbar(control),
+                    focus => HitTarget::Screen(focus),
+                };
+                assert_eq!(view.pointer.hover, Some(hit));
                 assert_ne!(view.screen.focus(), target);
             })
             .unwrap();
@@ -992,68 +1033,14 @@ mod tests {
         }
     }
 
-    /// A presented Guide over a real catalog with more Channel Groups than the
-    /// lane fits.
+    /// A presented Guide with more Channel Groups than the lane fits.
     fn crowded_lane(
         cx: &mut TestAppContext,
         form_factor: FormFactor,
-        (width, height): (f32, f32),
+        size: (f32, f32),
     ) -> (WindowHandle<GuideSurface>, tempfile::TempDir) {
-        use std::io::{Read, Write};
-        use std::time::{Duration, Instant};
-
-        cx.executor().allow_parking();
-        cx.update(|cx| cx.set_reduce_motion(true));
-        let mut m3u = String::from("#EXTM3U\n");
-        for index in 0..24 {
-            m3u.push_str(&format!(
-                "#EXTINF:-1 group-title=\"Group {index:02}\",Fixture {index}\n\
-                 http://127.0.0.1/{index}.ts\n"
-            ));
-        }
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 1024]);
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m3u}",
-                m3u.len()
-            );
-        });
-        let directory = tempfile::TempDir::new().unwrap();
-        let catalog = Arc::new(Catalog::new(None));
-        catalog.start(directory.path().to_path_buf());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let save = loop {
-            if let Some(save) = catalog.save_sources(format!("http://{address}/catalog.m3u"), None)
-            {
-                break save;
-            }
-            assert!(Instant::now() < deadline, "the catalog opens");
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        assert!(catalog.runtime().unwrap().block_on(save).unwrap().is_ok());
-        server.join().unwrap();
-        catalog.set_active(1, true);
-        let host = RecordingHost::new(form_factor);
-        let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
-        cx.simulate_window_resize(window.into(), size(px(width), px(height)));
-        window
-            .update(cx, |view, window, cx| {
-                view.host_event(crate::HostEvent::Presented, window, cx);
-            })
-            .unwrap();
-        while window
-            .update(cx, |view, _, _| view.screen.groups().len())
-            .unwrap()
-            < 24
-        {
-            assert!(Instant::now() < deadline, "the groups load");
-            std::thread::sleep(Duration::from_millis(10));
-            cx.run_until_parked();
-        }
+        let window = input::tests::surface(cx, form_factor, size);
+        let directory = input::tests::load_channels(cx, window, 24, 24);
         (window, directory)
     }
 
@@ -1265,6 +1252,56 @@ mod tests {
     fn a_finger_drags_the_channel_group_lane_and_a_tap_selects(cx: &mut TestAppContext) {
         let (window, _directory) = crowded_lane(cx, FormFactor::Handheld, (412., 915.));
         drag_and_press(cx, window, touches);
+    }
+
+    /// The Watch screen is drawn in place of the Guide. A press beside the
+    /// Watch picture, where the hidden Guide's Channel Group lane would be,
+    /// does not hold that lane for a drag.
+    #[gpui::test]
+    fn a_press_beside_the_watch_picture_leaves_the_hidden_lane_alone(cx: &mut TestAppContext) {
+        use sparrow_installed_playback::tv::TvPlaybackPhase;
+
+        use crate::guide_surface::playback_ui::tests::playing_snapshot;
+
+        let (window, _directory) = crowded_lane(cx, FormFactor::Handheld, (580., 582.));
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                view.pocket.show_watch();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let at = point(px(562.), px(174.));
+        window
+            .update(cx, |view, window, _| {
+                assert_eq!(view.top_layer(), Layer::Watch);
+                assert_eq!(view.hit_test(window, at), None);
+                view.pocket.leave_watch(PocketMode::Watch);
+                assert!(
+                    view.over_lane_groups(window, at),
+                    "the hidden lane lies under the press"
+                );
+                view.pocket.show_watch();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        send(
+            cx,
+            window,
+            vec![PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            })],
+        );
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.top_layer(), Layer::Watch);
+                assert!(view.pointer.lane_press.is_none());
+            })
+            .unwrap();
     }
 
     #[test]
