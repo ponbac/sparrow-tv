@@ -785,7 +785,7 @@ const fn message_copy(message: SetupMessage) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gpui::{px, size};
 
     use super::*;
@@ -900,7 +900,7 @@ mod tests {
 
     /// Runs a check against the shipped fonts' own metrics.
     #[cfg(target_os = "linux")]
-    fn with_shipped_fonts(check: impl FnOnce(&Window)) {
+    pub(in crate::guide_view) fn with_shipped_fonts(check: impl FnOnce(&Window)) {
         let fonts = gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Sparrow Guide 92");
         let mut cx = gpui::TestAppContext::build_with_text_system(
             gpui::TestDispatcher::new(0),

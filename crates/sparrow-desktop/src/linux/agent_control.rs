@@ -625,6 +625,7 @@ fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics) -> Value {
             "sports": hub.sports,
             "sharing": hub.sharing,
             "sentAgeSeconds": hub.sent_age_seconds,
+            "readAgeSeconds": hub.read_age_seconds,
         },
     })
 }

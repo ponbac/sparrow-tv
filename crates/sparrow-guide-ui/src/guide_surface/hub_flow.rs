@@ -23,17 +23,19 @@ const REMOVE_FAILED: &str = "Couldn’t remove the Hub.";
 const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
 const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
 pub(super) const SHARE_OFF: &str = "Sends this device’s viewings to the Hub, including those already \
-     recorded. Nothing is sent while this is off.";
-pub(super) const SHARE_ON: &str = "Turning this off stops sending; what was sent stays on the Hub.";
-pub(super) const CLEAR_SHARED: &str = "Viewings already sent to the Hub stay there, and an upload \
-     already under way may still arrive.";
+     recorded, and receives your other devices’. No viewing is sent or received while this is off.";
+pub(super) const SHARE_ON: &str = "Turning this off stops sending and forgets viewings received here; \
+     what was sent stays on the Hub.";
+pub(super) const CLEAR_SHARED: &str = "Also forgets viewings received from your other devices. What is \
+     on the Hub stays there, and comes back if sharing starts over. An upload already under way may \
+     still arrive.";
 const SHARE_FAILED: &str = "Couldn’t change watch history sharing.";
 /// Turning sharing off took effect, but the disk may not keep it.
 const SHARE_OFF_UNCERTAIN: &str = "Sharing is off, but it may come back on after a restart.";
 /// No id for this device could be read or kept, so none is made up. Test
 /// and Sport still reach the Hub, so it names only Watch History.
 const DEVICE_UNKNOWN: &str =
-    "No watch history is sent: this device’s Hub details couldn’t be read or saved.";
+    "No watch history is sent or received: this device’s Hub details couldn’t be read or saved.";
 
 /// A change of sharing pressed in one sheet, as its answer finds it.
 #[derive(Clone, Copy)]
@@ -165,7 +167,7 @@ fn status_line(state: &HubState) -> String {
 const fn failure_line(error: HubError) -> &'static str {
     match error {
         // No retry is promised: the Hub is asked again only while sharing
-        // is on, on the upload backoff, or when the owner presses Test.
+        // is on, on the history backoff, or when the owner presses Test.
         HubError::Unreachable => "Can’t reach the Hub.",
         HubError::Refused => "The Hub refused this device’s token. Set it up again.",
         HubError::Misconfigured => MISCONFIGURED,
@@ -174,8 +176,8 @@ const fn failure_line(error: HubError) -> &'static str {
 }
 
 /// The line under Share watch history: what turning it on does, why
-/// sending stopped, or that nothing was sent yet. Why sending stopped is
-/// the share's own reason, never what the status line above already says
+/// sending or reading stopped, or that nothing was sent yet. Why it
+/// stopped is the share's own reason, never what the status line above already says
 /// (see `HubSharingStatus::failed`).
 ///
 /// It carries no age: nothing repaints the sheet as one grows, and an age
@@ -367,7 +369,9 @@ impl GuideSurface {
 
     pub(super) fn hub_state_changed(&mut self, state: HubState, cx: &mut Context<Self>) {
         let followed = self.hub.permit();
+        let received = self.hub.received().cloned();
         self.hub = state;
+        self.follow_received(received.as_ref());
         self.reconcile_hub_focus();
         if self.hub.permit() != followed {
             self.follow_hub_on_home(cx);

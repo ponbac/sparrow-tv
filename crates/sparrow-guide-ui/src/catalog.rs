@@ -17,7 +17,7 @@ use sparrow_core::{
     CatalogStatus, CoreError, CoreEvent, CoreScheduleIntent, InputField, LifecycleSignal,
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
 };
-use sparrow_hub_client::{HistoryClear, Hub, HubState, NoHub};
+use sparrow_hub_client::{Hub, HubState, NoHub};
 use sparrow_installed_catalog::{
     GuidePreferenceChange, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
     WatchHistoryState,
@@ -140,6 +140,9 @@ struct State {
     /// Set once the foreground catalog is open, and before its Watch
     /// History is forwarded: the Hub, or [`NoHub`] when it did not start.
     hub: OnceLock<Result<Hub, NoHub>>,
+    /// How this run starts its Hub: [`Hub::start`], which only a test
+    /// replaces.
+    start_hub: StartHub,
     hub_state: watch::Sender<HubState>,
     /// Set once a Guide surface has presented its first frame.
     presented: watch::Sender<bool>,
@@ -261,10 +264,11 @@ enum Command {
     ReconcileStatus,
     ClearWatchHistory {
         completed: oneshot::Sender<bool>,
-        /// Taken at the press that confirmed the clear, so no upload pass
-        /// or read starts while the command waits its turn; held until the
-        /// clear is over. `None` when the run has no Hub.
-        clearing: Option<HistoryClear>,
+        /// Whether what was received through the Hub is forgotten on disk
+        /// too. Made at the press that confirmed the clear, so no upload
+        /// pass or read starts while the command waits its turn; it holds
+        /// the clear until it resolves.
+        received: ReceivedForgotten,
     },
     #[cfg(feature = "fixture")]
     Seed {
@@ -276,8 +280,22 @@ enum Command {
     CheckHttps(String),
 }
 
+/// How a run starts its Hub.
+type StartHub = fn(
+    Arc<InstalledCatalog>,
+    watch::Sender<HubState>,
+    &tokio::runtime::Handle,
+) -> Result<Hub, NoHub>;
+
+/// Whether a clear forgot what was received through the Hub on disk.
+type ReceivedForgotten = std::pin::Pin<Box<dyn Future<Output = bool> + Send>>;
+
 impl Catalog {
     pub fn new(playback: Option<Arc<dyn PlaybackHost>>) -> Self {
+        Self::starting_hub(playback, Hub::start)
+    }
+
+    fn starting_hub(playback: Option<Arc<dyn PlaybackHost>>, start_hub: StartHub) -> Self {
         Self {
             state: Arc::new(State {
                 catalog: OnceLock::new(),
@@ -290,6 +308,7 @@ impl Catalog {
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
                 watch_history: watch::channel(WatchHistoryState::Loading).0,
                 hub: OnceLock::new(),
+                start_hub,
                 hub_state: watch::channel(HubState::LOADING).0,
                 presented: watch::channel(false).0,
                 playback_queries: BoundedBlocking::serial(),
@@ -582,11 +601,14 @@ impl Catalog {
         // started, or known not to start. The catalog decides it before it
         // forwards Watch History, which the control waits for; a press
         // that still comes sooner fails rather than clear unguarded.
-        let clearing = self.state.hub.get()?.as_ref().ok().map(Hub::clearing);
+        let received: ReceivedForgotten = match self.state.hub.get()? {
+            Ok(hub) => Box::pin(hub.clearing().received_forgotten()),
+            Err(no_hub) => Box::pin(no_hub.received_forgotten()),
+        };
         let (completed, result) = oneshot::channel();
         self.send(Command::ClearWatchHistory {
             completed,
-            clearing,
+            received,
         })
         .then_some(result)
     }
@@ -1122,8 +1144,8 @@ impl State {
                         self.publish_host(core, id, false);
                     }
                     Some(Command::ReconcileStatus) => self.publish_status(core.status(), true),
-                    Some(Command::ClearWatchHistory { completed, clearing }) => {
-                        self.clear_watch_history(&catalog, completed, clearing);
+                    Some(Command::ClearWatchHistory { completed, received }) => {
+                        self.clear_watch_history(&catalog, completed, received);
                     }
                     #[cfg(feature = "fixture")]
                     Some(Command::Seed { m3u, epg, completed }) => self.seed_fixture(&catalog, m3u, epg, completed),
@@ -1150,7 +1172,7 @@ impl State {
         // Its worker holds the catalog, so it runs on the catalog's runtime,
         // which this runs on, and ends with it.
         let catalog_runtime = tokio::runtime::Handle::current();
-        let hub = match Hub::start(
+        let hub = match (self.start_hub)(
             Arc::clone(catalog),
             self.hub_state.clone(),
             &catalog_runtime,
@@ -1221,9 +1243,13 @@ impl State {
         &self,
         catalog: &Arc<InstalledCatalog>,
         completed: oneshot::Sender<bool>,
-        clearing: Option<HistoryClear>,
+        received: ReceivedForgotten,
     ) {
         let through_recorder = self.runner.get().map(TvPlaybackRunner::clear_watch_history);
+        // What was received through the Hub is forgotten beside the local
+        // history, in no promised order, by a writer that never waits for
+        // the network; the clear succeeds only when both are cleared. The
+        // clear holds until it is.
         let catalog = Arc::clone(catalog);
         tokio::spawn(async move {
             let handled = match through_recorder {
@@ -1234,8 +1260,8 @@ impl State {
                 Some(cleared) => cleared,
                 None => catalog.clear_watch_history().await,
             };
-            drop(clearing);
-            let _ = completed.send(cleared.is_ok());
+            let received = received.await;
+            let _ = completed.send(cleared.is_ok() && received);
         });
     }
 
@@ -1473,7 +1499,14 @@ mod tests {
         time::Duration,
     };
 
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use sparrow_core::ReceivedViewing;
     use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult};
+    use sparrow_hub_client::NoHub;
+    use sparrow_installed_catalog::{
+        HubCursor, HubReceived, InstalledCatalog, ReceivedFile, ReceivedViewings, SharingId,
+    };
     use tempfile::TempDir;
 
     use super::{
@@ -1707,6 +1740,112 @@ mod tests {
         let cleared = catalog.clear_watch_history().expect("the Hub is decided");
         let cleared = runtime.block_on(async { tokio::time::timeout(DEADLINE, cleared).await });
         assert_eq!(cleared.unwrap(), Ok(true));
+    }
+
+    /// With no Hub in a run, nothing owns what an earlier run received
+    /// through it: a Clear forgets its viewings itself and keeps its
+    /// consent and where reading stands, as a Hub's clear would, so they
+    /// are not read again. It succeeds only once that is on disk, removes a
+    /// file it cannot use, and fails while one it cannot read stays. On a
+    /// device that never had one it clears as ever.
+    #[test]
+    fn a_clear_with_no_hub_forgets_what_an_earlier_run_received() {
+        const DEADLINE: Duration = Duration::from_secs(60);
+        let cursor = HubCursor::parse("c7").unwrap();
+        for (case, seeded) in [
+            ("none", None),
+            ("kept", Some(0o600)),
+            ("not private", Some(0o644)),
+            ("unusable", Some(0)),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let file = dir.path().join("private-v1").join("hub-received-v1.json");
+            let sharing = SharingId::random();
+            if let Some(mode) = seeded {
+                tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    let seeded = InstalledCatalog::prepare(dir.path())
+                        .unwrap()
+                        .finish_open()
+                        .await
+                        .unwrap();
+                    let record = serde_json::json!({
+                        "id": "4d1c0c4e-6f3a-4b8e-9a51-2f0e7c3b9d10",
+                        "deviceId": "other-device",
+                        "startedAt": "2026-12-06T18:00:00.000Z",
+                        "endedAt": "2026-12-06T18:30:00.000Z",
+                        "watchedSeconds": 1_200,
+                        "channelName": "Coral Sound",
+                        "group": "XYZ SE",
+                    });
+                    let mut viewings = ReceivedViewings::default();
+                    viewings.keep(Some(
+                        ReceivedViewing::from_page(&record.to_string(), "this-device")
+                            .expect("a viewing to seed"),
+                    ));
+                    let received =
+                        HubReceived::new(sharing.clone(), Some(cursor.clone()), viewings);
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "what an earlier run received is seeded before the app starts"
+                    )]
+                    let _ = seeded.save_hub_received(received).await.unwrap();
+                    #[expect(clippy::disallowed_methods, reason = "the test reads what it seeded")]
+                    let seeded = seeded.load_hub_received().await;
+                    let Ok(ReceivedFile::Kept(seeded)) = seeded else {
+                        panic!("{case}: seeded");
+                    };
+                    assert_eq!(
+                        seeded.into_parts().1.shared().len(),
+                        1,
+                        "{case}: one viewing"
+                    );
+                });
+                if mode == 0 {
+                    std::fs::write(&file, b"{\"version\":1,").unwrap();
+                } else {
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+                }
+            }
+            let catalog =
+                Catalog::starting_hub(None, |catalog, _, _| Err(NoHub::for_tests(catalog)));
+            let mut history = catalog.watch_history();
+            catalog.start(dir.path().to_path_buf());
+            let runtime = catalog.runtime().unwrap();
+            let ready = history.wait_for(|state| {
+                matches!(
+                    state,
+                    sparrow_installed_catalog::WatchHistoryState::Ready(_)
+                )
+            });
+            let ready = runtime.block_on(async { tokio::time::timeout(DEADLINE, ready).await });
+            assert!(ready.unwrap().is_ok(), "Watch History loads");
+            assert!(catalog.hub().is_none(), "no Hub in this run");
+            let cleared = catalog.clear_watch_history().expect("the Hub is decided");
+            let cleared = runtime.block_on(async { tokio::time::timeout(DEADLINE, cleared).await });
+            let readable = seeded != Some(0o644);
+            assert_eq!(cleared.unwrap(), Ok(readable), "{case}");
+            if seeded == Some(0o600) {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the test reads what the clear left on disk"
+                )]
+                let left =
+                    runtime.block_on(catalog.state.catalog.get().unwrap().load_hub_received());
+                let Ok(ReceivedFile::Kept(left)) = left else {
+                    panic!("{case}: the file stays");
+                };
+                assert_eq!(left.sharing(), &sharing, "{case}: its consent stays");
+                let (after, viewings) = left.into_parts();
+                assert_eq!(
+                    after,
+                    Some(cursor.clone()),
+                    "{case}: where reading stands stays"
+                );
+                assert!(viewings.is_empty(), "{case}: none of its viewings");
+            } else {
+                assert_eq!(file.exists(), !readable, "{case}");
+            }
+        }
     }
 
     /// Uploads run only while some host window is active: the snapshot the

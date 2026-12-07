@@ -96,6 +96,9 @@ pub struct HubDiagnostics {
     pub sharing: bool,
     /// Whole seconds since an upload last succeeded in this run.
     pub sent_age_seconds: Option<u64>,
+    /// Whole seconds since a read of the other devices' viewings last
+    /// succeeded in this run.
+    pub read_age_seconds: Option<u64>,
 }
 
 impl HubDiagnostics {
@@ -107,6 +110,9 @@ impl HubDiagnostics {
             sharing: state.sharing().is_some(),
             sent_age_seconds: (state.sharing())
                 .and_then(|sharing| sharing.sent_age())
+                .map(|age| age.as_secs()),
+            read_age_seconds: (state.sharing())
+                .and_then(|sharing| sharing.read_age())
                 .map(|age| age.as_secs()),
         }
     }
@@ -130,15 +136,23 @@ impl HubDiagnostics {
             .map_or_else(|| "none".to_owned(), |age| age.to_string())
     }
 
+    /// The age of the last read, as Copy diagnostics and the Activity dump
+    /// write it.
+    fn read_age(self) -> String {
+        self.read_age_seconds
+            .map_or_else(|| "none".to_owned(), |age| age.to_string())
+    }
+
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(&self) -> String {
         format!(
-            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={}",
+            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={} hub_read_age={}",
             self.state,
             self.age(),
             self.sports,
             self.sharing(),
             self.sent_age(),
+            self.read_age(),
         )
     }
 }
@@ -312,6 +326,8 @@ pub struct GuideSurface {
     _playback_updates: Option<Task<()>>,
     _variant_updates: Task<()>,
     watch_history: sparrow_installed_catalog::WatchHistoryState,
+    /// The clock Home's history is merged at.
+    history_clock: home_ui::HistoryClock,
     _watch_history_updates: Task<()>,
     hub: HubState,
     _hub_updates: Task<()>,
@@ -508,15 +524,13 @@ impl GuideSurface {
         });
         let mut history = catalog.watch_history();
         let watch_history = history.borrow_and_update().clone();
-        let mut home = HomeScreen::new(now.to_utc());
-        home.set_history(home_ui::home_history(&watch_history));
         let watch_history_updates = cx.spawn(async move |view, cx| {
             while history.changed().await.is_ok() {
                 let state = history.borrow_and_update().clone();
                 if view
                     .update(cx, |view, cx| {
-                        view.home.set_history(home_ui::home_history(&state));
                         view.watch_history = state;
+                        view.rank_history();
                         cx.notify();
                     })
                     .is_err()
@@ -527,6 +541,12 @@ impl GuideSurface {
         });
         let mut hub_states = catalog.hub_state();
         let hub = hub_states.borrow_and_update().clone();
+        let mut home = HomeScreen::new(now.to_utc());
+        // What an earlier run kept ranks from the first Home when the Hub
+        // has read it by now; read later, it waits for Home's next rebuild,
+        // as a page does.
+        let mut history_clock = home_ui::HistoryClock::new(now.to_utc());
+        home.set_history(history_clock.merge(&watch_history, home_ui::viewings(&hub)));
         if hub.permit().is_some() {
             home.start_sports();
         }
@@ -602,6 +622,7 @@ impl GuideSurface {
             _playback_updates: None,
             _variant_updates: variant_updates,
             watch_history,
+            history_clock,
             _watch_history_updates: watch_history_updates,
             hub,
             _hub_updates: hub_updates,
@@ -779,6 +800,11 @@ impl GuideSurface {
             }
         }
         self.now = clock;
+        if self.history_clock.advance(clock.to_utc()) {
+            // A received viewing held back counts from now on; the clock's
+            // rebuild takes it.
+            self.stage_history();
+        }
         self.home.set_clock(clock.to_utc(), *clock.offset());
         self.screen.set_clock(clock.to_utc(), *clock.offset())
     }

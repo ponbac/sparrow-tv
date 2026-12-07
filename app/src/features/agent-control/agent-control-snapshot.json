@@ -23,7 +23,8 @@
         "contactAgeSeconds": null,
         "sports": 0,
         "sharing": false,
-        "sentAgeSeconds": null
+        "sentAgeSeconds": null,
+        "readAgeSeconds": null
       }
     }
   }

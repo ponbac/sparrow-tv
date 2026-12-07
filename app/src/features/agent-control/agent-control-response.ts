@@ -76,6 +76,8 @@ const guide = z.object({
       // device's id on the Hub, a record or a count of records.
       sharing: z.boolean().optional(),
       sentAgeSeconds: count.nullable().optional(),
+      // Absent from an app from before reading other devices' viewings.
+      readAgeSeconds: count.nullable().optional(),
     })
     .optional(),
 });
