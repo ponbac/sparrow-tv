@@ -2,6 +2,7 @@
 
 mod config_store;
 mod guide_preferences;
+mod hub_received;
 mod hub_settings;
 mod hub_sync;
 mod retry_store;
@@ -27,6 +28,7 @@ pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
     GuidePreferences,
 };
+pub use hub_received::{HubCursor, HubReceived, ReceivedFile, ReceivedViewings};
 pub use hub_settings::{
     Durability, HubAddress, HubDraftError, HubSettings, HubSettingsUnavailable, HubToken, StoredHub,
 };
@@ -57,6 +59,7 @@ pub struct InstalledCatalog {
     guide_preferences: GuidePreferenceStore,
     watch_history: WatchHistoryStore,
     hub_settings_mutation: Arc<Mutex<()>>,
+    hub_received_mutation: Arc<Mutex<()>>,
 }
 
 /// Holds the instance lock across synchronous preparation and async catalog bootstrap.
@@ -273,11 +276,64 @@ impl InstalledCatalog {
             .await
     }
 
+    /// Reads what this device received through the Hub: no file, what a
+    /// save wrote, or a file that is not that. Only a file that cannot be
+    /// read is an error.
+    pub async fn load_hub_received(
+        self: &Arc<Self>,
+    ) -> Result<ReceivedFile, HubSettingsUnavailable> {
+        self.with_private_file(&self.hub_received_mutation, hub_received::load)
+            .await
+    }
+
+    /// Replaces what this device received through the Hub atomically. On
+    /// `Ok` it is in place, durably or not.
+    pub async fn save_hub_received(
+        self: &Arc<Self>,
+        received: HubReceived,
+    ) -> Result<Durability, HubSettingsUnavailable> {
+        self.with_private_file(&self.hub_received_mutation, move |root| {
+            hub_received::save(root, &received)
+        })
+        .await
+    }
+
+    /// Forgets the viewings this device received through the Hub and keeps
+    /// the consent and where reading stands, without knowing what the file
+    /// holds: see [`InstalledCatalog::load_hub_received`]. A file that is not
+    /// what a save writes is removed. On `Ok` none is kept, durably or not.
+    pub async fn forget_hub_received_viewings(
+        self: &Arc<Self>,
+    ) -> Result<Durability, HubSettingsUnavailable> {
+        self.with_private_file(&self.hub_received_mutation, hub_received::forget_viewings)
+            .await
+    }
+
+    /// Removes what this device received through the Hub. Removing none
+    /// succeeds. On `Ok` it is gone, durably or not.
+    pub async fn remove_hub_received(
+        self: &Arc<Self>,
+    ) -> Result<Durability, HubSettingsUnavailable> {
+        self.with_private_file(&self.hub_received_mutation, hub_received::remove)
+            .await
+    }
+
     async fn with_hub_settings<T: Send + 'static>(
         self: &Arc<Self>,
         operation: impl FnOnce(&Path) -> Result<T, ConfigurationStoreError> + Send + 'static,
     ) -> Result<T, HubSettingsUnavailable> {
-        let mutation = Arc::clone(&self.hub_settings_mutation).lock_owned().await;
+        self.with_private_file(&self.hub_settings_mutation, operation)
+            .await
+    }
+
+    /// Runs `operation` on the blocking pool, one at a time under
+    /// `mutation`.
+    async fn with_private_file<T: Send + 'static>(
+        self: &Arc<Self>,
+        mutation: &Arc<Mutex<()>>,
+        operation: impl FnOnce(&Path) -> Result<T, ConfigurationStoreError> + Send + 'static,
+    ) -> Result<T, HubSettingsUnavailable> {
+        let mutation = Arc::clone(mutation).lock_owned().await;
         let catalog = Arc::clone(self);
         self.runtime
             .spawn_blocking(move || {
@@ -386,6 +442,7 @@ impl PreparedInstalledCatalog {
             guide_preferences: GuidePreferenceStore::new(),
             watch_history: WatchHistoryStore::new(),
             hub_settings_mutation: Arc::new(Mutex::new(())),
+            hub_received_mutation: Arc::new(Mutex::new(())),
         })))
     }
 }
