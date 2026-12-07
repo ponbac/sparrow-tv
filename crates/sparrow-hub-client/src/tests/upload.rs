@@ -11,17 +11,17 @@ use sparrow_installed_catalog::{
 };
 use tokio::sync::oneshot;
 
-use super::{Fake, Op, Reply, TOKEN, World, answer, connected, refused};
-use crate::pace::UPLOAD_FIRST_WAIT;
+use super::{Driven, Fake, Op, Reply, TOKEN, World, answer, connected, refused};
+use crate::pace::HISTORY_FIRST_WAIT;
 use crate::{
     Durability, Hub, HubActivity, HubChecking, HubError, HubShareError, HubStatus,
     pace::Ran,
-    upload::{UploadFailure, UploadOutcome, UploadPermit},
+    upload::{HistoryFailure, HistoryPermit, UploadOutcome},
 };
 
 /// The request line of a check, and of an upload.
-const CHECK: &str = "GET /v1/events/enrich ";
-const HISTORY: &str = "POST /v1/history ";
+pub(super) const CHECK: &str = "GET /v1/events/enrich ";
+pub(super) const HISTORY: &str = "POST /v1/history ";
 
 fn started() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-12-05T19:40:00.123Z")
@@ -29,7 +29,7 @@ fn started() -> DateTime<Utc> {
         .to_utc()
 }
 
-fn viewing(name: &str) -> WatchRecord {
+pub(super) fn viewing(name: &str) -> WatchRecord {
     let channel = WatchedChannel::new(
         name,
         "XYZ SE",
@@ -51,7 +51,7 @@ fn viewing(name: &str) -> WatchRecord {
 }
 
 /// Viewings named `Coral Sound 0`, `Coral Sound 1`, and so on.
-fn viewings(count: usize) -> Vec<WatchRecord> {
+pub(super) fn viewings(count: usize) -> Vec<WatchRecord> {
     (0..count)
         .map(|index| viewing(&format!("Coral Sound {index}")))
         .collect()
@@ -62,7 +62,7 @@ fn located() -> WatchRecord {
     viewing("Orbit Play?access_token=example")
 }
 
-fn ids(records: &[WatchRecord]) -> Vec<String> {
+pub(super) fn ids(records: &[WatchRecord]) -> Vec<String> {
     records
         .iter()
         .map(|record| record.id().as_str().to_owned())
@@ -88,11 +88,11 @@ fn accounting(records: &[WatchRecord], status: &str) -> Vec<u8> {
     accounting_as(records, status, status)
 }
 
-fn accounted(records: &[WatchRecord], status: &str) -> Reply {
+pub(super) fn accounted(records: &[WatchRecord], status: &str) -> Reply {
     Reply::Now(accounting(records, status))
 }
 
-fn failing(status: &str, body: &str) -> Reply {
+pub(super) fn failing(status: &str, body: &str) -> Reply {
     Reply::Now(answer(status, body))
 }
 
@@ -104,12 +104,12 @@ fn misconfigured() -> Reply {
 }
 
 /// `count` checks that succeed.
-fn checks(count: usize) -> Vec<Reply> {
+pub(super) fn checks(count: usize) -> Vec<Reply> {
     (0..count).map(|_| Reply::Now(connected())).collect()
 }
 
 /// The JSON bodies of the history requests the fake received.
-fn sent(fake: &Fake) -> Vec<Value> {
+pub(super) fn sent(fake: &Fake) -> Vec<Value> {
     fake.requests()
         .iter()
         .filter(|request| request.starts_with(HISTORY))
@@ -118,7 +118,7 @@ fn sent(fake: &Fake) -> Vec<Value> {
 }
 
 /// How many checks the fake received.
-fn checked(fake: &Fake) -> usize {
+pub(super) fn checked(fake: &Fake) -> usize {
     (fake.requests().iter())
         .filter(|request| request.starts_with(CHECK))
         .count()
@@ -137,39 +137,39 @@ fn sent_ids(body: &Value) -> Vec<String> {
 impl World {
     /// A fake Hub answering checks from `checks` and uploads from
     /// `history`, each in turn, however the two interleave.
-    fn routed(&self, checks: Vec<Reply>, history: Vec<Reply>) -> Fake {
+    pub(super) fn routed(&self, checks: Vec<Reply>, history: Vec<Reply>) -> Fake {
         self.block_on(Fake::routed(vec![(CHECK, checks), (HISTORY, history)]))
     }
 
     /// Lets the catalog's Watch History load, as the Guide does at start.
-    fn load_history(&self) {
+    pub(super) fn load_history(&self) {
         self.block_on(self.catalog().load_watch_history()).unwrap();
     }
 
-    fn append(&self, records: &[WatchRecord]) {
+    pub(super) fn append(&self, records: &[WatchRecord]) {
         for record in records {
             self.block_on(self.catalog().close_viewing(record.clone()))
                 .unwrap();
         }
     }
 
-    fn clear_history(&self) {
+    pub(super) fn clear_history(&self) {
         self.block_on(self.catalog().clear_watch_history()).unwrap();
     }
 
     /// What is kept on disk beside the settings record.
-    fn sync(&self) -> Option<HubSync> {
+    pub(super) fn sync(&self) -> Option<HubSync> {
         self.block_on(self.catalog().load_hub_sync()).unwrap()
     }
 
     /// The consent in the settings record on disk.
-    fn consent(&self) -> Option<SharingId> {
+    pub(super) fn consent(&self) -> Option<SharingId> {
         self.stored()?.consent().cloned()
     }
 
     /// How far the Hub's account of this device's records goes, on disk,
     /// under the consent on disk; `None` while sharing is off there.
-    fn kept_through(&self) -> Option<Option<String>> {
+    pub(super) fn kept_through(&self) -> Option<Option<String>> {
         let consent = self.consent()?;
         let sync = self.sync();
         Some(
@@ -180,7 +180,7 @@ impl World {
     }
 
     /// Waits until an upload has succeeded in this run.
-    fn wait_for_sent(&self) {
+    pub(super) fn wait_for_sent(&self) {
         let mut state = self.state.clone();
         self.block_on(async move {
             state
@@ -195,41 +195,45 @@ impl World {
         .unwrap();
     }
 
-    fn upload_permit(&self) -> Option<UploadPermit> {
-        self.state.borrow().upload_permit()
+    pub(super) fn history_permit(&self) -> Option<HistoryPermit> {
+        self.state.borrow().history_permit()
     }
 
-    fn sharing_on(&self) -> bool {
+    pub(super) fn sharing_on(&self) -> bool {
         self.state.borrow().sharing().is_some()
     }
 
     /// Presses sharing `on` or off on a sheet showing the current state:
     /// `None` when the press is ignored, else its reply.
-    fn try_share(&self, hub: &Hub, on: bool) -> Option<Result<Durability, HubShareError>> {
+    pub(super) fn try_share(
+        &self,
+        hub: &Hub,
+        on: bool,
+    ) -> Option<Result<Durability, HubShareError>> {
         let sharing = hub.share_history(self.revision(), on)?;
         Some(self.block_on(sharing).expect("the Hub runs"))
     }
 
     /// Turns sharing on or off, and waits for what follows to be written.
-    fn share(&self, hub: &Hub, on: bool) {
+    pub(super) fn share(&self, hub: &Hub, on: bool) {
         assert_eq!(self.try_share(hub, on), Some(Ok(Durability::Durable)));
         self.settle(hub);
     }
 
-    /// What the upload driver runs when a pass is due under the permit in
+    /// What the history driver runs when a pass is due under the permit in
     /// force, once what it changed on disk is written: `None` when it was
     /// ended unanswered.
-    fn ask(&self, hub: &Hub) -> Option<Ran> {
-        let permit = self.upload_permit().expect("leave to upload");
+    pub(super) fn ask(&self, hub: &Hub) -> Option<Ran> {
+        let permit = self.history_permit().expect("leave to upload");
         let asked = hub.sides.ask(permit).expect("something runs");
         let ran = self.block_on(asked);
         self.settle(hub);
         ran
     }
 
-    /// The check the upload driver asks for in a run where none has
+    /// The check the history driver asks for in a run where none has
     /// succeeded, which succeeds.
-    fn contact(&self, hub: &Hub) {
+    pub(super) fn contact(&self, hub: &Hub) {
         assert!(
             matches!(self.ask(hub), Some(Ran::Checked(Ok(_)))),
             "a check, which succeeds"
@@ -238,7 +242,7 @@ impl World {
 
     /// One pass under the permit in force, as the driver runs it, after
     /// the check it asks for first when none succeeded in this run.
-    fn upload(&self, hub: &Hub) -> UploadOutcome {
+    pub(super) fn upload(&self, hub: &Hub) -> UploadOutcome {
         if self.state.borrow().last_contact().is_none() {
             self.contact(hub);
         }
@@ -253,7 +257,7 @@ impl World {
 /// ended unanswered.
 fn pass(
     hub: &Hub,
-    permit: UploadPermit,
+    permit: HistoryPermit,
 ) -> Option<impl Future<Output = Option<UploadOutcome>> + use<>> {
     let pass = hub.sides.upload(permit)?;
     Some(async move { pass.await.map(|passed| passed.outcome) })
@@ -261,7 +265,7 @@ fn pass(
 
 /// A world with a Hub answering checks and `history`, Watch History
 /// loaded and holding `earlier`, sharing turned on, and the check the
-/// upload driver asks for first made.
+/// history driver asks for first made.
 fn sharing(history: Vec<Reply>, earlier: &[WatchRecord]) -> (World, Fake, Hub) {
     sharing_with(checks(4), history, earlier)
 }
@@ -294,7 +298,7 @@ fn shared_unchecked(
     (world, fake, hub)
 }
 
-const FAILED: UploadOutcome = Err(UploadFailure { wait: None });
+const FAILED: UploadOutcome = Err(HistoryFailure { wait: None });
 
 #[test]
 fn earlier_viewings_are_sent_in_order_and_one_the_hub_held_counts() {
@@ -366,7 +370,7 @@ fn nothing_is_sent_while_sharing_is_off_without_a_hub_or_while_a_change_waits() 
         Some(Err(HubShareError::Changed)),
         "no Hub"
     );
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     assert!(!world.sharing_on());
     drop(hub);
 
@@ -374,23 +378,23 @@ fn nothing_is_sent_while_sharing_is_off_without_a_hub_or_while_a_change_waits() 
     let fake = world.routed(vec![Reply::Held(connected(), held)], vec![]);
     world.store(fake.settings());
     let hub = world.hub();
-    assert_eq!(world.upload_permit(), None, "sharing is off by default");
+    assert_eq!(world.history_permit(), None, "sharing is off by default");
     assert!(world.sync().is_none(), "no id until sharing is on");
 
     world.share(&hub, true);
-    let permit = world.upload_permit().expect("leave to upload");
+    let permit = world.history_permit().expect("leave to upload");
     assert!(world.sync().is_some());
 
     // A Save waits on its check.
     let press = hub.begin_save(world.revision()).unwrap();
     let saving = hub.save(press, String::new(), String::new());
     world.block_on(fake.received_with(CHECK, 1));
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     assert!(hub.sides.upload(permit).is_none());
     release.send(()).unwrap();
     assert!(world.block_on(saving).unwrap().is_ok());
     assert_eq!(
-        world.upload_permit(),
+        world.history_permit(),
         Some(permit),
         "the same settings saved"
     );
@@ -399,12 +403,12 @@ fn nothing_is_sent_while_sharing_is_off_without_a_hub_or_while_a_change_waits() 
     let mut write = world.hold(Op::Remove);
     let removing = hub.remove();
     world.entered(&mut write);
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     assert!(hub.sides.upload(permit).is_none());
     write.release.send(()).unwrap();
     assert!(world.block_on(removing).unwrap().is_ok());
 
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     assert!(hub.sides.upload(permit).is_none());
     assert!(sent(&fake).is_empty(), "no history request at all");
 }
@@ -591,14 +595,18 @@ fn any_answer_but_the_hubs_account_of_every_viewing_moves_nothing() {
     replies.push(accounted(&records, "inserted"));
     let (world, fake, hub) = sharing(replies, &records);
     for (error, wait) in expected {
-        assert_eq!(world.upload(&hub), Err(UploadFailure { wait }), "{error:?}");
+        assert_eq!(
+            world.upload(&hub),
+            Err(HistoryFailure { wait }),
+            "{error:?}"
+        );
         assert_eq!(
             world.state.borrow().sharing().unwrap().failed(),
             Some(error)
         );
         assert_eq!(world.kept_through(), Some(None), "{error:?} moved nothing");
         assert!(
-            world.upload_permit().is_some(),
+            world.history_permit().is_some(),
             "{error:?} withdraws no leave"
         );
     }
@@ -640,7 +648,7 @@ fn a_refused_token_pauses_sharing_and_only_a_check_that_succeeds_resumes_it() {
     );
     assert_eq!(world.upload(&hub), FAILED);
     assert_eq!(world.status(), HubStatus::Failed(HubError::Refused));
-    assert_eq!(world.upload_permit(), None, "paused");
+    assert_eq!(world.history_permit(), None, "paused");
     let sharing = world.state.borrow().sharing().expect("and still on");
     assert_eq!(sharing.failed(), None, "the status says it");
     assert_eq!(world.kept_through(), Some(None));
@@ -649,7 +657,7 @@ fn a_refused_token_pauses_sharing_and_only_a_check_that_succeeds_resumes_it() {
     hub.test();
     world.settle(&hub);
     assert_eq!(world.status(), HubStatus::Failed(HubError::Misconfigured));
-    assert_eq!(world.upload_permit(), None, "still paused");
+    assert_eq!(world.history_permit(), None, "still paused");
     let sharing = world.state.borrow().sharing().unwrap();
     assert_eq!(sharing.failed(), Some(HubError::Refused));
 
@@ -676,7 +684,7 @@ fn the_first_request_of_a_run_is_a_check_and_a_refusal_there_sends_nothing() {
     assert_eq!(world.status(), HubStatus::Failed(HubError::Refused));
     let hub = world.restart(hub);
     assert_eq!(world.status(), HubStatus::Unchecked);
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     assert!(pass(&hub, permit).is_none(), "no pass before a check");
     assert_eq!(
         world.ask(&hub),
@@ -684,7 +692,7 @@ fn the_first_request_of_a_run_is_a_check_and_a_refusal_there_sends_nothing() {
         "a check"
     );
     assert_eq!(world.status(), HubStatus::Failed(HubError::Refused));
-    assert_eq!(world.upload_permit(), None, "paused");
+    assert_eq!(world.history_permit(), None, "paused");
     assert_eq!(sent(&fake).len(), 1, "no history after the restart");
     assert_eq!(checked(&fake), 2);
     assert!(fake.requests()[2].starts_with(CHECK));
@@ -718,7 +726,7 @@ fn the_drivers_check_joins_a_test_already_running() {
     );
     hub.test();
     world.wait_for_activity(HubActivity::Checking(HubChecking::Saved));
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let joined = hub.sides.ask(permit).unwrap();
     let again = hub.sides.ask(permit).unwrap();
     release.send(()).unwrap();
@@ -742,14 +750,14 @@ fn a_check_that_began_before_a_refusal_does_not_clear_it() {
     );
     hub.test();
     world.wait_for_activity(HubActivity::Checking(HubChecking::Saved));
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let refusing = pass(&hub, permit).unwrap();
     assert_eq!(world.block_on(refusing), Some(FAILED));
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     release.send(()).unwrap();
     world.settle(&hub);
     assert_eq!(world.status(), HubStatus::Failed(HubError::Refused));
-    assert_eq!(world.upload_permit(), None, "still paused");
+    assert_eq!(world.history_permit(), None, "still paused");
     assert_eq!(sent(&fake).len(), 1);
 }
 
@@ -764,7 +772,7 @@ fn a_check_while_a_pass_runs_is_reported_with_it() {
         vec![Reply::Held(answer("500 Internal Server Error", "{}"), held)],
         &records,
     );
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let running = hub.sides.upload(permit).unwrap();
     world.block_on(fake.received_with(HISTORY, 1));
     let before = world.state.borrow().last_contact();
@@ -797,7 +805,7 @@ fn turning_sharing_off_ends_a_pass_and_forgets_how_far_the_hub_got() {
         ],
         &records,
     );
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let pass = pass(&hub, permit).unwrap();
     world.block_on(fake.received_with(HISTORY, 1));
     world.share(&hub, false);
@@ -806,10 +814,10 @@ fn turning_sharing_off_ends_a_pass_and_forgets_how_far_the_hub_got() {
     world.settle(&hub);
     assert_eq!(world.kept_through(), None, "off");
     assert!(!world.sharing_on());
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
 
     world.share(&hub, true);
-    let again = world.upload_permit().unwrap();
+    let again = world.history_permit().unwrap();
     assert_ne!(again, permit, "a new permit");
     assert_eq!(world.kept_through(), Some(None), "nothing accounted for");
     assert_eq!(world.upload(&hub), Ok(()));
@@ -830,7 +838,7 @@ fn off_pressed_during_a_check_is_written_in_turn_and_holds_after_a_restart() {
     world.wait_for_activity(HubActivity::Checking(HubChecking::Saved));
     let off = hub.share_history(world.revision(), false).unwrap();
     assert!(world.sharing_on(), "the record still says on");
-    assert_eq!(world.upload_permit(), None, "but no pass starts");
+    assert_eq!(world.history_permit(), None, "but no pass starts");
     release.send(()).unwrap();
     assert_eq!(world.block_on(off), Some(Ok(Durability::Durable)));
     assert!(!world.sharing_on());
@@ -845,7 +853,7 @@ fn a_failed_write_of_off_leaves_sharing_on_and_one_of_on_leaves_it_off() {
     let records = viewings(1);
     let (world, _fake, hub) = sharing(vec![accounted(&records, "inserted")], &records);
     let consent = world.consent().expect("on");
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
 
     world.fail(Op::Save);
     assert_eq!(
@@ -855,7 +863,7 @@ fn a_failed_write_of_off_leaves_sharing_on_and_one_of_on_leaves_it_off() {
         )))
     );
     assert!(world.sharing_on(), "as the record says");
-    assert_eq!(world.upload_permit(), Some(permit), "the same leave");
+    assert_eq!(world.history_permit(), Some(permit), "the same leave");
     assert_eq!(world.consent(), Some(consent));
     let hub = world.restart(hub);
     assert!(world.sharing_on(), "on after a restart");
@@ -868,7 +876,7 @@ fn a_failed_write_of_off_leaves_sharing_on_and_one_of_on_leaves_it_off() {
         Some(Err(HubShareError::Storage(_)))
     ));
     assert!(!world.sharing_on());
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     assert_eq!(world.consent(), None);
     let _hub = world.restart(hub);
     assert!(!world.sharing_on(), "off after a restart");
@@ -929,7 +937,7 @@ fn a_device_id_missing_beside_a_consent_is_kept_before_the_settings_load() {
         write.release.send(()).unwrap();
         world.settle(&hub);
         let device = world.sync().expect("kept").device().clone();
-        assert!(world.upload_permit().is_some());
+        assert!(world.history_permit().is_some());
 
         assert_eq!(world.upload(&hub), Ok(()));
         assert_eq!(sent(&fake)[0]["records"][0]["deviceId"], device.wire());
@@ -950,7 +958,7 @@ fn a_device_id_that_cannot_be_kept_sends_nothing_until_it_is() {
     world.fail(Op::SaveSync);
     let hub = world.hub();
     assert!(world.sharing_on());
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     assert!(world.state.borrow().sharing().unwrap().device_unknown());
     assert_eq!(world.sync(), None);
 
@@ -981,7 +989,7 @@ fn an_unreadable_device_id_is_neither_replaced_nor_written_over() {
     world.fail(Op::LoadSync);
     let hub = world.restart(hub);
     assert!(world.sharing_on());
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     assert!(world.state.borrow().sharing().unwrap().device_unknown());
     world.append(&records[1..]);
     world.settle(&hub);
@@ -1070,7 +1078,7 @@ fn a_save_that_fails_or_saves_the_same_settings_leaves_sharing_as_it_was() {
     );
     assert_eq!(world.upload(&hub), Ok(()));
     let through = Some(Some(ids(&records)[0].clone()));
-    let permit = world.upload_permit();
+    let permit = world.history_permit();
     let consent = world.consent();
 
     // The same settings saved.
@@ -1088,7 +1096,7 @@ fn a_save_that_fails_or_saves_the_same_settings_leaves_sharing_as_it_was() {
     assert!(world.save(&hub, other.address(), TOKEN).is_err());
     world.settle(&hub);
     assert_eq!((world.consent(), world.kept_through()), (consent, through));
-    assert_eq!(world.upload_permit(), permit, "the same leave");
+    assert_eq!(world.history_permit(), permit, "the same leave");
     assert!(world.state.borrow().sharing().unwrap().accounted());
     let hub = world.restart(hub);
     world.append(&records[1..]);
@@ -1157,9 +1165,9 @@ fn a_save_press_holds_history_back_until_its_draft_is_settled() {
         vec![],
         &[],
     );
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let closed = |why: &str| {
-        assert_eq!(world.upload_permit(), None, "{why}");
+        assert_eq!(world.history_permit(), None, "{why}");
         assert!(hub.sides.upload(permit).is_none(), "{why}");
     };
 
@@ -1170,20 +1178,20 @@ fn a_save_press_holds_history_back_until_its_draft_is_settled() {
     closed("the Save waits");
     release.send(()).unwrap();
     assert!(world.block_on(saving).unwrap().is_ok());
-    assert_eq!(world.upload_permit(), Some(permit), "redeemed");
+    assert_eq!(world.history_permit(), Some(permit), "redeemed");
 
     // Rejected.
     let press = hub.begin_save(world.revision()).unwrap();
     closed("awaiting the draft");
     let saving = hub.save(press, "not a hub".to_owned(), String::new());
     assert!(world.block_on(saving).unwrap().is_err());
-    assert_eq!(world.upload_permit(), Some(permit), "rejected");
+    assert_eq!(world.history_permit(), Some(permit), "rejected");
 
     // Abandoned.
     let press = hub.begin_save(world.revision()).unwrap();
     closed("awaiting the draft");
     drop(press);
-    assert_eq!(world.upload_permit(), Some(permit), "abandoned");
+    assert_eq!(world.history_permit(), Some(permit), "abandoned");
 
     // Superseded, by a Remove that then fails, while the press is held.
     let press = hub.begin_save(world.revision()).unwrap();
@@ -1191,9 +1199,9 @@ fn a_save_press_holds_history_back_until_its_draft_is_settled() {
     world.fail(Op::Remove);
     let removed = world.block_on(hub.remove()).expect("the Hub runs");
     assert!(removed.is_err());
-    assert_eq!(world.upload_permit(), Some(permit), "superseded");
+    assert_eq!(world.history_permit(), Some(permit), "superseded");
     drop(press);
-    assert_eq!(world.upload_permit(), Some(permit));
+    assert_eq!(world.history_permit(), Some(permit));
 }
 
 #[test]
@@ -1220,7 +1228,7 @@ fn one_pass_runs_at_a_time_and_an_enrich_request_runs_beside_it() {
     world.share(&hub, true);
     world.contact(&hub);
 
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let pass = pass(&hub, permit).unwrap();
     world.block_on(fake.received_with(HISTORY, 1));
     assert!(hub.sides.upload(permit).is_none(), "one pass at a time");
@@ -1241,13 +1249,13 @@ fn one_pass_runs_at_a_time_and_an_enrich_request_runs_beside_it() {
 fn a_clear_before_a_pass_leaves_nothing_to_send() {
     let records = viewings(2);
     let (world, fake, hub) = sharing(vec![], &records);
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let clear = hub.clearing();
-    assert_eq!(world.upload_permit(), None, "no leave while clearing");
+    assert_eq!(world.history_permit(), None, "no leave while clearing");
     assert!(hub.sides.upload(permit).is_none());
     world.clear_history();
     drop(clear);
-    assert_eq!(world.upload_permit(), Some(permit), "the same leave after");
+    assert_eq!(world.history_permit(), Some(permit), "the same leave after");
     assert_eq!(world.upload(&hub), Ok(()));
     assert!(sent(&fake).is_empty());
 }
@@ -1264,7 +1272,7 @@ fn a_clear_ends_a_batch_in_flight_at_once_and_its_answer_writes_nothing() {
         ],
         &records,
     );
-    let pass = pass(&hub, world.upload_permit().unwrap()).unwrap();
+    let pass = pass(&hub, world.history_permit().unwrap()).unwrap();
     world.block_on(fake.received_with(HISTORY, 1));
     let clear = hub.clearing();
     assert_eq!(world.block_on(pass), None, "ended unanswered");
@@ -1283,7 +1291,7 @@ fn a_clear_ends_a_batch_in_flight_at_once_and_its_answer_writes_nothing() {
 fn a_clear_with_the_hub_hung_returns_at_once() {
     let records = viewings(1);
     let (world, fake, hub) = sharing(vec![Reply::Never], &records);
-    let pass = pass(&hub, world.upload_permit().unwrap()).unwrap();
+    let pass = pass(&hub, world.history_permit().unwrap()).unwrap();
     world.block_on(fake.received_with(HISTORY, 1));
     // Well inside the request's own ceiling, which `block_on`'s deadline
     // is shorter than.
@@ -1303,7 +1311,7 @@ fn each_batch_reads_the_history_as_it_is_then() {
         vec![Reply::Held(accounting(&records[..100], "inserted"), held)],
         &records,
     );
-    let pass = pass(&hub, world.upload_permit().unwrap()).unwrap();
+    let pass = pass(&hub, world.history_permit().unwrap()).unwrap();
     world.block_on(fake.received_with(HISTORY, 1));
     // Cleared between the first batch and the second, without the guard
     // the Guide holds: the second batch still finds nothing to send.
@@ -1348,7 +1356,7 @@ fn dropping_the_hub_ends_a_pass_in_flight_and_lets_the_catalog_go() {
     world.settle(&hub);
     world.share(&hub, true);
     world.contact(&hub);
-    let pass = pass(&hub, world.upload_permit().unwrap()).unwrap();
+    let pass = pass(&hub, world.history_permit().unwrap()).unwrap();
     world.block_on(fake.received_with(HISTORY, 1));
     drop(hub);
     assert_eq!(world.block_on(pass), None);
@@ -1359,7 +1367,7 @@ fn dropping_the_hub_ends_a_pass_in_flight_and_lets_the_catalog_go() {
 fn formatting_shows_no_device_id_consent_record_id_or_text() {
     let records = viewings(1);
     let (world, _fake, hub) = sharing(vec![accounted(&records, "inserted")], &records);
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let pass = hub.sides.upload(permit).unwrap();
     let outcome = world.block_on(pass).unwrap();
     world.settle(&hub);
@@ -1374,7 +1382,7 @@ fn formatting_shows_no_device_id_consent_record_id_or_text() {
         "{state:?} {permit:?} {outcome:?} {:?} {sync:?} {:?} {position:?} {:?}",
         hub.clearing(),
         world.stored(),
-        crate::pace::UploadPace::default(),
+        crate::pace::Pace::default(),
     );
     for private in [
         device,
@@ -1398,11 +1406,11 @@ fn a_pass_ends_before_its_next_batch_once_no_host_is_active() {
         vec![Reply::Held(accounting(&records[..100], "inserted"), held)],
         &records,
     );
-    let permit = world.upload_permit().unwrap();
+    let permit = world.history_permit().unwrap();
     let running = pass(&hub, permit).unwrap();
     world.block_on(fake.received_with(HISTORY, 1));
     hub.hosts_active(false);
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     release.send(()).unwrap();
     assert_eq!(world.block_on(running), None, "ended unanswered");
     world.settle(&hub);
@@ -1410,7 +1418,7 @@ fn a_pass_ends_before_its_next_batch_once_no_host_is_active() {
     assert_eq!(world.kept_through(), Some(None));
 
     hub.hosts_active(true);
-    assert_eq!(world.upload_permit(), Some(permit), "the same leave");
+    assert_eq!(world.history_permit(), Some(permit), "the same leave");
 }
 
 /// The decision to dispatch a batch is made after it is packed: a clear
@@ -1426,7 +1434,7 @@ fn a_clear_between_reading_and_dispatching_starts_no_request() {
         reached.send(()).unwrap();
         let _ = resumed.recv();
     }));
-    let running = pass(&hub, world.upload_permit().unwrap()).unwrap();
+    let running = pass(&hub, world.history_permit().unwrap()).unwrap();
     packed.recv_timeout(Duration::from_secs(10)).unwrap();
     let clear = hub.clearing();
     resume.send(()).unwrap();
@@ -1482,14 +1490,14 @@ fn a_new_token_for_the_same_hub_turns_sharing_off_for_good() {
     assert!(!world.sharing_on(), "off after a restart");
 }
 
-/// The runtime the upload driver runs on in these tests. Its clock is
+/// The runtime the history driver runs on in these tests. Its clock is
 /// paused and moves only when the test moves it: a pass runs on the Hub's
 /// own runtime in real time, so a clock that moved by itself while the
 /// driver waited on one would race it.
-struct Clock(tokio::runtime::Runtime);
+pub(super) struct Clock(pub(super) tokio::runtime::Runtime);
 
 impl Clock {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1501,7 +1509,7 @@ impl Clock {
 
     /// Lets the driver take in what changed, moves the clock by `elapsed`
     /// and lets it run whatever fell due.
-    fn pass(&self, elapsed: Duration) {
+    pub(super) fn pass(&self, elapsed: Duration) {
         self.0.block_on(async move {
             for _ in 0..16 {
                 tokio::task::yield_now().await;
@@ -1511,6 +1519,38 @@ impl Clock {
                 tokio::task::yield_now().await;
             }
         });
+    }
+
+    /// Runs the driver of `hub` until what it has done meets `done`, and
+    /// how far the clock moved meanwhile. The clock moves only when
+    /// nothing but the driver's own timer is left to wait for, and then
+    /// to that timer: never while a request is out, since the driver runs
+    /// no timer then. The deadline is kept in real time, on `world`'s
+    /// runtime.
+    pub(super) fn driven(
+        &self,
+        world: &World,
+        hub: &Hub,
+        done: impl Fn(&Driven) -> bool,
+    ) -> Duration {
+        let mut driven = hub.sides.shared.dispatch.driven();
+        let (expired, deadline) = oneshot::channel::<()>();
+        let watchdog = world.runtime.spawn(async move {
+            tokio::time::sleep(super::DEADLINE).await;
+            let _ = expired.send(());
+        });
+        let moved = self.0.block_on(async move {
+            let began = tokio::time::Instant::now();
+            tokio::select! {
+                reached = driven.wait_for(done) => {
+                    reached.expect("the driver goes on");
+                }
+                _ = deadline => panic!("the driver did not get there in time"),
+            }
+            tokio::time::Instant::now() - began
+        });
+        watchdog.abort();
+        moved
     }
 }
 
@@ -1533,7 +1573,7 @@ fn the_driver_checks_then_sends_once_ready_and_ends_with_the_hub() {
     let (ready, readied) = oneshot::channel();
     let driver = clock
         .0
-        .spawn(hub.uploads(async move { readied.await.unwrap_or(false) }));
+        .spawn(hub.history_driver(async move { readied.await.unwrap_or(false) }));
     clock.pass(Duration::from_secs(3600));
     assert!(
         fake.requests().is_empty(),
@@ -1545,10 +1585,12 @@ fn the_driver_checks_then_sends_once_ready_and_ends_with_the_hub() {
     assert!(fake.requests().is_empty(), "the first pass waits 5 s");
     clock.pass(Duration::from_secs(1));
     world.block_on(fake.received_with(CHECK, 1));
-    world.wait_for(|status| status == HubStatus::Connected);
-    clock.pass(Duration::ZERO);
-    world.block_on(fake.received_with(HISTORY, 1));
-    assert!(fake.requests()[0].starts_with(CHECK), "after a check");
+    // A read may follow the pass before this looks.
+    let moved = clock.driven(&world, &hub, |driven| driven.ended >= 2);
+    assert_eq!(moved, Duration::ZERO, "the pass at once after the check");
+    let requests = fake.requests();
+    assert!(requests[0].starts_with(CHECK), "after a check");
+    assert!(requests[1].starts_with("POST /v1/history "), "the pass");
     assert_eq!(sent_ids(&sent(&fake)[0]), ids(&earlier));
     world.wait_for_sent();
 
@@ -1576,8 +1618,8 @@ fn the_driver_ends_with_a_hub_that_stops_during_a_pass() {
     world.contact(&hub);
 
     let clock = Clock::new();
-    let driver = clock.0.spawn(hub.uploads(async { true }));
-    clock.pass(UPLOAD_FIRST_WAIT);
+    let driver = clock.0.spawn(hub.history_driver(async { true }));
+    clock.pass(HISTORY_FIRST_WAIT);
     world.block_on(fake.received_with(HISTORY, 1));
     drop(hub);
     world.block_on(dropped).unwrap();
@@ -1603,16 +1645,16 @@ fn the_driver_asks_for_nothing_while_no_host_is_active() {
     );
     hub.hosts_active(false);
     let clock = Clock::new();
-    let _driver = clock.0.spawn(hub.uploads(async { true }));
+    let _driver = clock.0.spawn(hub.history_driver(async { true }));
     clock.pass(Duration::from_secs(3600));
-    assert_eq!(world.upload_permit(), None);
+    assert_eq!(world.history_permit(), None);
     assert_eq!(fake.requests().len(), 1, "only the first check");
 
     hub.hosts_active(true);
-    clock.pass(UPLOAD_FIRST_WAIT - Duration::from_millis(1));
-    assert!(hub.sides.shared.model().upload.is_none(), "not yet");
+    clock.pass(HISTORY_FIRST_WAIT - Duration::from_millis(1));
+    assert!(hub.sides.shared.model().history.is_none(), "not yet");
     clock.pass(Duration::from_millis(1));
-    assert!(hub.sides.shared.model().upload.is_some(), "the pass");
+    assert!(hub.sides.shared.model().history.is_some(), "the pass");
     world.block_on(fake.received_with(HISTORY, 1));
     release.send(()).unwrap();
 }
@@ -1622,7 +1664,7 @@ fn a_host_that_is_never_ready_ends_the_driver() {
     let world = World::new();
     let hub = world.hub();
     let clock = Clock::new();
-    clock.0.block_on(hub.uploads(async { false }));
+    clock.0.block_on(hub.history_driver(async { false }));
 }
 
 /// A Hub that stopped before the driver first ran publishes nothing more
@@ -1632,7 +1674,7 @@ fn a_driver_first_run_after_the_hub_stopped_ends() {
     let world = World::new();
     let (hub, dropped) = world.start_watched();
     world.settle(&hub);
-    let driver = hub.uploads(std::future::pending());
+    let driver = hub.history_driver(std::future::pending());
     drop(hub);
     world.block_on(dropped).unwrap();
     let clock = Clock::new();

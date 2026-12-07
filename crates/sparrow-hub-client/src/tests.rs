@@ -15,8 +15,8 @@ use std::{
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use sparrow_installed_catalog::{
-    Durability, HubDraftError, HubSettings, HubSettingsUnavailable, HubSync, InstalledCatalog,
-    StoredHub, WatchHistoryState,
+    Durability, HubDraftError, HubReceived, HubSettings, HubSettingsUnavailable, HubSync,
+    InstalledCatalog, ReceivedFile, StoredHub, WatchHistoryState,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -27,6 +27,7 @@ use tokio::{
 };
 
 mod enrich;
+mod read;
 mod upload;
 
 use crate::{
@@ -211,18 +212,44 @@ enum Op {
     Remove,
     LoadSync,
     SaveSync,
+    LoadReceived,
+    SaveReceived,
+    RemoveReceived,
+    ForgetReceived,
 }
 
-/// Where a test stands between a pass packing a batch and dispatching it.
+/// Where a test stands between a pass packing a batch and dispatching it,
+/// and what the history driver has done.
 #[derive(Default)]
 pub(crate) struct DispatchProbe {
     /// Run once, on the pass's thread, once the next batch is packed.
     packed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// How many batches went on to their request.
     dispatched: AtomicUsize,
+    driven: watch::Sender<Driven>,
+}
+
+/// What the history driver has done: how many requests it set going, and
+/// how many ends of them it took in.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Driven {
+    pub(crate) asked: usize,
+    pub(crate) ended: usize,
 }
 
 impl DispatchProbe {
+    pub(crate) fn asked(&self) {
+        self.driven.send_modify(|driven| driven.asked += 1);
+    }
+
+    pub(crate) fn ended(&self) {
+        self.driven.send_modify(|driven| driven.ended += 1);
+    }
+
+    pub(crate) fn driven(&self) -> watch::Receiver<Driven> {
+        self.driven.subscribe()
+    }
+
     pub(crate) fn packed(&self) {
         let packed = self.packed.lock().unwrap().take();
         if let Some(packed) = packed {
@@ -305,8 +332,12 @@ impl HeldStore {
 impl Store for HeldStore {
     fn load(&self) -> Pending<Result<Option<StoredHub>, HubSettingsUnavailable>> {
         let (hold, catalog) = (self.hold(Op::Load), Arc::clone(&self.catalog));
+        let fails = self.fails(Op::Load);
         Box::pin(async move {
             hold.await;
+            if fails {
+                return Err(HubSettingsUnavailable);
+            }
             catalog.load_hub_settings().await
         })
     }
@@ -355,6 +386,66 @@ impl Store for HeldStore {
                 return Err(HubSettingsUnavailable);
             }
             catalog.save_hub_sync(sync).await.map(durability)
+        })
+    }
+
+    fn load_received(&self) -> Pending<Result<ReceivedFile, HubSettingsUnavailable>> {
+        let (hold, catalog) = (self.hold(Op::LoadReceived), Arc::clone(&self.catalog));
+        let fails = self.fails(Op::LoadReceived);
+        Box::pin(async move {
+            hold.await;
+            if fails {
+                return Err(HubSettingsUnavailable);
+            }
+            catalog.load_hub_received().await
+        })
+    }
+
+    fn save_received(
+        &self,
+        received: HubReceived,
+    ) -> Pending<Result<Durability, HubSettingsUnavailable>> {
+        let (hold, catalog) = (self.hold(Op::SaveReceived), Arc::clone(&self.catalog));
+        let (fails, durability) = (
+            self.fails(Op::SaveReceived),
+            self.durability(Op::SaveReceived),
+        );
+        Box::pin(async move {
+            hold.await;
+            if fails {
+                return Err(HubSettingsUnavailable);
+            }
+            catalog.save_hub_received(received).await.map(durability)
+        })
+    }
+
+    fn remove_received(&self) -> Pending<Result<Durability, HubSettingsUnavailable>> {
+        let (hold, catalog) = (self.hold(Op::RemoveReceived), Arc::clone(&self.catalog));
+        let (fails, durability) = (
+            self.fails(Op::RemoveReceived),
+            self.durability(Op::RemoveReceived),
+        );
+        Box::pin(async move {
+            hold.await;
+            if fails {
+                return Err(HubSettingsUnavailable);
+            }
+            catalog.remove_hub_received().await.map(durability)
+        })
+    }
+
+    fn forget_received_viewings(&self) -> Pending<Result<Durability, HubSettingsUnavailable>> {
+        let (hold, catalog) = (self.hold(Op::ForgetReceived), Arc::clone(&self.catalog));
+        let (fails, durability) = (
+            self.fails(Op::ForgetReceived),
+            self.durability(Op::ForgetReceived),
+        );
+        Box::pin(async move {
+            hold.await;
+            if fails {
+                return Err(HubSettingsUnavailable);
+            }
+            catalog.forget_hub_received_viewings().await.map(durability)
         })
     }
 
@@ -510,7 +601,7 @@ impl World {
     /// Every Hub starts here, once the worker of each one started before
     /// it by [`Self::start`] has ended: a worker publishes its last
     /// state as it ends, on the channel the next Hub publishes on too. A
-    /// window of the host counts as active, as the upload driver would say
+    /// window of the host counts as active, as the history driver would say
     /// in the Guide.
     fn start_with(&self, runtime: &Handle, client: HubClient, dropped: DropSignal) -> Hub {
         let stopped = std::mem::take(&mut *self.stopped.lock().unwrap());
@@ -1741,13 +1832,15 @@ fn the_share_reason_hides_only_behind_the_failure_the_status_shows() {
         activity,
         revision: HubRevision(2),
         permit: None,
-        upload: None,
+        history: None,
         sharing: Some(crate::HubSharingStatus {
             sent_at: None,
+            read_at: None,
             failed: reason,
             accounted: false,
             device_unknown: false,
         }),
+        received: None,
     };
     for (activity, check, reason, shown) in [
         (Idle, Failed(Refused), Some(Refused), None),

@@ -2,19 +2,23 @@
 //!
 //! A Hub is a service the owner runs for themselves. Sparrow works fully
 //! without one: nothing here runs on the way to the first frame, a tune, a
-//! catalog refresh, a clear or shutdown. The only requests are the check on
+//! catalog refresh or shutdown, and a clear waits only for the disk, to
+//! forget what was received through it. The only requests are the check on
 //! Save and on Test, at most one after start-up, the enrich requests Home
 //! asks for, one at a time, and, only while the owner has turned sharing
-//! on, the uploads of this device's Watch History, one pass at a time,
-//! with a check before a run's first pass, which the worker makes like
-//! any other.
+//! on, the uploads of this device's Watch History and the reads of the
+//! viewings the owner's other devices sent, one request at a time, with a
+//! check before a run's first, which the worker makes like any other.
 
+mod clear;
 mod pace;
 mod presses;
+mod read;
 mod settings;
 mod transport;
 mod upload;
 mod worker;
+mod writer;
 
 use std::{
     fmt::{self, Debug, Formatter},
@@ -23,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sparrow_core::{EventText, SportsFailure, SportsOutcome};
+use sparrow_core::{EventText, ReceivedViewing, SportsFailure, SportsOutcome};
 pub use sparrow_installed_catalog::{Durability, HubDraftError};
 use sparrow_installed_catalog::{
     HubAddress, HubSettings, HubSettingsUnavailable, InstalledCatalog, StoredHub, WatchHistoryState,
@@ -34,13 +38,14 @@ use tokio::{
     task::AbortHandle,
 };
 
+pub use clear::{HistoryClear, NoHub};
 use presses::{Awaited, Press, Presses};
 use settings::{CheckBegan, Checked, Settings, Setup};
 pub use transport::HubError;
 use transport::{EnrichBody, HubClient, RequestError};
-pub use upload::HistoryClear;
-use upload::UploadPermit;
+use upload::HistoryPermit;
 use worker::{Command, Store, Worker};
+use writer::ReceivedWrites;
 
 /// How the device's connection to its Hub stands, as diagnostics name it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -149,8 +154,9 @@ pub struct HubState {
     activity: HubActivity,
     revision: HubRevision,
     permit: Option<HubPermit>,
-    upload: Option<UploadPermit>,
+    history: Option<HistoryPermit>,
     sharing: Option<HubSharingStatus>,
+    received: Option<HubReceivedViewings>,
 }
 
 impl HubState {
@@ -159,8 +165,9 @@ impl HubState {
         activity: HubActivity::Idle,
         revision: HubRevision(0),
         permit: None,
-        upload: None,
+        history: None,
         sharing: None,
+        received: None,
     };
 
     /// No Hub, as when the settings cannot be read or the client cannot start.
@@ -169,8 +176,9 @@ impl HubState {
         activity: HubActivity::Idle,
         revision: HubRevision(1),
         permit: None,
-        upload: None,
+        history: None,
         sharing: None,
+        received: None,
     };
 
     /// The saved Hub that may be asked, while it has not refused its
@@ -179,10 +187,16 @@ impl HubState {
         self.permit
     }
 
-    /// Leave to send this device's Watch History now: see
-    /// [`UploadPermit`]. Nothing else decides it.
-    pub(crate) const fn upload_permit(&self) -> Option<UploadPermit> {
-        self.upload
+    /// Leave to send this device's Watch History, and to read the
+    /// owner's, now: see [`HistoryPermit`]. Nothing else decides it.
+    pub(crate) const fn history_permit(&self) -> Option<HistoryPermit> {
+        self.history
+    }
+
+    /// The viewings received from the owner's other devices under the
+    /// consent in force, while sharing is on; `None` while it is off.
+    pub const fn received(&self) -> Option<&HubReceivedViewings> {
+        self.received.as_ref()
     }
 
     /// How sharing this device's Watch History stands, while the saved
@@ -310,12 +324,14 @@ pub struct HubPermit {
     cleared: u64,
 }
 
-/// How sharing stands while it is on: when an upload last succeeded in
-/// this run, why sending is paused or failed, and whether the Hub has
-/// accounted for any of this device's records under the consent in force.
+/// How sharing stands while it is on: when an upload and a read last
+/// succeeded in this run, why sending and receiving are paused or failed,
+/// and whether the Hub has accounted for any of this device's records
+/// under the consent in force.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HubSharingStatus {
     sent_at: Option<Instant>,
+    read_at: Option<Instant>,
     failed: Option<HubError>,
     accounted: bool,
     device_unknown: bool,
@@ -327,15 +343,26 @@ impl HubSharingStatus {
         self.sent_at.map(|at| at.elapsed())
     }
 
-    /// Why sending is paused, or why the last pass failed, until a check
-    /// or a pass clears it: never a failure the Hub's status shows already.
+    /// How long ago a page of the owner's Watch History was last read,
+    /// in this run.
+    pub fn read_age(&self) -> Option<Duration> {
+        self.read_at.map(|at| at.elapsed())
+    }
+
+    /// Why sharing is paused, or why the last upload pass or the last read
+    /// failed: a refused token until a check succeeds, a pass's failure
+    /// until a pass ends without failing, and a read's until a page is
+    /// kept. Never a failure the Hub's status shows already.
     pub const fn failed(&self) -> Option<HubError> {
         self.failed
     }
 
-    /// Nothing is sent in this run: this device's id could not be read,
-    /// or could not be kept, so no id is made up. A press turning sharing
-    /// on, or a restart, tries again.
+    /// Nothing is sent or read in this run: this device's Hub details could
+    /// not be read or kept. Its id, so no id is made up, which a press
+    /// turning sharing on, or a restart, tries again; or what it received
+    /// through the Hub, which may hold where reading stands, so nothing is
+    /// read from the start or written over it until a restart, or a change
+    /// of consent.
     pub const fn device_unknown(&self) -> bool {
         self.device_unknown
     }
@@ -344,6 +371,42 @@ impl HubSharingStatus {
     /// force, in this run or an earlier one.
     pub const fn accounted(&self) -> bool {
         self.accounted
+    }
+}
+
+/// The viewings received from the owner's other devices, kept in the
+/// order the Hub gave them, as Home ranks from them. Two of them compare
+/// equal only when they are the same keeping, so a page that kept nothing
+/// publishes nothing. `Debug` shows nothing of them.
+#[derive(Clone)]
+pub struct HubReceivedViewings {
+    forgotten: u64,
+    viewings: Arc<Vec<ReceivedViewing>>,
+}
+
+impl HubReceivedViewings {
+    pub fn viewings(&self) -> &[ReceivedViewing] {
+        &self.viewings
+    }
+
+    /// Whether viewings were taken away since `earlier`, by a clear or a
+    /// consent that changed, rather than only added by a read.
+    pub const fn forgets_since(&self, earlier: &Self) -> bool {
+        self.forgotten != earlier.forgotten
+    }
+}
+
+impl PartialEq for HubReceivedViewings {
+    fn eq(&self, other: &Self) -> bool {
+        self.forgotten == other.forgotten && Arc::ptr_eq(&self.viewings, &other.viewings)
+    }
+}
+
+impl Eq for HubReceivedViewings {}
+
+impl Debug for HubReceivedViewings {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("HubReceivedViewings(..)")
     }
 }
 
@@ -395,11 +458,13 @@ pub enum HubSaveError {
 }
 
 /// The one owner of the Hub settings, of what is kept about sharing with
-/// the Hub, and of every request made with them.
+/// the Hub and what was received through it, and of every request made
+/// with them.
 ///
-/// One worker holds the settings, runs every check and performs every
-/// write, one command at a time, in the order the commands were queued;
-/// reading the settings is its first. A press is recorded at once, on the
+/// One worker holds the settings, runs every check and writes the
+/// settings record and the position, one command at a time, in the order
+/// the commands were queued; reading the settings is its first. The
+/// writer (`writer.rs`) writes what was received. A press is recorded at once, on the
 /// caller's thread: a Save or a Remove press is the newest press from that
 /// moment and ends the running request, and a Remove press publishes
 /// "removing" before its command runs. A request starts, and its answer is
@@ -416,6 +481,10 @@ pub enum HubSaveError {
 /// makes from what the model holds when its turn comes; a position names
 /// the consent it was made under, so it can never turn sharing on.
 ///
+/// What was received through the Hub has a writer of its own (`writer.rs`),
+/// which makes no request and waits on none: a clear waits for it, and the
+/// worker may be inside a check.
+///
 /// The worker holds the catalog, so it runs on the catalog's runtime and
 /// ends with it at the latest, like every other task holding the catalog.
 /// Only the requests run on the Hub's own runtime, holding the client and
@@ -429,7 +498,7 @@ pub struct Hub {
 
 /// What a request beside the worker's commands needs: the model, the Hub's
 /// own runtime, the client, and the live Watch History, which an upload
-/// reads, never the catalog. The upload driver holds a copy; no request is
+/// reads, never the catalog. The history driver holds a copy; no request is
 /// admitted once the Hub has dropped, so none is spawned on its runtime
 /// after it stopped.
 #[derive(Clone)]
@@ -462,9 +531,10 @@ struct Model {
     /// The running enrich request. It runs beside the worker's commands,
     /// never behind them, and ends once its permit may not run.
     enrichment: Option<SideRequest<HubPermit>>,
-    /// The running upload pass, likewise, in a slot of its own: neither
+    /// The running upload pass or read, likewise, in a slot of its own,
+    /// so one history request runs at a time: neither it nor an enrich
     /// request waits for or ends the other.
-    upload: Option<SideRequest<UploadPermit>>,
+    history: Option<SideRequest<HistoryPermit>>,
     next_side: u64,
     /// Remove commands queued or running.
     removals: usize,
@@ -473,12 +543,12 @@ struct Model {
     /// while one waits.
     changes: usize,
     /// Commands turning sharing on or off, queued or running. No upload
-    /// pass runs while one waits.
+    /// pass or read runs while one waits.
     sharing_changes: usize,
     /// Checks of the saved Hub queued or running: Test, the start-up check
-    /// and the upload driver's.
+    /// and the history driver's.
     checks: usize,
-    /// The upload driver, waiting for the next of those checks to answer.
+    /// The history driver, waiting for the next of those checks to answer.
     /// Each check that answers tells it; it hears nothing, as when its
     /// check does not run, once none is left.
     check_waiters: Vec<oneshot::Sender<Result<Instant, HubError>>>,
@@ -487,20 +557,23 @@ struct Model {
     /// so a second press of Off cannot hide that the first may not be
     /// kept. Durable until a write says otherwise.
     record_written: Durability,
-    /// Some window of the host is active. No upload pass runs while none
-    /// is: an Android process kept warm for a background refresh sends
-    /// nothing.
+    /// Some window of the host is active. No upload pass or read runs
+    /// while none is: an Android process kept warm for a background
+    /// refresh sends and reads nothing.
     hosts_active: bool,
     /// Commands queued or running, but for the writes of the position.
     pending: usize,
     /// A write of the position is queued and has not read the model yet:
     /// another change is written by it.
     sync_queued: bool,
-    /// Clears of Watch History under way. No upload pass runs while one is:
-    /// one running ends when a clear begins, and none starts until the
-    /// clear has ended, so a record a clear removes is never read for a
-    /// batch after the clear began.
+    /// Clears of Watch History under way. No upload pass or read runs
+    /// while one is: one running ends when a clear begins, and none starts
+    /// until the clear has ended, so a record a clear removes is never read
+    /// for a batch after the clear began, and a page read before it is
+    /// never kept.
     clearing: usize,
+    /// The writes of what was received through the Hub.
+    received_writes: ReceivedWrites,
 }
 
 struct Request {
@@ -520,7 +593,7 @@ struct SideRequest<P> {
 trait SidePermit: Copy + Eq + Send + 'static {
     /// The one test of whether a request under this permit may run: the
     /// worker takes commands, no Save or Remove waits and the permit is
-    /// the saved Hub's; for an upload, also that it is under the consent
+    /// the saved Hub's; for an upload or a read, also that it is under the consent
     /// in force, a window of the host is active, no change of sharing
     /// waits, no Save press waits for its draft and no clear of Watch
     /// History is under way. A request is admitted only when it holds, and
@@ -528,8 +601,8 @@ trait SidePermit: Copy + Eq + Send + 'static {
     fn may_run(self, model: &Model) -> bool;
 
     /// Whether a request under this permit may start now: it may run, and
-    /// for an upload, a check of the saved settings succeeded in this run,
-    /// so no run's first request carries a viewing.
+    /// for an upload or a read, a check of the saved settings succeeded in
+    /// this run, so no run's first request carries a viewing.
     fn may_start(self, model: &Model) -> bool {
         self.may_run(model)
     }
@@ -627,7 +700,7 @@ impl Model {
         queued
     }
 
-    /// What the upload driver waits on when a pass is due and no check of
+    /// What the history driver waits on when a pass is due and no check of
     /// the saved settings has succeeded in this run: the next check's
     /// answer. It joins a check queued or running, or queues one, never a
     /// second. `None` when the worker has ended.
@@ -684,7 +757,7 @@ impl Model {
     fn end_side_requests(&mut self) {
         for abort in [
             self.enrichment.take().map(|running| running.abort),
-            self.upload.take().map(|running| running.abort),
+            self.history.take().map(|running| running.abort),
         ]
         .into_iter()
         .flatten()
@@ -707,13 +780,15 @@ impl Model {
             }
         }
         end_stale::<HubPermit>(self);
-        end_stale::<UploadPermit>(self);
+        end_stale::<HistoryPermit>(self);
     }
 
     /// The one way the saved record is replaced. A request asked under
-    /// another permit ends in the same step.
+    /// another permit ends in the same step, and what was received under a
+    /// consent that went goes from disk too.
     fn replace(&mut self, stored: Option<StoredHub>, check: Checked) {
-        self.settings.replace(stored, check);
+        let consent_changed = self.settings.replace(stored, check);
+        self.received_record_replaced(consent_changed);
         self.end_stale_requests();
     }
 
@@ -759,8 +834,8 @@ impl Model {
         }
     }
 
-    /// Leave to upload now, as [`SidePermit::may_run`] decides it.
-    fn upload_permit(&self) -> Option<UploadPermit> {
+    /// Leave to upload and read now, as [`SidePermit::may_run`] decides it.
+    fn history_permit(&self) -> Option<HistoryPermit> {
         (self.settings.consented_permit()).filter(|permit| permit.may_run(self))
     }
 }
@@ -807,13 +882,15 @@ impl Sides {
 impl Hub {
     /// Starts the Hub's runtime for its requests and, on `catalog_runtime`,
     /// the worker that reads the saved settings into `state`. Makes no
-    /// request.
+    /// request. [`NoHub`] when it could not start.
     pub fn start(
         catalog: Arc<InstalledCatalog>,
         state: watch::Sender<HubState>,
         catalog_runtime: &Handle,
-    ) -> Option<Self> {
-        Self::with(catalog, state, catalog_runtime, HubClient::new()?)
+    ) -> Result<Self, NoHub> {
+        HubClient::new()
+            .and_then(|client| Self::with(Arc::clone(&catalog), state, catalog_runtime, client))
+            .ok_or_else(|| NoHub::new(catalog))
     }
 
     fn with(
@@ -830,6 +907,7 @@ impl Hub {
             .build()
             .ok()?;
         let (commands, queue) = mpsc::unbounded_channel();
+        let (wake, woken) = watch::channel(());
         let shared = Arc::new(Shared {
             model: Mutex::new(Model {
                 commands: Some(commands),
@@ -837,7 +915,7 @@ impl Hub {
                 presses: Presses::default(),
                 request: None,
                 enrichment: None,
-                upload: None,
+                history: None,
                 next_side: 0,
                 removals: 0,
                 changes: 0,
@@ -849,19 +927,23 @@ impl Hub {
                 pending: 0,
                 sync_queued: false,
                 clearing: 0,
+                received_writes: ReceivedWrites::new(wake),
             }),
             state,
             #[cfg(test)]
             dispatch: tests::DispatchProbe::default(),
         });
         let history = store.history();
+        let store: Arc<dyn Store> = Arc::new(store);
         let worker = Worker {
             shared: Arc::clone(&shared),
-            store: Box::new(store),
+            store: Arc::clone(&store),
             client: client.clone(),
             requests: runtime.handle().clone(),
         };
         worker_runtime.spawn(worker.run(queue));
+        let part = writer::WriterPart::new(Arc::clone(&shared));
+        worker_runtime.spawn(writer::run(part, store, woken));
         shared.model().queue(Command::Load);
         Some(Self {
             sides: Sides {
@@ -916,9 +998,11 @@ impl Hub {
 
     /// Turns sharing this device's Watch History with the saved Hub on or
     /// off, from a sheet showing the settings of `shown`: on, earlier
-    /// viewings are sent too; off, nothing more is, and what was counted is
-    /// forgotten, so turning it on again sends everything again. At once a
-    /// pass running ends and none starts; the change is made in turn with
+    /// viewings are sent too, and the other devices' are read; off,
+    /// nothing more is sent or read, and what was counted and what was
+    /// received are forgotten, so turning it on again sends and reads
+    /// everything again. At once a pass or read running ends and none
+    /// starts; the change is made in turn with
     /// the other commands, by writing the settings record, and is published
     /// only once written. So the state never shows sharing the record does
     /// not hold. Asking for what already holds, or is being written, does
@@ -1081,10 +1165,17 @@ impl Hub {
 #[cfg(test)]
 impl Hub {
     /// Resolves once every command queued before it has run.
+    /// And once every write of what was received that those asked for
+    /// is made.
     fn settled(&self) -> impl Future<Output = ()> + Send + 'static {
         let (reply, answer) = oneshot::channel();
         self.sides.shared.model().queue(Command::Settled(reply));
-        async move { answer.await.unwrap() }
+        let shared = Arc::clone(&self.sides.shared);
+        async move {
+            answer.await.unwrap();
+            let written = shared.model().writes_made();
+            let _ = written.await;
+        }
     }
 }
 
@@ -1099,7 +1190,7 @@ impl Drop for Hub {
             let mut model = self.sides.shared.model();
             model.commands = None;
             model.end_side_requests();
-            // The upload driver learns of the stop from this.
+            // The history driver learns of the stop from this.
             self.sides.shared.publish(&model);
         }
         if let Some(runtime) = self.runtime.take() {
@@ -1144,8 +1235,8 @@ impl Shared {
             "an enrich request outlived its permit"
         );
         debug_assert!(
-            (model.upload.as_ref()).is_none_or(|running| running.permit.may_run(model)),
-            "an upload outlived its permit"
+            (model.history.as_ref()).is_none_or(|running| running.permit.may_run(model)),
+            "an upload or a read outlived its permit"
         );
         let setup = match model.settings.setup() {
             Setup::Loading => HubSetup::Loading,
@@ -1165,8 +1256,9 @@ impl Shared {
             activity: model.activity(),
             revision: model.settings.revision(),
             permit: model.settings.permit(),
-            upload: model.upload_permit(),
+            history: model.history_permit(),
             sharing: model.settings.sharing_status(),
+            received: model.settings.received(),
         }
     }
 }

@@ -17,7 +17,7 @@ use sparrow_core::{
     CatalogStatus, CoreError, CoreEvent, CoreScheduleIntent, InputField, LifecycleSignal,
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
 };
-use sparrow_hub_client::{HistoryClear, Hub, HubState};
+use sparrow_hub_client::{HistoryClear, Hub, HubState, NoHub};
 use sparrow_installed_catalog::{
     GuidePreferenceChange, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
     WatchHistoryState,
@@ -138,8 +138,8 @@ struct State {
     /// Follows the installed catalog's Watch History on the foreground path.
     watch_history: watch::Sender<WatchHistoryState>,
     /// Set once the foreground catalog is open, and before its Watch
-    /// History is forwarded: the Hub, or `None` when it cannot start.
-    hub: OnceLock<Option<Hub>>,
+    /// History is forwarded: the Hub, or [`NoHub`] when it did not start.
+    hub: OnceLock<Result<Hub, NoHub>>,
     hub_state: watch::Sender<HubState>,
     /// Set once a Guide surface has presented its first frame.
     presented: watch::Sender<bool>,
@@ -262,8 +262,8 @@ enum Command {
     ClearWatchHistory {
         completed: oneshot::Sender<bool>,
         /// Taken at the press that confirmed the clear, so no upload pass
-        /// starts while the command waits its turn; held until the clear
-        /// is over.
+        /// or read starts while the command waits its turn; held until the
+        /// clear is over. `None` when the run has no Hub.
         clearing: Option<HistoryClear>,
     },
     #[cfg(feature = "fixture")]
@@ -576,13 +576,13 @@ impl Catalog {
     /// Clears Watch History, through the recorder when one is running.
     /// Resolves to whether it was cleared. Call it at the press that
     /// confirms the clear: from then until the clear has finished, an
-    /// upload pass running ends and none starts.
+    /// upload pass or read running ends and none starts.
     pub(super) fn clear_watch_history(&self) -> Option<oneshot::Receiver<bool>> {
         // The guard is taken here, so the press needs the Hub decided:
         // started, or known not to start. The catalog decides it before it
         // forwards Watch History, which the control waits for; a press
         // that still comes sooner fails rather than clear unguarded.
-        let clearing = self.state.hub.get()?.as_ref().map(Hub::clearing);
+        let clearing = self.state.hub.get()?.as_ref().ok().map(Hub::clearing);
         let (completed, result) = oneshot::channel();
         self.send(Command::ClearWatchHistory {
             completed,
@@ -1105,7 +1105,7 @@ impl State {
             tokio::select! {
                 command = commands.recv() => match command {
                     Some(Command::HostActive { id, active }) => {
-                        self.close_uploads_if_last_host_stops(id, active);
+                        self.close_history_if_last_host_stops(id, active);
                         if let Some(runner) = self.runner.get() {
                             if let Some(playback) = self.playback.as_deref() {
                                 playback.host_active(id, active);
@@ -1115,7 +1115,7 @@ impl State {
                         self.publish_host(core, id, active);
                     }
                     Some(Command::HostDestroyed { id, finishing }) => {
-                        self.close_uploads_if_last_host_stops(id, false);
+                        self.close_history_if_last_host_stops(id, false);
                         if let Some(runner) = self.runner.get() {
                             let _ = runner.commands().send(TvPlaybackCommand::HostDestroyed { host: id, finishing }).await;
                         }
@@ -1150,22 +1150,25 @@ impl State {
         // Its worker holds the catalog, so it runs on the catalog's runtime,
         // which this runs on, and ends with it.
         let catalog_runtime = tokio::runtime::Handle::current();
-        let Some(hub) = Hub::start(
+        let hub = match Hub::start(
             Arc::clone(catalog),
             self.hub_state.clone(),
             &catalog_runtime,
-        ) else {
-            log::warn!("The Hub connection is unavailable for this run.");
-            // As when the settings cannot be read: the sheet offers a Hub,
-            // and a Save says it could not save.
-            self.hub_state.send_replace(HubState::OFF);
-            let _ = self.hub.set(None);
-            return;
+        ) {
+            Ok(hub) => hub,
+            Err(no_hub) => {
+                log::warn!("The Hub connection is unavailable for this run.");
+                // As when the settings cannot be read: the sheet offers a
+                // Hub, and a Save says it could not save.
+                self.hub_state.send_replace(HubState::OFF);
+                let _ = self.hub.set(Err(no_hub));
+                return;
+            }
         };
         // No host has been taken in yet: commands are first taken after
         // this. Told now all the same, so the Hub starts from the record.
         hub.hosts_active(self.publication.borrow().snapshot.active);
-        if self.hub.set(Some(hub)).is_err() {
+        if self.hub.set(Ok(hub)).is_err() {
             return;
         }
         let state = Arc::clone(self);
@@ -1177,12 +1180,12 @@ impl State {
                 hub.check_at_start_up();
             }
         });
-        // Uploads wait for the same two, so no pass competes with the first
-        // frames, the first tune or the first refresh, and pause while no
-        // host window is active.
+        // The history driver waits for the same two, so no upload pass or
+        // read competes with the first frames, the first tune or the first
+        // refresh, and pauses while no host window is active.
         let (presented, generated) = (self.first_frame(), self.first_generation());
         if let Some(hub) = self.hub() {
-            tokio::spawn(hub.uploads(async move {
+            tokio::spawn(hub.history_driver(async move {
                 let (presented, generated) = tokio::join!(presented, generated);
                 presented && generated
             }));
@@ -1291,14 +1294,14 @@ impl State {
 
     /// The Hub, once started.
     fn hub(&self) -> Option<&Hub> {
-        self.hub.get()?.as_ref()
+        self.hub.get()?.as_ref().ok()
     }
 
     /// When the last host stops, the Hub is told first: before playback's
     /// teardown is awaited and before no host is published, so no batch
-    /// is admitted in between. This loop is the only writer of the hosts,
+    /// or page is admitted in between. This loop is the only writer of the hosts,
     /// so what it reads here is what [`Self::publish_host`] then changes.
-    fn close_uploads_if_last_host_stops(&self, id: u64, active: bool) {
+    fn close_history_if_last_host_stops(&self, id: u64, active: bool) {
         let stopping = self.publication.borrow().last_host_stopping(id, active);
         if stopping && let Some(hub) = self.hub() {
             hub.hosts_active(false);

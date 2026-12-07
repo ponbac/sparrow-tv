@@ -164,11 +164,15 @@ impl Drop for Fake {
 }
 
 /// What a [`Fake`] answers: `every` request, or `checks` for a check's GET
-/// when set.
+/// when set, and `reads` for a read of the Hub's Watch History.
 struct Answers {
     every: String,
     checks: Option<String>,
+    reads: String,
 }
+
+/// A page of the Hub's Watch History that holds nothing more to read.
+const NOTHING_TO_READ: &str = r#"{"records":[],"cursor":"start","hasMore":false}"#;
 
 fn response(status: &str, headers: &str, body: &str) -> String {
     format!(
@@ -182,6 +186,7 @@ impl Fake {
         let answers = Arc::new(Mutex::new(Answers {
             every: response(status, headers, body),
             checks: None,
+            reads: response("200 OK", "", NOTHING_TO_READ),
         }));
         let answering = Arc::clone(&answers);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -216,6 +221,7 @@ impl Fake {
                 let answer = {
                     let answers = answering.lock().unwrap();
                     match &answers.checks {
+                        _ if request.starts_with(b"GET /v1/history") => answers.reads.clone(),
                         Some(check) if request.starts_with(b"GET ") => check.clone(),
                         _ => answers.every.clone(),
                     }
@@ -3833,7 +3839,10 @@ mod share {
                 .is_some_and(|sharing| sharing.sent_age().is_some())
         });
         assert_eq!(share_line(&world, cx), (SHARE_ON.to_owned(), false));
-        let body = fake.requests().last().cloned().unwrap();
+        // A read of the other devices' viewings may follow the upload.
+        let body = (fake.requests().into_iter().rev())
+            .find(|request| request.starts_with("POST "))
+            .unwrap();
         assert!(body.starts_with("POST /v1/history "), "{body}");
         assert!(body.contains("Coral Sound") && body.contains(&id));
 
