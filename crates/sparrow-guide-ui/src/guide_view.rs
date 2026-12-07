@@ -41,8 +41,8 @@ pub(super) use search_panel::{
 };
 pub(super) use setup::{SetupPanel, render as setup_screen, setup_editor_rect, setup_hit};
 pub(super) use sources::{
-    SourceFocus, SourcePanel, scroll_source_sheet, source_editor_rect, source_sheet_hit,
-    sources_sheet,
+    ClearHistoryControl, SourceFocus, SourcePanel, scroll_source_sheet, source_editor_rect,
+    source_focus_shown, source_sheet_hit, sources_sheet,
 };
 pub(crate) use timeline::RailViewport;
 

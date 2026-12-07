@@ -27,8 +27,8 @@ pub use guide_preferences::{
 };
 
 pub use watch_history::{
-    SubjectText, WatchHistory, WatchHistoryError, WatchRecord, WatchRecordId, WatchSubject,
-    WatchedChannel,
+    SubjectText, WatchHistory, WatchHistoryError, WatchHistoryState, WatchRecord, WatchRecordId,
+    WatchSubject, WatchedChannel,
 };
 
 use config_store::{SourceConfigurationStore, StoredSourceConfiguration};
@@ -161,6 +161,12 @@ impl InstalledCatalog {
         self.watch_history.snapshot()
     }
 
+    /// Observes whether Watch History is loading, ready or off, and each
+    /// history that becomes active once it is ready.
+    pub fn subscribe_watch_history(&self) -> tokio::sync::watch::Receiver<WatchHistoryState> {
+        self.watch_history.subscribe()
+    }
+
     /// Reads Watch History once, on the catalog's blocking pool. A leftover
     /// checkpoint becomes a record as it is. An error means recording is off
     /// for the run; the files are left as they were whenever they cannot be
@@ -187,6 +193,13 @@ impl InstalledCatalog {
     ) -> Result<(), WatchHistoryError> {
         self.with_watch_history(move |store, root| store.close(root, record))
             .await
+    }
+
+    /// Empties Watch History and removes the open viewing's checkpoint and
+    /// any abandoned pending file, then tells subscribers. Refused, with
+    /// every file untouched, unless the history loaded as version 1.
+    pub async fn clear_watch_history(self: &Arc<Self>) -> Result<(), WatchHistoryError> {
+        self.with_watch_history(WatchHistoryStore::clear).await
     }
 
     async fn with_watch_history<T: Send + 'static>(

@@ -55,6 +55,8 @@ struct Viewing {
     watched: Duration,
     /// Playing time the checkpoint holds.
     saved: Duration,
+    /// The last checkpoint written, as it was.
+    checkpoint: Option<WatchRecord>,
 }
 
 impl Viewing {
@@ -136,6 +138,7 @@ impl Recorder {
             playing_since: Some(moment.at),
             watched: Duration::ZERO,
             saved: Duration::ZERO,
+            checkpoint: None,
         });
         closed
     }
@@ -157,6 +160,26 @@ impl Recorder {
         open.stop_playing(moment);
         (open.watched >= self.policy.minimum)
             .then(|| RecorderEffect::Close(open.record_at(moment.at)))
+    }
+
+    /// Drops the open viewing after Watch History was cleared: the rest of
+    /// its stretch is not recorded, and the next confirmed picture opens a
+    /// new viewing. A gap in a viewing the owner asked to forget is better
+    /// than a record that mixes cleared and new time.
+    pub(crate) fn forget(&mut self) {
+        self.open = None;
+    }
+
+    /// The open viewing's checkpoint may be gone. Returns the last one
+    /// written, to write again exactly as it was; nothing when none was.
+    /// It is not computed afresh: the clock could count playing time after a
+    /// picture loss still queued behind the clear.
+    /// The viewing is marked unsaved, so the next tick or picture loss
+    /// writes a current one.
+    pub(crate) fn restore_checkpoint(&mut self) -> Option<RecorderEffect> {
+        let open = self.open.as_mut()?;
+        open.saved = Duration::ZERO;
+        open.checkpoint.clone().map(RecorderEffect::Checkpoint)
     }
 
     /// When the open viewing's checkpoint falls a whole interval behind.
@@ -184,7 +207,9 @@ impl Recorder {
             .as_mut()
             .expect("a checkpoint has an open viewing");
         open.saved = open.watched_at(at);
-        RecorderEffect::Checkpoint(open.record_at(at))
+        let checkpoint = open.record_at(at);
+        open.checkpoint = Some(checkpoint.clone());
+        RecorderEffect::Checkpoint(checkpoint)
     }
 }
 

@@ -56,6 +56,21 @@ pub async fn record_watch_history(
                 let _ = acknowledge.send(());
                 None
             }
+            Some(ViewingMessage::Clear(acknowledge)) => {
+                // A failed clear never ends recording.
+                let cleared = catalog.clear_watch_history().await;
+                if cleared.is_ok() {
+                    recorder.forget();
+                } else {
+                    // The clear may have removed the checkpoint, and a paused
+                    // viewing has no tick or loss to write it again. Put the
+                    // last one back as it was; if that fails too, the viewing
+                    // stays unsaved for the next tick or loss.
+                    let _ = apply(&catalog, recorder.restore_checkpoint()).await;
+                }
+                let _ = acknowledge.send(cleared);
+                None
+            }
             None => {
                 // The owner is gone without ending the session; end it now.
                 let effect = recorder.session_ended(Moment {
