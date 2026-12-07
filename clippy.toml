@@ -1,7 +1,10 @@
-# Only the Hub client's owner reads and writes the Hub settings, so every
-# change runs in press order with a revision. Tests that seed a store say so.
+# Only the Hub client's owner reads and writes the Hub settings and what is
+# kept about sharing with the Hub, so every change runs in press order with a
+# revision. Tests that seed a store say so.
 disallowed-methods = [
     { path = "sparrow_installed_catalog::InstalledCatalog::load_hub_settings", reason = "the Hub settings have one owner: use sparrow_hub_client::Hub", allow-invalid = true },
     { path = "sparrow_installed_catalog::InstalledCatalog::save_hub_settings", reason = "the Hub settings have one owner: use sparrow_hub_client::Hub", allow-invalid = true },
     { path = "sparrow_installed_catalog::InstalledCatalog::remove_hub_settings", reason = "the Hub settings have one owner: use sparrow_hub_client::Hub", allow-invalid = true },
+    { path = "sparrow_installed_catalog::InstalledCatalog::load_hub_sync", reason = "what is shared with the Hub has one owner: use sparrow_hub_client::Hub", allow-invalid = true },
+    { path = "sparrow_installed_catalog::InstalledCatalog::save_hub_sync", reason = "what is shared with the Hub has one owner: use sparrow_hub_client::Hub", allow-invalid = true },
 ]

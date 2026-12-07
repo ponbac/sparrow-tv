@@ -189,7 +189,7 @@ use std::{
 use sparrow_core::{EventText, SportsFailure, SportsOutcome};
 pub use sparrow_installed_catalog::{Durability, HubDraftError};
 use sparrow_installed_catalog::{
-    HubAddress, HubSettings, HubSettingsUnavailable, InstalledCatalog,
+    HubAddress, HubSettings, HubSettingsUnavailable, InstalledCatalog, StoredHub,
 };
 use tokio::{
     runtime::{Builder, Handle, Runtime},
@@ -453,12 +453,16 @@ pub(crate) type Pending<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 impl Store for Arc<InstalledCatalog> {
     fn load(&self) -> Pending<Result<Option<HubSettings>, HubSettingsUnavailable>> {
         let catalog = Arc::clone(self);
-        Box::pin(async move { catalog.load_hub_settings().await })
+        Box::pin(async move {
+            let stored = catalog.load_hub_settings().await?;
+            Ok(stored.map(|stored| stored.settings().clone()))
+        })
     }
 
     fn save(&self, settings: HubSettings) -> Pending<Result<Durability, HubSettingsUnavailable>> {
         let catalog = Arc::clone(self);
-        Box::pin(async move { catalog.save_hub_settings(settings).await })
+        // Nothing is shared with a Hub yet, so the record holds no consent.
+        Box::pin(async move { catalog.save_hub_settings(StoredHub::new(settings)).await })
     }
 
     fn remove(&self) -> Pending<Result<Durability, HubSettingsUnavailable>> {

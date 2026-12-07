@@ -11,7 +11,7 @@ use std::{
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use sparrow_installed_catalog::{
-    Durability, HubDraftError, HubSettings, HubSettingsUnavailable, InstalledCatalog,
+    Durability, HubDraftError, HubSettings, HubSettingsUnavailable, InstalledCatalog, StoredHub,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -220,7 +220,8 @@ impl Store for HeldStore {
         let (hold, catalog) = (self.hold(Op::Load), Arc::clone(&self.catalog));
         Box::pin(async move {
             hold.await;
-            catalog.load_hub_settings().await
+            let stored = catalog.load_hub_settings().await?;
+            Ok(stored.map(|stored| stored.settings().clone()))
         })
     }
 
@@ -232,7 +233,7 @@ impl Store for HeldStore {
             if fails {
                 return Err(HubSettingsUnavailable);
             }
-            catalog.save_hub_settings(settings).await
+            catalog.save_hub_settings(StoredHub::new(settings)).await
         })
     }
 
@@ -313,14 +314,14 @@ impl World {
 
     fn store(&self, settings: HubSettings) {
         let _ = self
-            .block_on(self.catalog().save_hub_settings(settings))
+            .block_on(self.catalog().save_hub_settings(StoredHub::new(settings)))
             .unwrap();
     }
 
     fn stored_host(&self) -> Option<String> {
         self.block_on(self.catalog().load_hub_settings())
             .unwrap()
-            .map(|settings| settings.address().host().to_owned())
+            .map(|stored| stored.settings().address().host().to_owned())
     }
 
     /// Holds the next `op` of the store until [`Self::release`].

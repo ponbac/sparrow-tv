@@ -181,7 +181,10 @@ fn save_hub(data: &std::path::Path) {
             clippy::disallowed_methods,
             reason = "a saved Hub is seeded before the app starts"
         )]
-        let _ = catalog.save_hub_settings(settings).await.unwrap();
+        let _ = catalog
+            .save_hub_settings(sparrow_installed_catalog::StoredHub::new(settings))
+            .await
+            .unwrap();
     });
 }
 

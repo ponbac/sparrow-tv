@@ -3,6 +3,7 @@
 mod config_store;
 mod guide_preferences;
 mod hub_settings;
+mod hub_sync;
 mod retry_store;
 mod watch_history;
 
@@ -27,12 +28,16 @@ pub use guide_preferences::{
     GuidePreferences,
 };
 pub use hub_settings::{
-    Durability, HubAddress, HubDraftError, HubSettings, HubSettingsUnavailable, HubToken,
+    Durability, HubAddress, HubDraftError, HubSettings, HubSettingsUnavailable, HubToken, StoredHub,
 };
+pub use hub_sync::{DeviceId, HubPosition, HubSync, SharingId};
 
+/// The text a viewing takes, defined once where the Hub's wire form reads
+/// it too.
+pub use sparrow_core::SubjectText;
 pub use watch_history::{
-    SubjectText, WatchHistory, WatchHistoryError, WatchHistoryState, WatchRecord, WatchRecordId,
-    WatchSubject, WatchedChannel,
+    WatchHistory, WatchHistoryError, WatchHistoryState, WatchRecord, WatchRecordId, WatchSubject,
+    WatchedChannel,
 };
 
 use config_store::{SourceConfigurationStore, StoredSourceConfiguration};
@@ -224,29 +229,48 @@ impl InstalledCatalog {
             .map_err(|_| WatchHistoryError::Unavailable)?
     }
 
-    /// Reads the Hub settings on the catalog's blocking pool.
+    /// Reads the Hub settings record on the catalog's blocking pool.
     pub async fn load_hub_settings(
         self: &Arc<Self>,
-    ) -> Result<Option<HubSettings>, HubSettingsUnavailable> {
+    ) -> Result<Option<StoredHub>, HubSettingsUnavailable> {
         self.with_hub_settings(hub_settings::load).await
     }
 
-    /// Replaces the Hub settings atomically. On `Ok` the new settings are in
-    /// place, durably or not.
+    /// Replaces the Hub settings record atomically: on `Ok` it is in place,
+    /// durably or not; on `Err` the record before it stands.
     pub async fn save_hub_settings(
         self: &Arc<Self>,
-        settings: HubSettings,
+        stored: StoredHub,
     ) -> Result<Durability, HubSettingsUnavailable> {
-        self.with_hub_settings(move |root| hub_settings::save(root, &settings))
+        self.with_hub_settings(move |root| hub_settings::save(root, &stored))
             .await
     }
 
-    /// Removes the Hub settings. Removing none succeeds. On `Ok` they are
-    /// gone, durably or not.
+    /// Removes the Hub settings record, and the consent to share with it.
+    /// Removing none succeeds. On `Ok` it is gone, durably or not.
     pub async fn remove_hub_settings(
         self: &Arc<Self>,
     ) -> Result<Durability, HubSettingsUnavailable> {
         self.with_hub_settings(hub_settings::remove).await
+    }
+
+    /// Reads what this device keeps about sharing with the Hub. Nothing
+    /// saved, or a record that is not what a save wrote, reads as nothing
+    /// kept (`None`); only a file that cannot be read is an error.
+    pub async fn load_hub_sync(
+        self: &Arc<Self>,
+    ) -> Result<Option<HubSync>, HubSettingsUnavailable> {
+        self.with_hub_settings(hub_sync::load).await
+    }
+
+    /// Replaces what this device keeps about sharing with the Hub
+    /// atomically. On `Ok` it is in place, durably or not.
+    pub async fn save_hub_sync(
+        self: &Arc<Self>,
+        sync: HubSync,
+    ) -> Result<Durability, HubSettingsUnavailable> {
+        self.with_hub_settings(move |root| hub_sync::save(root, &sync))
+            .await
     }
 
     async fn with_hub_settings<T: Send + 'static>(
