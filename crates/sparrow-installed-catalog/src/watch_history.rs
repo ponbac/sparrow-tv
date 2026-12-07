@@ -26,7 +26,7 @@ use serde::{
 };
 use sparrow_core::{
     SharedViewing, SubjectText, ViewingFields, WATCH_HISTORY_GROUP_BYTES, WATCH_HISTORY_NAME_BYTES,
-    WatchedFamilyQuery, watch_history_group, watch_history_name, watch_history_text,
+    watch_history_group, watch_history_name, watch_history_text,
 };
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
@@ -44,8 +44,6 @@ const VERSION: u64 = 1;
 
 /// Watch History keeps the newest records in append order.
 const MAX_WATCH_RECORDS: usize = 5_000;
-// Home looks up every Channel the records name in one query.
-const _: () = assert!(MAX_WATCH_RECORDS <= WatchedFamilyQuery::MAX_KEYS);
 /// UTF-8 byte limits of the Event's text: its title…
 const LONG_TEXT_BYTES: usize = 300;
 /// …and the sides and the Service Label.

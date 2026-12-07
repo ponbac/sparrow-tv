@@ -2758,3 +2758,132 @@ async fn an_answered_lookup_stays_answered_while_a_group_is_hidden_and_shown() {
     assert_eq!(home.state(), HomeState::Empty);
     assert!(home.offers_open_guide());
 }
+
+/// A history that only adds viewings, as one a read from the owner's Hub
+/// brings, joins at the next rebuild Home makes anyway: until then no card
+/// moves. One that replaces it at once drops it.
+#[tokio::test]
+async fn a_staged_history_waits_for_the_next_rebuild_home_makes_anyway() {
+    let now = fixture_now();
+    let fixture = support::open(
+        m3u(&[
+            (
+                ORBIT,
+                listing(now + TimeDelta::hours(1), "Alpha FC ‧ Beta FC Orbit Play"),
+            ),
+            (
+                ORBIT,
+                listing(now + TimeDelta::hours(2), "Gamma FC ‧ Rival FC Orbit Play"),
+            ),
+        ]),
+        None,
+    )
+    .await;
+    let mut home = open_home(fixture.core(), now);
+    // A side counts from two Events on, so each team is watched twice.
+    let alpha = vec![
+        watched(now, "Alpha FC", "One FC", ORBIT, "Orbit Play", 1),
+        watched(now, "Alpha FC", "Two FC", ORBIT, "Orbit Play", 2),
+    ];
+    let both = || {
+        let mut both = alpha.clone();
+        both.extend([
+            watched(now, "Gamma FC", "One FC", ORBIT, "Orbit Play", 1),
+            watched(now, "Gamma FC", "Two FC", ORBIT, "Orbit Play", 2),
+            watched(now, "Gamma FC", "Three FC", ORBIT, "Orbit Play", 3),
+        ]);
+        history(both)
+    };
+    home.set_history(history(alpha.clone()));
+    assert_eq!(titles(&home, HomeRow::ForYou), ["Alpha FC"]);
+    let revision = home.revision();
+
+    home.stage_history(both());
+    assert_eq!(home.revision(), revision, "nothing rebuilt");
+    assert_eq!(titles(&home, HomeRow::ForYou), ["Alpha FC"]);
+    home.set_clock(now, UTC);
+    assert_eq!(titles(&home, HomeRow::ForYou), ["Gamma FC", "Alpha FC"]);
+
+    home.stage_history(both());
+    home.set_history(history(alpha));
+    home.set_clock(now, UTC);
+    assert_eq!(
+        titles(&home, HomeRow::ForYou),
+        ["Alpha FC"],
+        "a history set at once drops the one staged"
+    );
+}
+
+/// Two histories, this device's and what the owner's other devices sent,
+/// can name more Channels than one Watched before query takes: the most
+/// watched that many are looked up, and the row is still drawn.
+#[tokio::test]
+async fn more_watched_channels_than_one_query_takes_still_give_a_row() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = open_home(fixture.core(), now);
+    let mut records = vec![tuned_to(now, LINEAR, "Tide News", 600, 1)];
+    records.extend(
+        (0..sparrow_core::WatchedFamilyQuery::MAX_KEYS)
+            .map(|index| tuned_to(now, LINEAR, &format!("Retired {index:04}"), 30, 2)),
+    );
+    home.set_history(history(records));
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.run(fixture.core()));
+    assert_eq!(watched_titles(&home), ["Tide News"]);
+}
+
+/// Another device sends a Channel's name as the outbound screen makes it,
+/// which is not always how this device's catalog names it. The catalog
+/// folds compatibility forms as the screen does (`™` is `TM` in both), but
+/// keeps format characters, such as a soft hyphen or a zero-width joiner,
+/// which the screen removes. Such a viewing still counts for For you, by
+/// its Event, but Watched before finds no Channel by it. Accepted for now.
+#[tokio::test]
+async fn a_viewing_named_as_another_device_sends_it_counts_for_you_but_may_find_no_channel() {
+    let now = fixture_now();
+    let fixture = support::open(
+        m3u(&[
+            (LINEAR, "Tide\u{ad}News".to_owned()),
+            (LINEAR, "Coral\u{200d}Sound".to_owned()),
+            (LINEAR, "Gamma Arena\u{2122}".to_owned()),
+            (
+                ORBIT,
+                listing(now + TimeDelta::minutes(5), "Alpha FC ‧ Beta FC Orbit Play"),
+            ),
+        ]),
+        None,
+    )
+    .await;
+    let mut home = open_home(fixture.core(), now);
+    let sent = |name: &str, away: &str| Viewed {
+        name: name.to_owned(),
+        ..watched(now, "Alpha FC", away, LINEAR, "Orbit Play", 1)
+    };
+    // The three names as the screen sends them: Events watched on two, and
+    // the Channels tuned to.
+    home.set_history(history(vec![
+        sent("TideNews", "One FC"),
+        sent("CoralSound", "Two FC"),
+        tuned_to(now, LINEAR, "TideNews", 60, 1),
+        tuned_to(now, LINEAR, "CoralSound", 60, 1),
+        tuned_to(now, LINEAR, "Gamma ArenaTM", 30, 1),
+    ]));
+    settle(&mut home, fixture.core());
+    assert_eq!(titles(&home, HomeRow::ForYou), ["Alpha FC"]);
+    assert_eq!(watched_titles(&home), ["Gamma ArenaTM"]);
+
+    home.set_history(history(vec![tuned_to(
+        now,
+        LINEAR,
+        "Tide\u{ad}News",
+        60,
+        1,
+    )]));
+    settle(&mut home, fixture.core());
+    assert_eq!(
+        watched_titles(&home),
+        ["Tide\u{ad}News"],
+        "as recorded here"
+    );
+}

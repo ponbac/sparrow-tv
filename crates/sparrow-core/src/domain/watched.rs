@@ -106,9 +106,9 @@ pub struct WatchedFamilyQuery {
 }
 
 impl WatchedFamilyQuery {
-    /// The most keys one query takes: Watch History keeps 5,000 records, so
-    /// it names no more Channels than that. A query walks each named
-    /// Channel Group once, so its time is bounded by the catalog's size.
+    /// The most keys one query takes; Home asks about the most watched
+    /// Channels up to it. A query walks each named Channel Group once, so
+    /// its time is bounded by the catalog's size.
     pub const MAX_KEYS: usize = 5_000;
 
     /// Rejects more than [`Self::MAX_KEYS`] keys, and a window that is
