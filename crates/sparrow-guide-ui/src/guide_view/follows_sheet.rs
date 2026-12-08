@@ -12,8 +12,8 @@ use sparrow_core::Follows;
 use sparrow_tv_guide::follows_list::{FollowsList, FollowsListFocus, ListedKind};
 
 use super::{
-    CELL, DIM, ICE, Layout, MUTE, ON_ICE, ON_ICE_DIM, PANEL, PLATE, SAIRA, SAIRA_TITLE, TEXT,
-    close_button, contains, layout::SheetViewport,
+    CELL, DIM, ICE, Layout, MUTE, ON_ICE, ON_ICE_DIM, PANEL, PLATE, Profile, SAIRA, SAIRA_TITLE,
+    TEXT, close_button, contains, layout::SheetViewport,
 };
 
 const PADDING: f32 = 30.;
@@ -35,7 +35,18 @@ const EMPTY_HEIGHT: f32 = 52.;
 /// list has rows.
 pub(in super::super) const HINT: &str = "Press a row to remove it, or to follow it again.";
 /// What the list area says when nothing was followed as the sheet opened.
-pub(in super::super) const EMPTY: &str = "Follow a team or a title from an Event on Home.";
+const EMPTY: &str = "Follow a team or a title from an Event on Home.";
+/// The same on a television, naming the remote's way to an Event's Follow
+/// rows: the Shield may keep the menu key for itself.
+const EMPTY_TV: &str = "Hold OK on an Event on Home to follow a team or a title.";
+
+fn empty(layout: Layout) -> &'static str {
+    if layout.profile == Profile::Tv {
+        EMPTY_TV
+    } else {
+        EMPTY
+    }
+}
 /// After a removed row's name, never cut.
 const REMOVED: &str = " · Removed";
 /// A removed row's second line.
@@ -303,7 +314,7 @@ pub(in super::super) fn render(
                     .text_color(rgba(DIM))
                     .whitespace_normal()
                     .line_clamp(2)
-                    .child(EMPTY),
+                    .child(empty(layout)),
             )
         }))
         .child(close_button(
@@ -441,11 +452,34 @@ pub(super) mod tests {
         }
     }
 
+    /// With nothing followed, a television names holding OK on an Event,
+    /// its remote's one sure way to Follow rows. A keyboard, pointer or
+    /// touch has its own ways, and is not told about a remote.
+    #[test]
+    fn only_a_television_is_told_to_hold_ok() {
+        for (form_factor, size) in SIZES {
+            let words = empty(sheet_layout(form_factor, size));
+            assert_eq!(
+                words.contains("Hold OK"),
+                form_factor == FormFactor::Television,
+                "{form_factor:?} {size:?}: {words}"
+            );
+        }
+    }
+
     /// The list speaks of rows, Follows and Events, never of the sheet it
     /// is drawn in or the file Follows are kept in.
     #[test]
     fn its_words_never_say_sheet_or_file() {
-        for words in [HINT, EMPTY, REMOVED, FOLLOW_AGAIN, "Team", "Title"] {
+        for words in [
+            HINT,
+            EMPTY,
+            EMPTY_TV,
+            REMOVED,
+            FOLLOW_AGAIN,
+            "Team",
+            "Title",
+        ] {
             let lower = words.to_lowercase();
             assert!(
                 !lower.contains("sheet") && !lower.contains("file"),
@@ -485,8 +519,8 @@ pub(super) mod tests {
                 let placed = place(layout, 0, &SheetViewport::default());
                 let [_, _, _, line] = placed.line;
                 let [_, _, _, empty] = placed.empty.expect("no rows");
-                for (text, room) in
-                    (words.iter().chain([&HINT]).map(|text| (*text, line))).chain([(EMPTY, empty)])
+                for (text, room) in (words.iter().chain([&HINT]).map(|text| (*text, line)))
+                    .chain([(super::empty(layout), empty)])
                 {
                     let drawn = lines(text) as f32 * 24.;
                     assert!(
