@@ -444,7 +444,7 @@ impl GuideSurface {
             let outcome = reply.await;
             let _ = view.update(cx, |view, cx| {
                 view.follow_edit = None;
-                view.take_follows(cx);
+                view.take_published_follows(cx);
                 let words = match outcome {
                     // A landed edit says nothing: its press cleared any
                     // earlier words.
@@ -466,17 +466,39 @@ impl GuideSurface {
         }));
     }
 
-    /// Takes the Follows the catalog now publishes. Home ranks from them
-    /// at once, or holds them under an open sheet, and the Sources sheet's
-    /// Follows section reads them. Follows that change nothing either
-    /// shows, such as a reply's after its publication, cost no redraw.
+    /// Takes the Follows the catalog now publishes, as a publication or an
+    /// edit's reply wakes the surface. Follows that only the Hub's writes
+    /// changed since the surface last took them, ready before and after,
+    /// changed at a moment the viewer did not choose: Home stages them for
+    /// its next rebuild (see [`HomeScreen::stage_follows`]) so no card
+    /// moves under the viewer. Leaving loading, and any edit of the
+    /// viewer's, made on this surface or another holding the same catalog,
+    /// apply at once, as [`Self::take_follows`] does.
+    pub(super) fn take_published_follows(&mut self, cx: &mut Context<Self>) {
+        self.take_follows_as(Taken::Published, cx);
+    }
+
+    /// Takes the Follows the catalog now publishes, as the list of Follows
+    /// opens or closes. Home ranks from them at once, or holds them under
+    /// an open sheet, and the Sources sheet's Follows section reads them.
+    /// Follows that change nothing either shows, such as a reply's after
+    /// its publication, cost no redraw.
     ///
     /// While the list of Follows is open, Home is held with the Follows it
     /// had, so nothing moves behind the list as its rows are pressed; the
     /// list's close gives them to Home. Only the list redraws, and only
     /// when a row reads otherwise.
     pub(super) fn take_follows(&mut self, cx: &mut Context<Self>) {
-        let before = std::mem::replace(&mut self.follows, self.catalog.current_follows());
+        self.take_follows_as(Taken::AtOnce, cx);
+    }
+
+    fn take_follows_as(&mut self, taken: Taken, cx: &mut Context<Self>) {
+        // The Follows and what made them, read together. A press and a
+        // change of the Hub's published before the surface woke apply
+        // together, at once: Home changes under the viewer's own press.
+        let published = self.catalog.published_follows();
+        let pulled = published.edits == std::mem::replace(&mut self.follows_edits, published.edits);
+        let before = std::mem::replace(&mut self.follows, published.state);
         if let Some(list) = self.follows_list() {
             match (&before, &self.follows) {
                 // The same publication again reads alike without a look.
@@ -490,9 +512,21 @@ impl GuideSurface {
             return;
         }
         self.retire_closed_follows_focus();
-        let section = |follows| guide_view::FollowsSection::of(follows);
+        let section = |follows| guide_view::FollowsSection::of(follows, &self.hub);
         let sources = self.sources_sheet_open() && section(&before) != section(&self.follows);
-        if self.home.set_follows(home_follows(&self.follows)) {
+        let staged = taken == Taken::Published
+            && pulled
+            && matches!(
+                (&before, &self.follows),
+                (FollowsState::Ready(_), FollowsState::Ready(_))
+            );
+        let follows = home_follows(&self.follows);
+        let changed = if staged {
+            self.home.stage_follows(follows)
+        } else {
+            self.home.set_follows(follows)
+        };
+        if changed {
             self.sync_view(cx);
             cx.notify();
         } else if sources {
@@ -697,6 +731,16 @@ impl GuideSurface {
         let layout = self.layout(window);
         layout.region(layout.m.guide)
     }
+}
+
+/// How Follows the surface takes reach Home.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// Woken by a publication or an edit's reply: staged when only the
+    /// Hub's writes changed ready Follows since the surface last took them.
+    Published,
+    /// As the list of Follows opens or closes.
+    AtOnce,
 }
 
 #[cfg(test)]

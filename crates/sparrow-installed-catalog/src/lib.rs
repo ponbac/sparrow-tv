@@ -18,8 +18,8 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use sparrow_core::{
-    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError, Follow,
-    FollowState, FollowTarget, HubFollow, SourceConfiguration, SparrowCore, SystemClock,
+    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError, FollowState,
+    FollowTarget, HubFollow, SourceConfiguration, SparrowCore, SystemClock,
 };
 use sparrow_snapshot_store::{AtomicFileSnapshotStore, InstanceLock, InstanceLockError};
 use sparrow_source_http::HttpSourceAccess;
@@ -27,7 +27,8 @@ use tokio::{runtime::Handle, sync::Mutex};
 
 pub use config_store::{ConfigurationStoreError, SavedSourceLocations, ensure_private_directory};
 pub use follows::{
-    AcknowledgedFollows, FollowsError, FollowsState, FollowsToSend, PreparedFollows,
+    AcknowledgedFollows, FollowsBatch, FollowsError, FollowsState, FollowsToSend, PreparedFollows,
+    PublishedFollows,
 };
 pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
@@ -239,15 +240,15 @@ impl InstalledCatalog {
             .map_err(|_| WatchHistoryError::Unavailable)?
     }
 
-    /// Observes whether Follows are loading, ready or off, and each list
-    /// an edit publishes.
-    pub fn subscribe_follows(&self) -> tokio::sync::watch::Receiver<FollowsState> {
+    /// Observes whether Follows are loading, ready or off, each list an
+    /// edit or a write of the Hub's answer publishes, and which made it.
+    pub fn subscribe_follows(&self) -> tokio::sync::watch::Receiver<PublishedFollows> {
         self.follows.subscribe()
     }
 
-    /// Follows as last published.
-    pub fn follows(&self) -> FollowsState {
-        self.follows.state()
+    /// Follows as last published, with the count of edits that made them.
+    pub fn published_follows(&self) -> PublishedFollows {
+        self.follows.published()
     }
 
     /// Reads Follows once, on the catalog's blocking pool. An error means
@@ -285,11 +286,10 @@ impl InstalledCatalog {
     }
 
     /// Takes in the Hub's reply to a POST of `sent`, one write at a time,
-    /// as [`Self::prepare_hub_follows`] does. `sent` is the batch posted,
-    /// taken from [`FollowsToSend::records`].
+    /// as [`Self::prepare_hub_follows`] does.
     pub async fn acknowledge_hub_follows(
         self: &Arc<Self>,
-        sent: Vec<Follow>,
+        sent: FollowsBatch,
         stored: Vec<HubFollow>,
         still: impl FnOnce() -> bool + Send + 'static,
     ) -> Result<AcknowledgedFollows, FollowsError> {

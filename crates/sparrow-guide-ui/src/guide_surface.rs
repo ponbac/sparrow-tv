@@ -13,7 +13,8 @@ use gpui::{
 use sparrow_core::{
     CatalogStatus, ChannelGroupView, ChannelIcon, CoreError, EventKey, GuideWindowChannel, Page,
 };
-use sparrow_hub_client::HubState;
+use sparrow_hub_client::{FollowsCounts, FollowsWord, HubState};
+use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageStatus, PageUpdate,
     follows_list::FollowsListFocus,
@@ -150,10 +151,39 @@ pub struct HubDiagnostics {
     /// Whole seconds since a read of the other devices' viewings last
     /// succeeded in this run.
     pub read_age_seconds: Option<u64>,
+    /// How syncing Follows stands, first that holds: `none` (no Hub
+    /// saved), `follows-off`, `over` (the Hub's list held more than this
+    /// device read or keeps), `failed` (the last round failed, or could not
+    /// keep Follows safely), `ok` (synced, nothing waiting) or `waiting`.
+    pub follows: &'static str,
+    /// Whole seconds since a round of Follows last went through in this
+    /// run, under the Hub's current permit.
+    pub follows_age_seconds: Option<u64>,
+    /// What the last round that went through did not take in. Counts only.
+    pub follows_counts: FollowsCounts,
+}
+
+/// The word [`HubDiagnostics::follows`] gives.
+fn follows_sync_word(state: &HubState, follows: &FollowsState) -> &'static str {
+    let Some(sync) = state.follows_sync() else {
+        return "none";
+    };
+    let waiting = match follows {
+        FollowsState::Off => return "follows-off",
+        FollowsState::Ready(follows) => Some(follows.waiting()),
+        FollowsState::Loading => None,
+    };
+    match sync.word(waiting) {
+        FollowsWord::Over => "over",
+        FollowsWord::Failed => "failed",
+        FollowsWord::Ok => "ok",
+        FollowsWord::Waiting => "waiting",
+    }
 }
 
 impl HubDiagnostics {
-    pub(crate) fn of(state: &HubState, sports: u16) -> Self {
+    pub(crate) fn of(state: &HubState, follows: &FollowsState, sports: u16) -> Self {
+        let sync = state.follows_sync().unwrap_or_default();
         Self {
             state: state.status().name(),
             contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
@@ -165,7 +195,31 @@ impl HubDiagnostics {
             read_age_seconds: (state.sharing())
                 .and_then(|sharing| sharing.read_age())
                 .map(|age| age.as_secs()),
+            follows: follows_sync_word(state, follows),
+            follows_age_seconds: sync.synced_age().map(|age| age.as_secs()),
+            follows_counts: sync.counts(),
         }
+    }
+
+    /// The age of the last round of Follows that went through, as Copy
+    /// diagnostics and the Activity dump write it.
+    fn follows_age(self) -> String {
+        self.follows_age_seconds
+            .map_or_else(|| "none".to_owned(), |age| age.to_string())
+    }
+
+    /// The counts of the last round, named as Copy diagnostics and the
+    /// Activity dump write them after their prefix.
+    const fn follows_counted(self) -> [(&'static str, usize); 6] {
+        let counts = self.follows_counts;
+        [
+            ("over", counts.over),
+            ("other", counts.other),
+            ("unresolved", counts.unresolved),
+            ("unkept", counts.unkept),
+            ("unreadable", counts.unreadable),
+            ("unrepresentable", counts.unrepresentable),
+        ]
     }
 
     /// The contact age as Copy diagnostics and the Activity dump write it.
@@ -196,15 +250,34 @@ impl HubDiagnostics {
 
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(&self) -> String {
-        format!(
-            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={} hub_read_age={}",
+        let mut fields = format!(
+            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={} hub_read_age={} \
+             hub_follows={} hub_follows_age={}",
             self.state,
             self.age(),
             self.sports,
             self.sharing(),
             self.sent_age(),
             self.read_age(),
-        )
+            self.follows,
+            self.follows_age(),
+        );
+        for (name, count) in self.follows_counted() {
+            fields.push_str(&format!(" hub_follows_{name}={count}"));
+        }
+        fields
+    }
+
+    /// The Hub's Follows lines of Copy diagnostics.
+    fn follows_lines(self) -> Vec<String> {
+        let mut lines = vec![
+            format!("hub.follows={}", self.follows),
+            format!("hub.follows-age-seconds={}", self.follows_age()),
+        ];
+        for (name, count) in self.follows_counted() {
+            lines.push(format!("hub.follows-{name}={count}"));
+        }
+        lines
     }
 }
 
@@ -220,6 +293,8 @@ pub struct FollowsDiagnostics {
     pub phrases: usize,
     /// Records kept, removed Follows among them.
     pub records: usize,
+    /// Teams and titles a Hub has yet to hold: never offered, or pending.
+    pub waiting: usize,
 }
 
 impl FollowsDiagnostics {
@@ -235,24 +310,26 @@ impl FollowsDiagnostics {
             teams: follows.map_or(0, |follows| follows.active_teams().count()),
             phrases: follows.map_or(0, |follows| follows.active_phrases().count()),
             records: follows.map_or(0, |follows| follows.records().len()),
+            waiting: follows.map_or(0, |follows| follows.waiting()),
         }
     }
 
     /// The Follows fields of the Shield Activity dump.
     pub fn follows_fields(&self) -> String {
         format!(
-            "follows={} follows_teams={} follows_phrases={} follows_records={}",
-            self.state, self.teams, self.phrases, self.records,
+            "follows={} follows_teams={} follows_phrases={} follows_records={} follows_waiting={}",
+            self.state, self.teams, self.phrases, self.records, self.waiting,
         )
     }
 
     /// The Follows lines of Copy diagnostics.
-    fn lines(&self) -> [String; 4] {
+    fn lines(&self) -> [String; 5] {
         [
             format!("follows.state={}", self.state),
             format!("follows.teams={}", self.teams),
             format!("follows.phrases={}", self.phrases),
             format!("follows.records={}", self.records),
+            format!("follows.waiting={}", self.waiting),
         ]
     }
 }
@@ -451,6 +528,9 @@ pub struct GuideSurface {
     /// Follows as the surface last took them from the catalog: what the
     /// Sources sheet's Follows section reads.
     follows: sparrow_installed_catalog::FollowsState,
+    /// The count of the viewer's edits, on any surface, that made them: a
+    /// later publication that counts no more came from the Hub's writes.
+    follows_edits: u64,
     _follows_updates: Task<()>,
     /// The one Follow edit pending, until its reply.
     follow_edit: Option<Task<()>>,
@@ -664,11 +744,14 @@ impl GuideSurface {
             }
         });
         let mut follows = catalog.follows();
-        let follows_state = follows.borrow_and_update().clone();
+        let published = follows.borrow_and_update().clone();
         let follows_updates = cx.spawn(async move |view, cx| {
             while follows.changed().await.is_ok() {
                 follows.mark_unchanged();
-                if view.update(cx, |view, cx| view.take_follows(cx)).is_err() {
+                if view
+                    .update(cx, |view, cx| view.take_published_follows(cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -676,7 +759,7 @@ impl GuideSurface {
         let mut hub_states = catalog.hub_state();
         let hub = hub_states.borrow_and_update().clone();
         let mut home = HomeScreen::new(now.to_utc());
-        home.set_follows(home_ui::home_follows(&follows_state));
+        home.set_follows(home_ui::home_follows(&published.state));
         // What an earlier run kept ranks from the first Home when the Hub
         // has read it by now; read later, it waits for Home's next rebuild,
         // as a page does.
@@ -763,7 +846,8 @@ impl GuideSurface {
             hub,
             _hub_updates: hub_updates,
             sports_timer: None,
-            follows: follows_state,
+            follows_edits: published.edits,
+            follows: published.state,
             _follows_updates: follows_updates,
             follow_edit: None,
             follows_openings: 0,

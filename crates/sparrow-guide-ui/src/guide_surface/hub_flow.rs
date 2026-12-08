@@ -166,8 +166,9 @@ fn status_line(state: &HubState) -> String {
 /// watch history alike.
 const fn failure_line(error: HubError) -> &'static str {
     match error {
-        // No retry is promised: the Hub is asked again only while sharing
-        // is on, on the history backoff, or when the owner presses Test.
+        // No retry is promised in words: the Hub is asked again on the
+        // history backoff while sharing is on, on the Follows backoff while
+        // Follows are read, and when the owner presses Test.
         HubError::Unreachable => "Can’t reach the Hub.",
         HubError::Refused => "The Hub refused this device’s token. Set it up again.",
         HubError::Misconfigured => MISCONFIGURED,

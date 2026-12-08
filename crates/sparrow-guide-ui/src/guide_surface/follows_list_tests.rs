@@ -114,7 +114,9 @@ fn source_focus(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> 
 
 fn section(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> FollowsSection {
     window
-        .update(cx, |view, _, _| FollowsSection::of(&view.follows))
+        .update(cx, |view, _, _| {
+            FollowsSection::of(&view.follows, &view.hub)
+        })
         .unwrap()
 }
 
@@ -181,6 +183,7 @@ fn the_follows_section_says_what_is_followed(cx: &mut TestAppContext) {
             FollowsSection::Ready {
                 teams: 0,
                 titles: 0,
+                hub: None,
             },
             true,
         ),
@@ -189,6 +192,7 @@ fn the_follows_section_says_what_is_followed(cx: &mut TestAppContext) {
             FollowsSection::Ready {
                 teams: 1,
                 titles: 0,
+                hub: None,
             },
             true,
         ),
@@ -202,6 +206,7 @@ fn the_follows_section_says_what_is_followed(cx: &mut TestAppContext) {
             FollowsSection::Ready {
                 teams: 2,
                 titles: 2,
+                hub: None,
             },
             true,
         ),
@@ -233,7 +238,7 @@ fn the_section_repaints_when_loading_follows_land(cx: &mut TestAppContext) {
         let revision = window
             .update(cx, |view, _, _| view.home.revision())
             .unwrap();
-        let expected = FollowsSection::of(&landed);
+        let expected = FollowsSection::of(&landed, &sparrow_hub_client::HubState::OFF);
         let asked = frames(cx, window, |cx| {
             edits.publish(landed);
             cx.run_until_parked();
@@ -841,6 +846,45 @@ fn a_press_removes_a_follow_and_a_second_press_brings_it_back(cx: &mut TestAppCo
     assert_eq!(row_texts(cx, window), ["Alpha FC", "Orbit Cup"]);
 }
 
+/// A removal pulled from the Hub while the list is open redraws its row as
+/// removed, and a Follow the same pull brought adds no row: the list keeps
+/// the rows it opened with.
+#[gpui::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "builds the publication the store's merge would write"
+)]
+fn a_pulled_removal_redraws_its_row_and_adds_none(cx: &mut TestAppContext) {
+    use sparrow_core::HubFollow;
+
+    let item = |value: &str, state: &str, revision: u64| {
+        HubFollow::read(&format!(
+            r#"{{"kind":"team","value":"{value}","state":"{state}","revision":{revision},"updatedAt":"2026-12-08T10:00:00.000Z"}}"#
+        ))
+    };
+    // Alpha FC as a Hub holds it: offered, and taken by the Hub.
+    let mut held = follows(&[phrase("Orbit Cup"), team("Alpha FC")]);
+    held.merge_hub(&[item("Alpha FC", "active", 1)]);
+    let mut pulled = held.clone();
+    let (window, edits) = sources(
+        cx,
+        FormFactor::Television,
+        (1920., 1080.),
+        Some(FollowsState::Ready(Arc::new(held))),
+    );
+    open_list(cx, window);
+    pulled.merge_hub(&[item("Alpha FC", "removed", 2), item("Beta FC", "active", 1)]);
+    assert!(!pulled.is_active(&team("Alpha FC")) && pulled.is_active(&team("Beta FC")));
+    let redrawn = frames(cx, window, |cx| {
+        edits.publish_pulled(FollowsState::Ready(Arc::new(pulled)));
+        cx.run_until_parked();
+    });
+    assert!(redrawn > 0, "the row redraws");
+    assert!(!row_followed(cx, window, 0), "Alpha FC reads removed");
+    assert!(row_followed(cx, window, 1));
+    assert_eq!(row_texts(cx, window), ["Alpha FC", "Orbit Cup"]);
+}
+
 /// One edit is pending at a time across the list and an Event's sheet:
 /// presses in either are ignored meanwhile, while moving, Close and See
 /// Follows still work.
@@ -1032,8 +1076,8 @@ fn a_row_is_its_target_whatever_its_text(cx: &mut TestAppContext) {
 /// While the list is open Home keeps the Follows it had, and the list
 /// repaints for a publication that changes a row and only then. Every way
 /// out gives Home the newest Follows in that same step, one whose
-/// notification has not run included, and a publication after it reaches
-/// Home at once.
+/// notification has not run included, and a change the Hub wrote after it
+/// waits for Home's next rebuild.
 #[gpui::test]
 fn home_holds_still_under_the_list_and_takes_the_newest_follows_on_each_way_out(
     cx: &mut TestAppContext,
@@ -1091,9 +1135,19 @@ fn home_holds_still_under_the_list_and_takes_the_newest_follows_on_each_way_out(
             "{way}"
         );
         assert_eq!(marks(cx, window), [false, true], "{way}: in the same step");
-        edits.publish(ready(&[team("Beta FC")]));
+        // A change the Hub wrote after the list closed waits for Home's
+        // next rebuild.
+        edits.publish_pulled(ready(&[team("Beta FC")]));
         cx.run_until_parked();
-        assert_eq!(marks(cx, window), [true, false], "{way}: at once after");
+        assert_eq!(marks(cx, window), [false, true], "{way}: staged");
+        window
+            .update(cx, |view, _, cx| {
+                view.minute_boundary(view.now + TimeDelta::seconds(60));
+                view.sync_view(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(marks(cx, window), [true, false], "{way}: at the minute");
     }
 }
 
@@ -1455,7 +1509,8 @@ fn opening_lists_a_publication_not_yet_seen(cx: &mut TestAppContext) {
         section,
         FollowsSection::Ready {
             teams: 1,
-            titles: 1
+            titles: 1,
+            hub: None,
         }
     );
 }

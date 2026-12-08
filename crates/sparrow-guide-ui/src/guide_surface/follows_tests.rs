@@ -85,7 +85,8 @@ fn answering(
     let (catalog, edits) = Catalog::answering_follows();
     let window = launch_on(cx, RecordingHost::new(form), size, Arc::new(catalog));
     let directory = load_m3u(cx, window, channels, true);
-    edits.publish(ready(&[]));
+    // As a load publishes: no edit made them.
+    edits.publish_pulled(ready(&[]));
     cx.run_until_parked();
     (window, directory, edits)
 }
@@ -172,6 +173,23 @@ fn marked_in(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, row: H
                 .filter_map(HomeCard::event)
                 .any(|card| card.followed())
         })
+        .unwrap()
+}
+
+/// Moves the surface's clock a minute on, which rebuilds Home.
+fn next_minute(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+    window
+        .update(cx, |view, _, cx| {
+            view.minute_boundary(view.now + chrono::TimeDelta::seconds(60));
+            view.sync_view(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn home_revision(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> u64 {
+    window
+        .update(cx, |view, _, _| view.home.revision())
         .unwrap()
 }
 
@@ -346,9 +364,123 @@ fn back_right_after_a_press_then_the_edit_landing_changes_home_at_once(cx: &mut 
     assert!(!marked_in(cx, window, HomeRow::NextUp));
 
     edits.publish(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    // The viewer's own press: at once, before its reply, not staged.
+    assert!(marked_in(cx, window, HomeRow::NextUp));
     reply(cx, answer, Ok(Durability::Durable));
     assert!(marked_in(cx, window, HomeRow::NextUp));
     assert!(marked_in(cx, window, HomeRow::ForYou));
+}
+
+/// A change no press of the viewer's made, such as a Hub's, arriving
+/// while Follows are ready and nothing is open, moves no card: Home takes
+/// it at its next rebuild.
+#[gpui::test]
+fn a_pulled_change_waits_for_homes_next_rebuild(cx: &mut TestAppContext) {
+    let (window, _directory, edits) = answering(cx, FormFactor::Desktop, (1280., 720.), &matches());
+    let revision = home_revision(cx, window);
+    edits.publish_pulled(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    assert!(!marked_in(cx, window, HomeRow::NextUp));
+    assert_eq!(home_revision(cx, window), revision, "nothing rebuilt");
+
+    next_minute(cx, window);
+    assert!(
+        marked_in(cx, window, HomeRow::NextUp),
+        "the minute takes it"
+    );
+    // Taken once: the next minute keeps what Home has.
+    next_minute(cx, window);
+    assert!(marked_in(cx, window, HomeRow::NextUp));
+}
+
+/// A change the Hub wrote while an edit of the viewer's is pending waits
+/// for Home's next rebuild like any other, and the edit's failed reply,
+/// which wakes the surface, does not give it to Home early.
+#[gpui::test]
+fn a_pulled_change_waits_while_an_edit_is_pending_and_after_it_fails(cx: &mut TestAppContext) {
+    let (window, _directory, mut edits) =
+        answering(cx, FormFactor::Television, (1920., 1080.), &matches());
+    open_carriers(cx, window, 0);
+    focus_row(cx, window, 1);
+    remote(cx, window, HostKey::Activate);
+    let (target, _, answer) = sent_one(&mut edits);
+    assert_eq!(target, team("Beta FC"));
+    host_event(cx, window, HostEvent::Back);
+    assert_eq!(layer(cx, window), Layer::Screen);
+
+    edits.publish_pulled(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    assert!(!marked_in(cx, window, HomeRow::NextUp), "staged");
+    reply(cx, answer, Err(FollowsError::Unavailable));
+    assert!(
+        !marked_in(cx, window, HomeRow::NextUp),
+        "the failed reply leaves it staged"
+    );
+    next_minute(cx, window);
+    assert!(
+        marked_in(cx, window, HomeRow::NextUp),
+        "the minute takes it"
+    );
+}
+
+/// A surface opened after edits were made in this run starts from their
+/// count: the Hub's next change is staged like any other.
+#[gpui::test]
+fn a_surface_opened_after_edits_stages_the_hubs_next_change(cx: &mut TestAppContext) {
+    let (catalog, edits) = Catalog::answering_follows();
+    edits.publish(ready(&[]));
+    let window = launch_on(
+        cx,
+        RecordingHost::new(FormFactor::Desktop),
+        (1280., 720.),
+        Arc::new(catalog),
+    );
+    let _directory = load_m3u(cx, window, &matches(), true);
+    edits.publish_pulled(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    assert!(!marked_in(cx, window, HomeRow::NextUp), "staged");
+    next_minute(cx, window);
+    assert!(marked_in(cx, window, HomeRow::NextUp));
+}
+
+/// Follows that finish loading apply at once, though no edit made them.
+#[gpui::test]
+fn follows_leaving_loading_apply_at_once(cx: &mut TestAppContext) {
+    let (catalog, edits) = Catalog::answering_follows();
+    let window = launch_on(
+        cx,
+        RecordingHost::new(FormFactor::Desktop),
+        (1280., 720.),
+        Arc::new(catalog),
+    );
+    let _directory = load_m3u(cx, window, &matches(), true);
+    edits.publish_pulled(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    assert!(marked_in(cx, window, HomeRow::NextUp));
+}
+
+/// An Event sheet opened over a staged change reads it, so its star is
+/// true, and its close gives it to Home.
+#[gpui::test]
+fn an_event_sheet_opened_over_a_pulled_change_reads_it(cx: &mut TestAppContext) {
+    let (window, _directory, edits) =
+        answering(cx, FormFactor::Television, (1920., 1080.), &matches());
+    edits.publish_pulled(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    open_sheet_of(cx, window, 0);
+    assert!(
+        following(cx, window, 0),
+        "the sheet reads the staged change"
+    );
+    next_minute(cx, window);
+    assert!(
+        !marked_in(cx, window, HomeRow::NextUp),
+        "never under the sheet"
+    );
+    host_event(cx, window, HostEvent::Back);
+    assert_eq!(layer(cx, window), Layer::Screen);
+    assert!(marked_in(cx, window, HomeRow::NextUp), "taken as it closes");
 }
 
 #[gpui::test]
@@ -1195,8 +1327,10 @@ fn diagnostics_count_follows_and_never_name_one(cx: &mut TestAppContext) {
     for target in [phrase, sport] {
         assert_eq!(kept.set(&target, FollowState::Active, now), Ok(true));
     }
-    edits.publish(FollowsState::Ready(Arc::new(kept)));
+    edits.publish_pulled(FollowsState::Ready(Arc::new(kept)));
     cx.run_until_parked();
+    // Staged, as a Hub's change is: the minute takes it.
+    next_minute(cx, window);
     cx.refresh().unwrap();
     cx.run_until_parked();
 
@@ -1220,13 +1354,15 @@ fn diagnostics_count_follows_and_never_name_one(cx: &mut TestAppContext) {
             teams: 1,
             phrases: 1,
             records: 3,
+            // The team and the title; this build sends no Sport.
+            waiting: 2,
         }
     );
     let dump = format!("{} {}", guide.home_fields(), follows.follows_fields());
     assert!(
         dump.ends_with(&format!(
             " home_followed={marked} follows=ready follows_teams=1 follows_phrases=1 \
-             follows_records=3"
+             follows_records=3 follows_waiting=2"
         )),
         "{dump}"
     );

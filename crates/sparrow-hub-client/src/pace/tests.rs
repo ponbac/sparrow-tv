@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use super::{
-    HISTORY_BACKOFF, HISTORY_FIRST_WAIT, Pace, Paged, Passed, READ_INTERVAL, READ_PASS_PAGES, Ran,
-    ReadOutcome, ReadTicket, Ticket, UPLOAD_GREW_WAIT, UploadTicket,
+    HISTORY_FIRST_WAIT, Pace, Paged, Passed, READ_INTERVAL, READ_PASS_PAGES, Ran, ReadOutcome,
+    ReadTicket, SIDE_BACKOFF, Ticket, UPLOAD_GREW_WAIT, UploadTicket,
 };
 use crate::{
     HubActivity, HubError, HubPermit, HubRevision, HubSetup, HubState,
@@ -26,6 +26,8 @@ fn state(upload: Option<HistoryPermit>, last_contact: Option<Instant>) -> HubSta
         revision: HubRevision(1),
         permit: upload.map(|upload| upload.hub),
         history: upload,
+        follows: None,
+        follows_sync: None,
         sharing: None,
         received: None,
     }
@@ -34,7 +36,7 @@ fn state(upload: Option<HistoryPermit>, last_contact: Option<Instant>) -> HubSta
 
 impl HubState {
     /// Only `last_contact` reads the saved Hub here.
-    fn with_contact(mut self, last_contact: Option<Instant>) -> Self {
+    pub(crate) fn with_contact(mut self, last_contact: Option<Instant>) -> Self {
         if let Some(at) = last_contact {
             self.setup = HubSetup::Saved(crate::SavedHub {
                 address: sparrow_installed_catalog::HubSettings::from_draft(
@@ -522,7 +524,7 @@ fn no_read_is_asked_for_before_a_check_succeeded() {
     pace.completed(ticket, Some(Ran::Checked(Err(HubError::Unreachable))), at);
     assert_eq!(
         pace.due(),
-        Some(at + HISTORY_BACKOFF.shortest),
+        Some(at + SIDE_BACKOFF.shortest),
         "the check again"
     );
     assert_eq!(pace.fired(at + Duration::from_secs(10)), None);
@@ -647,8 +649,8 @@ fn a_pass_forgets_where_reading_stands_at_most_once() {
     let again = pace.fired_read(at).expect("from the start, at once");
     assert!(!again.may_forget());
     pace.paged(again, page(PAGE_FAILED, contact), at);
-    assert_eq!(pace.due(), Some(at + HISTORY_BACKOFF.shortest), "backs off");
-    let next = pace.fired_read(at + HISTORY_BACKOFF.shortest).unwrap();
+    assert_eq!(pace.due(), Some(at + SIDE_BACKOFF.shortest), "backs off");
+    let next = pace.fired_read(at + SIDE_BACKOFF.shortest).unwrap();
     assert!(next.may_forget(), "a new pass may");
 }
 

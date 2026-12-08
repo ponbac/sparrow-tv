@@ -15,7 +15,7 @@ use sparrow_installed_catalog::{WatchHistoryState, WatchRecordId};
 use crate::{
     Hub, HubPermit, Model, Side, SidePermit, SideRequest, Sides,
     pace::{Pace, Passed, Ran, ReadOutcome, ReadTicket, Ticket, UploadTicket},
-    transport::{RequestError, UploadBatch},
+    transport::{Failure, RequestError, UploadBatch},
 };
 
 /// Leave to send this device's Watch History and to read the viewings the
@@ -44,11 +44,9 @@ pub(crate) type UploadOutcome = Result<(), HistoryFailure>;
 
 impl SidePermit for HistoryPermit {
     fn may_run(self, model: &Model) -> bool {
-        self.hub.may_run(model)
-            && model.hosts_active
+        self.hub.may_run_hosted(model)
             && model.clearing == 0
             && model.sharing_changes == 0
-            && !model.presses.awaiting_draft()
             && model.settings.consented_permit() == Some(self)
     }
 
@@ -173,9 +171,10 @@ impl Sides {
         }
     }
 
-    /// Whether some window of the host is active. A pass running when the
-    /// last one stops ends in the same locked step; a request already
-    /// handed to the transport may still finish.
+    /// Whether some window of the host is active. An upload pass, a read
+    /// or a round of Follows running when the last one stops ends in the
+    /// same locked step. A pass's request already handed to the transport
+    /// may still finish; a round's ends with it.
     pub(crate) fn hosts_active(&self, active: bool) {
         let mut model = self.shared.model();
         model.hosts_active = active;
@@ -200,9 +199,10 @@ impl Sides {
             return Some(Box::pin(async move { pass.await.map(Ran::Passed) }));
         }
         let checked = model.await_check()?;
-        Some(Box::pin(
-            async move { checked.await.ok().map(Ran::Checked) },
-        ))
+        Some(Box::pin(async move {
+            let checked = checked.await.ok()?;
+            Some(Ran::Checked(checked.map_err(|failed| failed.error)))
+        }))
     }
 
     /// One upload pass, in batches, until the Hub has accounted for every
@@ -282,7 +282,7 @@ impl Sides {
                     Err(RequestError::Refused) => {
                         return side.end(began, Err(HistoryFailure { wait: None }), Model::refusal);
                     }
-                    Err(RequestError::Failed { error, wait }) => {
+                    Err(RequestError::Failed(Failure { error, wait })) => {
                         let failure = Err(HistoryFailure { wait });
                         return side.end(began, failure, |model| {
                             model.settings.pass_ended(Some(error));
@@ -295,14 +295,15 @@ impl Sides {
     }
 }
 
-impl Side<HistoryPermit> {
+impl<P: SidePermit> Side<P> {
     /// The last successful check of the saved settings as an upload pass
-    /// or a page begins. `None` once the request has ended.
+    /// or a page begins. `None` once the request has ended. A round of
+    /// Follows takes it as it hands its GET over ([`Self::request`]).
     pub(crate) fn began(&self) -> Option<Option<Instant>> {
         self.step(|model| model.settings.last_contact())
     }
 
-    /// The last step of a pass or page that `began` so: runs `step` and
+    /// The last step of a request that `began` so: runs `step` and
     /// reports `outcome` with the last successful check as it began and as
     /// it ends. `None` once the request has ended.
     pub(crate) fn end<O>(

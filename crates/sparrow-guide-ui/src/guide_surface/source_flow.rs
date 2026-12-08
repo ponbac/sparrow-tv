@@ -280,7 +280,7 @@ impl SourceFlow {
             hub: self.hub_section(hub),
             hub_failure: self.hub_failure().is_some(),
             history_shared: hub.sharing().is_some(),
-            follows: FollowsSection::of(follows),
+            follows: FollowsSection::of(follows, hub),
         }
     }
 
@@ -769,7 +769,7 @@ impl GuideSurface {
                 copy_label: source.copy.label(),
                 copied: source.copy == DiagnosticCopy::Copied,
                 feedback: source.subtitle(),
-                follows: FollowsSection::of(&self.follows),
+                follows: FollowsSection::of(&self.follows, &self.hub),
                 hub: HubDraft::panel(source, &self.hub),
             },
         ))
@@ -1087,7 +1087,7 @@ impl GuideSurface {
             .is_some_and(|s| s.configuration().is_configured());
         let update_enabled = self.update.enabled();
         let history_enabled = source.clear_control(&self.watch_history).enabled();
-        let follows = FollowsSection::of(&self.follows);
+        let follows = FollowsSection::of(&self.follows, &self.hub);
         let hub = source.hub_section(&self.hub);
         // Any press ends the first one; only a second press on the same
         // control in time acts.
@@ -1563,6 +1563,7 @@ fn safe_source_diagnostics(
     lines.push(format!("hub.sharing={}", hub.sharing()));
     lines.push(format!("hub.sent-age-seconds={}", hub.sent_age()));
     lines.push(format!("hub.read-age-seconds={}", hub.read_age()));
+    lines.extend(hub.follows_lines());
     lines.join("\n")
 }
 

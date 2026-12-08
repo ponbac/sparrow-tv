@@ -1533,7 +1533,34 @@ impl Clock {
         hub: &Hub,
         done: impl Fn(&Driven) -> bool,
     ) -> Duration {
-        let mut driven = hub.sides.shared.dispatch.driven();
+        self.until(world, hub.sides.shared.dispatch.driven(), done)
+    }
+
+    /// Runs the driver until `future` resolves, as [`Self::until`] does:
+    /// for a test to act while a request of the driver's is out.
+    pub(super) fn within<T>(&self, world: &World, future: impl Future<Output = T>) -> T {
+        let (expired, deadline) = oneshot::channel::<()>();
+        let watchdog = world.runtime.spawn(async move {
+            tokio::time::sleep(super::DEADLINE).await;
+            let _ = expired.send(());
+        });
+        let done = self.0.block_on(async move {
+            tokio::select! {
+                done = future => done,
+                _ = deadline => panic!("the driver did not get there in time"),
+            }
+        });
+        watchdog.abort();
+        done
+    }
+
+    /// As [`Self::driven`], for the driver `driven` reports.
+    pub(super) fn until(
+        &self,
+        world: &World,
+        mut driven: tokio::sync::watch::Receiver<Driven>,
+        done: impl Fn(&Driven) -> bool,
+    ) -> Duration {
         let (expired, deadline) = oneshot::channel::<()>();
         let watchdog = world.runtime.spawn(async move {
             tokio::time::sleep(super::DEADLINE).await;

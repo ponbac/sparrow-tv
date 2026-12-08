@@ -25,9 +25,19 @@
         "sports": 0,
         "sharing": false,
         "sentAgeSeconds": null,
-        "readAgeSeconds": null
+        "readAgeSeconds": null,
+        "follows": "waiting",
+        "followsAgeSeconds": null,
+        "followsCounts": {
+          "over": 0,
+          "other": 0,
+          "unresolved": 0,
+          "unkept": 0,
+          "unreadable": 0,
+          "unrepresentable": 0
+        }
       },
-      "follows": { "state": "ready", "teams": 0, "phrases": 0, "records": 0 }
+      "follows": { "state": "ready", "teams": 0, "phrases": 0, "records": 0, "waiting": 0 }
     }
   }
 }

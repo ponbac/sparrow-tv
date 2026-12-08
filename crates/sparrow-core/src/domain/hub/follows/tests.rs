@@ -556,6 +556,79 @@ const STAMP: &str = "2026-12-01T10:00:00.000Z";
 /// A stamp the Hub takes and this build does not keep.
 const OTHER_FORM: &str = "2026-12-01T10:00:00Z";
 
+/// What the device posts is what it reads back: every team or title it
+/// can hold, written and read, is kept exactly, marked held. Sports and
+/// Channels are written with their own kind, and a Channel with its group.
+#[test]
+fn a_follow_written_for_the_hub_reads_back_as_itself() {
+    // Each quote is two bytes on the wire.
+    let longest = format!("\"{}\"", "Å".repeat(149));
+    assert_eq!(longest.len(), 300);
+    let removed = |target| record(target, FollowState::Removed, 7, HubMark::Pending);
+    for follow in [
+        never(team("Alpha FC")),
+        never(phrase("Orbit Cup")),
+        record(team("Beta FC"), FollowState::Active, 3, HubMark::Pending),
+        record(team("Beta FC"), FollowState::Active, 3, HubMark::Held),
+        removed(phrase("Orbit Cup")),
+        removed(team(&longest)),
+        record(
+            team("Alpha FC"),
+            FollowState::Active,
+            MAX_SAFE_INTEGER,
+            HubMark::Pending,
+        ),
+    ] {
+        let read = HubFollow::read(&follow.hub_item());
+        assert_eq!(
+            read.kept(),
+            Some(&follow.marked(HubMark::Held)),
+            "{follow:?}"
+        );
+    }
+
+    let item =
+        |follow: Follow| -> serde_json::Value { serde_json::from_str(&follow.hub_item()).unwrap() };
+    assert_eq!(
+        item(never(sport("football"))),
+        serde_json::json!({
+            "kind": "sport", "value": "football", "state": "active",
+            "revision": 1, "updatedAt": yesterday().as_str(),
+        })
+    );
+    assert_eq!(
+        item(removed(channel("", "Orbit Play 1"))),
+        serde_json::json!({
+            "kind": "channel", "group": "", "value": "Orbit Play 1",
+            "state": "removed", "revision": 7, "updatedAt": yesterday().as_str(),
+        })
+    );
+}
+
+#[test]
+fn waiting_counts_the_teams_and_titles_a_hub_has_yet_to_hold() {
+    let follows = Follows::new(vec![
+        never(team("Alpha FC")),
+        record(
+            phrase("Orbit Cup"),
+            FollowState::Removed,
+            2,
+            HubMark::Pending,
+        ),
+        record(team("Beta FC"), FollowState::Active, 2, HubMark::Held),
+        never(sport("football")),
+        record(
+            channel("", "Orbit Play 1"),
+            FollowState::Active,
+            2,
+            HubMark::Pending,
+        ),
+    ])
+    .unwrap();
+    assert_eq!(follows.waiting(), 2);
+    assert_eq!(Follows::default().waiting(), 0);
+}
+
 #[test]
 fn a_team_or_title_the_device_keeps_is_read_whole_and_held() {
     let item = HubFollow::read(&wire("team", "Alpha FC", "removed", 4, STAMP));
