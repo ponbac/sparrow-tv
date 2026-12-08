@@ -1563,6 +1563,7 @@ fn safe_source_diagnostics(
     lines.push(format!("hub.sharing={}", hub.sharing()));
     lines.push(format!("hub.sent-age-seconds={}", hub.sent_age()));
     lines.push(format!("hub.read-age-seconds={}", hub.read_age()));
+    lines.extend(hub.follows_lines());
     lines.join("\n")
 }
 

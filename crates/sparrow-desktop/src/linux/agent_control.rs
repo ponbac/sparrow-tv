@@ -632,12 +632,23 @@ fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics, follows: FollowsDia
             "sharing": hub.sharing,
             "sentAgeSeconds": hub.sent_age_seconds,
             "readAgeSeconds": hub.read_age_seconds,
+            "follows": hub.follows,
+            "followsAgeSeconds": hub.follows_age_seconds,
+            "followsCounts": {
+                "over": hub.follows_counts.over,
+                "other": hub.follows_counts.other,
+                "unresolved": hub.follows_counts.unresolved,
+                "unkept": hub.follows_counts.unkept,
+                "unreadable": hub.follows_counts.unreadable,
+                "unrepresentable": hub.follows_counts.unrepresentable,
+            },
         },
         "follows": {
             "state": follows.state,
             "teams": follows.teams,
             "phrases": follows.phrases,
             "records": follows.records,
+            "waiting": follows.waiting,
         },
     })
 }

@@ -23,3 +23,5 @@ pub use host::{
     HostEvent, HostKey, Insets, PlaybackHost, SourceEvent, TextEditorHost, UpdatePhase,
     UpdateSnapshot,
 };
+/// The counts in [`HubDiagnostics::follows_counts`].
+pub use sparrow_hub_client::FollowsCounts;

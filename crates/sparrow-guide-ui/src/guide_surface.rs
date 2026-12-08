@@ -13,7 +13,8 @@ use gpui::{
 use sparrow_core::{
     CatalogStatus, ChannelGroupView, ChannelIcon, CoreError, EventKey, GuideWindowChannel, Page,
 };
-use sparrow_hub_client::HubState;
+use sparrow_hub_client::{FollowsCounts, HubState};
+use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageStatus, PageUpdate,
     follows_list::FollowsListFocus,
@@ -150,10 +151,46 @@ pub struct HubDiagnostics {
     /// Whole seconds since a read of the other devices' viewings last
     /// succeeded in this run.
     pub read_age_seconds: Option<u64>,
+    /// How syncing Follows stands, first that holds: `none` (no Hub
+    /// saved), `follows-off`, `over` (the Hub's list held more than this
+    /// device read or keeps), `failed` (the last round failed, or could not
+    /// keep Follows safely), `ok` (synced, nothing waiting) or `waiting`.
+    pub follows: &'static str,
+    /// Whole seconds since a round of Follows last went through in this
+    /// run, under the Hub's current permit.
+    pub follows_age_seconds: Option<u64>,
+    /// What the last round that went through did not take in. Counts only.
+    pub follows_counts: FollowsCounts,
+}
+
+/// The word [`HubDiagnostics::follows`] gives.
+fn follows_sync_word(state: &HubState, follows: &FollowsState) -> &'static str {
+    let sync = state.follows_sync();
+    let waiting = match follows {
+        FollowsState::Ready(follows) => Some(follows.waiting()),
+        FollowsState::Loading | FollowsState::Off => None,
+    };
+    first_sync_word([
+        sync.is_none(),
+        matches!(follows, FollowsState::Off),
+        sync.is_some_and(|sync| sync.unread() || sync.over()),
+        sync.is_some_and(|sync| sync.failed()),
+        sync.is_some_and(|sync| sync.synced()) && waiting == Some(0),
+    ])
+}
+
+/// The first of `none`, `follows-off`, `over`, `failed` and `ok` that
+/// `holds`, or else `waiting`.
+fn first_sync_word(holds: [bool; 5]) -> &'static str {
+    let words = ["none", "follows-off", "over", "failed", "ok"];
+    (words.into_iter().zip(holds))
+        .find_map(|(word, holds)| holds.then_some(word))
+        .unwrap_or("waiting")
 }
 
 impl HubDiagnostics {
-    pub(crate) fn of(state: &HubState, sports: u16) -> Self {
+    pub(crate) fn of(state: &HubState, follows: &FollowsState, sports: u16) -> Self {
+        let sync = state.follows_sync().unwrap_or_default();
         Self {
             state: state.status().name(),
             contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
@@ -165,7 +202,31 @@ impl HubDiagnostics {
             read_age_seconds: (state.sharing())
                 .and_then(|sharing| sharing.read_age())
                 .map(|age| age.as_secs()),
+            follows: follows_sync_word(state, follows),
+            follows_age_seconds: sync.synced_age().map(|age| age.as_secs()),
+            follows_counts: sync.counts(),
         }
+    }
+
+    /// The age of the last round of Follows that went through, as Copy
+    /// diagnostics and the Activity dump write it.
+    fn follows_age(self) -> String {
+        self.follows_age_seconds
+            .map_or_else(|| "none".to_owned(), |age| age.to_string())
+    }
+
+    /// The counts of the last round, named as Copy diagnostics and the
+    /// Activity dump write them after their prefix.
+    const fn follows_counted(self) -> [(&'static str, usize); 6] {
+        let counts = self.follows_counts;
+        [
+            ("over", counts.over),
+            ("other", counts.other),
+            ("unresolved", counts.unresolved),
+            ("unkept", counts.unkept),
+            ("unreadable", counts.unreadable),
+            ("unrepresentable", counts.unrepresentable),
+        ]
     }
 
     /// The contact age as Copy diagnostics and the Activity dump write it.
@@ -196,15 +257,34 @@ impl HubDiagnostics {
 
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(&self) -> String {
-        format!(
-            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={} hub_read_age={}",
+        let mut fields = format!(
+            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={} hub_read_age={} \
+             hub_follows={} hub_follows_age={}",
             self.state,
             self.age(),
             self.sports,
             self.sharing(),
             self.sent_age(),
             self.read_age(),
-        )
+            self.follows,
+            self.follows_age(),
+        );
+        for (name, count) in self.follows_counted() {
+            fields.push_str(&format!(" hub_follows_{name}={count}"));
+        }
+        fields
+    }
+
+    /// The Hub's Follows lines of Copy diagnostics.
+    fn follows_lines(self) -> Vec<String> {
+        let mut lines = vec![
+            format!("hub.follows={}", self.follows),
+            format!("hub.follows-age-seconds={}", self.follows_age()),
+        ];
+        for (name, count) in self.follows_counted() {
+            lines.push(format!("hub.follows-{name}={count}"));
+        }
+        lines
     }
 }
 
@@ -220,6 +300,8 @@ pub struct FollowsDiagnostics {
     pub phrases: usize,
     /// Records kept, removed Follows among them.
     pub records: usize,
+    /// Teams and titles a Hub has yet to hold: never offered, or pending.
+    pub waiting: usize,
 }
 
 impl FollowsDiagnostics {
@@ -235,24 +317,26 @@ impl FollowsDiagnostics {
             teams: follows.map_or(0, |follows| follows.active_teams().count()),
             phrases: follows.map_or(0, |follows| follows.active_phrases().count()),
             records: follows.map_or(0, |follows| follows.records().len()),
+            waiting: follows.map_or(0, |follows| follows.waiting()),
         }
     }
 
     /// The Follows fields of the Shield Activity dump.
     pub fn follows_fields(&self) -> String {
         format!(
-            "follows={} follows_teams={} follows_phrases={} follows_records={}",
-            self.state, self.teams, self.phrases, self.records,
+            "follows={} follows_teams={} follows_phrases={} follows_records={} follows_waiting={}",
+            self.state, self.teams, self.phrases, self.records, self.waiting,
         )
     }
 
     /// The Follows lines of Copy diagnostics.
-    fn lines(&self) -> [String; 4] {
+    fn lines(&self) -> [String; 5] {
         [
             format!("follows.state={}", self.state),
             format!("follows.teams={}", self.teams),
             format!("follows.phrases={}", self.phrases),
             format!("follows.records={}", self.records),
+            format!("follows.waiting={}", self.waiting),
         ]
     }
 }
@@ -3313,5 +3397,26 @@ mod watch_history_tests {
                 .unwrap();
             assert_eq!(control(cx, window), shown);
         }
+    }
+}
+
+#[cfg(test)]
+mod follows_sync_word_tests {
+    use super::first_sync_word;
+
+    /// The first that holds wins: no Hub, Follows off, over, failed, then
+    /// ok; else waiting. `over` outranks a later failure, since the list
+    /// read before still held more than this device keeps.
+    #[test]
+    fn the_first_word_that_holds_wins() {
+        assert_eq!(first_sync_word([true; 5]), "none");
+        assert_eq!(
+            first_sync_word([false, true, true, true, true]),
+            "follows-off"
+        );
+        assert_eq!(first_sync_word([false, false, true, true, true]), "over");
+        assert_eq!(first_sync_word([false, false, false, true, true]), "failed");
+        assert_eq!(first_sync_word([false, false, false, false, true]), "ok");
+        assert_eq!(first_sync_word([false; 5]), "waiting");
     }
 }

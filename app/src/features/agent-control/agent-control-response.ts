@@ -84,6 +84,23 @@ const guide = z.object({
       sentAgeSeconds: count.nullable().optional(),
       // Absent from an app from before reading other devices' viewings.
       readAgeSeconds: count.nullable().optional(),
+      // How syncing Follows stands, and the counts of the last round that
+      // went through. Absent from an app from before Follows sync. Never a
+      // Follow's text.
+      follows: z
+        .enum(["none", "follows-off", "over", "failed", "ok", "waiting"])
+        .optional(),
+      followsAgeSeconds: count.nullable().optional(),
+      followsCounts: z
+        .object({
+          over: count,
+          other: count,
+          unresolved: count,
+          unkept: count,
+          unreadable: count,
+          unrepresentable: count,
+        })
+        .optional(),
     })
     .optional(),
   // Home's cards drawn with the mark of a followed Event, and this device's
@@ -96,6 +113,8 @@ const guide = z.object({
       teams: count,
       phrases: count,
       records: count,
+      // Absent from an app from before Follows sync.
+      waiting: count.optional(),
     })
     .optional(),
 });

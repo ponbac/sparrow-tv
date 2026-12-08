@@ -1303,13 +1303,15 @@ fn diagnostics_count_follows_and_never_name_one(cx: &mut TestAppContext) {
             teams: 1,
             phrases: 1,
             records: 3,
+            // The team and the title; this build sends no Sport.
+            waiting: 2,
         }
     );
     let dump = format!("{} {}", guide.home_fields(), follows.follows_fields());
     assert!(
         dump.ends_with(&format!(
             " home_followed={marked} follows=ready follows_teams=1 follows_phrases=1 \
-             follows_records=3"
+             follows_records=3 follows_waiting=2"
         )),
         "{dump}"
     );

@@ -458,7 +458,8 @@ impl Catalog {
     /// [`GuideDiagnostics`] it reads them from, so a render in between
     /// cannot report more labels than cards.
     pub fn hub_diagnostics(&self, sports: u16) -> HubDiagnostics {
-        HubDiagnostics::of(&self.state.hub_state.borrow(), sports)
+        let follows = self.state.follows.borrow().clone();
+        HubDiagnostics::of(&self.state.hub_state.borrow(), &follows, sports)
     }
 
     /// What this run's Follows hold now, for every diagnostic that names

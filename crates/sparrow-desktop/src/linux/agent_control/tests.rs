@@ -1,4 +1,4 @@
-use sparrow_guide_ui::{FollowsDiagnostics, HubDiagnostics};
+use sparrow_guide_ui::{FollowsCounts, FollowsDiagnostics, HubDiagnostics};
 use sparrow_tv_guide::{
     follows_list::FollowsListFocus,
     home::{CarrierPosition, HomeDiagnostics, HomeFocus, HomeRow, HomeState},
@@ -202,13 +202,27 @@ fn the_guide_object_names_home_and_its_focus() {
         sharing: false,
         sent_age_seconds: None,
         read_age_seconds: None,
+        follows: "none",
+        follows_age_seconds: None,
+        follows_counts: FollowsCounts {
+            over: 0,
+            other: 0,
+            unresolved: 0,
+            unkept: 0,
+            unreadable: 0,
+            unrepresentable: 0,
+        },
     };
     const LOADING: FollowsDiagnostics = FollowsDiagnostics {
         state: "loading",
         teams: 0,
         phrases: 0,
         records: 0,
+        waiting: 0,
     };
+    const NO_COUNTS: &str =
+        r#"{"over":0,"other":0,"unresolved":0,"unkept":0,"unreadable":0,"unrepresentable":0}"#;
+    let no_counts: Value = serde_json::from_str(NO_COUNTS).unwrap();
     let home = GuideDiagnostics {
         screen: "home",
         home: HomeDiagnostics {
@@ -237,8 +251,9 @@ fn the_guide_object_names_home_and_its_focus() {
             "hub": {
                 "state": "off", "contactAgeSeconds": null, "sports": 0,
                 "sharing": false, "sentAgeSeconds": null, "readAgeSeconds": null,
+                "follows": "none", "followsAgeSeconds": null, "followsCounts": no_counts,
             },
-            "follows": {"state": "loading", "teams": 0, "phrases": 0, "records": 0},
+            "follows": {"state": "loading", "teams": 0, "phrases": 0, "records": 0, "waiting": 0},
         })
     );
     let ready = FollowsDiagnostics {
@@ -246,10 +261,11 @@ fn the_guide_object_names_home_and_its_focus() {
         teams: 3,
         phrases: 1,
         records: 5,
+        waiting: 2,
     };
     assert_eq!(
         guide_json(&home, OFF, ready)["follows"],
-        json!({"state": "ready", "teams": 3, "phrases": 1, "records": 5})
+        json!({"state": "ready", "teams": 3, "phrases": 1, "records": 5, "waiting": 2})
     );
     let connected = HubDiagnostics {
         state: "ok",
@@ -258,12 +274,27 @@ fn the_guide_object_names_home_and_its_focus() {
         sharing: true,
         sent_age_seconds: Some(42),
         read_age_seconds: Some(7),
+        follows: "over",
+        follows_age_seconds: Some(9),
+        follows_counts: FollowsCounts {
+            over: 1,
+            other: 2,
+            unresolved: 3,
+            unkept: 4,
+            unreadable: 5,
+            unrepresentable: 6,
+        },
     };
     assert_eq!(
         guide_json(&home, connected, LOADING)["hub"],
         json!({
             "state": "ok", "contactAgeSeconds": 180, "sports": 3,
             "sharing": true, "sentAgeSeconds": 42, "readAgeSeconds": 7,
+            "follows": "over", "followsAgeSeconds": 9,
+            "followsCounts": {
+                "over": 1, "other": 2, "unresolved": 3, "unkept": 4, "unreadable": 5,
+                "unrepresentable": 6,
+            },
         })
     );
     let sheet = GuideDiagnostics {
