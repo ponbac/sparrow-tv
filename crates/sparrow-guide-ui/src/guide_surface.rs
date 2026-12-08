@@ -1190,6 +1190,8 @@ impl GuideSurface {
                 self.sync_update_state(window, layout);
                 cx.notify();
             }
+            // Every key acts on its press.
+            HostEvent::KeyUp { .. } => {}
             // Before activation only Home's way to the Guide, and Back from
             // it, work: see `press`.
             HostEvent::Back if self.activation.is_none() => {

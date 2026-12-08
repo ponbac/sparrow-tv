@@ -122,6 +122,13 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     protected void onStop() {
         started = false;
         playback.onActivityStopped();
+        // A press held through the stop gets no Up here, and its later Up
+        // continues no press. The surface must not act on it.
+        for (int i = 0; i < hostPresses.size(); i++) {
+            if (hostPresses.valueAt(i).routeToHost()) {
+                nativeHostKey(hostId, hostPresses.keyAt(i), KeyEvent.ACTION_UP, 0, 0, true);
+            }
+        }
         hostPresses.clear();
         editor.retirePendingRequests();
         editor.cancel();
@@ -236,7 +243,8 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
             hostPresses.put(code, new RoutedPress(event.getDownTime(), routeToHost));
         }
         if (routeToHost) {
-            nativeHostKey(hostId, code, action, event.getMetaState(), event.getRepeatCount());
+            nativeHostKey(
+                    hostId, code, action, event.getMetaState(), event.getRepeatCount(), event.isCanceled());
         } else {
             nativeKey(code, action, event.getMetaState());
         }
@@ -466,7 +474,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
 
     void sendPictureInPictureKey(int code) {
         if (started && isInPictureInPictureMode()) {
-            nativeHostKey(hostId, code, KeyEvent.ACTION_DOWN, 0, 0);
+            nativeHostKey(hostId, code, KeyEvent.ACTION_DOWN, 0, 0, false);
         }
     }
 
@@ -598,7 +606,8 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     private native void nativePause(long id);
     private native void nativeDestroy(long id, boolean finishing);
     private native void nativeKey(int keyCode, int action, int modifiers);
-    private native void nativeHostKey(long id, int keyCode, int action, int modifiers, int repeatCount);
+    private native void nativeHostKey(
+            long id, int keyCode, int action, int modifiers, int repeatCount, boolean canceled);
     private native void nativePresented(long id);
     private native void nativeBack(long id);
     private native void nativeEditorEvent(long id, long generation, int event, String text);

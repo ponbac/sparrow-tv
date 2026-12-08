@@ -8,8 +8,8 @@ use std::{
 use gpui::{App, Window};
 use sparrow_core::ChannelDirection;
 use sparrow_guide_ui::{
-    ClipboardTarget, DraftField, DraftForm, FormFactor, GuideHost, HostKey, Insets, TextEditorHost,
-    UpdateSnapshot,
+    ClipboardTarget, DraftField, DraftForm, FormFactor, GuideHost, HostEvent, HostKey, Insets,
+    TextEditorHost, UpdateSnapshot,
 };
 use sparrow_installed_catalog::SavedSourceLocations;
 use sparrow_tv_guide::{now_focus::Direction, setup::SetupField};
@@ -230,7 +230,7 @@ const MODIFIERS: i32 = 0x770ff;
 /// Android's `META_ALT_ON`, `META_CTRL_ON` and `META_META_ON`.
 const ALT_CTRL_META: i32 = 0x02 | 0x1000 | 0x10000;
 
-pub(super) const fn host_key(code: i32, modifiers: i32) -> HostKey {
+const fn host_key(code: i32, modifiers: i32) -> HostKey {
     match code {
         // A Guide shortcut navigates nothing here. It is still another key,
         // so it ends a first press that waits for its confirmation.
@@ -254,9 +254,43 @@ pub(super) const fn host_key(code: i32, modifiers: i32) -> HostKey {
     }
 }
 
+/// A routed key as the surface takes it. Android's `action` is 0 for down
+/// and 1 for up; a down with a repeat count is a held key's repeat.
+pub(super) const fn host_key_event(
+    code: i32,
+    action: i32,
+    modifiers: i32,
+    repeat: i32,
+    canceled: bool,
+) -> Option<HostEvent> {
+    let key = host_key(code, modifiers);
+    match action {
+        0 => Some(HostEvent::Key {
+            key,
+            held: repeat > 0,
+        }),
+        1 => Some(HostEvent::KeyUp { key, canceled }),
+        _ => None,
+    }
+}
+
 // This crate builds only for Android, so its tests never run on the host.
-// The check that the menu key reaches the surface fails the build instead.
-const _: () = assert!(matches!(host_key(82, 0), HostKey::Menu));
+// The checks that the menu key, and the centre button's press, hold and
+// release, reach the surface fail the build instead. A constant cannot run
+// `HostEvent`'s destructor, so each event is forgotten.
+macro_rules! routes {
+    ($code:literal, $action:literal, $repeat:literal, $canceled:literal => $event:pat) => {{
+        let event = host_key_event($code, $action, 0, $repeat, $canceled);
+        assert!(matches!(event, Some($event)));
+        std::mem::forget(event);
+    }};
+}
+const _: () = {
+    routes!(82, 0, 0, false => HostEvent::Key { key: HostKey::Menu, held: false });
+    routes!(23, 0, 1, false => HostEvent::Key { key: HostKey::Activate, held: true });
+    routes!(23, 1, 0, false => HostEvent::KeyUp { key: HostKey::Activate, canceled: false });
+    routes!(23, 1, 0, true => HostEvent::KeyUp { key: HostKey::Activate, canceled: true });
+};
 
 pub(super) fn register_scheduler_context(
     env: &mut Env<'_>,
