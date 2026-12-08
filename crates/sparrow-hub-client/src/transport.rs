@@ -102,37 +102,34 @@ pub enum HubError {
 pub(crate) enum RequestError {
     /// The Hub refused the token.
     Refused,
-    /// No answer this version understands: unreachable, slow, failing or
-    /// nonsense, as `error` names it. `wait`: the Hub said how long to wait
-    /// before asking again.
-    Failed {
-        error: HubError,
-        wait: Option<Duration>,
-    },
+    /// No answer this version understands.
+    Failed(Failure),
 }
 
-const UNREACHABLE: RequestError = RequestError::Failed {
+const UNREACHABLE: RequestError = RequestError::Failed(Failure {
     error: HubError::Unreachable,
     wait: None,
-};
-const FAILED: RequestError = RequestError::Failed {
+});
+const FAILED: RequestError = RequestError::Failed(Failure {
     error: HubError::Unexpected,
     wait: None,
-};
+});
 
 /// How long a Hub that is not configured is left alone.
 const MISCONFIGURED_WAIT: Duration = Duration::from_secs(60 * 60);
 
-/// Why a check failed, and how long the Hub asked the device to wait
-/// before asking again, when it said: as a request beside the checks
-/// would take it, so a driver waits as long whichever failed.
+/// Why a request, a check or one beside the checks, failed: unreachable,
+/// slow, failing or nonsense, as `error` names it. `wait`: how long the
+/// Hub asked the device to wait before asking again, when it said; a Hub
+/// that is not configured is left an hour. A driver waits as long
+/// whichever failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CheckFailure {
+pub(crate) struct Failure {
     pub(crate) error: HubError,
     pub(crate) wait: Option<Duration>,
 }
 
-impl From<HubError> for CheckFailure {
+impl From<HubError> for Failure {
     fn from(error: HubError) -> Self {
         Self {
             error,
@@ -378,7 +375,7 @@ impl HubClient {
     /// answer that trickles a body is not understood at once rather than
     /// timing out as unreachable. A 429 or 503 is no answer this version
     /// understands, but the wait it states is kept.
-    pub(crate) async fn check(&self, settings: &HubSettings) -> Result<(), CheckFailure> {
+    pub(crate) async fn check(&self, settings: &HubSettings) -> Result<(), Failure> {
         let request = self
             .authorized(
                 settings,
@@ -390,7 +387,7 @@ impl HubClient {
             let response = request.send().await.map_err(|_| HubError::Unreachable)?;
             let checked = match response.status() {
                 StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-                    return Err(CheckFailure {
+                    return Err(Failure {
                         error: HubError::Unexpected,
                         wait: retry_after(response.headers()),
                     });
@@ -408,7 +405,7 @@ impl HubClient {
                 },
                 _ => Err(HubError::Unexpected),
             };
-            checked.map_err(CheckFailure::from)
+            checked.map_err(Failure::from)
         })
         .await
         .unwrap_or(Err(HubError::Unreachable.into()))
@@ -608,10 +605,10 @@ impl HubClient {
             match response.status() {
                 StatusCode::UNAUTHORIZED => Err(RequestError::Refused),
                 StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-                    Err(RequestError::Failed {
+                    Err(RequestError::Failed(Failure {
                         error: HubError::Unreachable,
                         wait: retry_after(response.headers()),
-                    })
+                    }))
                 }
                 StatusCode::INTERNAL_SERVER_ERROR => {
                     // Only the error envelope is read, under the check's cap.
@@ -621,10 +618,7 @@ impl HubClient {
                         .and_then(error_envelope)
                         .is_some_and(|envelope| envelope.error.code == "misconfigured");
                     Err(if misconfigured {
-                        RequestError::Failed {
-                            error: HubError::Misconfigured,
-                            wait: Some(MISCONFIGURED_WAIT),
-                        }
+                        RequestError::Failed(HubError::Misconfigured.into())
                     } else {
                         FAILED
                     })
@@ -1153,7 +1147,7 @@ mod tests {
             let fake = Fake::start(vec![reply]).await;
             assert_eq!(
                 client.check(&fake.settings()).await,
-                Err(CheckFailure { error, wait }),
+                Err(Failure { error, wait }),
                 "{error:?} {wait:?}"
             );
         }
@@ -1414,10 +1408,10 @@ mod tests {
             let body = EnrichBody::pack(&events).unwrap();
             assert_eq!(
                 client.enrich(&settings, body).await,
-                Err(RequestError::Failed {
+                Err(RequestError::Failed(Failure {
                     error,
                     wait: wait.map(Duration::from_secs)
-                })
+                }))
             );
         }
 
@@ -1549,7 +1543,7 @@ mod tests {
         for _ in 0..2 {
             assert!(matches!(
                 client.read_history(&fake.settings(), None).await,
-                Err(RequestError::Failed { .. })
+                Err(RequestError::Failed(_))
             ));
         }
         let request = &fake.requests()[0];

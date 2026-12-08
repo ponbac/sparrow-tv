@@ -1799,6 +1799,32 @@ pub(super) mod tests {
         assert!(off.hub.heading < placed.hub.heading);
     }
 
+    /// With no Hub saved, reading or read, See Follows sits two lines
+    /// under the line's top, as before Follows were synced; a saved Hub's
+    /// sentence takes a third.
+    #[test]
+    fn the_follows_line_takes_a_third_line_only_with_a_hub_saved() {
+        let profile = Profile::select(FormFactor::Desktop, (1280., 720.), None);
+        let window = Layout::placed(
+            profile,
+            size(px(1280.), px(720.)),
+            Insets::default(),
+            PocketMode::Guide,
+        );
+        let sheet = window.region(window.m.sheet);
+        let below = |follows| {
+            let placed = SourcePositions::new(sheet, SheetContent { follows, ..NO_HUB });
+            let [_, line, _, _] = placed.follows.line;
+            let [_, button, _, _] = placed.follows.button.expect("a button");
+            button - line
+        };
+        for follows in [FollowsSection::Loading, ready(1, 0, None)] {
+            assert_eq!(below(follows), 2. * NOTE_LINE + 6., "{follows:?}");
+        }
+        let synced = ready(1, 0, Some(FollowsLine::Synced));
+        assert_eq!(below(synced), 3. * NOTE_LINE + 6.);
+    }
+
     #[test]
     fn a_press_on_the_fixed_header_hits_nothing_whatever_scrolled_under_it() {
         let profile = Profile::select(FormFactor::Desktop, (960., 540.), None);

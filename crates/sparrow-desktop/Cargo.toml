@@ -36,5 +36,4 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 x11rb = { version = "0.13", features = ["screensaver"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-chrono = "0.4"
 sparrow-updater = { path = "../sparrow-updater", features = ["loopback-update"] }

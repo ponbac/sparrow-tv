@@ -1844,7 +1844,11 @@ mod tests {
         assert_eq!(result, BackgroundRefreshResult::NotConfigured);
         assert_eq!(headless.published_follows().state, FollowsState::Loading);
         let installed = headless.state.catalog.get().unwrap();
-        assert_eq!(installed.follows(), FollowsState::Loading, "never opened");
+        assert_eq!(
+            installed.published_follows().state,
+            FollowsState::Loading,
+            "never opened"
+        );
         drop(headless);
         fs::remove_file(&file).unwrap();
 

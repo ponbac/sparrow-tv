@@ -5,7 +5,7 @@ use crate::{
     FollowsCounts, HubActivity, HubError, HubPermit, HubRevision, HubSetup, HubState,
     follows::{FollowsPermit, FollowsRan, RoundEnd},
     pace::Passed,
-    transport::{CheckFailure, LONGEST_RETRY},
+    transport::{Failure, LONGEST_RETRY},
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -168,14 +168,19 @@ fn a_press_during_a_round_is_sent_within_thirty_seconds_of_its_end() {
     assert!(pace.due().unwrap() <= later + FOLLOWS_PRESS_WAIT);
 }
 
+/// A failed round backs off, a storage failure here as one at the Hub,
+/// and a stated wait shorter than the backoff does not shorten it.
 #[test]
 fn a_failed_round_backs_off_and_honors_a_stated_wait_whole() {
     let start = Instant::now();
     let mut pace = ready(leave(1), start);
     let mut at = start + FOLLOWS_FIRST_WAIT;
-    for wait in [30, 60, 120] {
-        ran(&mut pace, at, FAILED);
-        assert_eq!(pace.due(), Some(at + wait * SECOND));
+    let brief = RoundEnd::Failed {
+        wait: Some(5 * SECOND),
+    };
+    for (wait, outcome) in [(30, FAILED), (60, RoundEnd::Storage), (120, brief)] {
+        ran(&mut pace, at, outcome);
+        assert_eq!(pace.due(), Some(at + wait * SECOND), "{outcome:?}");
         at += wait * SECOND;
     }
     let stated = Duration::from_secs(5 * 60 * 60);
@@ -231,7 +236,7 @@ fn a_list_over_the_cap_waits_the_idle_interval_whatever_is_pressed() {
 #[test]
 fn a_check_after_the_get_brings_one_more_round_in_either_order() {
     for state_first in [false, true] {
-        for outcome in [SYNCED, RoundEnd::Over] {
+        for outcome in [SYNCED, RoundEnd::Over, FAILED] {
             let start = Instant::now();
             let mut pace = ready(leave(1), start);
             let first = start + FOLLOWS_FIRST_WAIT;
@@ -326,7 +331,7 @@ fn a_failed_check_takes_the_wait_a_round_would() {
     for (failure, wait) in [
         (HubError::Misconfigured.into(), Duration::from_secs(60 * 60)),
         (
-            CheckFailure {
+            Failure {
                 error: HubError::Unexpected,
                 wait: Some(Duration::from_secs(7200)),
             },
@@ -349,7 +354,7 @@ fn no_wait_is_longer_than_a_day() {
     let start = Instant::now();
     let huge = Some(Duration::MAX);
     for ran_as in [
-        FollowsRan::Checked(Err(CheckFailure {
+        FollowsRan::Checked(Err(Failure {
             error: HubError::Unexpected,
             wait: huge,
         })),
@@ -399,7 +404,42 @@ fn leave_given_back_unchanged_keeps_what_was_due() {
     pace.follow(&state(None, None), gone);
     pace.completed(ticket, None, gone);
     assert_eq!(pace.due(), None);
-    let back = gone + 600 * SECOND;
+    let back = gone + SECOND;
     pace.follow(&state(Some(leave(1)), None), back);
     assert!(pace.fired(back).is_some(), "due at once");
+}
+
+/// A round that ended unanswered while leave stood is due again after the
+/// shortest wait, but at once if leave is then withdrawn and given back,
+/// or if a check succeeded while it was out.
+#[test]
+fn a_round_ended_unanswered_waits_only_while_nothing_says_otherwise() {
+    let start = Instant::now();
+    let first = start + FOLLOWS_FIRST_WAIT;
+    let mut pace = ready(leave(1), start);
+    let ticket = pace.fired(first).unwrap();
+    pace.completed(ticket, None, first);
+    assert_eq!(pace.due(), Some(first + 30 * SECOND), "the shortest wait");
+    pace.follow(&state(None, None), first + SECOND);
+    let back = first + 2 * SECOND;
+    pace.follow(&state(Some(leave(1)), None), back);
+    assert!(pace.fired(back).is_some(), "withdrawn and given back");
+
+    let mut pace = ready(leave(1), start);
+    let ticket = pace.fired(first).unwrap();
+    let tested = first + SECOND;
+    pace.follow(&state(Some(leave(1)), Some(tested)), tested);
+    pace.completed(ticket, None, tested);
+    assert_eq!(pace.due(), Some(tested), "a check succeeded meanwhile");
+}
+
+/// A Test that succeeds before the run's first wait is over brings no
+/// round before it.
+#[test]
+fn a_check_before_the_first_wait_brings_no_round_before_it() {
+    let start = Instant::now();
+    let mut pace = ready(leave(1), start);
+    let tested = start + 2 * SECOND;
+    pace.follow(&state(Some(leave(1)), Some(tested)), tested);
+    assert_eq!(pace.due(), Some(start + FOLLOWS_FIRST_WAIT));
 }

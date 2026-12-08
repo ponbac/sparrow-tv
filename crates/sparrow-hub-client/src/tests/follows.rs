@@ -118,7 +118,7 @@ impl World {
     }
 
     fn follows(&self) -> Arc<Follows> {
-        match self.catalog().follows() {
+        match self.catalog().published_follows().state {
             FollowsState::Ready(follows) => follows,
             other => panic!("Follows are {other:?}"),
         }
@@ -315,16 +315,40 @@ fn an_uncertain_prepare_posts_nothing_and_the_next_round_prepares_again() {
     assert_eq!(world.standing(), (FollowsLine::Synced, FollowsWord::Ok));
 }
 
+/// A write that fails is a storage failure: a merge, which posts nothing,
+/// or what the Hub answered a POST, which posts no more.
 #[test]
-fn a_write_that_fails_is_a_storage_failure_and_posts_nothing() {
-    let (world, fake, hub) = syncing(vec![listed(&[])], vec![], &["Alpha FC"]);
-    world.fail(Op::PrepareFollows);
-    assert_eq!(world.synced(&hub), RoundEnd::Storage);
-    assert_eq!(count(&fake, POST), 0);
-    assert_eq!(
-        world.standing(),
-        (FollowsLine::Storage, FollowsWord::Failed)
-    );
+fn a_write_that_fails_is_a_storage_failure_and_posts_no_more() {
+    for (op, posts) in [(Op::PrepareFollows, 0), (Op::AcknowledgeFollows, 1)] {
+        let (world, fake, hub) = syncing(vec![listed(&[])], vec![Reply::Echo], &["Alpha FC"]);
+        world.fail(op);
+        assert_eq!(world.synced(&hub), RoundEnd::Storage, "{op:?}");
+        assert_eq!(count(&fake, POST), posts, "{op:?}");
+        assert_eq!(
+            world.standing(),
+            (FollowsLine::Storage, FollowsWord::Failed),
+            "{op:?}"
+        );
+    }
+}
+
+/// One identity listed twice is no item this device keeps: not kept when
+/// it has no record of it, left unresolved beside one. Either says not
+/// all of the list was read.
+#[test]
+fn a_list_this_device_cannot_keep_says_not_all_was_read() {
+    let followed: [(&[&str], usize, usize); 2] = [(&[], 1, 0), (&["Alpha FC"], 0, 1)];
+    for (followed, unkept, unresolved) in followed {
+        let twice = [1, 2].map(|revision| {
+            json!({"kind": "team", "value": "Alpha FC", "state": "active", "revision": revision, "updatedAt": STAMP})
+        });
+        let (world, _fake, hub) = syncing(vec![listed(&twice)], vec![], followed);
+        let RoundEnd::Synced(counts) = world.synced(&hub) else {
+            panic!("went through");
+        };
+        assert_eq!((counts.unkept, counts.unresolved), (unkept, unresolved));
+        assert_eq!(world.standing(), (FollowsLine::Unread, FollowsWord::Over));
+    }
 }
 
 /// What ends a round while its GET or its POST is out: a Save, a Remove, a
@@ -956,7 +980,10 @@ fn the_driver_asks_nothing_without_a_host_or_while_follows_are_not_ready() {
     off.store(fake.settings());
     off.seed_follows(b"not JSON");
     assert!(off.block_on(off.catalog().load_follows()).is_err());
-    assert!(matches!(off.catalog().follows(), FollowsState::Off));
+    assert!(matches!(
+        off.catalog().published_follows().state,
+        FollowsState::Off
+    ));
     let hub = off.hub();
     let clock = Clock::new();
     clock.0.spawn(hub.follows_driver(async { true }));
@@ -1131,6 +1158,66 @@ fn a_drivers_check_is_not_made_once_no_host_is_active() {
     hub.test();
     world.settle(&hub);
     assert_eq!(count(&fake, CHECK), 1, "Test still runs");
+}
+
+/// A check is done in the step that takes who waits on it to hear its
+/// answer: a driver that asks after the check answered, while the worker
+/// has yet to move on, hears that answer, never nothing.
+#[test]
+fn a_driver_asking_as_a_check_answers_hears_that_answer() {
+    let world = World::new();
+    let fake = world.follows_hub(checks(2), vec![], vec![]);
+    world.store(fake.settings());
+    let hub = world.hub();
+    let joined = Arc::new(std::sync::Mutex::new(None));
+    let shared = Arc::clone(&hub.sides.shared);
+    let asking = Arc::clone(&joined);
+    *hub.sides.shared.dispatch.check_answered.lock().unwrap() = Some(Box::new(move || {
+        *asking.lock().unwrap() = Some(shared.model().await_check());
+    }));
+    hub.test();
+    world.settle(&hub);
+    let answer = (joined.lock().unwrap().take())
+        .flatten()
+        .expect("a driver asked as the check answered");
+    assert!(
+        matches!(world.block_on(answer), Ok(Ok(_))),
+        "heard the answer"
+    );
+    assert_eq!(count(&fake, CHECK), 1, "joined, or asked for none");
+}
+
+/// Test pressed while only a check a driver asked for is queued makes it
+/// the owner's: it runs though the last window of the host closed before
+/// the worker took it.
+#[test]
+fn a_test_pressed_over_a_drivers_queued_check_runs_without_a_host() {
+    let world = World::new();
+    let fake = world.follows_hub(checks(1), vec![], vec![]);
+    world.store(fake.settings());
+    world.load_follows();
+    let worker = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let hub = world.start_on(worker.handle(), crate::HubClient::new().unwrap());
+    super::drive(&worker, hub.settled());
+    hub.hosts_active(true);
+    let permit = world
+        .state
+        .borrow()
+        .follows_permit()
+        .expect("leave to sync");
+    let asked = hub.follows_sides().ask(permit).expect("a check queued");
+    hub.test();
+    hub.hosts_active(false);
+    let heard = super::drive(&worker, asked);
+    super::drive(&worker, hub.settled());
+    assert_eq!(count(&fake, CHECK), 1, "the owner's Test ran");
+    assert!(
+        matches!(heard, Some(FollowsRan::Checked(Ok(_)))),
+        "{heard:?}"
+    );
 }
 
 /// Test on the same permit runs a round at once; a Save of other settings

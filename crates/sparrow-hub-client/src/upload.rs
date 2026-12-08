@@ -15,7 +15,7 @@ use sparrow_installed_catalog::{WatchHistoryState, WatchRecordId};
 use crate::{
     Hub, HubPermit, Model, Side, SidePermit, SideRequest, Sides,
     pace::{Pace, Passed, Ran, ReadOutcome, ReadTicket, Ticket, UploadTicket},
-    transport::{RequestError, UploadBatch},
+    transport::{Failure, RequestError, UploadBatch},
 };
 
 /// Leave to send this device's Watch History and to read the viewings the
@@ -171,9 +171,10 @@ impl Sides {
         }
     }
 
-    /// Whether some window of the host is active. A pass running when the
-    /// last one stops ends in the same locked step; a request already
-    /// handed to the transport may still finish.
+    /// Whether some window of the host is active. An upload pass, a read
+    /// or a round of Follows running when the last one stops ends in the
+    /// same locked step. A pass's request already handed to the transport
+    /// may still finish; a round's ends with it.
     pub(crate) fn hosts_active(&self, active: bool) {
         let mut model = self.shared.model();
         model.hosts_active = active;
@@ -281,7 +282,7 @@ impl Sides {
                     Err(RequestError::Refused) => {
                         return side.end(began, Err(HistoryFailure { wait: None }), Model::refusal);
                     }
-                    Err(RequestError::Failed { error, wait }) => {
+                    Err(RequestError::Failed(Failure { error, wait })) => {
                         let failure = Err(HistoryFailure { wait });
                         return side.end(began, failure, |model| {
                             model.settings.pass_ended(Some(error));
@@ -295,9 +296,9 @@ impl Sides {
 }
 
 impl<P: SidePermit> Side<P> {
-    /// The last successful check of the saved settings as an upload pass,
-    /// a page or a round of Follows begins. `None` once the request has
-    /// ended.
+    /// The last successful check of the saved settings as an upload pass
+    /// or a page begins. `None` once the request has ended. A round of
+    /// Follows takes it as it hands its GET over ([`Self::request`]).
     pub(crate) fn began(&self) -> Option<Option<Instant>> {
         self.step(|model| model.settings.last_contact())
     }

@@ -876,7 +876,7 @@ fn a_pulled_removal_redraws_its_row_and_adds_none(cx: &mut TestAppContext) {
     pulled.merge_hub(&[item("Alpha FC", "removed", 2), item("Beta FC", "active", 1)]);
     assert!(!pulled.is_active(&team("Alpha FC")) && pulled.is_active(&team("Beta FC")));
     let redrawn = frames(cx, window, |cx| {
-        edits.publish(FollowsState::Ready(Arc::new(pulled)));
+        edits.publish_pulled(FollowsState::Ready(Arc::new(pulled)));
         cx.run_until_parked();
     });
     assert!(redrawn > 0, "the row redraws");

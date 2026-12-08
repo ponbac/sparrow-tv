@@ -246,11 +246,6 @@ impl InstalledCatalog {
         self.follows.subscribe()
     }
 
-    /// Follows as last published.
-    pub fn follows(&self) -> FollowsState {
-        self.follows.state()
-    }
-
     /// Follows as last published, with the count of edits that made them.
     pub fn published_follows(&self) -> PublishedFollows {
         self.follows.published()

@@ -21,7 +21,7 @@ use crate::{
     Shared,
     presses::Press,
     settings::{CheckBegan, Checked, Setup},
-    transport::{CheckFailure, HubClient},
+    transport::{Failure, HubClient},
 };
 
 /// What the owner reads and writes: the catalog's private store, the
@@ -302,12 +302,12 @@ impl Worker {
                     });
                 }
                 Command::Check { asked, by } => {
-                    self.check_saved(Some(asked), by).await;
-                    self.done(Model::check_done);
+                    let answered = self.check_saved(Some(asked), by).await;
+                    self.check_done(answered);
                 }
                 Command::StartUpCheck => {
-                    self.check_saved(None, Asker::Owner).await;
-                    self.done(Model::check_done);
+                    let answered = self.check_saved(None, Asker::Owner).await;
+                    self.check_done(answered);
                 }
                 Command::Save {
                     press,
@@ -495,17 +495,47 @@ impl Worker {
         }
     }
 
+    /// Ends a check of the saved settings: in one step it no longer counts
+    /// and whoever waits on it is taken to hear `answered`, so a driver that
+    /// asks once it is done queues a check of its own instead of joining
+    /// one that has answered. They hear it once the model is released.
+    /// Unanswered, they wait on the next check queued, or hear nothing if
+    /// none is.
+    fn check_done(&self, answered: Option<Result<Instant, Failure>>) {
+        #[cfg(test)]
+        self.shared.dispatch.check_answered();
+        let waiters = self.done(|model| {
+            let waiters = match answered {
+                Some(_) => std::mem::take(&mut model.check_waiters),
+                None => Vec::new(),
+            };
+            model.check_done();
+            waiters
+        });
+        if let Some(answered) = answered {
+            for waiter in waiters {
+                let _ = waiter.send(answered);
+            }
+        }
+    }
+
     /// Checks the saved settings. Test, asked for at `asked`, runs unless a
     /// press came since or a Save or Remove waits; a driver's check, also
     /// only while a window of the host is active, as the request it is for
-    /// would. The start-up check (`None`) runs only while nothing has been
-    /// pressed and nothing has checked them: a Test or another start-up
-    /// check may have, since it was queued.
-    async fn check_saved(&self, asked: Option<Press>, by: Asker) {
+    /// would, unless the owner pressed Test while it was queued. The
+    /// start-up check (`None`) runs only while nothing has been pressed and
+    /// nothing has checked them: a Test or another start-up check may
+    /// have, since it was queued. What it established, with the wait the
+    /// Hub stated, if it was recorded.
+    async fn check_saved(
+        &self,
+        asked: Option<Press>,
+        by: Asker,
+    ) -> Option<Result<Instant, Failure>> {
         let (settings, asked) = {
             let model = self.shared.model();
             let Setup::Saved { stored, check, .. } = model.settings.setup() else {
-                return;
+                return None;
             };
             let settings = stored.settings();
             let asked = match asked {
@@ -513,14 +543,13 @@ impl Worker {
                 None if model.presses.none_pressed() && *check == HubCheck::Unchecked => {
                     model.presses.ask()
                 }
-                None => return,
+                None => return None,
             };
             (settings.clone(), asked)
         };
         // Only this worker changes the settings, so they stay the ones
-        // checked until the check ends. The drivers, waiting on a check,
-        // hear what this one established, and the wait the Hub stated.
-        let _ = self
+        // checked until the check ends.
+        let ended = self
             .request(
                 settings,
                 HubChecking::Saved,
@@ -529,15 +558,16 @@ impl Worker {
                 |model, result, answered, began| {
                     let wait = result.err().and_then(|failed| failed.wait);
                     let result = result.map_err(|failed| failed.error);
-                    if let Some(recorded) = model.record_check(result, answered, began) {
-                        let recorded = recorded.map_err(|error| CheckFailure { error, wait });
-                        for waiter in model.check_waiters.drain(..) {
-                            let _ = waiter.send(recorded);
-                        }
-                    }
+                    model
+                        .record_check(result, answered, began)
+                        .map(|recorded| recorded.map_err(|error| Failure { error, wait }))
                 },
             )
             .await;
+        match ended {
+            RequestEnd::Answered(recorded) => recorded,
+            RequestEnd::Pressed | RequestEnd::Stopped => None,
+        }
     }
 
     async fn save(&self, press: Press, shown: HubRevision, address: &str, token: &str) -> SaveEnd {
@@ -612,13 +642,13 @@ impl Worker {
         target: HubChecking,
         asked: &Press,
         by: Asker,
-        accept: impl FnOnce(&mut Model, Result<(), CheckFailure>, Instant, CheckBegan) -> T,
+        accept: impl FnOnce(&mut Model, Result<(), Failure>, Instant, CheckBegan) -> T,
     ) -> RequestEnd<T> {
         let (task, began) = {
             let mut model = self.shared.model();
             if !model.presses.is_newest(asked)
                 || (target == HubChecking::Saved && model.changes > 0)
-                || (by == Asker::Driver && !model.hosts_active)
+                || (by == Asker::Driver && !model.hosts_active && !model.owner_asked)
             {
                 return RequestEnd::Pressed;
             }

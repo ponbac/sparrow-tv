@@ -26,7 +26,7 @@ use crate::{
     Hub, HubPermit, Model, Side, SidePermit, SideRequest, Sides,
     pace::Passed,
     transport::{
-        CheckFailure, FollowsList, HubClient, MAX_FOLLOWS_ITEM_BYTES, MAX_FOLLOWS_POST_ITEMS,
+        Failure, FollowsList, HubClient, MAX_FOLLOWS_ITEM_BYTES, MAX_FOLLOWS_POST_ITEMS,
         RequestError, follows_body,
     },
     worker::{Still, Store},
@@ -44,10 +44,6 @@ pub(crate) struct FollowsPermit(pub(crate) HubPermit);
 impl SidePermit for FollowsPermit {
     fn may_run(self, model: &Model) -> bool {
         self.0.may_run_hosted(model)
-    }
-
-    fn may_start(self, model: &Model) -> bool {
-        self.may_run(model) && model.settings.contacted()
     }
 
     fn slot(model: &mut Model) -> &mut Option<SideRequest<Self>> {
@@ -144,7 +140,7 @@ impl From<RequestError> for RoundEnd {
     fn from(error: RequestError) -> Self {
         match error {
             RequestError::Refused => Self::Refused,
-            RequestError::Failed { wait, .. } => Self::Failed { wait },
+            RequestError::Failed(Failure { wait, .. }) => Self::Failed { wait },
         }
     }
 }
@@ -188,7 +184,7 @@ pub enum FollowsWord {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FollowsSync {
     /// How the last round ended.
-    ended: Option<RoundEnd>,
+    ended: Option<Ended>,
     /// The last round that went through: when, and what it did not take
     /// in.
     went: Option<(Instant, FollowsCounts)>,
@@ -216,11 +212,11 @@ impl FollowsSync {
     /// be sent.
     pub fn line(&self, waiting: usize) -> FollowsLine {
         match self.ended {
-            Some(RoundEnd::Storage) => FollowsLine::Storage,
+            Some(Ended::Storage) => FollowsLine::Storage,
             _ if self.counts().unread() => FollowsLine::Unread,
             _ if self.over() => FollowsLine::Over,
-            Some(RoundEnd::Failed { .. }) => FollowsLine::Failed,
-            Some(RoundEnd::Synced(_)) if waiting == 0 => FollowsLine::Synced,
+            Some(Ended::Failed) => FollowsLine::Failed,
+            Some(Ended::Went) if waiting == 0 => FollowsLine::Synced,
             _ => FollowsLine::Waiting,
         }
     }
@@ -230,21 +226,33 @@ impl FollowsSync {
     pub fn word(&self, waiting: Option<usize>) -> FollowsWord {
         match self.ended {
             _ if self.counts().unread() || self.over() => FollowsWord::Over,
-            Some(RoundEnd::Storage | RoundEnd::Failed { .. }) => FollowsWord::Failed,
-            Some(RoundEnd::Synced(_)) if waiting == Some(0) => FollowsWord::Ok,
+            Some(Ended::Storage | Ended::Failed) => FollowsWord::Failed,
+            Some(Ended::Went) if waiting == Some(0) => FollowsWord::Ok,
             _ => FollowsWord::Waiting,
         }
     }
 
-    /// Takes in how a round ended at `at`.
-    fn ended(&mut self, end: RoundEnd, at: Instant) {
-        match end {
-            RoundEnd::Synced(counts) => self.went = Some((at, counts)),
-            RoundEnd::Over => self.over_cap = true,
-            RoundEnd::Storage | RoundEnd::Failed { .. } | RoundEnd::Refused => {}
-        }
-        self.ended = Some(end);
+    /// A round went through at `at`, not taking in what `counts` count.
+    fn went(&mut self, counts: FollowsCounts, at: Instant) {
+        self.went = Some((at, counts));
+        self.ended = Some(Ended::Went);
     }
+
+    /// A round ended without going through, and without a refusal, which
+    /// starts the status over with a new permit.
+    fn ended(&mut self, ended: Ended) {
+        self.over_cap |= ended == Ended::Over;
+        self.ended = Some(ended);
+    }
+}
+
+/// How the last round ended, as the status keeps it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Ended {
+    Went,
+    Over,
+    Storage,
+    Failed,
 }
 
 /// [`FollowsSync`] and the permit it describes, as the model keeps it.
@@ -281,7 +289,7 @@ impl FollowsRound {
 pub(crate) enum FollowsRan {
     /// A check of the saved settings, run because none had succeeded in
     /// this run.
-    Checked(Result<Instant, CheckFailure>),
+    Checked(Result<Instant, Failure>),
     Round(Passed<RoundEnd>),
 }
 
@@ -333,11 +341,7 @@ impl FollowsSides {
         &self,
         permit: FollowsPermit,
     ) -> Option<impl Future<Output = Option<Passed<RoundEnd>>> + Send + use<>> {
-        let (client, requests, store) = (
-            self.sides.client.clone(),
-            self.sides.requests.clone(),
-            self.store.upgrade()?,
-        );
+        let (client, store) = (self.sides.client.clone(), self.store.upgrade()?);
         self.sides.beside_on(
             &Handle::current(),
             permit,
@@ -347,16 +351,23 @@ impl FollowsSides {
                     permit: permit.0,
                     settings,
                     client,
-                    requests,
                     store,
                 };
                 let (end, began) = round.run().await?;
                 let at = Instant::now();
-                side.end(began, end, |model| match end {
-                    // A new permit follows a refusal: what this one found
-                    // is not shown again.
-                    RoundEnd::Refused => model.refusal(),
-                    end => model.follows_round.under(permit.0).ended(end, at),
+                side.end(began, end, |model| {
+                    let ended = match end {
+                        // A new permit follows a refusal: what this one
+                        // found is not shown again.
+                        RoundEnd::Refused => return model.refusal(),
+                        RoundEnd::Synced(counts) => {
+                            return model.follows_round.under(permit.0).went(counts, at);
+                        }
+                        RoundEnd::Over => Ended::Over,
+                        RoundEnd::Storage => Ended::Storage,
+                        RoundEnd::Failed { .. } => Ended::Failed,
+                    };
+                    model.follows_round.under(permit.0).ended(ended);
                 })
             },
         )
@@ -369,7 +380,6 @@ struct Round<'a> {
     permit: HubPermit,
     settings: HubSettings,
     client: HubClient,
-    requests: Handle,
     store: Arc<dyn Store>,
 }
 
@@ -455,7 +465,7 @@ impl Round<'_> {
                 request.await
             }
         };
-        self.side.request(&self.requests, request)
+        self.side.request(request)
     }
 
     /// The check a write asks under the store's lock: whether the round

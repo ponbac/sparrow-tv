@@ -196,6 +196,9 @@ fn the_guide_diagnostic_holds_no_follow_or_hub_text() {
         timeout(Duration::from_secs(5), read).await.unwrap()
     });
     let guide = guide_json(&GuideDiagnostics::default(), hub, follows);
+    // The saved Hub and its Follows are what the diagnostic read.
+    assert_eq!(guide["hub"]["state"], "unchecked");
+    assert_eq!(guide["hub"]["follows"], "waiting");
     assert_eq!(
         guide["follows"],
         json!({"state": "ready", "teams": 1, "phrases": 1, "records": 2, "waiting": 2})
@@ -229,7 +232,8 @@ fn save_follows(data: &std::path::Path) {
             FollowTarget::Team(FollowText::stored(FOLLOW_TEAM).unwrap()),
             FollowTarget::Phrase(FollowText::stored(FOLLOW_PHRASE).unwrap()),
         ] {
-            let written = catalog.set_follow(target, FollowState::Active, chrono::Utc::now());
+            let now = "2026-12-08T09:00:00Z".parse().unwrap();
+            let written = catalog.set_follow(target, FollowState::Active, now);
             assert!(written.await.is_ok());
         }
     });

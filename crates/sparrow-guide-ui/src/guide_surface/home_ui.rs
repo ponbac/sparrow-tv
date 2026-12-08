@@ -493,7 +493,9 @@ impl GuideSurface {
     }
 
     fn take_follows_as(&mut self, taken: Taken, cx: &mut Context<Self>) {
-        // The Follows and what made them, read together.
+        // The Follows and what made them, read together. A press and a
+        // change of the Hub's published before the surface woke apply
+        // together, at once: Home changes under the viewer's own press.
         let published = self.catalog.published_follows();
         let pulled = published.edits == std::mem::replace(&mut self.follows_edits, published.edits);
         let before = std::mem::replace(&mut self.follows, published.state);

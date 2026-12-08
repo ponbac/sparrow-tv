@@ -85,7 +85,8 @@ fn answering(
     let (catalog, edits) = Catalog::answering_follows();
     let window = launch_on(cx, RecordingHost::new(form), size, Arc::new(catalog));
     let directory = load_m3u(cx, window, channels, true);
-    edits.publish(ready(&[]));
+    // As a load publishes: no edit made them.
+    edits.publish_pulled(ready(&[]));
     cx.run_until_parked();
     (window, directory, edits)
 }
@@ -423,7 +424,27 @@ fn a_pulled_change_waits_while_an_edit_is_pending_and_after_it_fails(cx: &mut Te
     );
 }
 
-/// Follows that finish loading apply at once.
+/// A surface opened after edits were made in this run starts from their
+/// count: the Hub's next change is staged like any other.
+#[gpui::test]
+fn a_surface_opened_after_edits_stages_the_hubs_next_change(cx: &mut TestAppContext) {
+    let (catalog, edits) = Catalog::answering_follows();
+    edits.publish(ready(&[]));
+    let window = launch_on(
+        cx,
+        RecordingHost::new(FormFactor::Desktop),
+        (1280., 720.),
+        Arc::new(catalog),
+    );
+    let _directory = load_m3u(cx, window, &matches(), true);
+    edits.publish_pulled(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    assert!(!marked_in(cx, window, HomeRow::NextUp), "staged");
+    next_minute(cx, window);
+    assert!(marked_in(cx, window, HomeRow::NextUp));
+}
+
+/// Follows that finish loading apply at once, though no edit made them.
 #[gpui::test]
 fn follows_leaving_loading_apply_at_once(cx: &mut TestAppContext) {
     let (catalog, edits) = Catalog::answering_follows();
@@ -434,7 +455,7 @@ fn follows_leaving_loading_apply_at_once(cx: &mut TestAppContext) {
         Arc::new(catalog),
     );
     let _directory = load_m3u(cx, window, &matches(), true);
-    edits.publish(ready(&["Alpha FC"]));
+    edits.publish_pulled(ready(&["Alpha FC"]));
     cx.run_until_parked();
     assert!(marked_in(cx, window, HomeRow::NextUp));
 }
@@ -1306,7 +1327,7 @@ fn diagnostics_count_follows_and_never_name_one(cx: &mut TestAppContext) {
     for target in [phrase, sport] {
         assert_eq!(kept.set(&target, FollowState::Active, now), Ok(true));
     }
-    edits.publish(FollowsState::Ready(Arc::new(kept)));
+    edits.publish_pulled(FollowsState::Ready(Arc::new(kept)));
     cx.run_until_parked();
     // Staged, as a Hub's change is: the minute takes it.
     next_minute(cx, window);

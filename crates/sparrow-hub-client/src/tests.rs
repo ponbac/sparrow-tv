@@ -266,6 +266,9 @@ pub(crate) struct DispatchProbe {
     /// Awaited once, by the next request a round handed over, as it
     /// starts on the Hub's runtime.
     pub(crate) follows_starting: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    /// Run once, on the worker's thread, once a check has answered and
+    /// before it is done.
+    pub(crate) check_answered: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// What the history driver has done: how many requests it set going, and
@@ -312,6 +315,13 @@ impl DispatchProbe {
         let handing = self.follows_handing.lock().unwrap().take();
         if let Some(handing) = handing {
             handing();
+        }
+    }
+
+    pub(crate) fn check_answered(&self) {
+        let answered = self.check_answered.lock().unwrap().take();
+        if let Some(answered) = answered {
+            answered();
         }
     }
 

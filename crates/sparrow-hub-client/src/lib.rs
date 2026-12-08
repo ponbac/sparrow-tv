@@ -47,7 +47,7 @@ use follows::{FollowsPermit, FollowsRound};
 use presses::{Awaited, Press, Presses};
 use settings::{CheckBegan, Checked, Settings, Setup};
 pub use transport::HubError;
-use transport::{CheckFailure, EnrichBody, HubClient, RequestError};
+use transport::{EnrichBody, Failure, HubClient, RequestError};
 use upload::HistoryPermit;
 use worker::{Asker, Command, Store, Worker};
 use writer::ReceivedWrites;
@@ -580,7 +580,11 @@ struct Model {
     /// The history and Follows drivers, waiting for the next of those
     /// checks to answer. Each check that answers tells them; they hear
     /// nothing, as when their check does not run, once none is left.
-    check_waiters: Vec<oneshot::Sender<Result<Instant, CheckFailure>>>,
+    check_waiters: Vec<oneshot::Sender<Result<Instant, Failure>>>,
+    /// The owner pressed Test while only checks were queued or running, so
+    /// a driver's check among them is the owner's too: it runs with no
+    /// window of the host active. Cleared once no check is left.
+    owner_asked: bool,
     /// How the last write of the saved settings record in this run ended:
     /// a press asking for what that write already made shares its result,
     /// so a second press of Off cannot hide that the first may not be
@@ -635,16 +639,18 @@ impl<P> SideRequest<P> {
 trait SidePermit: Copy + Eq + Send + 'static {
     /// The one test of whether a request under this permit may run: the
     /// worker takes commands, no Save or Remove waits and the permit is
-    /// the saved Hub's; for an upload or a read, also that it is under the consent
-    /// in force, a window of the host is active, no change of sharing
-    /// waits, no Save press waits for its draft and no clear of Watch
-    /// History is under way. A request is admitted only when it holds, and
-    /// ends wherever it stops holding.
+    /// the saved Hub's; for an upload, a read or a round of Follows, also
+    /// that a window of the host is active and no Save press waits for its
+    /// draft; for an upload or a read, also that it is under the consent
+    /// in force, no change of sharing waits and no clear of Watch History
+    /// is under way. A request is admitted only when it holds, and ends
+    /// wherever it stops holding.
     fn may_run(self, model: &Model) -> bool;
 
     /// Whether a request under this permit may start now: it may run, and
     /// for an upload or a read, a check of the saved settings succeeded in
-    /// this run, so no run's first request carries a viewing.
+    /// this run, so no run's first request carries a viewing. A round of
+    /// Follows is only asked for once one has.
     fn may_start(self, model: &Model) -> bool {
         self.may_run(model)
     }
@@ -680,6 +686,8 @@ impl HubPermit {
 struct Side<P: SidePermit> {
     shared: Arc<Shared>,
     id: u64,
+    /// The Hub's runtime, which only [`Self::request`] hands work to.
+    requests: Handle,
     kind: std::marker::PhantomData<P>,
 }
 
@@ -704,8 +712,8 @@ impl<P: SidePermit> Side<P> {
             })
     }
 
-    /// Hands `request` to `runtime` in one locked step, only while the
-    /// request still holds its slot, and records it there before the lock
+    /// Hands `request` to the Hub's runtime in one locked step, only while
+    /// the request still holds its slot, and records it there before the lock
     /// is let go: whatever ends the slot from then on ends it too, before
     /// or while it runs, so nothing is handed over for settings that were
     /// replaced or removed, or for a host that went. Returns, with what it
@@ -715,14 +723,13 @@ impl<P: SidePermit> Side<P> {
     /// the request has ended.
     fn request<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         &self,
-        runtime: &Handle,
         request: F,
     ) -> Option<(
         impl Future<Output = Option<T>> + use<P, T, F>,
         Option<Instant>,
     )> {
         let (task, contact) = self.step(|model| {
-            let task = runtime.spawn(request);
+            let task = self.requests.spawn(request);
             if let Some(running) = P::slot(model) {
                 running.handed = Some(task.abort_handle());
             }
@@ -753,9 +760,9 @@ impl<P: SidePermit> Drop for Side<P> {
         let mut model = self.shared.model();
         let slot = P::slot(&mut model);
         if slot.as_ref().is_some_and(|running| running.id == self.id)
-            && let Some(handed) = slot.take().and_then(|running| running.handed)
+            && let Some(running) = slot.take()
         {
-            handed.abort();
+            running.end();
         }
     }
 }
@@ -787,7 +794,7 @@ impl Model {
     /// saved settings has succeeded in this run: the next check's answer.
     /// It joins a check queued or running, or queues one, never a second.
     /// `None` when the worker has ended.
-    fn await_check(&mut self) -> Option<oneshot::Receiver<Result<Instant, CheckFailure>>> {
+    fn await_check(&mut self) -> Option<oneshot::Receiver<Result<Instant, Failure>>> {
         if self.checks == 0
             && !self.queue_check(Command::Check {
                 asked: self.presses.ask(),
@@ -807,6 +814,7 @@ impl Model {
         self.checks -= 1;
         if self.checks == 0 {
             self.check_waiters.clear();
+            self.owner_asked = false;
         }
     }
 
@@ -967,6 +975,7 @@ impl Sides {
         let side = Side {
             shared: Arc::clone(&self.shared),
             id,
+            requests: self.requests.clone(),
             kind: std::marker::PhantomData,
         };
         let task = runtime.spawn(run(side, settings));
@@ -1025,6 +1034,7 @@ impl Hub {
                 sharing_changes: 0,
                 checks: 0,
                 check_waiters: Vec::new(),
+                owner_asked: false,
                 record_written: Durability::Durable,
                 hosts_active: false,
                 pending: 0,
@@ -1092,7 +1102,7 @@ impl Hub {
                         let outcome = Err(SportsFailure::UNSTATED);
                         return Some(Enriched { permit, outcome });
                     }
-                    Err(RequestError::Failed { wait, .. }) => Err(SportsFailure { wait }),
+                    Err(RequestError::Failed(Failure { wait, .. })) => Err(SportsFailure { wait }),
                 };
                 side.finish(|_| ())?;
                 Some(Enriched { permit, outcome })
@@ -1138,15 +1148,21 @@ impl Hub {
     }
 
     /// Checks the saved settings, when nothing else is queued or running.
-    /// The status tells how it went.
+    /// A check a driver queued, the only one, becomes this press's: it
+    /// runs as a Test would. The status tells how it went.
     pub fn test(&self) {
         let mut model = self.sides.shared.model();
-        if model.pending == 0 && model.settings.saved_settings().is_some() {
+        if model.settings.saved_settings().is_none() {
+            return;
+        }
+        if model.pending == 0 {
             let asked = model.presses.ask();
             model.queue_check(Command::Check {
                 asked,
                 by: Asker::Owner,
             });
+        } else if model.pending == model.checks {
+            model.owner_asked = true;
         }
     }
 
