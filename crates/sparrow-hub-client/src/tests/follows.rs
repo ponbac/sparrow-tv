@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 
 use super::{
     Driven, Fake, Op, Reply, TOKEN, World, answer, connected, refused,
-    upload::{CHECK, Clock, checks},
+    upload::{CHECK, Clock, checks, failing},
 };
 use crate::{
     Hub, HubError, HubStatus,
@@ -42,10 +42,6 @@ fn item(value: &str, state: &str, revision: u64) -> Value {
 /// A 200 holding `items` as the Hub's list, or a POST's reply.
 fn listed(items: &[Value]) -> Reply {
     Reply::Now(answer("200 OK", &json!({ "follows": items }).to_string()))
-}
-
-fn failing(status: &str, body: &str) -> Reply {
-    Reply::Now(answer(status, body))
 }
 
 /// The bodies of the POSTs the fake received.

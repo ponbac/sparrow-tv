@@ -349,11 +349,9 @@ impl FollowsSides {
                 };
                 side.end(began, end.outcome, |model| {
                     let sync = model.follows_round.under(permit.0);
-                    if end.ended.is_some() {
-                        sync.ended = end.ended;
-                    }
-                    if end.ended == Some(Ended::Over) {
-                        sync.over_cap = true;
+                    if let Some(ended) = end.ended {
+                        sync.ended = Some(ended);
+                        sync.over_cap |= ended == Ended::Over;
                     }
                 })
             },
