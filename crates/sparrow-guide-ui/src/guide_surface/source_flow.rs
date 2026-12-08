@@ -22,12 +22,15 @@ use super::{
     hub_flow::{self, HubDraft},
 };
 use sparrow_hub_client::{HubRevision, HubState};
-use sparrow_installed_catalog::{SavedSourceLocations, WatchHistoryState};
+use sparrow_installed_catalog::{FollowsState, SavedSourceLocations, WatchHistoryState};
 
 use crate::{
     ClipboardTarget, DraftField, DraftForm, DraftStatus, FieldEdit, SourceEvent,
     catalog::{self, SourceSaveFailure},
-    guide_view::{self, ClearHistoryControl, HubSection, SheetContent, SourceFocus, SourcePanel},
+    guide_view::{
+        self, ClearHistoryControl, FollowsSection, HubSection, SheetContent, SourceFocus,
+        SourcePanel,
+    },
 };
 
 const SOURCE_OPEN_FAILED: &str = "Couldn’t open Source Configuration.";
@@ -264,12 +267,17 @@ impl SourceFlow {
     }
 
     /// What sizes the sheet's content.
-    pub(super) fn content<'a>(&'a self, hub: &HubState) -> SheetContent<'a> {
+    pub(super) fn content<'a>(
+        &'a self,
+        hub: &HubState,
+        follows: &FollowsState,
+    ) -> SheetContent<'a> {
         SheetContent {
             diagnostics: self.diagnostics.as_deref(),
             hub: self.hub_section(hub),
             hub_failure: self.hub_failure().is_some(),
             history_shared: hub.sharing().is_some(),
+            follows: FollowsSection::of(follows),
         }
     }
 
@@ -745,6 +753,7 @@ impl GuideSurface {
                 copy_label: source.copy.label(),
                 copied: source.copy == DiagnosticCopy::Copied,
                 feedback: source.subtitle(),
+                follows: FollowsSection::of(&self.follows),
                 hub: HubDraft::panel(source, &self.hub),
             },
         ))
@@ -762,7 +771,7 @@ impl GuideSurface {
             .filter(|source| source.presentation == Presentation::Sheet)?;
         guide_view::source_sheet_hit(
             layout,
-            source.content(&self.hub),
+            source.content(&self.hub, &self.follows),
             (
                 source.clear_control(&self.watch_history).enabled(),
                 self.update.enabled(),
@@ -783,7 +792,7 @@ impl GuideSurface {
             return false;
         };
         let focus = (source.focus, source.editing());
-        let content = source.content(&self.hub);
+        let content = source.content(&self.hub, &self.follows);
         let shown = guide_view::scroll_source_sheet(layout, content, focus, source.scroll, 0.);
         let scrolled =
             guide_view::scroll_source_sheet(layout, content, focus, source.scroll, travel);
@@ -804,7 +813,7 @@ impl GuideSurface {
         if let Some(source) = &mut self.source {
             source.scroll = Some(guide_view::scroll_source_sheet(
                 sheet,
-                source.content(&self.hub),
+                source.content(&self.hub, &self.follows),
                 (source.focus, source.editing()),
                 source.scroll,
                 0.,
@@ -1042,21 +1051,27 @@ impl GuideSurface {
         // away comes back into view with it. A pointer press already acts on
         // what is drawn.
         let focus = (source.focus, source.editing());
-        let shown = |source: &SourceFlow, hub| {
-            guide_view::source_focus_shown(sheet, source.content(hub), focus, source.scroll)
+        let shown = |source: &SourceFlow, hub, follows| {
+            guide_view::source_focus_shown(
+                sheet,
+                source.content(hub, follows),
+                focus,
+                source.scroll,
+            )
         };
-        if !source.pointer_press && !shown(source, &self.hub) {
+        if !source.pointer_press && !shown(source, &self.hub, &self.follows) {
             source.scroll = None;
         }
         // A sheet too short for the whole control cannot show a key its
         // confirmation.
-        let confirmable = source.pointer_press || shown(source, &self.hub);
+        let confirmable = source.pointer_press || shown(source, &self.hub, &self.follows);
         let status = self.catalog.status();
         let configured = status
             .as_ref()
             .is_some_and(|s| s.configuration().is_configured());
         let update_enabled = self.update.enabled();
         let history_enabled = source.clear_control(&self.watch_history).enabled();
+        let follows = FollowsSection::of(&self.follows);
         let hub = source.hub_section(&self.hub);
         // Any press ends the first one; only a second press on the same
         // control in time acts.
@@ -1080,11 +1095,12 @@ impl GuideSurface {
             ScreenKey::Arrow(direction) => {
                 source.scroll = None;
                 let paired = guide_view::hub_actions_paired(sheet);
-                let rows: [(&[SourceFocus], bool); 19] = [
+                let rows: [(&[SourceFocus], bool); 20] = [
                     (&[SourceFocus::Close], true),
                     (&[SourceFocus::Backdrop], true),
                     (&[SourceFocus::Ambient], true),
                     (&[SourceFocus::ClearHistory], history_enabled),
+                    (&[SourceFocus::SeeFollows], follows.opens()),
                     (&[SourceFocus::HubSetUp], hub.shows(SourceFocus::HubSetUp)),
                     (
                         if paired {

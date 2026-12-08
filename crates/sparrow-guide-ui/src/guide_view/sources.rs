@@ -66,6 +66,7 @@ pub(in super::super) enum SourceFocus {
     Save,
     Ambient,
     ClearHistory,
+    SeeFollows,
     HubSetUp,
     HubTest,
     HubRemove,
@@ -142,6 +143,80 @@ impl HubSection {
     }
 }
 
+/// What the Follows section shows: how many teams and titles are followed,
+/// or that Follows are still being read, or that they are off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) enum FollowsSection {
+    /// Still being read: See Follows is dimmed and takes no focus.
+    Loading,
+    Ready {
+        teams: usize,
+        titles: usize,
+    },
+    /// Couldn't be read: no button.
+    Off,
+}
+
+impl FollowsSection {
+    pub(in super::super) fn of(follows: &sparrow_installed_catalog::FollowsState) -> Self {
+        use sparrow_installed_catalog::FollowsState;
+        match follows {
+            FollowsState::Loading => Self::Loading,
+            FollowsState::Ready(follows) => Self::Ready {
+                teams: follows.active_teams().count(),
+                titles: follows.active_phrases().count(),
+            },
+            FollowsState::Off => Self::Off,
+        }
+    }
+
+    /// Whether See Follows opens the list, and so takes focus and presses.
+    pub(in super::super) const fn opens(self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    fn has_button(self) -> bool {
+        self != Self::Off
+    }
+
+    fn line(self) -> String {
+        let (teams, titles) = match self {
+            Self::Loading => return "Reading Follows…".to_owned(),
+            Self::Off => return FOLLOWS_OFF.to_owned(),
+            Self::Ready {
+                teams: 0,
+                titles: 0,
+            } => return "Nothing followed yet.".to_owned(),
+            Self::Ready { teams, titles } => (teams, titles),
+        };
+        let count = |count: usize, one: &str, many: &str| match count {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            count => Some(format!("{count} {many}")),
+        };
+        let counted: Vec<_> = [
+            count(teams, "team", "teams"),
+            count(titles, "title", "titles"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        format!("{} followed.", counted.join(" and "))
+    }
+
+    /// The line's height: three lines where Follows are off, as on a phone;
+    /// two otherwise.
+    fn line_height(self) -> f32 {
+        if self == Self::Off {
+            3. * NOTE_LINE
+        } else {
+            2. * NOTE_LINE
+        }
+    }
+}
+
+const FOLLOWS_OFF: &str = "Follows couldn’t be read, so they are off. Nothing was erased.";
+
 /// What sizes the Sources sheet's content.
 #[derive(Clone, Copy)]
 pub(in super::super) struct SheetContent<'a> {
@@ -152,6 +227,7 @@ pub(in super::super) struct SheetContent<'a> {
     /// Whether Watch History is shared with the Hub, which gives Clear
     /// its line.
     pub(in super::super) history_shared: bool,
+    pub(in super::super) follows: FollowsSection,
 }
 
 /// Whether Test connection and Remove Hub share a row on this sheet.
@@ -272,6 +348,33 @@ impl HubPlacement {
     }
 }
 
+/// Where the Follows section's heading, line and See Follows sit in the
+/// content. A section with no button leaves no room for one.
+#[derive(Clone, Copy)]
+struct FollowsPlacement {
+    heading: f32,
+    line: [f32; 4],
+    button: Option<[f32; 4]>,
+    bottom: f32,
+}
+
+impl FollowsPlacement {
+    fn new(heading: f32, section: FollowsSection, layout: Layout) -> Self {
+        let width = content_width(layout);
+        let line = [0., heading + 38., width, section.line_height()];
+        let button = section
+            .has_button()
+            .then(|| [0., line[1] + line[3] + 6., width, BUTTON_HEIGHT]);
+        let [_, y, _, height] = button.unwrap_or(line);
+        Self {
+            heading,
+            line,
+            button,
+            bottom: y + height,
+        }
+    }
+}
+
 /// What the Watch history control shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in super::super) enum ClearHistoryControl {
@@ -306,6 +409,7 @@ struct SourcePositions {
     /// Clear's line, while Watch History is shared: the one place it is
     /// placed, which paint and focus both read.
     history_line: Option<[f32; 4]>,
+    follows: FollowsPlacement,
     hub: HubPlacement,
     update_heading: f32,
     update_row: f32,
@@ -337,8 +441,9 @@ impl SourcePositions {
             .map_or(HISTORY_ROW_Y + BUTTON_HEIGHT, |[_, y, _, height]| {
                 y + height
             });
+        let follows = FollowsPlacement::new(history_bottom + 18., content.follows, layout);
         let hub = HubPlacement::new(
-            history_bottom + 18.,
+            follows.bottom + 18.,
             content.hub,
             content.hub_failure,
             layout,
@@ -365,6 +470,7 @@ impl SourcePositions {
         let save = epg + FIELD_HEIGHT + 16.;
         Self {
             history_line,
+            follows,
             hub,
             update_heading,
             update_row,
@@ -403,6 +509,12 @@ impl SourcePositions {
                         y + height - HISTORY_ROW_Y
                     }),
             ),
+            // See Follows comes into view with the line it opens on.
+            SourceFocus::SeeFollows => {
+                let [_, line, _, _] = self.follows.line;
+                let [_, y, _, height] = self.follows.button?;
+                (line, y + height - line)
+            }
             SourceFocus::Update => (self.update_row, BUTTON_HEIGHT + UPDATE_DETAIL_HEIGHT + 6.),
             SourceFocus::Save => (self.save, BUTTON_HEIGHT),
             // The Hub's controls, where the section places them. A Hub
@@ -509,6 +621,7 @@ pub(in super::super) struct SourcePanel<'a> {
     pub(in super::super) copied: bool,
     /// Allowlisted action feedback. Draft locations belong to the Android editor.
     pub(in super::super) feedback: Option<&'static str>,
+    pub(in super::super) follows: FollowsSection,
     pub(in super::super) hub: HubPanel,
 }
 
@@ -614,6 +727,14 @@ pub(in super::super) fn source_sheet_hit(
             SourceFocus::ClearHistory,
         ),
         (
+            content.follows.opens()
+                && positions
+                    .follows
+                    .button
+                    .is_some_and(|[_, top, _, height]| row(top, height)),
+            SourceFocus::SeeFollows,
+        ),
+        (
             update_enabled && row(positions.update_row, BUTTON_HEIGHT),
             SourceFocus::Update,
         ),
@@ -658,6 +779,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
             hub: panel.hub.section,
             hub_failure: panel.hub.failure.is_some(),
             history_shared: panel.history_line.is_some(),
+            follows: panel.follows,
         },
     );
     let scroll = positions.offset(content_height, panel.focus, panel.editing, panel.scroll);
@@ -756,6 +878,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
                 )
             },
         ))
+        .child(follows_section(layout, &panel, positions))
         .child(hub_section(layout, &panel, positions))
         .child(
             layout
@@ -1057,6 +1180,46 @@ fn source_diagnostics(layout: Layout, panel: &SourcePanel<'_>, positions: Source
         })
 }
 
+/// The debug selector of the box the Follows section's line is clipped to.
+pub(crate) const FOLLOWS_LINE_SELECTOR: &str = "sources-FollowsLine";
+/// The debug selector See Follows is painted under.
+pub(crate) const SEE_FOLLOWS_SELECTOR: &str = "sources-SeeFollows";
+
+fn follows_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositions) -> Div {
+    let placed = positions.follows;
+    let [x, y, width, height] = placed.line;
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            layout
+                .rect(0., placed.heading, content_width(layout), 34.)
+                .child(layout.text(SAIRA_NOTICE, 28., 34., 700.).child("Follows")),
+        )
+        .child(
+            layout
+                .rect(x, y, width, height)
+                .overflow_hidden()
+                .debug_selector(|| FOLLOWS_LINE_SELECTOR.to_owned())
+                .child(
+                    layout
+                        .text(SAIRA, NOTE_SIZE, NOTE_LINE, NOTE_WEIGHT)
+                        .text_color(rgba(DIM))
+                        .child(panel.follows.line()),
+                ),
+        )
+        .children(placed.button.map(|[x, y, width, height]| {
+            action(
+                layout,
+                layout.rect(x, y, width, height),
+                "See Follows",
+                panel.focus == SourceFocus::SeeFollows,
+            )
+            .when(!panel.follows.opens(), |button| button.opacity(0.55))
+            .debug_selector(|| SEE_FOLLOWS_SELECTOR.to_owned())
+        }))
+}
+
 /// Names a Hub control's element, so tests can find where it was painted.
 /// The debug selector a Hub control is painted under.
 pub(crate) const fn hub_selector(control: SourceFocus) -> &'static str {
@@ -1074,7 +1237,8 @@ pub(crate) const fn hub_selector(control: SourceFocus) -> &'static str {
 
 /// The debug selector the text of why a Hub Save failed is painted under.
 pub(crate) const HUB_FAILURE_SELECTOR: &str = "sources-HubFailure";
-/// The debug selector the line under Share watch history is painted under.
+/// The debug selector of the box the line under Share watch history is
+/// clipped to.
 pub(crate) const SHARE_LINE_SELECTOR: &str = "sources-HubShareLine";
 /// The debug selector Clear's line is painted under.
 pub(crate) const HISTORY_LINE_SELECTOR: &str = "sources-HistoryLine";
@@ -1158,13 +1322,19 @@ fn hub_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositio
         }))
         .children(positions.hub.share_line.map(|[x, y, width, height]| {
             let ShareLine { text: line, failed } = &hub.share_line;
-            layout.rect(x, y, width, height).overflow_hidden().child(
-                layout
-                    .text(SAIRA, NOTE_SIZE, NOTE_LINE, NOTE_WEIGHT)
-                    .text_color(if *failed { rgb(ERROR) } else { rgba(DIM) })
-                    .child(line.clone())
-                    .debug_selector(|| SHARE_LINE_SELECTOR.to_owned()),
-            )
+            // The selector is on the box the line is clipped to: what of it
+            // can show. Whether the text fits the box is `assert_lines_fit`'s,
+            // in the shipped fonts.
+            layout
+                .rect(x, y, width, height)
+                .overflow_hidden()
+                .debug_selector(|| SHARE_LINE_SELECTOR.to_owned())
+                .child(
+                    layout
+                        .text(SAIRA, NOTE_SIZE, NOTE_LINE, NOTE_WEIGHT)
+                        .text_color(if *failed { rgb(ERROR) } else { rgba(DIM) })
+                        .child(line.clone()),
+                )
         }))
         .children(
             positions
@@ -1484,7 +1654,97 @@ pub(super) mod tests {
         hub: HubSection::Loading,
         hub_failure: false,
         history_shared: false,
+        follows: FollowsSection::Loading,
     };
+
+    /// Every state of the Follows section, with the longest counts the
+    /// list's bound allows.
+    const FOLLOWS_SECTIONS: [FollowsSection; 7] = [
+        FollowsSection::Loading,
+        FollowsSection::Off,
+        FollowsSection::Ready {
+            teams: 0,
+            titles: 0,
+        },
+        FollowsSection::Ready {
+            teams: 1,
+            titles: 0,
+        },
+        FollowsSection::Ready {
+            teams: 0,
+            titles: 1,
+        },
+        FollowsSection::Ready {
+            teams: 1,
+            titles: 2,
+        },
+        FollowsSection::Ready {
+            teams: 250,
+            titles: 250,
+        },
+    ];
+
+    #[test]
+    fn the_follows_line_counts_teams_and_titles() {
+        let lines = FOLLOWS_SECTIONS.map(FollowsSection::line);
+        assert_eq!(
+            lines,
+            [
+                "Reading Follows…",
+                "Follows couldn’t be read, so they are off. Nothing was erased.",
+                "Nothing followed yet.",
+                "1 team followed.",
+                "1 title followed.",
+                "1 team and 2 titles followed.",
+                "250 teams and 250 titles followed.",
+            ]
+        );
+        let three = FollowsSection::Ready {
+            teams: 3,
+            titles: 0,
+        };
+        assert_eq!(three.line(), "3 teams followed.");
+    }
+
+    /// See Follows sits under the line and takes presses only once Follows
+    /// were read; with Follows off there is no button and no gap for one,
+    /// and the Hub section moves up by as much.
+    #[test]
+    fn see_follows_is_placed_only_when_there_is_something_to_open() {
+        let profile = Profile::select(FormFactor::Desktop, (1280., 720.), None);
+        let window = Layout::placed(
+            profile,
+            size(px(1280.), px(720.)),
+            Insets::default(),
+            PocketMode::Guide,
+        );
+        let sheet = window.region(window.m.sheet);
+        let content = |follows| SheetContent { follows, ..NO_HUB };
+        let ready = FollowsSection::Ready {
+            teams: 1,
+            titles: 0,
+        };
+        let hit = |follows, y: f32| {
+            source_sheet_hit(
+                sheet,
+                content(follows),
+                (true, true),
+                (SourceFocus::Close, false),
+                Some(0.),
+                [left(sheet) + PADDING + 10., CONTENT_Y + y],
+            )
+        };
+        let placed = SourcePositions::new(sheet, content(ready));
+        let [_, button, _, _] = placed.follows.button.expect("a button");
+        assert_eq!(hit(ready, button + 10.), Some(SourceFocus::SeeFollows));
+        assert_eq!(hit(FollowsSection::Loading, button + 10.), None, "dimmed");
+
+        let off = SourcePositions::new(sheet, content(FollowsSection::Off));
+        assert!(off.follows.button.is_none());
+        let [_, line, _, height] = off.follows.line;
+        assert_eq!(off.follows.bottom, line + height, "no gap for a button");
+        assert!(off.hub.heading < placed.hub.heading);
+    }
 
     #[test]
     fn a_press_on_the_fixed_header_hits_nothing_whatever_scrolled_under_it() {
@@ -1545,8 +1805,9 @@ pub(super) mod tests {
     }
 
     /// Asserts each of `share` fits the line under Share watch history, and
-    /// each of `history` the line under Clear, wrapped in the shipped fonts
-    /// on a TV, a desktop and phones down to the narrowest.
+    /// each of `history` the line under Clear, and every line the Follows
+    /// section says fits its own, wrapped in the shipped fonts on a TV, a
+    /// desktop and phones down to the narrowest.
     #[cfg(target_os = "linux")]
     pub(crate) fn assert_lines_fit(share: &[&str], history: &[&str]) {
         let sizes = [
@@ -1576,6 +1837,7 @@ pub(super) mod tests {
                         hub: HubSection::Saved,
                         hub_failure: false,
                         history_shared: true,
+                        follows: FollowsSection::Loading,
                     },
                 );
                 let lines = |text: &str, width: f32| {
@@ -1600,13 +1862,21 @@ pub(super) mod tests {
                         .map(|line| line.wrap_boundaries.len() + 1)
                         .sum::<usize>()
                 };
+                let follows = FOLLOWS_SECTIONS.map(|section| {
+                    let [_, _, width, room] = FollowsPlacement::new(0., section, layout).line;
+                    (vec![section.line()], [0., 0., width, room])
+                });
                 let placed = [
-                    (share, positions.hub.share_line.expect("placed")),
-                    (history, positions.history_line.expect("placed")),
+                    (share.iter().map(|&text| text.to_owned()).collect(), {
+                        positions.hub.share_line.expect("placed")
+                    }),
+                    (history.iter().map(|&text| text.to_owned()).collect(), {
+                        positions.history_line.expect("placed")
+                    }),
                 ];
-                for (texts, [_, _, width, room]) in placed {
+                for (texts, [_, _, width, room]) in placed.into_iter().chain(follows) {
                     for text in texts {
-                        let drawn = lines(text, width) as f32 * NOTE_LINE;
+                        let drawn = lines(&text, width) as f32 * NOTE_LINE;
                         assert!(
                             drawn <= room,
                             "{form_factor:?} {width}x{height}: {drawn} > {room} for {text}"

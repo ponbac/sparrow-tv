@@ -40,6 +40,8 @@ use crate::{
 };
 
 #[cfg(test)]
+mod follows_list_tests;
+#[cfg(test)]
 mod follows_tests;
 mod home_ui;
 mod hub_flow;
@@ -421,6 +423,9 @@ pub struct GuideSurface {
     _hub_updates: Task<()>,
     /// The one timer Home's Sports reads wait on, and the moment it ends.
     sports_timer: Option<(Instant, Task<()>)>,
+    /// Follows as the surface last took them from the catalog: what the
+    /// Sources sheet's Follows section reads.
+    follows: sparrow_installed_catalog::FollowsState,
     _follows_updates: Task<()>,
     /// The one Follow edit pending, until its reply.
     follow_edit: Option<Task<()>>,
@@ -729,6 +734,7 @@ impl GuideSurface {
             hub,
             _hub_updates: hub_updates,
             sports_timer: None,
+            follows: follows_state,
             _follows_updates: follows_updates,
             follow_edit: None,
         }
@@ -3134,8 +3140,8 @@ mod watch_history_tests {
     fn a_press_after_keyboard_navigation_leaves_the_sheet_where_it_is(cx: &mut TestAppContext) {
         let window = ready_surface(cx);
         // Tall enough that the control stays in view when the sheet follows
-        // focus past the Hub section to Update.
-        cx.simulate_window_resize(window.into(), size(px(960.), px(720.)));
+        // focus past the Follows and Hub sections to Update.
+        cx.simulate_window_resize(window.into(), size(px(960.), px(800.)));
         cx.run_until_parked();
         let before = control_rows(cx, window);
         let mut rows = before.clone();

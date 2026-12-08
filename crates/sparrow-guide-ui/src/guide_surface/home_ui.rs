@@ -435,14 +435,18 @@ impl GuideSurface {
         }));
     }
 
-    /// Gives Home the Follows the catalog now publishes: Home ranks from
-    /// them at once, or holds them under an open sheet. Follows that change
-    /// nothing Home shows, such as a reply's after its publication, cost no
-    /// redraw.
+    /// Takes the Follows the catalog now publishes. Home ranks from them
+    /// at once, or holds them under an open sheet, and the Sources sheet's
+    /// Follows section reads them. Follows that change nothing either
+    /// shows, such as a reply's after its publication, cost no redraw.
     pub(super) fn take_follows(&mut self, cx: &mut Context<Self>) {
-        let follows = self.catalog.current_follows();
-        if self.home.set_follows(home_follows(&follows)) {
+        let before = std::mem::replace(&mut self.follows, self.catalog.current_follows());
+        let section = |follows| guide_view::FollowsSection::of(follows);
+        let sources = self.sources_sheet_open() && section(&before) != section(&self.follows);
+        if self.home.set_follows(home_follows(&self.follows)) {
             self.sync_view(cx);
+            cx.notify();
+        } else if sources {
             cx.notify();
         }
     }

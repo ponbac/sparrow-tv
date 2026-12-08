@@ -59,13 +59,14 @@ pub(super) use setup::{SetupPanel, render as setup_screen, setup_editor_rect, se
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use sources::tests::assert_lines_fit;
 pub(super) use sources::{
-    ClearHistoryControl, HubPanel, HubSection, ShareLine, SheetContent, SourceFocus, SourcePanel,
-    hub_actions_paired, scroll_source_sheet, source_editor_rect, source_focus_shown,
-    source_sheet_hit, sources_sheet,
+    ClearHistoryControl, FollowsSection, HubPanel, HubSection, ShareLine, SheetContent,
+    SourceFocus, SourcePanel, hub_actions_paired, scroll_source_sheet, source_editor_rect,
+    source_focus_shown, source_sheet_hit, sources_sheet,
 };
 #[cfg(test)]
 pub(super) use sources::{
-    HISTORY_LINE_SELECTOR, HUB_FAILURE_SELECTOR, SHARE_LINE_SELECTOR, hub_selector,
+    FOLLOWS_LINE_SELECTOR, HISTORY_LINE_SELECTOR, HUB_FAILURE_SELECTOR, SEE_FOLLOWS_SELECTOR,
+    SHARE_LINE_SELECTOR, hub_selector,
 };
 pub(crate) use timeline::RailViewport;
 

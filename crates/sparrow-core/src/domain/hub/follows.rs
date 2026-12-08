@@ -432,6 +432,13 @@ impl Follows {
         self.active_keys(Kind::Phrase)
     }
 
+    /// Whether the Follow with `target`'s identity is followed: a target
+    /// with no record, or with a tombstone, is not.
+    pub fn is_active(&self, target: &FollowTarget) -> bool {
+        self.find(&target.identity())
+            .is_some_and(|at| self.records[at].state() == FollowState::Active)
+    }
+
     fn active_keys(&self, kind: Kind) -> impl Iterator<Item = &str> {
         self.records
             .iter()
