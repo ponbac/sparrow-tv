@@ -39,6 +39,10 @@ const BUTTON_TOP: f32 = 104.;
 /// button sits in it.
 const FOOTER: f32 = 104.;
 const FOOTER_TOP: f32 = 8.;
+/// The mark of a followed Event, leading its card's time line.
+const STAR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="white" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></svg>"#;
+const STAR_SIZE: f32 = 18.;
+const STAR_GAP: f32 = 6.;
 
 fn top(layout: Layout) -> f32 {
     layout.band_bottom()
@@ -345,6 +349,7 @@ pub(crate) fn render(layout: Layout, view: HomeView<'_>, icons: &ChannelIcons) -
                         .rect(x, y, width, height)
                         .debug_selector(move || card_selector(position, index));
                     let state = CardState {
+                        place: (position, index),
                         focus: at(Some(view.focus)),
                         hover: at(view.hover),
                         marker: view.marker,
@@ -361,6 +366,8 @@ pub(crate) fn render(layout: Layout, view: HomeView<'_>, icons: &ChannelIcons) -
 }
 
 struct CardState<'a> {
+    /// The card's row position and index, which name its parts for tests.
+    place: (usize, usize),
     /// Focus is on the card (false) or on its "+N" chip (true).
     focus: Option<bool>,
     hover: Option<bool>,
@@ -405,10 +412,12 @@ fn card(
             .child(card.title().to_owned()),
     };
     let more_focused = state.focus == Some(true);
+    let (position, index) = state.place;
     let more = (card.more() > 0).then(|| {
         let [x, y, more_width, more_height] = more_rect(width);
         layout
             .rect(x, y, more_width, more_height)
+            .debug_selector(move || card_part_selector(position, index, "more"))
             .rounded_full()
             .flex()
             .items_center()
@@ -457,7 +466,10 @@ fn card(
         .bg(fill)
         .text_color(ink)
         .when_some(tint.filter(|_| focused), |card, tint| {
-            card.child(tint.edge(layout, CARD_HEIGHT))
+            card.child(
+                tint.edge(layout, CARD_HEIGHT)
+                    .debug_selector(move || card_part_selector(position, index, "playing")),
+            )
         })
         .when(!focused && state.hover == Some(false), |card| {
             card.child(hover_rim(layout, 8.))
@@ -474,26 +486,19 @@ fn card(
             .left(layout.px(CARD_PADDING))
             .top(layout.px(CARD_PADDING)),
         )
-        .child(
-            layout
-                .rect(
-                    text_left,
-                    CARD_PADDING,
-                    width - text_left - CARD_PADDING - trailing,
-                    26.,
-                )
-                .child(
-                    layout
-                        .text(SAIRA, 19., 26., 600.)
-                        .truncate()
-                        .text_color(if started && !focused {
-                            rgb(ICE)
-                        } else {
-                            secondary
-                        })
-                        .child(when),
-                ),
-        )
+        .child(time_line(
+            layout,
+            state.place,
+            text_left,
+            width - text_left - CARD_PADDING - trailing,
+            card.followed(),
+            when,
+            if started && !focused {
+                rgb(ICE)
+            } else {
+                secondary
+            },
+        ))
         .child(
             layout
                 .rect(
@@ -524,6 +529,45 @@ fn card(
                 .rect(CARD_PADDING, 84., width - 2. * CARD_PADDING, 68.)
                 .child(layout.text(SAIRA_TITLE, 26., 32., 700.).child(title)),
         )
+}
+
+/// A card's time line, led by the star when the Event is followed, in the
+/// line's own colour. The time truncates before the star gives way: where
+/// `room` holds the star alone, as on the narrowest card with a "+N" chip,
+/// only the star is drawn, in the padding before the chip.
+fn time_line(
+    layout: Layout,
+    (position, index): (usize, usize),
+    left: f32,
+    room: f32,
+    followed: bool,
+    when: String,
+    ink: gpui::Rgba,
+) -> Div {
+    let width = if followed { room.max(STAR_SIZE) } else { room };
+    let time = (!followed || room >= STAR_SIZE + STAR_GAP).then(|| {
+        layout
+            .text(SAIRA, 19., 26., 600.)
+            .debug_selector(move || card_part_selector(position, index, "time"))
+            .min_w_0()
+            .truncate()
+            .text_color(ink)
+            .child(when)
+    });
+    layout
+        .rect(left, CARD_PADDING, width, 26.)
+        .flex()
+        .items_center()
+        .gap(layout.px(STAR_GAP))
+        .when(followed, |line| {
+            line.child(
+                div()
+                    .debug_selector(move || card_part_selector(position, index, "star"))
+                    .flex_none()
+                    .child(layout.icon(STAR, STAR_SIZE, ink)),
+            )
+        })
+        .children(time)
 }
 
 /// The debug selector of the elapsed part of the Channel card numbered
@@ -762,6 +806,12 @@ pub(crate) fn in_region(layout: Layout, point: [f32; 2]) -> bool {
 /// The debug selector of the card at `index` in the row at `position`.
 pub(crate) fn card_selector(position: usize, index: usize) -> String {
     format!("home-card-{position}-{index}")
+}
+
+/// The debug selector of a part of a card: its "time" text, its "star"
+/// or its "more" chip.
+pub(crate) fn card_part_selector(position: usize, index: usize, part: &str) -> String {
+    format!("home-card-{position}-{index}-{part}")
 }
 
 /// The row band under a Guide-region point: its header, its cards and the

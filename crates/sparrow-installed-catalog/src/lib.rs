@@ -1,6 +1,7 @@
 //! Shared composition for Sparrow's on-device catalog and private storage.
 
 mod config_store;
+mod follows;
 mod guide_preferences;
 mod hub_received;
 mod hub_settings;
@@ -15,15 +16,17 @@ use std::{
     sync::Arc,
 };
 
+use chrono::{DateTime, Utc};
 use sparrow_core::{
-    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError,
-    SourceConfiguration, SparrowCore, SystemClock,
+    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError, FollowState,
+    FollowTarget, SourceConfiguration, SparrowCore, SystemClock,
 };
 use sparrow_snapshot_store::{AtomicFileSnapshotStore, InstanceLock, InstanceLockError};
 use sparrow_source_http::HttpSourceAccess;
 use tokio::{runtime::Handle, sync::Mutex};
 
 pub use config_store::{ConfigurationStoreError, SavedSourceLocations, ensure_private_directory};
+pub use follows::{FollowsError, FollowsState};
 pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
     GuidePreferences,
@@ -43,6 +46,7 @@ pub use watch_history::{
 };
 
 use config_store::{SourceConfigurationStore, StoredSourceConfiguration};
+use follows::FollowsStore;
 use guide_preferences::GuidePreferenceStore;
 use retry_store::InstalledRetryPolicyStore;
 use watch_history::WatchHistoryStore;
@@ -58,6 +62,7 @@ pub struct InstalledCatalog {
     configuration_mutation: Arc<Mutex<()>>,
     guide_preferences: GuidePreferenceStore,
     watch_history: WatchHistoryStore,
+    follows: FollowsStore,
     hub_settings_mutation: Arc<Mutex<()>>,
     hub_received_mutation: Arc<Mutex<()>>,
 }
@@ -230,6 +235,51 @@ impl InstalledCatalog {
             })
             .await
             .map_err(|_| WatchHistoryError::Unavailable)?
+    }
+
+    /// Observes whether Follows are loading, ready or off, and each list
+    /// an edit publishes.
+    pub fn subscribe_follows(&self) -> tokio::sync::watch::Receiver<FollowsState> {
+        self.follows.subscribe()
+    }
+
+    /// Follows as last published.
+    pub fn follows(&self) -> FollowsState {
+        self.follows.state()
+    }
+
+    /// Reads Follows once, on the catalog's blocking pool. An error means
+    /// Follows are off for the run, and the file is left as it was.
+    pub async fn load_follows(self: &Arc<Self>) -> Result<(), FollowsError> {
+        self.with_follows(|store, root| store.load(root)).await
+    }
+
+    /// Makes the Follow with `target`'s identity `want`, as of `now`, one
+    /// edit at a time. On `Err` nothing changed; on `Ok` the new list is in
+    /// place and published, durably or not.
+    pub async fn set_follow(
+        self: &Arc<Self>,
+        target: FollowTarget,
+        want: FollowState,
+        now: DateTime<Utc>,
+    ) -> Result<Durability, FollowsError> {
+        self.with_follows(move |store, root| store.set(root, &target, want, now))
+            .await
+    }
+
+    async fn with_follows<T: Send + 'static>(
+        self: &Arc<Self>,
+        operation: impl FnOnce(&FollowsStore, &Path) -> Result<T, FollowsError> + Send + 'static,
+    ) -> Result<T, FollowsError> {
+        let mutation = Arc::clone(&self.follows.mutation).lock_owned().await;
+        let catalog = Arc::clone(self);
+        self.runtime
+            .spawn_blocking(move || {
+                let _mutation = mutation;
+                operation(&catalog.follows, &catalog.private_root)
+            })
+            .await
+            .map_err(|_| FollowsError::Unavailable)?
     }
 
     /// Reads the Hub settings record on the catalog's blocking pool.
@@ -441,6 +491,7 @@ impl PreparedInstalledCatalog {
             configuration_mutation: Arc::new(Mutex::new(())),
             guide_preferences: GuidePreferenceStore::new(),
             watch_history: WatchHistoryStore::new(),
+            follows: FollowsStore::new(),
             hub_settings_mutation: Arc::new(Mutex::new(())),
             hub_received_mutation: Arc::new(Mutex::new(())),
         })))

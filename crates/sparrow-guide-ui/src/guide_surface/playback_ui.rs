@@ -2040,6 +2040,13 @@ pub(super) mod tests {
         }
     }
 
+    /// How many times a tune has been started or cancelled: every tune
+    /// begins by cancelling the one before, so a key that tunes nothing
+    /// leaves it as it was.
+    pub(in crate::guide_surface) fn tune_revision(view: &GuideSurface) -> u64 {
+        view.playback.tune_revision
+    }
+
     pub(crate) fn playing_snapshot(fullscreen: bool, phase: TvPlaybackPhase) -> TvPlaybackSnapshot {
         TvPlaybackSnapshot {
             visible_host: Some(1),

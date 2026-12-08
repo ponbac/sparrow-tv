@@ -1,5 +1,5 @@
-use sparrow_guide_ui::HubDiagnostics;
-use sparrow_tv_guide::home::{HomeDiagnostics, HomeFocus, HomeRow, HomeState};
+use sparrow_guide_ui::{FollowsDiagnostics, HubDiagnostics};
+use sparrow_tv_guide::home::{CarrierPosition, HomeDiagnostics, HomeFocus, HomeRow, HomeState};
 use tokio::{io::AsyncBufReadExt, net::TcpListener};
 
 use super::*;
@@ -113,11 +113,13 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         timeout(Duration::from_secs(2), updates.wait_for(|state| state.selected.is_some()))
             .await.unwrap().unwrap();
         // The saved Hub is unchecked once its settings are read: without a
-        // shown window, the start-up check never runs.
+        // shown window, the start-up check never runs. The Follows are ready,
+        // and empty, once their file has been looked for.
         let snapshot = timeout(Duration::from_secs(2), async {
             loop {
                 let snapshot = rpc(&socket, TOKEN, json!({"_tag": "snapshot"})).await;
-                if snapshot["result"]["guide"]["hub"]["state"] != "loading" {
+                let guide = &snapshot["result"]["guide"];
+                if guide["hub"]["state"] != "loading" && guide["follows"]["state"] != "loading" {
                     break snapshot;
                 }
             }
@@ -198,6 +200,12 @@ fn the_guide_object_names_home_and_its_focus() {
         sent_age_seconds: None,
         read_age_seconds: None,
     };
+    const LOADING: FollowsDiagnostics = FollowsDiagnostics {
+        state: "loading",
+        teams: 0,
+        phrases: 0,
+        records: 0,
+    };
     let home = GuideDiagnostics {
         screen: "home",
         home: HomeDiagnostics {
@@ -211,22 +219,34 @@ fn the_guide_object_names_home_and_its_focus() {
             history: "ready",
             channel: Some(7),
             sports: 0,
+            followed: 2,
         },
         focus: None,
         channel: Some(7),
         ..GuideDiagnostics::default()
     };
     assert_eq!(
-        guide_json(&home, OFF),
+        guide_json(&home, OFF, LOADING),
         json!({
             "screen": "home", "homeState": "ready", "focus": "home:nextUp:2:more", "channel": 7,
             "rows": {"forYou": 1, "watched": 4, "startedRecently": 0, "nextUp": 3, "later": 2},
-            "history": "ready",
+            "history": "ready", "followed": 2,
             "hub": {
                 "state": "off", "contactAgeSeconds": null, "sports": 0,
                 "sharing": false, "sentAgeSeconds": null, "readAgeSeconds": null,
             },
+            "follows": {"state": "loading", "teams": 0, "phrases": 0, "records": 0},
         })
+    );
+    let ready = FollowsDiagnostics {
+        state: "ready",
+        teams: 3,
+        phrases: 1,
+        records: 5,
+    };
+    assert_eq!(
+        guide_json(&home, OFF, ready)["follows"],
+        json!({"state": "ready", "teams": 3, "phrases": 1, "records": 5})
     );
     let connected = HubDiagnostics {
         state: "ok",
@@ -237,7 +257,7 @@ fn the_guide_object_names_home_and_its_focus() {
         read_age_seconds: Some(7),
     };
     assert_eq!(
-        guide_json(&home, connected)["hub"],
+        guide_json(&home, connected, LOADING)["hub"],
         json!({
             "state": "ok", "contactAgeSeconds": 180, "sports": 3,
             "sharing": true, "sentAgeSeconds": 42, "readAgeSeconds": 7,
@@ -245,19 +265,33 @@ fn the_guide_object_names_home_and_its_focus() {
     );
     let sheet = GuideDiagnostics {
         home: HomeDiagnostics {
-            carriers: Some(Some((1, 0))),
+            carriers: Some(CarrierPosition::Member(1, 0)),
             ..home.home
         },
         ..home
     };
-    assert_eq!(guide_json(&sheet, OFF)["focus"], "home:carriers:1:0");
+    assert_eq!(
+        guide_json(&sheet, OFF, LOADING)["focus"],
+        "home:carriers:1:0"
+    );
+    let follow = GuideDiagnostics {
+        home: HomeDiagnostics {
+            carriers: Some(CarrierPosition::Follow(1)),
+            ..home.home
+        },
+        ..home
+    };
+    assert_eq!(
+        guide_json(&follow, OFF, LOADING)["focus"],
+        "home:carriers:follow:1"
+    );
     let guide = GuideDiagnostics {
         screen: "guide",
         focus: Some("Channel"),
         channel: Some(4),
         ..home
     };
-    assert_eq!(guide_json(&guide, OFF)["focus"], "Channel");
+    assert_eq!(guide_json(&guide, OFF, LOADING)["focus"], "Channel");
 }
 
 async fn accept(intents: &mut mpsc::Receiver<Intent>) -> Intent {

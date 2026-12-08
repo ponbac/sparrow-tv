@@ -9,9 +9,14 @@ use std::{
 use chrono::{DateTime, Utc};
 use sparrow_core::{
     ChannelId, ChannelQuality, ChannelSummary, EventKey, EventSummary, EventText, Sport,
+    follow_text,
 };
 
-use super::{follow_text, policy::EARLY_OPEN, ranking::Affinity};
+use super::{
+    follows::{FollowRow, HomeFollows},
+    policy::EARLY_OPEN,
+    ranking::Affinity,
+};
 use crate::now_focus::Direction;
 
 /// One visible Carrier, a Channel that lists the Event: its Channel, the
@@ -143,6 +148,7 @@ pub struct EventCard {
     default: Option<Place>,
     shown: Place,
     sport: Option<Sport>,
+    followed: bool,
 }
 
 impl EventCard {
@@ -152,6 +158,7 @@ impl EventCard {
         event: &EventSummary,
         exclusions: &HashSet<String>,
         affinity: &Affinity,
+        follows: &HomeFollows,
         now: DateTime<Utc>,
     ) -> Option<Self> {
         let mut entries: Vec<Entry> = Vec::new();
@@ -199,6 +206,7 @@ impl EventCard {
         let shown = default
             .or_else(|| choose(&entries, affinity, None))
             .unwrap_or((0, 0));
+        let sides = event.sides().map(|sides| (sides.home(), sides.away()));
         Some(Self {
             event: event.clone(),
             starts_at,
@@ -206,7 +214,14 @@ impl EventCard {
             default,
             shown,
             sport: None,
+            followed: follows.follows_event(event.title(), sides),
         })
+    }
+
+    /// Whether the owner follows a side of the Event, or its title, as of
+    /// the Follows Home ranks from: the card is drawn with the mark.
+    pub fn followed(&self) -> bool {
+        self.followed
     }
 
     /// The Sport the owner's Hub guessed the Event to be, when it names
@@ -406,15 +421,19 @@ impl Default for ChipLines {
     }
 }
 
-/// What the Carrier sheet focuses: its close button or one member.
+/// What the Carrier sheet focuses: its close button, a Follow row by its
+/// slot, or one member.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CarrierFocus {
     Close,
+    Follow(usize),
     Member(ChannelId),
 }
 
-/// The open Carrier sheet of one Event. Focus is held by identity, so a
-/// rebuild cannot move it onto another feed.
+/// The open Carrier sheet of one Event. Focus on a member is held by
+/// identity, so a rebuild cannot move it onto another feed; focus on a
+/// Follow row is held by its slot, which names the same side or the title
+/// while the row is there.
 #[derive(Clone)]
 pub struct CarrierChooser {
     event: EventKey,
@@ -437,6 +456,18 @@ impl CarrierChooser {
         chooser
     }
 
+    /// Focuses the first Follow row that takes focus, else the close
+    /// button: a key that opens the sheet to follow never lands on a
+    /// member another press of it would tune.
+    pub(crate) fn open_on_follow(card: &EventCard, rows: &[FollowRow]) -> Self {
+        Self {
+            event: card.key().clone(),
+            focus: first_follow(rows, 0..rows.len())
+                .map_or(CarrierFocus::Close, CarrierFocus::Follow),
+            entry: Vec::new(),
+        }
+    }
+
     pub fn event(&self) -> &EventKey {
         &self.event
     }
@@ -445,19 +476,29 @@ impl CarrierChooser {
         &self.focus
     }
 
-    /// The focused entry and member, or none on the close button.
+    /// The focused entry and member, or none on the close button or a
+    /// Follow row.
     pub fn position(&self, card: &EventCard) -> Option<(usize, usize)> {
         match &self.focus {
-            CarrierFocus::Close => None,
+            CarrierFocus::Close | CarrierFocus::Follow(_) => None,
             CarrierFocus::Member(channel) => card.place(channel),
         }
     }
 
-    /// Places focus again after a rebuild: the same member, else the first
-    /// member of its entry, else the first member overall.
-    pub(crate) fn resolve(&mut self, card: &EventCard) {
-        let CarrierFocus::Member(channel) = &self.focus else {
-            return;
+    /// Places focus again after a rebuild or new Follows: a Follow row's
+    /// slot while it still takes focus, else the close button; the same
+    /// member, else the first member of its entry, else the first member
+    /// overall.
+    pub(crate) fn resolve(&mut self, card: &EventCard, rows: &[FollowRow]) {
+        let channel = match &self.focus {
+            CarrierFocus::Close => return,
+            CarrierFocus::Follow(slot) => {
+                if !rows.get(*slot).is_some_and(FollowRow::focusable) {
+                    self.focus = CarrierFocus::Close;
+                }
+                return;
+            }
+            CarrierFocus::Member(channel) => channel,
         };
         if let Some(place) = card.place(channel) {
             self.focus_place(card, place);
@@ -471,9 +512,20 @@ impl CarrierChooser {
         self.focus_place(card, (entry, 0));
     }
 
-    pub(crate) fn set_focus(&mut self, card: &EventCard, focus: CarrierFocus) -> bool {
+    pub(crate) fn set_focus(
+        &mut self,
+        card: &EventCard,
+        rows: &[FollowRow],
+        focus: CarrierFocus,
+    ) -> bool {
         match focus {
             CarrierFocus::Close => self.focus = CarrierFocus::Close,
+            CarrierFocus::Follow(slot) => {
+                if !rows.get(slot).is_some_and(FollowRow::focusable) {
+                    return false;
+                }
+                self.focus = CarrierFocus::Follow(slot);
+            }
             CarrierFocus::Member(channel) => {
                 let Some(place) = card.place(&channel) else {
                     return false;
@@ -484,15 +536,44 @@ impl CarrierChooser {
         true
     }
 
-    /// Up and Down move by drawn line, as `lines` places the chips: to the
-    /// same column on the next line of the entry, and past its first or
-    /// last line to the nearest line of the next entry, clamped to that
-    /// line's last chip. Left and Right move along an entry's chips. Up
-    /// from the first entry's first line reaches the close button.
-    pub(crate) fn arrow(&mut self, card: &EventCard, direction: Direction, lines: ChipLines) {
+    /// The order is the close button, the Follow rows that take focus top
+    /// to bottom, then the entries. Up and Down move by drawn line, as
+    /// `lines` places the chips: to the same column on the next line of the
+    /// entry, and past its first or last line to the nearest line of the
+    /// next entry, clamped to that line's last chip. Left and Right move
+    /// along an entry's chips, and do nothing on a Follow row. Up from the
+    /// first entry's first line reaches the last Follow row, else the close
+    /// button.
+    pub(crate) fn arrow(
+        &mut self,
+        card: &EventCard,
+        rows: &[FollowRow],
+        direction: Direction,
+        lines: ChipLines,
+    ) {
+        let above = |slot: usize| match last_follow(rows, 0..slot) {
+            Some(slot) => CarrierFocus::Follow(slot),
+            None => CarrierFocus::Close,
+        };
+        let below = |slot: usize| first_follow(rows, slot..rows.len());
         let Some((entry, member)) = self.position(card) else {
-            if direction == Direction::Down {
-                self.focus_place(card, (0, 0));
+            let slot = match self.focus {
+                CarrierFocus::Follow(slot) => slot,
+                _ => 0,
+            };
+            match (direction, &self.focus) {
+                (Direction::Up, CarrierFocus::Follow(_)) => self.focus = above(slot),
+                (Direction::Down, CarrierFocus::Close) => match below(0) {
+                    Some(slot) => self.focus = CarrierFocus::Follow(slot),
+                    None => self.focus_place(card, (0, 0)),
+                },
+                (Direction::Down, CarrierFocus::Follow(_)) => match below(slot + 1) {
+                    Some(slot) => self.focus = CarrierFocus::Follow(slot),
+                    None => self.focus_place(card, (0, 0)),
+                },
+                // A member no longer on the card.
+                (Direction::Down, CarrierFocus::Member(_)) => self.focus_place(card, (0, 0)),
+                _ => {}
             }
             return;
         };
@@ -513,7 +594,7 @@ impl CarrierChooser {
         let target = match direction {
             Direction::Up if line > 0 => at(entry, line - 1, column),
             Direction::Up if entry == 0 => {
-                self.focus = CarrierFocus::Close;
+                self.focus = above(rows.len());
                 return;
             }
             Direction::Up => at(entry - 1, last_line(entry - 1), column),
@@ -538,6 +619,16 @@ impl CarrierChooser {
             .map(|member| member.channel.id().clone())
             .collect();
     }
+}
+
+/// The first Follow row in `slots` that takes focus.
+fn first_follow(rows: &[FollowRow], mut slots: std::ops::Range<usize>) -> Option<usize> {
+    slots.find(|&slot| rows[slot].focusable())
+}
+
+/// The last Follow row in `slots` that takes focus.
+fn last_follow(rows: &[FollowRow], mut slots: std::ops::Range<usize>) -> Option<usize> {
+    slots.rfind(|&slot| rows[slot].focusable())
 }
 
 impl Debug for CarrierChooser {

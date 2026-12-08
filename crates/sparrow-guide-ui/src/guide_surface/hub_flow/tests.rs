@@ -757,6 +757,27 @@ fn save_sources(root: &Path, m3u: &str) {
     });
 }
 
+/// Follows `team` in the data directory at `root`, as an earlier run did.
+fn save_follows(root: &Path, team: &str) {
+    use sparrow_core::{FollowState, FollowTarget, FollowText};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let catalog = InstalledCatalog::prepare(root)
+            .unwrap()
+            .finish_open()
+            .await
+            .unwrap();
+        catalog.load_follows().await.unwrap();
+        let team = FollowTarget::Team(FollowText::stored(team).unwrap());
+        let written = catalog.set_follow(team, FollowState::Active, chrono::Utc::now());
+        assert_eq!(written.await, Ok(Durability::Durable));
+    });
+}
+
 fn save_hub(root: &Path, address: &str) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1055,7 +1076,15 @@ fn test_connection_checks_the_saved_hub_and_remove_needs_a_second_press(cx: &mut
 fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestAppContext) {
     const ALLOWED: &str = r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#;
     let fake = Fake::start("405 Method Not Allowed", "Allow: POST\r\n", ALLOWED);
-    let world = World::open(cx, FormFactor::Desktop, (1280., 720.), Some(&fake.address));
+    // One Event on a followed side, so the Follows' counts are not zero.
+    let alpha = crate::guide_surface::home_ui::tests::event("Alpha FC", "Beta FC", 5);
+    let world = World::open_on(cx, &[alpha.as_str()], false, |data| {
+        save_hub(data, &fake.address);
+        save_follows(data, "Alpha FC");
+    });
+    // Home builds once a host activates the catalog.
+    world.catalog.set_active(HubTestHost::ID, true);
+    world.wait_until(cx, |view| view.home.diagnostics().followed > 0);
     // What Copy diagnostics put on the clipboard, the Activity dump's Hub
     // fields and the Hub diagnostics themselves, as text.
     let report = |cx: &mut TestAppContext| {
@@ -1070,9 +1099,25 @@ fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestA
         let sports = world.view(cx, |view| view.home.diagnostics().sports);
         let hub = world.catalog.hub_diagnostics(sports);
         let text = format!("{shown}\n{}\n{hub:?}", hub.hub_fields());
-        for private in [fake.host(), "127.0.0.1", TOKEN] {
+        for private in [fake.host(), "127.0.0.1", TOKEN, "Alpha", "Beta"] {
             assert!(!text.contains(private), "{text}");
         }
+        // The followed Event is in For you as well as Next up.
+        let followed = world.view(cx, |view| view.home.diagnostics().followed);
+        assert_eq!(followed, 2);
+        let follows: Vec<_> = (shown.lines())
+            .filter(|line| line.starts_with("home.") || line.starts_with("follows."))
+            .collect();
+        assert_eq!(
+            follows,
+            [
+                "home.followed=2",
+                "follows.state=ready",
+                "follows.teams=1",
+                "follows.phrases=0",
+                "follows.records=1",
+            ]
+        );
         (shown, hub.hub_fields())
     };
 

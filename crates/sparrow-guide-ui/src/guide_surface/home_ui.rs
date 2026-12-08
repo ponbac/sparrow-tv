@@ -7,16 +7,16 @@ use chrono::{DateTime, TimeDelta, Utc};
 use gpui::{Context, Window};
 use sparrow_core::{CatalogAccess, ReceivedViewing, SportsFailure};
 use sparrow_hub_client::{Enriched, HubReceivedViewings, HubState};
-use sparrow_installed_catalog::WatchHistoryState;
+use sparrow_installed_catalog::{Durability, FollowsError, FollowsState, WatchHistoryState};
 use sparrow_tv_guide::{
     guide_screen::{ScreenKey, ToolbarFocus},
     home::{
-        HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeScreen, SportsRead, Viewed,
-        ViewedSubject,
+        FollowPress, HomeAction, HomeFocus, HomeFollows, HomeHistory, HomeJump, HomeRead,
+        HomeScreen, SportsRead, Viewed, ViewedSubject,
     },
 };
 
-use super::{GuideSurface, Layer};
+use super::{GuideSurface, Layer, Said};
 use crate::guide_view::{self, CarrierHit};
 
 /// The screen under the band's toolbar.
@@ -65,6 +65,22 @@ pub(super) fn toolbar_controls(
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// The words for a Follow edit that failed before the file was replaced.
+pub(super) const FOLLOW_NOT_SAVED: &str = "Couldn’t save that. Nothing changed.";
+/// The file was replaced but its directory sync failed.
+pub(super) const FOLLOW_UNCERTAIN: &str = "Changed for now. It may be lost after a restart.";
+/// The edit would add a record past the bound.
+pub(super) const FOLLOWS_FULL: &str = "This device’s Follows list is full.";
+
+/// Follows as Home reads them.
+pub(super) fn home_follows(state: &FollowsState) -> HomeFollows {
+    match state {
+        FollowsState::Loading => HomeFollows::Loading,
+        FollowsState::Ready(follows) => HomeFollows::ready(follows),
+        FollowsState::Off => HomeFollows::Off,
+    }
 }
 
 /// How long after this device's clock a received viewing may have ended
@@ -330,6 +346,27 @@ impl GuideSurface {
         self.home_action(action, window, cx);
     }
 
+    /// The remote's menu key and the desktop's `I`: opens the focused Event
+    /// card's sheet on its first Follow row. Only on Home's own screen, with
+    /// no sheet, editor or focused dock over it; elsewhere the key does
+    /// nothing. Returns whether a sheet opened. Both callers, `host_event`
+    /// and `shortcut`, return before a surface that is not activated gets
+    /// here.
+    pub(super) fn open_follow_sheet(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.editor_holds_keys()
+            || self.top_layer() != Layer::Screen
+            || self.shown != Shown::Home
+            || self.playback.dock_focused()
+            || !self.home.open_follow_sheet()
+        {
+            return false;
+        }
+        self.carrier_viewport.follow_focus();
+        self.sync_view(cx);
+        cx.notify();
+        true
+    }
+
     fn home_action(&mut self, action: HomeAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             HomeAction::None => {}
@@ -341,8 +378,73 @@ impl GuideSurface {
             HomeAction::Search => self.open_inline_search(false, window, cx),
             HomeAction::Update => self.open_sources_on_update(cx),
             HomeAction::Sources => self.open_sources(cx),
+            HomeAction::Follow(press) => self.follow(press, cx),
         }
         self.sync_view(cx);
+    }
+
+    /// Writes a Follow row's press: one edit pending at a time, and a press
+    /// on any Follow row while it is pending is ignored. The press holds
+    /// its target and the state wanted, so it finishes as pressed whatever
+    /// the sheet or the catalog do meanwhile. The catalog publishes the
+    /// outcome before it replies, so whichever of the two the surface sees
+    /// first, the reply ends the pending edit with the outcome on screen.
+    /// Its words name the Event whose sheet the press was made in, so they
+    /// show in that sheet and in no other.
+    fn follow(&mut self, press: FollowPress, cx: &mut Context<Self>) {
+        if self.follow_edit.is_some() {
+            return;
+        }
+        // A press is made in the open sheet, which stays open for it.
+        let about = self
+            .home
+            .chooser()
+            .map(|(chooser, _)| chooser.event().clone());
+        let Some(reply) = self.catalog.set_follow(press.target, press.want) else {
+            self.say(Some(Said::Follow(FOLLOW_NOT_SAVED, about)), cx);
+            return;
+        };
+        // An earlier edit's words no longer describe the row; other words
+        // stay.
+        if matches!(self.feedback, Some(Said::Follow(..))) {
+            self.say(None, cx);
+        }
+        self.follow_edit = Some(cx.spawn(async move |view, cx| {
+            let outcome = reply.await;
+            let _ = view.update(cx, |view, cx| {
+                view.follow_edit = None;
+                view.take_follows(cx);
+                let words = match outcome {
+                    // A landed edit says nothing: its press cleared any
+                    // earlier words.
+                    Ok(Ok(Durability::Durable)) => None,
+                    Ok(Ok(Durability::Uncertain)) => Some(FOLLOW_UNCERTAIN),
+                    Ok(Err(FollowsError::Full)) => Some(FOLLOWS_FULL),
+                    Ok(Err(_)) => Some(FOLLOW_NOT_SAVED),
+                    // The catalog worker stopped and dropped the edit: it
+                    // says nothing, and the row shows what the store holds.
+                    Err(_) => None,
+                };
+                // A reply with nothing to say draws nothing: the row was
+                // drawn when its Follows were taken.
+                if let Some(words) = words {
+                    view.say(Some(Said::Follow(words, about)), cx);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Gives Home the Follows the catalog now publishes: Home ranks from
+    /// them at once, or holds them under an open sheet. Follows that change
+    /// nothing Home shows, such as a reply's after its publication, cost no
+    /// redraw.
+    pub(super) fn take_follows(&mut self, cx: &mut Context<Self>) {
+        let follows = self.catalog.current_follows();
+        if self.home.set_follows(home_follows(&follows)) {
+            self.sync_view(cx);
+            cx.notify();
+        }
     }
 
     /// A press on Home: focus its target without revealing focus, then
@@ -588,13 +690,22 @@ pub(super) mod tests {
     };
 
     /// A status-first Event Channel name for a match `minutes` from now.
-    fn event(home: &str, away: &str, minutes: i64) -> String {
+    pub(in crate::guide_surface) fn event(home: &str, away: &str, minutes: i64) -> String {
         let now = Utc::now()
             .with_second(0)
             .unwrap()
             .with_nanosecond(0)
             .unwrap();
-        let starts = now + TimeDelta::minutes(minutes);
+        event_at(home, away, now + TimeDelta::minutes(minutes))
+    }
+
+    /// A status-first Event Channel name for a match at `starts`, to the
+    /// minute.
+    pub(in crate::guide_surface) fn event_at(
+        home: &str,
+        away: &str,
+        starts: chrono::DateTime<Utc>,
+    ) -> String {
         format!(
             "NEXT | {home} VS {away} | {} UTC",
             starts.format("%a %d %b %H:%M")
@@ -670,7 +781,11 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
         window: WindowHandle<GuideSurface>,
     ) -> Option<&'static str> {
-        window.update(cx, |view, _, _| view.feedback).unwrap()
+        window
+            .update(cx, |view, _, _| {
+                view.feedback.as_ref().map(|said| said.words())
+            })
+            .unwrap()
     }
 
     /// Shows Home from the Guide with the toolbar's Switch.
@@ -759,7 +874,7 @@ pub(super) mod tests {
         assert_eq!(
             fields,
             format!(
-                "screen=home home_state=ready home_rows=0,1,0,2,0 home_focus=home:watched:0 history={}",
+                "screen=home home_state=ready home_rows=0,1,0,2,0 home_focus=home:watched:0 history={} home_followed=0",
                 guide.home.history
             )
         );
@@ -1642,7 +1757,7 @@ pub(super) mod tests {
 
     /// Where the element of a debug selector was painted, in window pixels.
     /// GPUI records it only where its debug assertions are on.
-    fn painted_bounds(
+    pub(in crate::guide_surface) fn painted_bounds(
         cx: &mut TestAppContext,
         window: WindowHandle<GuideSurface>,
         selector: String,
@@ -1964,7 +2079,8 @@ pub(super) mod tests {
         let layout = view.layout(window);
         let sheet = layout.region(layout.m.sheet);
         let (_, card) = view.home.chooser()?;
-        crate::guide_view::carrier_sheet_hit(sheet, card, &view.carrier_viewport, point)
+        let follows = view.home.sheet_follows()?;
+        crate::guide_view::carrier_sheet_hit(sheet, card, &follows, &view.carrier_viewport, point)
     }
 
     #[gpui::test]
@@ -2036,7 +2152,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_carrier_sheets_cut_entry_is_drawn_and_takes_a_press(cx: &mut TestAppContext) {
         let (window, _catalog, mut commands) =
-            surface_taking_tunes_on(cx, FormFactor::Desktop, (1920., 1000.), &many_services());
+            surface_taking_tunes_on(cx, FormFactor::Desktop, (1920., 1015.), &many_services());
         open_carriers(cx, window, 0);
         let (last, channel, unit, sheet_bottom, at) = window
             .update(cx, |view, window, _| {
@@ -2353,7 +2469,7 @@ pub(super) mod tests {
             .unwrap();
     }
 
-    const LINEAR: &str = "XYZ SE";
+    pub(in crate::guide_surface) const LINEAR: &str = "XYZ SE";
 
     /// [`events`], and an ordinary Channel in two Quality Variants.
     fn with_watched_channel() -> Vec<(String, String)> {
@@ -2382,7 +2498,10 @@ pub(super) mod tests {
     /// Watch History names the ordinary Channel; waits for Watched before
     /// to find it through the catalog worker. Its card is drawn by the
     /// surface's own repaint.
-    fn watch_orbit(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+    pub(in crate::guide_surface) fn watch_orbit(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) {
         window
             .update(cx, |view, _, cx| {
                 view.home.set_history(viewed(LINEAR, "Orbit One"));
@@ -2394,7 +2513,7 @@ pub(super) mod tests {
         });
     }
 
-    const WATCHED: HomeFocus = HomeFocus::Card {
+    pub(in crate::guide_surface) const WATCHED: HomeFocus = HomeFocus::Card {
         row: HomeRow::Watched,
         index: 0,
     };

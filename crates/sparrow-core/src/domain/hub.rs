@@ -10,8 +10,13 @@ use serde::{Serialize, Serializer};
 use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
+mod follows;
 mod received;
 
+pub use follows::{
+    Follow, FollowEditError, FollowGroup, FollowStamp, FollowState, FollowSubject, FollowTarget,
+    FollowText, Follows, HubMark, Offer, Revision, SportId, follow_text,
+};
 pub use received::{ReceivedSubject, ReceivedViewing};
 
 /// A Sport: the kind of sport a Hub's model guessed an Event to be. It is a

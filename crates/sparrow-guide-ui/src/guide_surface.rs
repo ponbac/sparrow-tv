@@ -11,7 +11,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use sparrow_core::{
-    CatalogStatus, ChannelGroupView, ChannelIcon, CoreError, GuideWindowChannel, Page,
+    CatalogStatus, ChannelGroupView, ChannelIcon, CoreError, EventKey, GuideWindowChannel, Page,
 };
 use sparrow_hub_client::HubState;
 use sparrow_tv_guide::{
@@ -21,7 +21,9 @@ use sparrow_tv_guide::{
         GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GroupVisibilityChange, GuideMode, GuideRead,
         GuideScreen, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ScreenNotice, ToolbarFocus,
     },
-    home::{HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState},
+    home::{
+        CarrierPosition, HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState,
+    },
     now_focus::{Direction, NowFocus},
     preview::{DescriptionPage, PreviewProgramme},
     search::{SearchDebounce, SearchView},
@@ -37,6 +39,8 @@ use crate::{
     search_flow::{SearchEffect, SearchFlow},
 };
 
+#[cfg(test)]
+mod follows_tests;
 mod home_ui;
 mod hub_flow;
 mod input;
@@ -56,6 +60,36 @@ use source_flow::SourceFlow;
 const PREVIEW_DWELL: Duration = Duration::from_millis(300);
 const FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
 const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_millis(2500);
+
+/// Words the surface shows for the feedback's time. One message shows at
+/// a time, the newest: words set later replace whatever showed.
+#[derive(PartialEq)]
+pub(super) enum Said {
+    /// Shown in the toast.
+    Plain(&'static str),
+    /// A Follow edit's words, with the Event whose sheet the press was made
+    /// in: shown in that Event's sheet line while its sheet is open, and in
+    /// the toast otherwise.
+    Follow(&'static str, Option<EventKey>),
+}
+
+impl Said {
+    pub(super) fn words(&self) -> &'static str {
+        match self {
+            Self::Plain(words) | Self::Follow(words, _) => words,
+        }
+    }
+}
+
+impl std::fmt::Debug for Said {
+    /// The words, which are the app's own; never the Event.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain(words) => write!(formatter, "Plain({words:?})"),
+            Self::Follow(words, _) => write!(formatter, "Follow({words:?})"),
+        }
+    }
+}
 
 /// Allowlisted Guide and Home diagnostics: indexes, counts and names from
 /// fixed sets, never Event, service, Channel or Watch History text.
@@ -157,6 +191,55 @@ impl HubDiagnostics {
     }
 }
 
+/// What this device's Follows hold, for diagnostics: whether they could be
+/// read, and how many there are. Never a Follow's text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FollowsDiagnostics {
+    /// `loading`, `ready` or `off`.
+    pub state: &'static str,
+    /// Active team Follows.
+    pub teams: usize,
+    /// Active title Follows.
+    pub phrases: usize,
+    /// Records kept, removed Follows among them.
+    pub records: usize,
+}
+
+impl FollowsDiagnostics {
+    pub(crate) fn of(follows: &sparrow_installed_catalog::FollowsState) -> Self {
+        use sparrow_installed_catalog::FollowsState;
+        let (state, follows) = match follows {
+            FollowsState::Loading => ("loading", None),
+            FollowsState::Ready(follows) => ("ready", Some(follows)),
+            FollowsState::Off => ("off", None),
+        };
+        Self {
+            state,
+            teams: follows.map_or(0, |follows| follows.active_teams().count()),
+            phrases: follows.map_or(0, |follows| follows.active_phrases().count()),
+            records: follows.map_or(0, |follows| follows.records().len()),
+        }
+    }
+
+    /// The Follows fields of the Shield Activity dump.
+    pub fn follows_fields(&self) -> String {
+        format!(
+            "follows={} follows_teams={} follows_phrases={} follows_records={}",
+            self.state, self.teams, self.phrases, self.records,
+        )
+    }
+
+    /// The Follows lines of Copy diagnostics.
+    fn lines(&self) -> [String; 4] {
+        [
+            format!("follows.state={}", self.state),
+            format!("follows.teams={}", self.teams),
+            format!("follows.phrases={}", self.phrases),
+            format!("follows.records={}", self.records),
+        ]
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct WorkflowDiagnostics {
     pub search: SearchView,
@@ -196,11 +279,12 @@ impl GuideDiagnostics {
     pub fn home_fields(&self) -> String {
         let rows = self.home.rows.map(|count| count.to_string()).join(",");
         format!(
-            "screen={} home_state={} home_rows={rows} home_focus={} history={}",
+            "screen={} home_state={} home_rows={rows} home_focus={} history={} home_followed={}",
             self.screen,
             self.home.state.name(),
             home_focus_name(&self.home),
             self.home.history,
+            self.home.followed,
         )
     }
 
@@ -215,8 +299,11 @@ impl GuideDiagnostics {
 /// not its index, because empty rows are not drawn.
 fn home_focus_name(home: &HomeDiagnostics) -> String {
     match (home.carriers, home.focus) {
-        (Some(Some((entry, member))), _) => format!("home:carriers:{entry}:{member}"),
-        (Some(None), _) => "home:carriers:close".to_owned(),
+        (Some(CarrierPosition::Member(entry, member)), _) => {
+            format!("home:carriers:{entry}:{member}")
+        }
+        (Some(CarrierPosition::Follow(slot)), _) => format!("home:carriers:follow:{slot}"),
+        (Some(CarrierPosition::Close), _) => "home:carriers:close".to_owned(),
         (None, HomeFocus::None) => "home:none".to_owned(),
         (None, HomeFocus::Toolbar(control)) => {
             let control = match control {
@@ -245,6 +332,7 @@ impl Default for GuideDiagnostics {
                 history: HomeHistory::Loading.name(),
                 channel: None,
                 sports: 0,
+                followed: 0,
             },
             mode: GuideMode::Now,
             focus: None,
@@ -306,7 +394,7 @@ pub struct GuideSurface {
     status_revision: Option<u64>,
     /// The M3U Source or the EPG Source is refreshing.
     sources_refreshing: bool,
-    feedback: Option<&'static str>,
+    feedback: Option<Said>,
     group_dwell: Option<Task<()>>,
     preview_dwell: Option<Task<()>>,
     feedback_timeout: Option<Task<()>>,
@@ -333,6 +421,9 @@ pub struct GuideSurface {
     _hub_updates: Task<()>,
     /// The one timer Home's Sports reads wait on, and the moment it ends.
     sports_timer: Option<(Instant, Task<()>)>,
+    _follows_updates: Task<()>,
+    /// The one Follow edit pending, until its reply.
+    follow_edit: Option<Task<()>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -539,9 +630,20 @@ impl GuideSurface {
                 }
             }
         });
+        let mut follows = catalog.follows();
+        let follows_state = follows.borrow_and_update().clone();
+        let follows_updates = cx.spawn(async move |view, cx| {
+            while follows.changed().await.is_ok() {
+                follows.mark_unchanged();
+                if view.update(cx, |view, cx| view.take_follows(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         let mut hub_states = catalog.hub_state();
         let hub = hub_states.borrow_and_update().clone();
         let mut home = HomeScreen::new(now.to_utc());
+        home.set_follows(home_ui::home_follows(&follows_state));
         // What an earlier run kept ranks from the first Home when the Hub
         // has read it by now; read later, it waits for Home's next rebuild,
         // as a page does.
@@ -627,6 +729,8 @@ impl GuideSurface {
             hub,
             _hub_updates: hub_updates,
             sports_timer: None,
+            _follows_updates: follows_updates,
+            follow_edit: None,
         }
     }
 
@@ -1010,6 +1114,8 @@ impl GuideSurface {
                     && self.shown == Shown::Guide
                 {
                     self.guide_tune(true, cx);
+                } else if matches!(key, HostKey::Menu) && !held {
+                    self.open_follow_sheet(cx);
                 }
             }
             HostEvent::Edited { generation, edit } => {
@@ -1054,8 +1160,13 @@ impl GuideSurface {
         Some(target)
     }
 
+    /// Whether an open text editor holds the keys a screen would take.
+    fn editor_holds_keys(&self) -> bool {
+        self.active_editor.is_some() || self.source_editor_open()
+    }
+
     fn press(&mut self, key: ScreenKey, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_editor.is_some() || self.source_editor_open() {
+        if self.editor_holds_keys() {
             return;
         }
         if self.activation.is_none() {
@@ -1269,9 +1380,22 @@ impl GuideSurface {
         Some("Couldn’t save channel groups.")
     }
 
+    /// Shows what a key or a press had to say, or clears what the last one
+    /// said. A Follow edit's words were said by its write, not by a key, so
+    /// a key with nothing to say leaves them their time; a key with
+    /// something to say replaces them.
     fn show_feedback(&mut self, feedback: Option<&'static str>, cx: &mut Context<Self>) {
-        self.feedback = feedback;
-        self.feedback_timeout = self.feedback.map(|_| {
+        if feedback.is_none() && matches!(self.feedback, Some(Said::Follow(..))) {
+            return;
+        }
+        self.say(feedback.map(Said::Plain), cx);
+    }
+
+    /// Shows `said` for the feedback's time in place of whatever showed, or
+    /// clears what showed.
+    fn say(&mut self, said: Option<Said>, cx: &mut Context<Self>) {
+        self.feedback = said;
+        self.feedback_timeout = self.feedback.is_some().then(|| {
             cx.spawn(async |view, cx| {
                 cx.background_executor().timer(FEEDBACK_DURATION).await;
                 let _ = view.update(cx, |view, cx| {
@@ -1280,6 +1404,23 @@ impl GuideSurface {
                 });
             })
         });
+    }
+
+    /// The open Event sheet's line, when what shows is that Event's own
+    /// Follow words.
+    fn sheet_words(&self) -> Option<&'static str> {
+        let (chooser, _) = self.home.chooser().filter(|_| self.carrier_sheet_open())?;
+        match &self.feedback {
+            Some(Said::Follow(words, Some(about))) if about == chooser.event() => Some(words),
+            _ => None,
+        }
+    }
+
+    /// What the toast says: whatever shows, unless the open sheet's line
+    /// says it.
+    fn toast(&self) -> Option<&'static str> {
+        let said = self.feedback.as_ref()?;
+        self.sheet_words().is_none().then(|| said.words())
     }
 
     fn sync_view(&mut self, cx: &mut Context<Self>) {
@@ -1874,6 +2015,8 @@ impl Render for GuideSurface {
             .is_some_and(|pocket| pocket.mode == guide_view::PocketMode::Watch);
         let guide_area = layout.region(layout.m.guide);
         let sheet_area = layout.region(layout.m.sheet);
+        let carrier_follows = self.home.sheet_follows();
+        let sheet_words = self.sheet_words();
         // A Pocket region lays out from its own corner; TV and Desktop fill the window.
         let in_area = |area: guide_view::Layout, content: Div| {
             if pocket { area.place(content) } else { content }
@@ -2142,9 +2285,12 @@ impl Render for GuideSurface {
                     .children(
                         guide_view::carrier_sheet(
                             sheet_area,
-                            self.home.chooser().filter(|_| self.carrier_sheet_open()),
+                            (self.home.chooser().filter(|_| self.carrier_sheet_open()))
+                                .zip(carrier_follows.as_ref())
+                                .map(|((chooser, card), follows)| (chooser, card, follows)),
                             &mut self.carrier_viewport,
                             self.now.to_utc(),
+                            sheet_words,
                         )
                         .map(|sheet| in_area(sheet_area, sheet)),
                     )
@@ -2153,9 +2299,14 @@ impl Render for GuideSurface {
                             .map(|sheet| in_area(sheet_area, sheet)),
                     )
                     .children(search.map(|search| in_area(sheet_area, search)))
-                    .when_some(self.feedback, |surface, message| {
+                    .when_some(self.toast(), |surface, message| {
                         // Pocket keeps feedback off the native picture, above the bottom chrome.
-                        let toast = div().absolute().right(px(20.));
+                        // It is never wider than the window less its margins, and
+                        // takes no width in a window narrower than them.
+                        let toast = div()
+                            .absolute()
+                            .right(px(20.))
+                            .max_w(px((layout.width * layout.unit - 40.).max(0.)));
                         let toast = if pocket {
                             let [_, top, _, height] = layout.m.safe;
                             toast.bottom(px((layout.height - top - height + 132.) * layout.unit))
@@ -2164,6 +2315,7 @@ impl Render for GuideSurface {
                         };
                         surface.child(
                             toast
+                                .debug_selector(|| "feedback".into())
                                 .rounded(px(8.))
                                 .bg(rgb(0x22324f))
                                 .text_color(rgb(0xeef3f8))
@@ -2563,7 +2715,11 @@ mod watch_history_tests {
         cx: &mut TestAppContext,
         window: WindowHandle<GuideSurface>,
     ) -> Option<&'static str> {
-        window.update(cx, |view, _, _| view.feedback).unwrap()
+        window
+            .update(cx, |view, _, _| {
+                view.feedback.as_ref().map(|said| said.words())
+            })
+            .unwrap()
     }
 
     /// A window position in the Sources sheet, from a point in sheet units.
