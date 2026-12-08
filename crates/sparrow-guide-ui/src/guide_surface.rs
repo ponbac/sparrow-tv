@@ -70,10 +70,20 @@ const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_millis(2500);
 pub(super) enum Said {
     /// Shown in the toast.
     Plain(&'static str),
-    /// A Follow edit's words, with the Event whose sheet the press was made
-    /// in: shown in that Event's sheet line while its sheet is open, and in
-    /// the toast otherwise.
-    Follow(&'static str, Option<EventKey>),
+    /// A Follow edit's words, with where its press was made: shown in that
+    /// sheet's own line while that same sheet is open, and in the toast
+    /// otherwise.
+    Follow(&'static str, FollowOrigin),
+}
+
+/// Where a Follow press was made, passed with the write rather than read
+/// back from whatever is open when its reply comes.
+#[derive(Clone, PartialEq)]
+pub(super) enum FollowOrigin {
+    /// The sheet of this Event, wherever it opens again.
+    Event(EventKey),
+    /// This opening of the list of Follows, and no later one.
+    List(u64),
 }
 
 impl Said {
@@ -431,6 +441,9 @@ pub struct GuideSurface {
     _follows_updates: Task<()>,
     /// The one Follow edit pending, until its reply.
     follow_edit: Option<Task<()>>,
+    /// How many times the list of Follows has opened, so a press's words
+    /// name the opening it was made in.
+    follows_openings: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -740,6 +753,7 @@ impl GuideSurface {
             follows: follows_state,
             _follows_updates: follows_updates,
             follow_edit: None,
+            follows_openings: 0,
         }
     }
 
@@ -1422,16 +1436,30 @@ impl GuideSurface {
     fn sheet_words(&self) -> Option<&'static str> {
         let (chooser, _) = self.home.chooser().filter(|_| self.carrier_sheet_open())?;
         match &self.feedback {
-            Some(Said::Follow(words, Some(about))) if about == chooser.event() => Some(words),
+            Some(Said::Follow(words, FollowOrigin::Event(about))) if about == chooser.event() => {
+                Some(words)
+            }
             _ => None,
         }
     }
 
-    /// What the toast says: whatever shows, unless the open sheet's line
+    /// The open list's line, when what shows is the words of a press made
+    /// in this same opening of it.
+    fn follows_words(&self) -> Option<&'static str> {
+        let opening = self.follows_opening()?;
+        match &self.feedback {
+            Some(Said::Follow(words, FollowOrigin::List(about))) if *about == opening => {
+                Some(words)
+            }
+            _ => None,
+        }
+    }
+
+    /// What the toast says: whatever shows, unless an open sheet's line
     /// says it.
     fn toast(&self) -> Option<&'static str> {
         let said = self.feedback.as_ref()?;
-        self.sheet_words().is_none().then(|| said.words())
+        (self.sheet_words().is_none() && self.follows_words().is_none()).then(|| said.words())
     }
 
     fn sync_view(&mut self, cx: &mut Context<Self>) {

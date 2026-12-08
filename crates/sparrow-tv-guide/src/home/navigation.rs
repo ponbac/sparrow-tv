@@ -1,6 +1,6 @@
 //! Keys, pointer focus and scrolling on Home.
 
-use sparrow_core::{CatalogGeneration, ChannelId};
+use sparrow_core::{CatalogGeneration, ChannelId, EventKey};
 
 use super::{
     CarrierChooser, CarrierFocus, ChipLines, Content, FollowPress, HomeCard, HomeRow, HomeRowView,
@@ -84,7 +84,12 @@ pub enum HomeAction {
     Update,
     Sources,
     /// Activate on a Follow row: write this edit. The sheet stays open.
-    Follow(FollowPress),
+    /// `event` is the Event whose sheet the press was made in, so what the
+    /// write has to say can be shown there and nowhere else.
+    Follow {
+        press: FollowPress,
+        event: EventKey,
+    },
 }
 
 /// The keys that move focus further than an arrow does.
@@ -500,9 +505,13 @@ impl HomeScreen {
             ScreenKey::Activate => {
                 let focus = chooser.focus().clone();
                 if let CarrierFocus::Follow(slot) = focus {
-                    return (rows.rows().get(slot))
-                        .and_then(|row| row.press())
-                        .map_or(HomeAction::None, HomeAction::Follow);
+                    return (rows.rows().get(slot)).and_then(|row| row.press()).map_or(
+                        HomeAction::None,
+                        |press| HomeAction::Follow {
+                            press,
+                            event: chooser.event().clone(),
+                        },
+                    );
                 }
                 self.close_chooser();
                 match (focus, self.generation) {

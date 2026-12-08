@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Datelike, FixedOffset, TimeDelta, Utc};
 use chrono_tz::Europe::Stockholm;
-use sparrow_core::{CatalogAccess, FollowState, FollowTarget, FollowText, Follows};
+use sparrow_core::{CatalogAccess, EventKey, FollowState, FollowTarget, FollowText, Follows};
 use sparrow_tv_guide::{
     guide_screen::{ScreenKey, ToolbarFocus},
     home::{
@@ -173,6 +173,11 @@ fn arrow(home: &mut HomeScreen, direction: Direction) {
 
 fn sheet_focus(home: &HomeScreen) -> CarrierFocus {
     home.chooser().unwrap().0.focus().clone()
+}
+
+/// The Event whose sheet is open.
+fn sheet_event(home: &HomeScreen) -> EventKey {
+    home.chooser().unwrap().0.event().clone()
 }
 
 fn sheet(home: &HomeScreen) -> SheetFollows {
@@ -437,18 +442,24 @@ async fn the_sheet_offers_each_side_home_then_away_and_reads_the_newest_follows(
     // sheet open. The row waits for the store: it is never optimistic.
     assert_eq!(
         press(&mut home, ScreenKey::Activate),
-        HomeAction::Follow(FollowPress {
-            target: team("Beta FC"),
-            want: FollowState::Removed,
-        })
+        HomeAction::Follow {
+            press: FollowPress {
+                target: team("Beta FC"),
+                want: FollowState::Removed,
+            },
+            event: sheet_event(&home),
+        }
     );
     arrow(&mut home, Direction::Up);
     assert_eq!(
         press(&mut home, ScreenKey::Activate),
-        HomeAction::Follow(FollowPress {
-            target: team("Alpha FC"),
-            want: FollowState::Active,
-        })
+        HomeAction::Follow {
+            press: FollowPress {
+                target: team("Alpha FC"),
+                want: FollowState::Active,
+            },
+            event: sheet_event(&home),
+        }
     );
     assert!(home.chooser().is_some());
     assert_eq!(rows(&home)[0], (side("Alpha FC"), "follow"));
@@ -645,10 +656,13 @@ async fn unfollowing_the_only_reason_a_card_is_on_home_keeps_its_sheet_until_it_
     assert!(home.open_follow_sheet());
     assert_eq!(
         press(&mut home, ScreenKey::Activate),
-        HomeAction::Follow(FollowPress {
-            target: team("Far FC"),
-            want: FollowState::Removed,
-        })
+        HomeAction::Follow {
+            press: FollowPress {
+                target: team("Far FC"),
+                want: FollowState::Removed,
+            },
+            event: sheet_event(&home),
+        }
     );
     home.set_follows(following(&[]));
     home.set_clock(now + TimeDelta::minutes(1), UTC);
@@ -762,7 +776,7 @@ async fn debug_output_and_diagnostics_hold_no_follow_text() {
     assert!(home.open_follow_sheet());
     let sheet = sheet(&home);
     let action = press(&mut home, ScreenKey::Activate);
-    assert!(matches!(action, HomeAction::Follow(_)));
+    assert!(matches!(action, HomeAction::Follow { .. }));
     let diagnostics = home.diagnostics();
     assert_eq!(diagnostics.carriers, Some(CarrierPosition::Follow(0)));
     assert!(diagnostics.followed >= 2);

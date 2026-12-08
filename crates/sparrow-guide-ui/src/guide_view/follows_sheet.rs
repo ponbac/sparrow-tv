@@ -173,6 +173,11 @@ pub(crate) fn name_selector(row: usize) -> String {
     format!("follows-row-name-{row}")
 }
 
+/// The debug selector of row `row`'s " · Removed".
+pub(crate) fn removed_selector(row: usize) -> String {
+    format!("follows-row-removed-{row}")
+}
+
 /// The open sheet as it is drawn.
 pub(in super::super) struct FollowsSheet<'a> {
     pub(in super::super) list: &'a FollowsList,
@@ -235,6 +240,7 @@ pub(in super::super) fn render(
                         .text(SAIRA, 21., 28., 700.)
                         .flex_none()
                         .text_color(ink)
+                        .debug_selector(move || removed_selector(row))
                         .child(REMOVED),
                 )
             });

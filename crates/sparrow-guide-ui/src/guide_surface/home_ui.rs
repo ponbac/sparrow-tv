@@ -1,7 +1,7 @@
 //! Home beside the Guide: which screen is shown, Home's keys, pointer and
 //! actions, its reads, and Watch History as it ranks it.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui::{Context, Window};
@@ -16,7 +16,7 @@ use sparrow_tv_guide::{
     },
 };
 
-use super::{GuideSurface, Layer, Said};
+use super::{FollowOrigin, GuideSurface, Layer, Said};
 use crate::guide_view::{self, CarrierHit};
 
 /// The screen under the band's toolbar.
@@ -378,7 +378,9 @@ impl GuideSurface {
             HomeAction::Search => self.open_inline_search(false, window, cx),
             HomeAction::Update => self.open_sources_on_update(cx),
             HomeAction::Sources => self.open_sources(cx),
-            HomeAction::Follow(press) => self.follow(press, cx),
+            HomeAction::Follow { press, event } => {
+                self.follow(press, FollowOrigin::Event(event), cx);
+            }
         }
         self.sync_view(cx);
     }
@@ -389,17 +391,17 @@ impl GuideSurface {
     /// the sheet or the catalog do meanwhile. The catalog publishes the
     /// outcome before it replies, so whichever of the two the surface sees
     /// first, the reply ends the pending edit with the outcome on screen.
-    /// Its words name the Event whose sheet the press was made in, so they
-    /// show in that sheet and in no other.
-    fn follow(&mut self, press: FollowPress, cx: &mut Context<Self>) {
+    /// Its words name `about`, the sheet the press was made in, which each
+    /// caller passes, so they show in that sheet and in no other.
+    pub(super) fn follow(
+        &mut self,
+        press: FollowPress,
+        about: FollowOrigin,
+        cx: &mut Context<Self>,
+    ) {
         if self.follow_edit.is_some() {
             return;
         }
-        // A press is made in the open sheet, which stays open for it.
-        let about = self
-            .home
-            .chooser()
-            .map(|(chooser, _)| chooser.event().clone());
         let Some(reply) = self.catalog.set_follow(press.target, press.want) else {
             self.say(Some(Said::Follow(FOLLOW_NOT_SAVED, about)), cx);
             return;
@@ -439,8 +441,26 @@ impl GuideSurface {
     /// at once, or holds them under an open sheet, and the Sources sheet's
     /// Follows section reads them. Follows that change nothing either
     /// shows, such as a reply's after its publication, cost no redraw.
+    ///
+    /// While the list of Follows is open, Home is held with the Follows it
+    /// had, so nothing moves behind the list as its rows are pressed; the
+    /// list's close gives them to Home. Only the list redraws, and only
+    /// when a row reads otherwise.
     pub(super) fn take_follows(&mut self, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.follows, self.catalog.current_follows());
+        if let Some(list) = self.follows_list() {
+            match (&before, &self.follows) {
+                // The same publication again reads alike without a look.
+                (FollowsState::Ready(before), FollowsState::Ready(after))
+                    if Arc::ptr_eq(before, after) || list.reads_alike(before, after) => {}
+                (_, FollowsState::Ready(_)) => cx.notify(),
+                // A ready list never goes back to loading or off; were it
+                // to, the list has nothing to read and closes.
+                _ => self.close_follows(cx),
+            }
+            return;
+        }
+        self.retire_closed_follows_focus();
         let section = |follows| guide_view::FollowsSection::of(follows);
         let sources = self.sources_sheet_open() && section(&before) != section(&self.follows);
         if self.home.set_follows(home_follows(&self.follows)) {

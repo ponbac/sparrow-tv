@@ -55,6 +55,7 @@ pub(crate) use follows_sheet::tests::assert_lines_fit as assert_follows_lines_fi
 pub(crate) use follows_sheet::{
     EMPTY_SELECTOR as FOLLOWS_EMPTY_LINE, LINE_SELECTOR as FOLLOWS_SHEET_LINE,
     LIST_SELECTOR as FOLLOWS_LIST, SHEET_SELECTOR as FOLLOWS_SHEET,
+    name_selector as follows_name_selector, removed_selector as follows_removed_selector,
     row_selector as follows_row_selector,
 };
 pub(super) use follows_sheet::{
