@@ -346,23 +346,25 @@ impl GuideSurface {
         self.home_action(action, window, cx);
     }
 
-    /// The remote's menu key and the desktop's `I`: opens the focused Event
-    /// card's sheet on its first Follow row. Only on Home's own screen, with
-    /// no sheet, editor or focused dock over it; elsewhere the key does
-    /// nothing. Returns whether a sheet opened. Both callers, `host_event`
-    /// and `shortcut`, return before a surface that is not activated gets
-    /// here.
+    /// The remote's menu key, the desktop's `I` and a held OK: opens the
+    /// focused Event card's sheet on its first Follow row. Only on an
+    /// activated surface's Home, on its own screen with nothing over it;
+    /// elsewhere the key does nothing. Returns whether a sheet opened.
     pub(super) fn open_follow_sheet(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.editor_holds_keys()
-            || self.top_layer() != Layer::Screen
-            || self.shown != Shown::Home
-            || self.playback.dock_focused()
-            || !self.home.open_follow_sheet()
-        {
+        if self.activation.is_none() || !self.keys_on_home() || !self.home.open_follow_sheet() {
             return false;
         }
         self.follow_sheet_opened(cx);
         true
+    }
+
+    /// Whether keys reach Home's own screen: shown, with no sheet, editor
+    /// or focused dock over it.
+    pub(super) fn keys_on_home(&self) -> bool {
+        !self.editor_holds_keys()
+            && self.top_layer() == Layer::Screen
+            && self.shown == Shown::Home
+            && !self.playback.dock_focused()
     }
 
     /// A secondary press on the desktop: on an Event card on Home it opens

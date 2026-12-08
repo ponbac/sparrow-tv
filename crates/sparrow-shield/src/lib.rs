@@ -550,15 +550,10 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeHostK
     action: i32,
     modifiers: i32,
     repeat: i32,
+    canceled: jboolean,
 ) {
-    if action == 0 {
-        enqueue_activity(
-            id,
-            HostEvent::Key {
-                key: activity::host_key(code, modifiers),
-                held: repeat > 0,
-            },
-        );
+    if let Some(event) = activity::host_key_event(code, action, modifiers, repeat, canceled) {
+        enqueue_activity(id, event);
     }
 }
 

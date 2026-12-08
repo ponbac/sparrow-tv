@@ -8,8 +8,8 @@ use std::{
 use gpui::{App, Window};
 use sparrow_core::ChannelDirection;
 use sparrow_guide_ui::{
-    ClipboardTarget, DraftField, DraftForm, FormFactor, GuideHost, HostKey, Insets, TextEditorHost,
-    UpdateSnapshot,
+    ClipboardTarget, DraftField, DraftForm, FormFactor, GuideHost, HostEvent, HostKey, Insets,
+    TextEditorHost, UpdateSnapshot,
 };
 use sparrow_installed_catalog::SavedSourceLocations;
 use sparrow_tv_guide::{now_focus::Direction, setup::SetupField};
@@ -230,7 +230,7 @@ const MODIFIERS: i32 = 0x770ff;
 /// Android's `META_ALT_ON`, `META_CTRL_ON` and `META_META_ON`.
 const ALT_CTRL_META: i32 = 0x02 | 0x1000 | 0x10000;
 
-pub(super) const fn host_key(code: i32, modifiers: i32) -> HostKey {
+const fn host_key(code: i32, modifiers: i32) -> HostKey {
     match code {
         // A Guide shortcut navigates nothing here. It is still another key,
         // so it ends a first press that waits for its confirmation.
@@ -254,9 +254,63 @@ pub(super) const fn host_key(code: i32, modifiers: i32) -> HostKey {
     }
 }
 
+/// A routed key as the surface takes it. Android's `action` is 0 for down
+/// and 1 for up; a down with a repeat count is a held key's repeat.
+pub(super) const fn host_key_event(
+    code: i32,
+    action: i32,
+    modifiers: i32,
+    repeat: i32,
+    canceled: bool,
+) -> Option<HostEvent> {
+    let key = host_key(code, modifiers);
+    match action {
+        0 => Some(HostEvent::Key {
+            key,
+            held: repeat > 0,
+        }),
+        // An Up ends the key that went down: Enter let go with Shift held
+        // is the plain Enter's release. A modified key acts on nothing, so
+        // that release is canceled.
+        1 => {
+            let plain = host_key(code, 0);
+            let modified = matches!(key, HostKey::Other) && !matches!(plain, HostKey::Other);
+            Some(HostEvent::KeyUp {
+                key: plain,
+                canceled: canceled || modified,
+            })
+        }
+        _ => None,
+    }
+}
+
 // This crate builds only for Android, so its tests never run on the host.
-// The check that the menu key reaches the surface fails the build instead.
-const _: () = assert!(matches!(host_key(82, 0), HostKey::Menu));
+// The checks that the remote's presses, holds and releases reach the
+// surface as it reads them fail the build instead. A constant cannot run
+// `HostEvent`'s destructor, so each event is forgotten.
+macro_rules! routes {
+    ($code:literal, $action:literal, $modifiers:literal, $repeat:literal, $canceled:literal => $event:pat) => {{
+        let event = host_key_event($code, $action, $modifiers, $repeat, $canceled);
+        assert!(matches!(event, $event));
+        std::mem::forget(event);
+    }};
+}
+const _: () = {
+    use HostEvent::{Key, KeyUp};
+    use HostKey::{Activate, Menu};
+    routes!(82, 0, 0, 0, false => Some(Key { key: Menu, held: false }));
+    routes!(23, 0, 0, 0, false => Some(Key { key: Activate, held: false }));
+    routes!(23, 0, 0, 1, false => Some(Key { key: Activate, held: true }));
+    routes!(23, 1, 0, 0, false => Some(KeyUp { key: Activate, canceled: false }));
+    routes!(23, 1, 0, 0, true => Some(KeyUp { key: Activate, canceled: true }));
+    routes!(66, 0, 0, 0, false => Some(Key { key: Activate, held: false }));
+    routes!(66, 1, 0, 0, false => Some(KeyUp { key: Activate, canceled: false }));
+    // Shift (META_SHIFT_ON) came down during a plain Enter's press.
+    routes!(66, 1, 1, 0, false => Some(KeyUp { key: Activate, canceled: true }));
+    let unknown = host_key_event(23, 2, 0, 0, false);
+    assert!(unknown.is_none());
+    std::mem::forget(unknown);
+};
 
 pub(super) fn register_scheduler_context(
     env: &mut Env<'_>,

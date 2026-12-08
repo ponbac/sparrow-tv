@@ -41,6 +41,7 @@ use crate::{
     search_flow::{SearchEffect, SearchFlow},
 };
 
+mod centre_press;
 #[cfg(test)]
 mod follows_list_tests;
 #[cfg(test)]
@@ -511,6 +512,7 @@ pub struct GuideSurface {
     playback: PlaybackUi,
     pocket: pocket_ui::PocketState,
     pointer: PointerState,
+    centre_press: centre_press::CentrePress,
     update: crate::UpdateSnapshot,
     startup_update_checked: bool,
     last_prompt_eligible: Option<bool>,
@@ -834,6 +836,7 @@ impl GuideSurface {
             playback,
             pocket: Default::default(),
             pointer: PointerState::new(window.is_window_hovered(), window.is_window_active()),
+            centre_press: Default::default(),
             update,
             startup_update_checked: false,
             last_prompt_eligible: None,
@@ -1143,6 +1146,9 @@ impl GuideSurface {
         if matches!(event, HostEvent::Back | HostEvent::Key { .. }) {
             self.cancel_arrival(cx);
         }
+        if self.centre_key(&event, window, cx) {
+            return;
+        }
         match event {
             HostEvent::Insets(insets) => {
                 if self.insets != insets {
@@ -1190,6 +1196,9 @@ impl GuideSurface {
                 self.sync_update_state(window, layout);
                 cx.notify();
             }
+            // Only a centre press on a Home Event card acts on its release,
+            // in `centre_key`; every other key acts on its press.
+            HostEvent::KeyUp { .. } => {}
             // Before activation only Home's way to the Guide, and Back from
             // it, work: see `press`.
             HostEvent::Back if self.activation.is_none() => {

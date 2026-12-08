@@ -1607,3 +1607,307 @@ fn a_right_press_anywhere_else_changes_nothing(cx: &mut TestAppContext) {
         assert!(commands.try_recv().is_err(), "{place}: no command");
     }
 }
+
+/// The remote's OK going down, or repeating while it is held.
+fn ok_down(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, held: bool) {
+    let key = HostKey::Activate;
+    host_event(cx, window, HostEvent::Key { key, held });
+}
+
+/// The remote's OK coming back up.
+fn ok_up(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, canceled: bool) {
+    let key = HostKey::Activate;
+    host_event(cx, window, HostEvent::KeyUp { key, canceled });
+}
+
+fn focus_home(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, focus: HomeFocus) {
+    window
+        .update(cx, |view, _, cx| {
+            assert!(view.home.set_focus(focus));
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// A tap of OK on an Event card tunes it once, at its release.
+#[gpui::test]
+fn a_tap_of_ok_on_an_event_card_tunes_at_its_release(cx: &mut TestAppContext) {
+    let (window, _directory, _commands) =
+        taking_tunes(cx, FormFactor::Television, (1920., 1080.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    ok_down(cx, window, false);
+    assert_eq!(tunes_started(cx, window), before, "the press waits");
+    ok_up(cx, window, false);
+    let tuned = tunes_started(cx, window);
+    assert_ne!(tuned, before, "the release tunes");
+    ok_up(cx, window, false);
+    assert_eq!(tunes_started(cx, window), tuned, "once");
+    assert_eq!(layer(cx, window), Layer::Screen);
+}
+
+/// Holding OK on an Event card opens its sheet on the first Follow row, as
+/// the menu key does, and tunes nothing. The rest of that hold, its repeats
+/// and its release, presses nothing in the sheet; the next press does.
+#[gpui::test]
+fn holding_ok_on_an_event_card_opens_its_follow_rows_and_nothing_else(cx: &mut TestAppContext) {
+    let (window, _directory, mut commands) =
+        taking_tunes(cx, FormFactor::Television, (1920., 1080.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    ok_down(cx, window, false);
+    ok_down(cx, window, true);
+    assert_eq!(layer(cx, window), Layer::Carriers);
+    assert_eq!(sheet_focus(cx, window), Some(CarrierFocus::Follow(0)));
+
+    for _ in 0..3 {
+        ok_down(cx, window, true);
+    }
+    ok_up(cx, window, false);
+    assert_eq!(sheet_focus(cx, window), Some(CarrierFocus::Follow(0)));
+    // This catalog's edits reach no worker, so a press on a Follow row says
+    // it saved nothing: words only a press makes.
+    assert_eq!(feedback(cx, window), None, "no row was pressed");
+    assert_eq!(tunes_started(cx, window), before);
+    assert!(commands.try_recv().is_err(), "playback is left alone");
+
+    remote(cx, window, HostKey::Activate);
+    assert_eq!(
+        feedback(cx, window),
+        Some(FOLLOW_NOT_SAVED),
+        "the next press is the row's"
+    );
+}
+
+/// A press of OK acts only on what it went down on. Focus moving, a layer
+/// over Home, a new catalog generation with the same Event, another key or
+/// a canceled release each leave its release and its hold doing nothing.
+/// The Shield sends that canceled release when the window loses focus, the
+/// Activity pauses or stops, or a key it does not route goes down: a TV
+/// surface does not watch its window's activation.
+#[gpui::test]
+fn a_press_of_ok_does_nothing_once_its_card_is_not_held(cx: &mut TestAppContext) {
+    let channels = started();
+    let (window, _directory, mut commands) =
+        taking_tunes(cx, FormFactor::Television, (1920., 1080.), &channels, &[]);
+    let before = tunes_started(cx, window);
+    let nothing = |cx: &mut TestAppContext, what: &str| {
+        assert_eq!(tunes_started(cx, window), before, "{what} tunes nothing");
+        assert_eq!(sheet_focus(cx, window), None, "{what} opens no sheet");
+    };
+
+    for hold in [false, true] {
+        let end = |cx: &mut TestAppContext| match hold {
+            true => ok_down(cx, window, true),
+            false => ok_up(cx, window, false),
+        };
+
+        ok_down(cx, window, false);
+        focus_home(cx, window, HomeFocus::Toolbar(ToolbarFocus::Search));
+        end(cx);
+        nothing(cx, "focus moving");
+        assert_eq!(layer(cx, window), Layer::Screen, "the toolbar takes none");
+        focus_home(cx, window, STARTED);
+
+        ok_down(cx, window, false);
+        window
+            .update(cx, |view, _, cx| view.open_sources(cx))
+            .unwrap();
+        end(cx);
+        nothing(cx, "a layer");
+        assert_eq!(layer(cx, window), Layer::Sources);
+        host_event(cx, window, HostEvent::Back);
+        focus_home(cx, window, STARTED);
+
+        ok_down(cx, window, false);
+        remote(cx, window, HostKey::Other);
+        end(cx);
+        nothing(cx, "another key");
+
+        ok_down(cx, window, false);
+        ok_up(cx, window, true);
+        end(cx);
+        nothing(cx, "a canceled release");
+    }
+
+    // The same Event, on the same focus, in another generation.
+    let (_refreshed, installed) = fixture_catalog(&channels);
+    let card = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |view, _, _| {
+                let card = view.home.card(HomeRow::StartedRecently, 0).unwrap();
+                (card.event().unwrap().key().clone(), view.home.generation())
+            })
+            .unwrap()
+    };
+    let pressed = card(cx);
+    ok_down(cx, window, false);
+    show_catalog(cx, window, &installed, true);
+    focus_home(cx, window, STARTED);
+    let now = card(cx);
+    assert_eq!(pressed.0, now.0, "the same Event");
+    assert_ne!(pressed.1, now.1, "a new generation");
+    ok_up(cx, window, false);
+    nothing(cx, "a new generation");
+    assert!(commands.try_recv().is_err(), "playback is left alone");
+
+    remote(cx, window, HostKey::Activate);
+    assert_ne!(tunes_started(cx, window), before, "a new press tunes");
+}
+
+/// Off an Event card OK acts at its press, as before: on a Channel card,
+/// the "+N" chip, the toolbar, the Guide and in a sheet. A hold there opens
+/// no Follow rows, and the release does nothing more.
+#[gpui::test]
+fn ok_off_an_event_card_acts_at_its_press(cx: &mut TestAppContext) {
+    let mut channels = vec![
+        (ORBIT.to_owned(), event("Alpha FC", "Beta FC", -10)),
+        (TIDE.to_owned(), event("Alpha FC", "Beta FC", -10)),
+    ];
+    channels.extend(
+        [(LINEAR, "Orbit One HD"), (LINEAR, "Orbit One 4K")]
+            .map(|(group, name)| (group.to_owned(), name.to_owned())),
+    );
+    let (window, _directory, _commands) =
+        taking_tunes(cx, FormFactor::Television, (1920., 1080.), &channels, &[]);
+    watch_orbit(cx, window);
+    // Whether the press alone tuned, and the layer it left.
+    let press = |cx: &mut TestAppContext| {
+        let before = tunes_started(cx, window);
+        ok_down(cx, window, false);
+        let acted = (tunes_started(cx, window), layer(cx, window));
+        ok_down(cx, window, true);
+        ok_up(cx, window, false);
+        let after = (tunes_started(cx, window), layer(cx, window));
+        assert_eq!(acted, after, "the hold and the release do nothing more");
+        (acted.0 != before, acted.1)
+    };
+
+    focus_home(cx, window, WATCHED);
+    assert_eq!(press(cx), (true, Layer::Screen), "a Channel card");
+
+    focus_home(
+        cx,
+        window,
+        HomeFocus::More {
+            row: HomeRow::StartedRecently,
+            index: 0,
+        },
+    );
+    assert_eq!(press(cx), (false, Layer::Carriers), "the +N chip");
+    assert_ne!(sheet_focus(cx, window), Some(CarrierFocus::Follow(0)));
+    host_event(cx, window, HostEvent::Back);
+
+    focus_home(cx, window, HomeFocus::Toolbar(ToolbarFocus::Search));
+    assert_eq!(press(cx).1, Layer::Search, "the toolbar");
+    host_event(cx, window, HostEvent::Back);
+
+    window
+        .update(cx, |view, _, cx| view.show(Shown::Guide, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(press(cx), (true, Layer::Screen), "the Guide");
+    window
+        .update(cx, |view, _, cx| view.show(Shown::Home, cx))
+        .unwrap();
+
+    focus_home(cx, window, STARTED);
+    remote(cx, window, HostKey::Menu);
+    assert_eq!(sheet_focus(cx, window), Some(CarrierFocus::Follow(0)));
+    ok_down(cx, window, false);
+    assert_eq!(
+        feedback(cx, window),
+        Some(FOLLOW_NOT_SAVED),
+        "a sheet's row"
+    );
+}
+
+/// The desktop's Enter tunes an Event card at its press, as before; a held
+/// Enter does nothing more. The desktop has `I` and the secondary click for
+/// Follow rows.
+#[gpui::test]
+fn the_desktops_enter_tunes_an_event_card_at_its_press(cx: &mut TestAppContext) {
+    let (window, _directory, _commands) =
+        taking_tunes(cx, FormFactor::Desktop, (1280., 720.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    key_down(cx, window, "enter", false);
+    let tuned = tunes_started(cx, window);
+    assert_ne!(tuned, before);
+    key_down(cx, window, "enter", true);
+    assert_eq!(tunes_started(cx, window), tuned);
+    assert_eq!(sheet_focus(cx, window), None);
+}
+
+/// OK with no press waiting, a repeat or a release whose press ended or
+/// was never seen, does nothing.
+#[gpui::test]
+fn ok_with_no_press_waiting_does_nothing(cx: &mut TestAppContext) {
+    let (window, _directory, mut commands) =
+        taking_tunes(cx, FormFactor::Television, (1920., 1080.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    ok_down(cx, window, true);
+    ok_up(cx, window, false);
+    assert_eq!(tunes_started(cx, window), before);
+    assert_eq!(sheet_focus(cx, window), None);
+    assert_eq!(layer(cx, window), Layer::Screen);
+    assert!(commands.try_recv().is_err(), "playback is left alone");
+}
+
+/// A second press of OK before the first's release takes over from it, and
+/// its release tunes once. An arrow rolled into OK, its release coming
+/// while OK is down, leaves the press to tune the card OK went down on.
+#[gpui::test]
+fn a_new_press_of_ok_takes_over_and_a_rolled_arrow_leaves_it(cx: &mut TestAppContext) {
+    let (window, _directory, _commands) =
+        taking_tunes(cx, FormFactor::Television, (1920., 1080.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    ok_down(cx, window, false);
+    ok_down(cx, window, false);
+    assert_eq!(tunes_started(cx, window), before, "both presses wait");
+    ok_up(cx, window, false);
+    let tuned = tunes_started(cx, window);
+    assert_ne!(tuned, before, "the release tunes");
+    ok_up(cx, window, false);
+    assert_eq!(tunes_started(cx, window), tuned, "once");
+
+    focus_home(cx, window, HomeFocus::Toolbar(ToolbarFocus::Search));
+    let down = HostKey::Arrow(Direction::Down);
+    host_event(
+        cx,
+        window,
+        HostEvent::Key {
+            key: down,
+            held: false,
+        },
+    );
+    let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+    assert_eq!(focus, STARTED, "the arrow reaches the card");
+    ok_down(cx, window, false);
+    host_event(
+        cx,
+        window,
+        HostEvent::KeyUp {
+            key: down,
+            canceled: false,
+        },
+    );
+    assert_eq!(tunes_started(cx, window), tuned, "the press waits");
+    ok_up(cx, window, false);
+    assert_ne!(tunes_started(cx, window), tuned, "and tunes");
+}
+
+/// Only a television waits for OK's release. On a phone a keyboard's Enter
+/// on an Event card tunes at its press, as it always has; a hold opens no
+/// Follow rows and the release does nothing more.
+#[gpui::test]
+fn on_a_phone_ok_on_an_event_card_tunes_at_its_press(cx: &mut TestAppContext) {
+    let (window, _directory, _commands) =
+        taking_tunes(cx, FormFactor::Handheld, (412., 915.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    ok_down(cx, window, false);
+    let tuned = tunes_started(cx, window);
+    assert_ne!(tuned, before, "the press tunes");
+    ok_down(cx, window, true);
+    ok_up(cx, window, false);
+    assert_eq!(tunes_started(cx, window), tuned);
+    assert_eq!(sheet_focus(cx, window), None);
+}

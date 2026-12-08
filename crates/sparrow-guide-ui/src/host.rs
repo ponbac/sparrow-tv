@@ -275,6 +275,12 @@ pub enum HostEvent {
         key: HostKey,
         held: bool,
     },
+    /// A remote key came back up. `canceled` when it did not end as a
+    /// press: Android says so, or the Activity stopped with the key down.
+    KeyUp {
+        key: HostKey,
+        canceled: bool,
+    },
     Edited {
         generation: u64,
         edit: Edit,

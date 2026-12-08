@@ -323,12 +323,21 @@ pub(super) mod tests {
         cx.run_until_parked();
     }
 
+    /// A remote key pressed and released, as the Shield sends it.
     pub(in crate::guide_surface) fn remote(
         cx: &mut TestAppContext,
         window: WindowHandle<GuideSurface>,
         key: HostKey,
     ) {
         host_event(cx, window, HostEvent::Key { key, held: false });
+        host_event(
+            cx,
+            window,
+            HostEvent::KeyUp {
+                key,
+                canceled: false,
+            },
+        );
     }
 
     pub(in crate::guide_surface) fn layer(

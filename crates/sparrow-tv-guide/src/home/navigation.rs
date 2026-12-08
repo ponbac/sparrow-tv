@@ -3,8 +3,8 @@
 use sparrow_core::{CatalogGeneration, ChannelId, EventKey};
 
 use super::{
-    CarrierChooser, CarrierFocus, ChipLines, Content, FollowPress, HomeCard, HomeRow, HomeRowView,
-    HomeScreen, HomeState,
+    CarrierChooser, CarrierFocus, ChipLines, Content, EventCard, FollowPress, HomeCard, HomeRow,
+    HomeRowView, HomeScreen, HomeState,
 };
 use crate::{
     guide_screen::{ScreenKey, ToolbarControls, ToolbarFocus},
@@ -283,19 +283,23 @@ impl HomeScreen {
         shut.open
     }
 
-    /// Opens the focused Event card's sheet on its first Follow row that
-    /// takes focus, else on its close button. Returns whether it opened:
-    /// not on the toolbar, Open the guide or a Channel card, not over a
-    /// sheet already open, and not on a card from an older generation,
-    /// where Activate is unavailable too.
-    pub fn open_follow_sheet(&mut self) -> bool {
+    /// The focused Event card whose sheet `open_follow_sheet` opens: not
+    /// on the toolbar, Open the guide or a Channel card, not under a sheet
+    /// already open, and not from an older generation, where Activate is
+    /// unavailable too.
+    pub fn follow_card(&self) -> Option<&EventCard> {
         if self.sheet.is_some() || self.on_toolbar || self.stale() {
-            return false;
+            return None;
         }
-        let Some(HomeCard::Event(card)) = self.focused_card() else {
+        self.focused_card()?.event()
+    }
+
+    /// Opens `follow_card`'s sheet on its first Follow row that takes
+    /// focus, else on its close button. Returns whether it opened.
+    pub fn open_follow_sheet(&mut self) -> bool {
+        let Some(card) = self.follow_card().cloned() else {
             return false;
         };
-        let card = card.clone();
         let sheet = self.follows_of(&card);
         self.touched = true;
         self.open_sheet(CarrierChooser::open_on_follow(&card, sheet.rows()));
