@@ -3011,6 +3011,43 @@ mod sport {
         )
     }
 
+    /// A press made through another holder of the same catalog, as Agent
+    /// Control makes one, reaches Home at once with a Hub saved as without
+    /// one: only what the Hub's rounds write waits for Home's next rebuild.
+    #[gpui::test]
+    fn a_press_through_another_holder_reaches_home_at_once(cx: &mut TestAppContext) {
+        for hub in [false, true] {
+            let fake = answering([FOOTBALL, FOOTBALL]);
+            let saved = hub.then_some(fake.address.as_str());
+            let world = World::open(cx, FormFactor::Desktop, (1280., 720.), saved);
+            let _directory = home_with_events(cx, &world);
+            world.wait_until(cx, |view| {
+                matches!(
+                    view.follows,
+                    sparrow_installed_catalog::FollowsState::Ready(_)
+                )
+            });
+            let alpha = sparrow_core::FollowTarget::Team(
+                sparrow_core::FollowText::stored("Alpha FC").unwrap(),
+            );
+            let _written = world
+                .catalog
+                .set_follow(alpha, sparrow_core::FollowState::Active);
+            world.wait_until(cx, |view| {
+                matches!(
+                    &view.follows,
+                    sparrow_installed_catalog::FollowsState::Ready(follows) if follows.active_teams().count() == 1
+                )
+            });
+            let marked = world.view(cx, |view| {
+                (view.home.rows().iter())
+                    .flat_map(|row| row.cards.iter().filter_map(HomeCard::event))
+                    .any(|card| card.followed() && card.title().contains("Alpha FC"))
+            });
+            assert!(marked, "hub saved: {hub}");
+        }
+    }
+
     /// When the surface's Sports timer ends, on the test clock.
     fn deadline(cx: &mut TestAppContext, world: &World) -> Option<Instant> {
         world.view(cx, |view| view.sports_timer.as_ref().map(|(at, _)| *at))
@@ -4182,7 +4219,9 @@ mod share {
         );
         // The first round goes 5 s after the first frame.
         world.wait_until(cx, |view| {
-            view.hub.follows_sync().is_some_and(|sync| sync.synced())
+            view.hub
+                .follows_sync()
+                .is_some_and(|sync| sync.synced_age().is_some())
         });
         assert_eq!(
             line(&world, cx),
@@ -4229,7 +4268,7 @@ mod share {
         world.wait_until(cx, |view| {
             view.hub
                 .follows_sync()
-                .is_some_and(|sync| sync.synced() || sync.failed() || sync.over())
+                .is_some_and(|sync| sync != sparrow_hub_client::FollowsSync::default())
         });
         (world, fake)
     }
@@ -4253,6 +4292,19 @@ mod share {
             hub.follows_counts,
             sparrow_hub_client::FollowsCounts::default()
         );
+        // A press, sent half a minute later.
+        let alpha =
+            sparrow_core::FollowTarget::Team(sparrow_core::FollowText::stored("Alpha FC").unwrap());
+        let _written = world
+            .catalog
+            .set_follow(alpha, sparrow_core::FollowState::Active);
+        world.wait_until(cx, |view| {
+            matches!(
+                &view.follows,
+                sparrow_installed_catalog::FollowsState::Ready(follows) if follows.waiting() == 1
+            )
+        });
+        assert_eq!(follows_word(&world), "waiting");
     }
 
     /// A list holding what this device cannot read: `over`, counted, and
@@ -4290,7 +4342,8 @@ mod share {
         );
     }
 
-    /// A round the Hub refused: `failed`, and the line waits.
+    /// A round the Hub failed: `failed`, and the line says this device will
+    /// try again.
     #[gpui::test]
     fn the_follows_word_is_failed_after_a_failed_round(cx: &mut TestAppContext) {
         let (world, _fake) = after_a_round(cx, "400 Bad Request", "{}");
@@ -4298,7 +4351,10 @@ mod share {
         let line = world.view(cx, |view| {
             guide_view::FollowsSection::of(&view.follows, &view.hub).line()
         });
-        assert_eq!(line, "Nothing followed yet. Waiting to sync with your Hub.");
+        assert_eq!(
+            line,
+            "Nothing followed yet. Couldn’t sync with your Hub. This device will try again."
+        );
     }
 
     /// Follows that could not be read: `follows-off`, and the line is as it

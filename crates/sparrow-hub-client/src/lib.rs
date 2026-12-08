@@ -42,14 +42,14 @@ use tokio::{
 };
 
 pub use clear::{HistoryClear, NoHub};
-pub use follows::{FollowsCounts, FollowsSync};
+pub use follows::{FollowsCounts, FollowsLine, FollowsSync, FollowsWord};
 use follows::{FollowsPermit, FollowsRound};
 use presses::{Awaited, Press, Presses};
 use settings::{CheckBegan, Checked, Settings, Setup};
 pub use transport::HubError;
-use transport::{EnrichBody, HubClient, RequestError};
+use transport::{CheckFailure, EnrichBody, HubClient, RequestError};
 use upload::HistoryPermit;
-use worker::{Command, Store, Worker};
+use worker::{Asker, Command, Store, Worker};
 use writer::ReceivedWrites;
 
 /// How the device's connection to its Hub stands, as diagnostics name it.
@@ -575,12 +575,12 @@ struct Model {
     /// pass or read runs while one waits.
     sharing_changes: usize,
     /// Checks of the saved Hub queued or running: Test, the start-up check
-    /// and the history driver's.
+    /// and the drivers'.
     checks: usize,
-    /// The history driver, waiting for the next of those checks to answer.
-    /// Each check that answers tells it; it hears nothing, as when its
-    /// check does not run, once none is left.
-    check_waiters: Vec<oneshot::Sender<Result<Instant, HubError>>>,
+    /// The history and Follows drivers, waiting for the next of those
+    /// checks to answer. Each check that answers tells them; they hear
+    /// nothing, as when their check does not run, once none is left.
+    check_waiters: Vec<oneshot::Sender<Result<Instant, CheckFailure>>>,
     /// How the last write of the saved settings record in this run ended:
     /// a press asking for what that write already made shares its result,
     /// so a second press of Off cannot hide that the first may not be
@@ -615,6 +615,19 @@ struct SideRequest<P> {
     id: u64,
     permit: P,
     abort: AbortHandle,
+    /// The request it last handed to another runtime, which ends with it
+    /// (see [`Side::request`]).
+    handed: Option<AbortHandle>,
+}
+
+impl<P> SideRequest<P> {
+    /// Ends the request, and what it handed to another runtime.
+    fn end(self) {
+        self.abort.abort();
+        if let Some(handed) = self.handed {
+            handed.abort();
+        }
+    }
 }
 
 /// The permit a request beside the checks runs under, and whether it may
@@ -650,6 +663,17 @@ impl SidePermit for HubPermit {
     }
 }
 
+impl HubPermit {
+    /// What a request about the owner's own records, Watch History or
+    /// Follows, asks of the saved Hub's permit before its own conditions:
+    /// that it may run, that a window of the host is active, so an Android
+    /// process kept warm for a background refresh sends and reads nothing,
+    /// and that no Save press waits for its draft.
+    fn may_run_hosted(self, model: &Model) -> bool {
+        self.may_run(model) && model.hosts_active && !model.presses.awaiting_draft()
+    }
+}
+
 /// A running request beside the checks, as its task holds it. It frees its
 /// slot however the task ends, a panic included, unless a newer request
 /// took it.
@@ -680,6 +704,33 @@ impl<P: SidePermit> Side<P> {
             })
     }
 
+    /// Hands `request` to `runtime` in one locked step, only while the
+    /// request still holds its slot, and records it there before the lock
+    /// is let go: whatever ends the slot from then on ends it too, before
+    /// or while it runs, so nothing is handed over for settings that were
+    /// replaced or removed, or for a host that went. Returns, with what it
+    /// handed over, the last successful check of the saved settings at
+    /// that moment. The answer is awaited outside the lock: `None` when the
+    /// request was ended unanswered. `None`, with nothing handed over, once
+    /// the request has ended.
+    fn request<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
+        &self,
+        runtime: &Handle,
+        request: F,
+    ) -> Option<(
+        impl Future<Output = Option<T>> + use<P, T, F>,
+        Option<Instant>,
+    )> {
+        let (task, contact) = self.step(|model| {
+            let task = runtime.spawn(request);
+            if let Some(running) = P::slot(model) {
+                running.handed = Some(task.abort_handle());
+            }
+            (task, model.settings.last_contact())
+        })?;
+        Some((async move { task.await.ok() }, contact))
+    }
+
     /// The last step: frees the slot, then runs `step`.
     fn finish<R>(&self, step: impl FnOnce(&mut Model) -> R) -> Option<R> {
         self.step(|model| {
@@ -697,11 +748,14 @@ impl<P: SidePermit> Side<P> {
 }
 
 impl<P: SidePermit> Drop for Side<P> {
+    /// What the request handed over ends with it, however it ended.
     fn drop(&mut self) {
         let mut model = self.shared.model();
         let slot = P::slot(&mut model);
-        if slot.as_ref().is_some_and(|running| running.id == self.id) {
-            *slot = None;
+        if slot.as_ref().is_some_and(|running| running.id == self.id)
+            && let Some(handed) = slot.take().and_then(|running| running.handed)
+        {
+            handed.abort();
         }
     }
 }
@@ -729,14 +783,15 @@ impl Model {
         queued
     }
 
-    /// What the history driver waits on when a pass is due and no check of
-    /// the saved settings has succeeded in this run: the next check's
-    /// answer. It joins a check queued or running, or queues one, never a
-    /// second. `None` when the worker has ended.
-    fn await_check(&mut self) -> Option<oneshot::Receiver<Result<Instant, HubError>>> {
+    /// What a driver waits on when its request is due and no check of the
+    /// saved settings has succeeded in this run: the next check's answer.
+    /// It joins a check queued or running, or queues one, never a second.
+    /// `None` when the worker has ended.
+    fn await_check(&mut self) -> Option<oneshot::Receiver<Result<Instant, CheckFailure>>> {
         if self.checks == 0
             && !self.queue_check(Command::Check {
                 asked: self.presses.ask(),
+                by: Asker::Driver,
             })
         {
             return None;
@@ -784,15 +839,14 @@ impl Model {
     }
 
     fn end_side_requests(&mut self) {
-        for abort in [
-            self.enrichment.take().map(|running| running.abort),
-            self.history.take().map(|running| running.abort),
-            self.follows.take().map(|running| running.abort),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            abort.abort();
+        if let Some(running) = self.enrichment.take() {
+            running.end();
+        }
+        if let Some(running) = self.history.take() {
+            running.end();
+        }
+        if let Some(running) = self.follows.take() {
+            running.end();
         }
     }
 
@@ -806,7 +860,7 @@ impl Model {
             if permit.is_some_and(|permit| !permit.may_run(model))
                 && let Some(running) = P::slot(model).take()
             {
-                running.abort.abort();
+                running.end();
             }
         }
         end_stale::<HubPermit>(self);
@@ -920,6 +974,7 @@ impl Sides {
             id,
             permit,
             abort: task.abort_handle(),
+            handed: None,
         });
         Some(async move { task.await.ok().flatten() })
     }
@@ -1088,7 +1143,10 @@ impl Hub {
         let mut model = self.sides.shared.model();
         if model.pending == 0 && model.settings.saved_settings().is_some() {
             let asked = model.presses.ask();
-            model.queue_check(Command::Check { asked });
+            model.queue_check(Command::Check {
+                asked,
+                by: Asker::Owner,
+            });
         }
     }
 
@@ -1239,7 +1297,7 @@ impl Drop for Hub {
             let mut model = self.sides.shared.model();
             model.commands = None;
             model.end_side_requests();
-            // The history driver learns of the stop from this.
+            // The drivers learn of the stop from this.
             self.sides.shared.publish(&model);
         }
         if let Some(runtime) = self.runtime.take() {

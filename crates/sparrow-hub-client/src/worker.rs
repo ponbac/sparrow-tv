@@ -7,9 +7,9 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
 use sparrow_core::HubFollow;
 use sparrow_installed_catalog::{
-    AcknowledgedFollows, DeviceId, Durability, FollowsBatch, FollowsError, FollowsState,
-    HubDraftError, HubPosition, HubReceived, HubSettings, HubSettingsUnavailable, HubSync,
-    InstalledCatalog, PreparedFollows, ReceivedFile, StoredHub, WatchHistoryState,
+    AcknowledgedFollows, DeviceId, Durability, FollowsBatch, FollowsError, HubDraftError,
+    HubPosition, HubReceived, HubSettings, HubSettingsUnavailable, HubSync, InstalledCatalog,
+    PreparedFollows, PublishedFollows, ReceivedFile, StoredHub, WatchHistoryState,
 };
 use tokio::{
     runtime::Handle,
@@ -21,7 +21,7 @@ use crate::{
     Shared,
     presses::Press,
     settings::{CheckBegan, Checked, Setup},
-    transport::HubClient,
+    transport::{CheckFailure, HubClient},
 };
 
 /// What the owner reads and writes: the catalog's private store, the
@@ -45,11 +45,9 @@ pub(crate) trait Store: Send + Sync + 'static {
     fn forget_received_viewings(&self) -> Pending<Result<Durability, HubSettingsUnavailable>>;
     /// The live Watch History, which an upload reads before each batch.
     fn history(&self) -> watch::Receiver<WatchHistoryState>;
-    /// Follows as published.
-    fn follows(&self) -> watch::Receiver<FollowsState>;
-    /// The viewer's edits of Follows: see
-    /// [`InstalledCatalog::subscribe_follow_edits`].
-    fn follow_edits(&self) -> watch::Receiver<u64>;
+    /// Follows as published, with the viewer's edits that made them: see
+    /// [`InstalledCatalog::subscribe_follows`].
+    fn follows(&self) -> watch::Receiver<PublishedFollows>;
     /// See [`InstalledCatalog::prepare_hub_follows`].
     fn prepare_follows(
         &self,
@@ -128,12 +126,8 @@ impl Store for Arc<InstalledCatalog> {
         self.subscribe_watch_history()
     }
 
-    fn follows(&self) -> watch::Receiver<FollowsState> {
+    fn follows(&self) -> watch::Receiver<PublishedFollows> {
         self.subscribe_follows()
-    }
-
-    fn follow_edits(&self) -> watch::Receiver<u64> {
-        self.subscribe_follow_edits()
     }
 
     fn prepare_follows(
@@ -156,12 +150,21 @@ impl Store for Arc<InstalledCatalog> {
     }
 }
 
+/// Who asked for a check of the saved settings: the owner, by Test or at
+/// start-up, or a driver, for a request it is about to make.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Asker {
+    Owner,
+    Driver,
+}
+
 pub(crate) enum Command {
     Load,
-    /// Test, or the history driver's check, asked for when `asked` was the
-    /// newest press.
+    /// Test, or a driver's check, asked for when `asked` was the newest
+    /// press.
     Check {
         asked: Press,
+        by: Asker,
     },
     /// The start-up check, which runs only while nothing has been pressed.
     StartUpCheck,
@@ -298,12 +301,12 @@ impl Worker {
                         model.end_stale_requests();
                     });
                 }
-                Command::Check { asked } => {
-                    self.check_saved(Some(asked)).await;
+                Command::Check { asked, by } => {
+                    self.check_saved(Some(asked), by).await;
                     self.done(Model::check_done);
                 }
                 Command::StartUpCheck => {
-                    self.check_saved(None).await;
+                    self.check_saved(None, Asker::Owner).await;
                     self.done(Model::check_done);
                 }
                 Command::Save {
@@ -493,11 +496,12 @@ impl Worker {
     }
 
     /// Checks the saved settings. Test, asked for at `asked`, runs unless a
-    /// press came since or a Save or Remove waits. The start-up check
-    /// (`None`) runs only while nothing has been pressed and nothing has
-    /// checked them: a Test or another start-up check may have, since it
-    /// was queued.
-    async fn check_saved(&self, asked: Option<Press>) {
+    /// press came since or a Save or Remove waits; a driver's check, also
+    /// only while a window of the host is active, as the request it is for
+    /// would. The start-up check (`None`) runs only while nothing has been
+    /// pressed and nothing has checked them: a Test or another start-up
+    /// check may have, since it was queued.
+    async fn check_saved(&self, asked: Option<Press>, by: Asker) {
         let (settings, asked) = {
             let model = self.shared.model();
             let Setup::Saved { stored, check, .. } = model.settings.setup() else {
@@ -514,15 +518,19 @@ impl Worker {
             (settings.clone(), asked)
         };
         // Only this worker changes the settings, so they stay the ones
-        // checked until the check ends. The history driver, waiting on a
-        // check, hears what this one established.
+        // checked until the check ends. The drivers, waiting on a check,
+        // hear what this one established, and the wait the Hub stated.
         let _ = self
             .request(
                 settings,
                 HubChecking::Saved,
                 &asked,
+                by,
                 |model, result, answered, began| {
+                    let wait = result.err().and_then(|failed| failed.wait);
+                    let result = result.map_err(|failed| failed.error);
                     if let Some(recorded) = model.record_check(result, answered, began) {
+                        let recorded = recorded.map_err(|error| CheckFailure { error, wait });
                         for waiter in model.check_waiters.drain(..) {
                             let _ = waiter.send(recorded);
                         }
@@ -556,7 +564,9 @@ impl Worker {
                 candidate.clone(),
                 HubChecking::New,
                 &press,
+                Asker::Owner,
                 |model, result, answered, began| {
+                    let result = result.map_err(|failed| failed.error);
                     // A check of the saved settings is the saved Hub's check
                     // too, whatever the write then does.
                     if model.settings.saved_settings() == Some(&candidate) {
@@ -590,9 +600,10 @@ impl Worker {
         }
     }
 
-    /// Sends one request, published as `target`, for a command asked for at
-    /// `asked`. Under the model's lock in one step each: it starts only if
-    /// no press came since, and once it ends `accept` acts on the answer
+    /// Sends one request, published as `target`, for a command `by` asked
+    /// for at `asked`. Under the model's lock in one step each: it starts
+    /// only if no press came since, and for a driver only while a window of
+    /// the host is active, and once it ends `accept` acts on the answer
     /// only if no press ended it. A press aborts it; so does a Save or
     /// Remove queued behind a check of the saved Hub.
     async fn request<T>(
@@ -600,12 +611,14 @@ impl Worker {
         settings: HubSettings,
         target: HubChecking,
         asked: &Press,
-        accept: impl FnOnce(&mut Model, Result<(), HubError>, Instant, CheckBegan) -> T,
+        by: Asker,
+        accept: impl FnOnce(&mut Model, Result<(), CheckFailure>, Instant, CheckBegan) -> T,
     ) -> RequestEnd<T> {
         let (task, began) = {
             let mut model = self.shared.model();
             if !model.presses.is_newest(asked)
                 || (target == HubChecking::Saved && model.changes > 0)
+                || (by == Asker::Driver && !model.hosts_active)
             {
                 return RequestEnd::Pressed;
             }
@@ -632,7 +645,12 @@ impl Worker {
             Ok((result, answered)) => accept(&mut model, result, answered, began),
             Err(error) if error.is_cancelled() => return RequestEnd::Stopped,
             // A request that panicked failed on its own.
-            Err(_) => accept(&mut model, Err(HubError::Unexpected), Instant::now(), began),
+            Err(_) => accept(
+                &mut model,
+                Err(HubError::Unexpected.into()),
+                Instant::now(),
+                began,
+            ),
         };
         // What the answer changed is published in the step that made it.
         self.shared.publish(&model);

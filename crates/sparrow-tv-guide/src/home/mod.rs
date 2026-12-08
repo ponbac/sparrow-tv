@@ -398,9 +398,13 @@ impl HomeScreen {
         Some(self.follows_of(card))
     }
 
+    /// The Follow rows of `card`'s sheet, from the newest Follows: those
+    /// the open sheet holds, else those staged, which a sheet opened now
+    /// would hold, else those Home ranks from.
     fn follows_of(&self, card: &EventCard) -> SheetFollows {
         let held = self.sheet.as_ref().and_then(|sheet| sheet.held.as_ref());
-        SheetFollows::of(card, held.unwrap_or(&self.follows))
+        let newest = held.or(self.staged_follows.as_ref());
+        SheetFollows::of(card, newest.unwrap_or(&self.follows))
     }
 
     /// Follows as the store now publishes them. With no sheet open Home

@@ -123,6 +123,24 @@ const FAILED: RequestError = RequestError::Failed {
 /// How long a Hub that is not configured is left alone.
 const MISCONFIGURED_WAIT: Duration = Duration::from_secs(60 * 60);
 
+/// Why a check failed, and how long the Hub asked the device to wait
+/// before asking again, when it said: as a request beside the checks
+/// would take it, so a driver waits as long whichever failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CheckFailure {
+    pub(crate) error: HubError,
+    pub(crate) wait: Option<Duration>,
+}
+
+impl From<HubError> for CheckFailure {
+    fn from(error: HubError) -> Self {
+        Self {
+            error,
+            wait: (error == HubError::Misconfigured).then_some(MISCONFIGURED_WAIT),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct HubClient {
     client: Client,
@@ -358,8 +376,9 @@ impl HubClient {
     /// The status line and headers decide first. A body is read, under the
     /// cap, only where its error code changes what the viewer is told, so an
     /// answer that trickles a body is not understood at once rather than
-    /// timing out as unreachable.
-    pub(crate) async fn check(&self, settings: &HubSettings) -> Result<(), HubError> {
+    /// timing out as unreachable. A 429 or 503 is no answer this version
+    /// understands, but the wait it states is kept.
+    pub(crate) async fn check(&self, settings: &HubSettings) -> Result<(), CheckFailure> {
         let request = self
             .authorized(
                 settings,
@@ -369,7 +388,13 @@ impl HubClient {
             .ok_or(HubError::Unexpected)?;
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = request.send().await.map_err(|_| HubError::Unreachable)?;
-            match response.status() {
+            let checked = match response.status() {
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                    return Err(CheckFailure {
+                        error: HubError::Unexpected,
+                        wait: retry_after(response.headers()),
+                    });
+                }
                 StatusCode::UNAUTHORIZED => Err(HubError::Refused),
                 StatusCode::METHOD_NOT_ALLOWED if allows_only_post(response.headers()) => {
                     match error_code(response).await?.as_deref() {
@@ -382,10 +407,11 @@ impl HubClient {
                     _ => Err(HubError::Unexpected),
                 },
                 _ => Err(HubError::Unexpected),
-            }
+            };
+            checked.map_err(CheckFailure::from)
         })
         .await
-        .unwrap_or(Err(HubError::Unreachable))
+        .unwrap_or(Err(HubError::Unreachable.into()))
     }
 
     /// Asks the Hub which Sport each Event in `body` is. Each answer is
@@ -801,6 +827,9 @@ async fn read_capped(response: Response, cap: usize) -> Option<Vec<u8>> {
 /// longer, as its length says or as it grows. `None` when the stream fails
 /// first.
 async fn read_within(mut response: Response, cap: usize) -> Option<Body> {
+    // A stated length over the cap is over whether or not that many bytes
+    // would arrive: a body cut short of it is not told apart from a whole
+    // one, since either is more than this device reads.
     if response
         .content_length()
         .is_some_and(|length| length > cap as u64)
@@ -870,7 +899,7 @@ enum WireResult {
 }
 
 /// The longest wait a `pending` answer is taken at.
-const LONGEST_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const LONGEST_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One answer for each of the `events` asked about, keyed by its index.
 /// `None` unless every key is one of theirs and answered once, with states,
@@ -1060,7 +1089,10 @@ mod tests {
         for (index, (reply, expected)) in cases.into_iter().enumerate() {
             let fake = Fake::start(vec![reply]).await;
             assert_eq!(
-                client.check(&fake.settings()).await,
+                client
+                    .check(&fake.settings())
+                    .await
+                    .map_err(|failed| failed.error),
                 expected,
                 "case {index}"
             );
@@ -1077,6 +1109,53 @@ mod tests {
             )));
             assert!(head.contains("\r\naccept-encoding: identity\r\n"), "{head}");
             assert!(!head.contains("content-length"), "no body");
+        }
+    }
+
+    /// A failed check keeps the wait a request beside the checks would
+    /// take: an hour for a Hub that is not configured, and what a 429 or
+    /// 503 states, as an error this version does not understand.
+    #[tokio::test]
+    async fn a_failed_check_keeps_the_wait_the_hub_gave() {
+        let client = HubClient::new().unwrap();
+        let cases = [
+            (
+                answer(
+                    "500 Internal Server Error",
+                    "",
+                    r#"{"error":{"code":"misconfigured"}}"#,
+                ),
+                HubError::Misconfigured,
+                Some(MISCONFIGURED_WAIT),
+            ),
+            (
+                answer("503 Service Unavailable", "Retry-After: 120\r\n", ""),
+                HubError::Unexpected,
+                Some(Duration::from_secs(120)),
+            ),
+            (
+                answer("429 Too Many Requests", "Retry-After: 172800\r\n", ""),
+                HubError::Unexpected,
+                Some(LONGEST_RETRY),
+            ),
+            (
+                answer("503 Service Unavailable", "", ""),
+                HubError::Unexpected,
+                None,
+            ),
+            (
+                answer("418 I'm a teapot", "", ""),
+                HubError::Unexpected,
+                None,
+            ),
+        ];
+        for (reply, error, wait) in cases {
+            let fake = Fake::start(vec![reply]).await;
+            assert_eq!(
+                client.check(&fake.settings()).await,
+                Err(CheckFailure { error, wait }),
+                "{error:?} {wait:?}"
+            );
         }
     }
 
@@ -1099,7 +1178,7 @@ mod tests {
             };
             let settings = fake.settings();
             let checked = tokio::time::timeout(Duration::from_secs(5), client.check(&settings));
-            assert_eq!(checked.await, Ok(Err(expected)), "{head}");
+            assert_eq!(checked.await, Ok(Err(expected.into())), "{head}");
         }
     }
 
@@ -1116,7 +1195,7 @@ mod tests {
         let client = HubClient::new().unwrap();
         assert_eq!(
             client.check(&fake.settings()).await,
-            Err(HubError::Unexpected)
+            Err(HubError::Unexpected.into())
         );
         assert_eq!(fake.requests().len(), 1);
         // Nothing connected to the redirect's target.
@@ -1135,7 +1214,7 @@ mod tests {
         let check = tokio::spawn(async move { checking.check(&settings).await });
         fake.received(1).await;
         tokio::time::pause();
-        assert_eq!(check.await.unwrap(), Err(HubError::Unreachable));
+        assert_eq!(check.await.unwrap(), Err(HubError::Unreachable.into()));
         assert_eq!(fake.requests().len(), 1, "the request was sent");
         tokio::time::resume();
 
@@ -1146,7 +1225,10 @@ mod tests {
         closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = format!("http://{}", closed.local_addr().unwrap());
         let settings = HubSettings::from_draft(None, &address, TOKEN).unwrap();
-        assert_eq!(client.check(&settings).await, Err(HubError::Unreachable));
+        assert_eq!(
+            client.check(&settings).await,
+            Err(HubError::Unreachable.into())
+        );
     }
 
     fn viewing(name: &str, text: &str) -> WatchRecord {
@@ -1363,7 +1445,7 @@ mod tests {
         let client = HubClient::new().unwrap();
         assert_eq!(
             client.check(&settings(&address)).await,
-            Err(HubError::Unreachable)
+            Err(HubError::Unreachable.into())
         );
     }
 

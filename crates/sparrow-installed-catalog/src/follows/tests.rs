@@ -839,21 +839,23 @@ fn what_to_send_is_packed_in_order_by_count_and_by_bytes() {
     assert_eq!(format!("{:?}", batches[0]), "FollowsBatch(2 records)");
 }
 
-/// Only the viewer's edits count, once published; the Hub's writes and an
-/// edit that changes nothing do not.
+/// Only the viewer's edits count, in the publication they make; the Hub's
+/// writes and an edit that changes nothing do not.
 #[test]
 fn only_an_edit_that_changes_follows_is_counted() {
     let root = TempDir::new().unwrap();
     let store = seeded(root.path(), &hub_records());
-    let edits = store.subscribe_edits();
     let mut follows = store.subscribe();
+    let edits = || store.published().edits;
     follows.borrow_and_update();
     let gamma = || store.set(root.path(), &team("Gamma FC"), FollowState::Active, now());
     assert_eq!(gamma(), Ok(Durability::Durable));
-    assert_eq!(*edits.borrow(), 1);
     assert!(follows.has_changed().unwrap());
+    let published = follows.borrow_and_update().clone();
+    assert_eq!(published.edits, 1, "counted with its Follows");
+    assert!(matches!(published.state, FollowsState::Ready(_)));
     assert_eq!(gamma(), Ok(Durability::Durable));
-    assert_eq!(*edits.borrow(), 1, "nothing changed");
+    assert_eq!(edits(), 1, "nothing changed");
     let send = durable(store.prepare(root.path(), &[], still));
     let stored = echo(&send);
     let (reply, _) = acknowledged(store.acknowledge(
@@ -863,5 +865,6 @@ fn only_an_edit_that_changes_follows_is_counted() {
         still,
     ));
     assert_eq!(reply, applied(true));
-    assert_eq!(*edits.borrow(), 1, "the Hub's writes are not edits");
+    assert!(follows.has_changed().unwrap(), "published");
+    assert_eq!(edits(), 1, "the Hub's writes are not edits");
 }

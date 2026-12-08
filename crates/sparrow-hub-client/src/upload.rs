@@ -44,11 +44,9 @@ pub(crate) type UploadOutcome = Result<(), HistoryFailure>;
 
 impl SidePermit for HistoryPermit {
     fn may_run(self, model: &Model) -> bool {
-        self.hub.may_run(model)
-            && model.hosts_active
+        self.hub.may_run_hosted(model)
             && model.clearing == 0
             && model.sharing_changes == 0
-            && !model.presses.awaiting_draft()
             && model.settings.consented_permit() == Some(self)
     }
 
@@ -200,9 +198,10 @@ impl Sides {
             return Some(Box::pin(async move { pass.await.map(Ran::Passed) }));
         }
         let checked = model.await_check()?;
-        Some(Box::pin(
-            async move { checked.await.ok().map(Ran::Checked) },
-        ))
+        Some(Box::pin(async move {
+            let checked = checked.await.ok()?;
+            Some(Ran::Checked(checked.map_err(|failed| failed.error)))
+        }))
     }
 
     /// One upload pass, in batches, until the Hub has accounted for every

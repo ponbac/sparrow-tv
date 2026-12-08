@@ -13,7 +13,7 @@ use gpui::{
 use sparrow_core::{
     CatalogStatus, ChannelGroupView, ChannelIcon, CoreError, EventKey, GuideWindowChannel, Page,
 };
-use sparrow_hub_client::{FollowsCounts, HubState};
+use sparrow_hub_client::{FollowsCounts, FollowsWord, HubState};
 use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageStatus, PageUpdate,
@@ -165,27 +165,20 @@ pub struct HubDiagnostics {
 
 /// The word [`HubDiagnostics::follows`] gives.
 fn follows_sync_word(state: &HubState, follows: &FollowsState) -> &'static str {
-    let sync = state.follows_sync();
-    let waiting = match follows {
-        FollowsState::Ready(follows) => Some(follows.waiting()),
-        FollowsState::Loading | FollowsState::Off => None,
+    let Some(sync) = state.follows_sync() else {
+        return "none";
     };
-    first_sync_word([
-        sync.is_none(),
-        matches!(follows, FollowsState::Off),
-        sync.is_some_and(|sync| sync.unread() || sync.over()),
-        sync.is_some_and(|sync| sync.failed()),
-        sync.is_some_and(|sync| sync.synced()) && waiting == Some(0),
-    ])
-}
-
-/// The first of `none`, `follows-off`, `over`, `failed` and `ok` that
-/// `holds`, or else `waiting`.
-fn first_sync_word(holds: [bool; 5]) -> &'static str {
-    let words = ["none", "follows-off", "over", "failed", "ok"];
-    (words.into_iter().zip(holds))
-        .find_map(|(word, holds)| holds.then_some(word))
-        .unwrap_or("waiting")
+    let waiting = match follows {
+        FollowsState::Off => return "follows-off",
+        FollowsState::Ready(follows) => Some(follows.waiting()),
+        FollowsState::Loading => None,
+    };
+    match sync.word(waiting) {
+        FollowsWord::Over => "over",
+        FollowsWord::Failed => "failed",
+        FollowsWord::Ok => "ok",
+        FollowsWord::Waiting => "waiting",
+    }
 }
 
 impl HubDiagnostics {
@@ -535,6 +528,9 @@ pub struct GuideSurface {
     /// Follows as the surface last took them from the catalog: what the
     /// Sources sheet's Follows section reads.
     follows: sparrow_installed_catalog::FollowsState,
+    /// The count of the viewer's edits, on any surface, that made them: a
+    /// later publication that counts no more came from the Hub's writes.
+    follows_edits: u64,
     _follows_updates: Task<()>,
     /// The one Follow edit pending, until its reply.
     follow_edit: Option<Task<()>>,
@@ -748,7 +744,7 @@ impl GuideSurface {
             }
         });
         let mut follows = catalog.follows();
-        let follows_state = follows.borrow_and_update().clone();
+        let published = follows.borrow_and_update().clone();
         let follows_updates = cx.spawn(async move |view, cx| {
             while follows.changed().await.is_ok() {
                 follows.mark_unchanged();
@@ -763,7 +759,7 @@ impl GuideSurface {
         let mut hub_states = catalog.hub_state();
         let hub = hub_states.borrow_and_update().clone();
         let mut home = HomeScreen::new(now.to_utc());
-        home.set_follows(home_ui::home_follows(&follows_state));
+        home.set_follows(home_ui::home_follows(&published.state));
         // What an earlier run kept ranks from the first Home when the Hub
         // has read it by now; read later, it waits for Home's next rebuild,
         // as a page does.
@@ -850,7 +846,8 @@ impl GuideSurface {
             hub,
             _hub_updates: hub_updates,
             sports_timer: None,
-            follows: follows_state,
+            follows_edits: published.edits,
+            follows: published.state,
             _follows_updates: follows_updates,
             follow_edit: None,
             follows_openings: 0,
@@ -3397,26 +3394,5 @@ mod watch_history_tests {
                 .unwrap();
             assert_eq!(control(cx, window), shown);
         }
-    }
-}
-
-#[cfg(test)]
-mod follows_sync_word_tests {
-    use super::first_sync_word;
-
-    /// The first that holds wins: no Hub, Follows off, over, failed, then
-    /// ok; else waiting. `over` outranks a later failure, since the list
-    /// read before still held more than this device keeps.
-    #[test]
-    fn the_first_word_that_holds_wins() {
-        assert_eq!(first_sync_word([true; 5]), "none");
-        assert_eq!(
-            first_sync_word([false, true, true, true, true]),
-            "follows-off"
-        );
-        assert_eq!(first_sync_word([false, false, true, true, true]), "over");
-        assert_eq!(first_sync_word([false, false, false, true, true]), "failed");
-        assert_eq!(first_sync_word([false, false, false, false, true]), "ok");
-        assert_eq!(first_sync_word([false; 5]), "waiting");
     }
 }

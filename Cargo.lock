@@ -6007,6 +6007,7 @@ dependencies = [
 name = "sparrow-desktop"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "gpui-pre",
  "gpui-pre-platform",
  "image",

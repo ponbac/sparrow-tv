@@ -168,6 +168,73 @@ fn assert_private(response: &str, base: &str) {
     }
 }
 
+/// What the Guide diagnostic says of saved Follows and a saved Hub, as a
+/// running catalog reports them, is counts and names only: never a
+/// Follow's text, nor the Hub's host or token.
+#[test]
+fn the_guide_diagnostic_holds_no_follow_or_hub_text() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    save_hub(&data);
+    save_follows(&data);
+    let catalog = Catalog::new(None);
+    catalog.start(data);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (hub, follows) = runtime.block_on(async {
+        let read = async {
+            loop {
+                let (hub, follows) = (catalog.hub_diagnostics(0), catalog.follows_diagnostics());
+                if hub.state != "loading" && follows.state == "ready" {
+                    break (hub, follows);
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), read).await.unwrap()
+    });
+    let guide = guide_json(&GuideDiagnostics::default(), hub, follows);
+    assert_eq!(
+        guide["follows"],
+        json!({"state": "ready", "teams": 1, "phrases": 1, "records": 2, "waiting": 2})
+    );
+    let text = guide.to_string();
+    for private in [FOLLOW_TEAM, FOLLOW_PHRASE, "Marker", HUB_HOST, HUB_TOKEN] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+}
+
+/// Invented markers for saved Follows, which no response may carry.
+const FOLLOW_TEAM: &str = "Alpha FC Marker";
+const FOLLOW_PHRASE: &str = "Orbit Cup Marker";
+
+/// Saves a followed team and title, waiting for the Hub.
+fn save_follows(data: &std::path::Path) {
+    use sparrow_core::{FollowState, FollowTarget, FollowText};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let catalog = sparrow_installed_catalog::InstalledCatalog::prepare(data)
+            .unwrap()
+            .finish_open()
+            .await
+            .unwrap();
+        catalog.load_follows().await.unwrap();
+        for target in [
+            FollowTarget::Team(FollowText::stored(FOLLOW_TEAM).unwrap()),
+            FollowTarget::Phrase(FollowText::stored(FOLLOW_PHRASE).unwrap()),
+        ] {
+            let written = catalog.set_follow(target, FollowState::Active, chrono::Utc::now());
+            assert!(written.await.is_ok());
+        }
+    });
+}
+
 fn save_hub(data: &std::path::Path) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

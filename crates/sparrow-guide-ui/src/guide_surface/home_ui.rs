@@ -444,7 +444,7 @@ impl GuideSurface {
             let outcome = reply.await;
             let _ = view.update(cx, |view, cx| {
                 view.follow_edit = None;
-                view.take_follows(cx);
+                view.take_published_follows(cx);
                 let words = match outcome {
                     // A landed edit says nothing: its press cleared any
                     // earlier words.
@@ -466,21 +466,23 @@ impl GuideSurface {
         }));
     }
 
-    /// Takes the Follows the catalog now publishes, as a publication wakes
-    /// the surface. Follows that change while ready, with none of the
-    /// viewer's edits pending, changed at a moment the viewer did not
-    /// choose, as a Hub's round does: Home stages them for its next rebuild
-    /// (see [`HomeScreen::stage_follows`]) so no card moves under the
-    /// viewer. Leaving loading and the viewer's own press apply at once,
-    /// as [`Self::take_follows`] does.
+    /// Takes the Follows the catalog now publishes, as a publication or an
+    /// edit's reply wakes the surface. Follows that only the Hub's writes
+    /// changed since the surface last took them, ready before and after,
+    /// changed at a moment the viewer did not choose: Home stages them for
+    /// its next rebuild (see [`HomeScreen::stage_follows`]) so no card
+    /// moves under the viewer. Leaving loading, and any edit of the
+    /// viewer's, made on this surface or another holding the same catalog,
+    /// apply at once, as [`Self::take_follows`] does.
     pub(super) fn take_published_follows(&mut self, cx: &mut Context<Self>) {
         self.take_follows_as(Taken::Published, cx);
     }
 
-    /// Takes the Follows the catalog now publishes. Home ranks from them
-    /// at once, or holds them under an open sheet, and the Sources sheet's
-    /// Follows section reads them. Follows that change nothing either
-    /// shows, such as a reply's after its publication, cost no redraw.
+    /// Takes the Follows the catalog now publishes, as the list of Follows
+    /// opens or closes. Home ranks from them at once, or holds them under
+    /// an open sheet, and the Sources sheet's Follows section reads them.
+    /// Follows that change nothing either shows, such as a reply's after
+    /// its publication, cost no redraw.
     ///
     /// While the list of Follows is open, Home is held with the Follows it
     /// had, so nothing moves behind the list as its rows are pressed; the
@@ -491,7 +493,10 @@ impl GuideSurface {
     }
 
     fn take_follows_as(&mut self, taken: Taken, cx: &mut Context<Self>) {
-        let before = std::mem::replace(&mut self.follows, self.catalog.current_follows());
+        // The Follows and what made them, read together.
+        let published = self.catalog.published_follows();
+        let pulled = published.edits == std::mem::replace(&mut self.follows_edits, published.edits);
+        let before = std::mem::replace(&mut self.follows, published.state);
         if let Some(list) = self.follows_list() {
             match (&before, &self.follows) {
                 // The same publication again reads alike without a look.
@@ -508,7 +513,7 @@ impl GuideSurface {
         let section = |follows| guide_view::FollowsSection::of(follows, &self.hub);
         let sources = self.sources_sheet_open() && section(&before) != section(&self.follows);
         let staged = taken == Taken::Published
-            && self.follow_edit.is_none()
+            && pulled
             && matches!(
                 (&before, &self.follows),
                 (FollowsState::Ready(_), FollowsState::Ready(_))
@@ -729,9 +734,10 @@ impl GuideSurface {
 /// How Follows the surface takes reach Home.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Taken {
-    /// Woken by a publication: staged when it changes ready Follows that
-    /// no edit of the viewer's is pending for.
+    /// Woken by a publication or an edit's reply: staged when only the
+    /// Hub's writes changed ready Follows since the surface last took them.
     Published,
+    /// As the list of Follows opens or closes.
     AtOnce,
 }
 

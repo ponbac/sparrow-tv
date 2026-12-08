@@ -61,14 +61,29 @@ const ENVELOPE_BYTES: usize = 64;
 const MAX_FOLLOWS_BYTES: usize = Follows::MAX * MAX_ENCODED_RECORD_BYTES + ENVELOPE_BYTES;
 
 /// Whether Follows can be read and changed in this run.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum FollowsState {
     /// Not read yet.
+    #[default]
     Loading,
     Ready(Arc<Follows>),
     /// The file could not be read as this build writes it, and is left as
     /// it is: Follows are off for the run.
     Off,
+}
+
+/// Follows as the store publishes them, and how many of the viewer's edits
+/// made them, in one value so a reader never sees one without the other.
+/// A ready publication that counts no more edits than one seen before it
+/// came from the Hub's writes alone.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PublishedFollows {
+    pub state: FollowsState,
+    /// The edits [`InstalledCatalog::set_follow`] made in this run that
+    /// changed Follows. The writes of what the Hub answers never count.
+    ///
+    /// [`InstalledCatalog::set_follow`]: crate::InstalledCatalog::set_follow
+    pub edits: u64,
 }
 
 /// A safe failure: no path and no Follow's text.
@@ -112,7 +127,7 @@ impl From<FollowEditError> for FollowsError {
 /// one that a crash could undo would let an unfollow made after the crash
 /// find the record never offered and delete it outright, while the Hub
 /// still holds it.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum PreparedFollows {
     /// The caller's check said the request no longer holds its place, so
     /// nothing was written or published.
@@ -125,8 +140,9 @@ pub enum PreparedFollows {
 
 /// What to post after a durable `prepare`, exactly as written, and what
 /// that merge did not take in. Only the store makes one. `Debug` shows
-/// kinds and counts, never text.
-#[derive(Clone, Debug)]
+/// kinds and counts, never text. Not `Clone`: what one `prepare` gave is
+/// batched once.
+#[derive(Debug)]
 pub struct FollowsToSend {
     records: Vec<Follow>,
     counts: HubCounts,
@@ -207,12 +223,15 @@ pub enum AcknowledgedFollows {
     },
 }
 
+/// Who made a write: the viewer, or the Hub's answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    Edit,
+    Hub,
+}
+
 pub(crate) struct FollowsStore {
-    state: watch::Sender<FollowsState>,
-    /// How many edits the viewer made in this run that changed Follows.
-    /// The Hub's writes never count, so a reader can tell a press from the
-    /// Hub's answer.
-    edits: watch::Sender<u64>,
+    state: watch::Sender<PublishedFollows>,
     /// Serializes the load and the edits; each runs on the blocking pool.
     pub(crate) mutation: Arc<Mutex<()>>,
     /// Whether the file on disk may not survive a crash: from the load,
@@ -226,22 +245,21 @@ pub(crate) struct FollowsStore {
 impl FollowsStore {
     pub(crate) fn new() -> Self {
         Self {
-            state: watch::channel(FollowsState::Loading).0,
-            edits: watch::channel(0).0,
+            state: watch::channel(PublishedFollows::default()).0,
             mutation: Arc::new(Mutex::new(())),
             uncertain: AtomicBool::new(true),
         }
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<FollowsState> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<PublishedFollows> {
         self.state.subscribe()
     }
 
-    pub(crate) fn subscribe_edits(&self) -> watch::Receiver<u64> {
-        self.edits.subscribe()
+    pub(crate) fn state(&self) -> FollowsState {
+        self.state.borrow().state.clone()
     }
 
-    pub(crate) fn state(&self) -> FollowsState {
+    pub(crate) fn published(&self) -> PublishedFollows {
         self.state.borrow().clone()
     }
 
@@ -255,9 +273,11 @@ impl FollowsStore {
             FollowsState::Off => return Err(FollowsError::Off),
         }
         let read = read(root);
-        self.state.send_replace(match &read {
-            Ok(follows) => FollowsState::Ready(Arc::new(follows.clone())),
-            Err(_) => FollowsState::Off,
+        self.state.send_modify(|published| {
+            published.state = match &read {
+                Ok(follows) => FollowsState::Ready(Arc::new(follows.clone())),
+                Err(_) => FollowsState::Off,
+            };
         });
         read.map(drop)
     }
@@ -292,11 +312,7 @@ impl FollowsStore {
         if !follows.set(target, want, now)? {
             return Ok(self.confirm(root, sync));
         }
-        let written = self.write(root, follows, sync)?;
-        // Counted after the publication, so whoever sees the count finds
-        // the Follows it counts.
-        self.edits.send_modify(|edits| *edits += 1);
-        Ok(written)
+        self.write(root, follows, Written::Edit, sync)
     }
 
     /// Merges the Hub's list into the Follows as they are now, and writes
@@ -392,26 +408,30 @@ impl FollowsStore {
         let mut follows = Follows::clone(&current);
         let (changed, outcome) = apply(&mut follows);
         let durability = if changed {
-            self.write(root, follows, sync)?
+            self.write(root, follows, Written::Hub, sync)?
         } else {
             self.confirm(root, sync)
         };
         Ok(Some((outcome, durability)))
     }
 
-    /// Replaces the file with `follows` and publishes them. On `Err` the
-    /// file and the published Follows are as they were.
+    /// Replaces the file with `follows` and publishes them, counted as an
+    /// edit when `written` is one. On `Err` the file and the published
+    /// Follows are as they were.
     fn write(
         &self,
         root: &Path,
         follows: Follows,
+        written: Written,
         sync: SyncDirectory,
     ) -> Result<Durability, FollowsError> {
         let bytes = encode(&follows)?;
         let directory = activate_private_file(root, FOLLOWS_FILE, PENDING_FILE, &bytes)?;
         // The new file is in place even if its durability is uncertain.
-        self.state
-            .send_replace(FollowsState::Ready(Arc::new(follows)));
+        self.state.send_modify(|published| {
+            published.state = FollowsState::Ready(Arc::new(follows));
+            published.edits += u64::from(written == Written::Edit);
+        });
         Ok(self.synced(sync(&directory)))
     }
 

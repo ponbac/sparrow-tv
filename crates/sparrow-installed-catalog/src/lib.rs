@@ -28,6 +28,7 @@ use tokio::{runtime::Handle, sync::Mutex};
 pub use config_store::{ConfigurationStoreError, SavedSourceLocations, ensure_private_directory};
 pub use follows::{
     AcknowledgedFollows, FollowsBatch, FollowsError, FollowsState, FollowsToSend, PreparedFollows,
+    PublishedFollows,
 };
 pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
@@ -239,22 +240,20 @@ impl InstalledCatalog {
             .map_err(|_| WatchHistoryError::Unavailable)?
     }
 
-    /// Observes whether Follows are loading, ready or off, and each list
-    /// an edit publishes.
-    pub fn subscribe_follows(&self) -> tokio::sync::watch::Receiver<FollowsState> {
+    /// Observes whether Follows are loading, ready or off, each list an
+    /// edit or a write of the Hub's answer publishes, and which made it.
+    pub fn subscribe_follows(&self) -> tokio::sync::watch::Receiver<PublishedFollows> {
         self.follows.subscribe()
-    }
-
-    /// Counts the edits [`Self::set_follow`] made that changed Follows in
-    /// this run, each counted once its Follows are published. Writes of
-    /// what the Hub answers are not counted.
-    pub fn subscribe_follow_edits(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.follows.subscribe_edits()
     }
 
     /// Follows as last published.
     pub fn follows(&self) -> FollowsState {
         self.follows.state()
+    }
+
+    /// Follows as last published, with the count of edits that made them.
+    pub fn published_follows(&self) -> PublishedFollows {
+        self.follows.published()
     }
 
     /// Reads Follows once, on the catalog's blocking pool. An error means

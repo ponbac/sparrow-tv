@@ -1076,8 +1076,8 @@ fn a_row_is_its_target_whatever_its_text(cx: &mut TestAppContext) {
 /// While the list is open Home keeps the Follows it had, and the list
 /// repaints for a publication that changes a row and only then. Every way
 /// out gives Home the newest Follows in that same step, one whose
-/// notification has not run included, and a publication after it reaches
-/// Home at once.
+/// notification has not run included, and a change the Hub wrote after it
+/// waits for Home's next rebuild.
 #[gpui::test]
 fn home_holds_still_under_the_list_and_takes_the_newest_follows_on_each_way_out(
     cx: &mut TestAppContext,
@@ -1135,9 +1135,9 @@ fn home_holds_still_under_the_list_and_takes_the_newest_follows_on_each_way_out(
             "{way}"
         );
         assert_eq!(marks(cx, window), [false, true], "{way}: in the same step");
-        // A change no press made after the list closed waits for Home's
+        // A change the Hub wrote after the list closed waits for Home's
         // next rebuild.
-        edits.publish(ready(&[team("Beta FC")]));
+        edits.publish_pulled(ready(&[team("Beta FC")]));
         cx.run_until_parked();
         assert_eq!(marks(cx, window), [false, true], "{way}: staged");
         window

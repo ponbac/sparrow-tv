@@ -17,18 +17,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::value::RawValue;
 use sparrow_core::{HubCounts, HubFollow};
-use sparrow_installed_catalog::{
-    AcknowledgedFollows, FollowsError, FollowsState, HubSettings, PreparedFollows,
-};
-use tokio::{runtime::Handle, task::AbortHandle};
+use sparrow_installed_catalog::{AcknowledgedFollows, FollowsState, HubSettings, PreparedFollows};
+use tokio::runtime::Handle;
 
 use crate::{
-    Hub, HubError, HubPermit, Model, Side, SidePermit, SideRequest, Sides,
+    Hub, HubPermit, Model, Side, SidePermit, SideRequest, Sides,
     pace::Passed,
     transport::{
-        FollowsList, HubClient, MAX_FOLLOWS_ITEM_BYTES, MAX_FOLLOWS_POST_ITEMS, RequestError,
-        follows_body,
+        CheckFailure, FollowsList, HubClient, MAX_FOLLOWS_ITEM_BYTES, MAX_FOLLOWS_POST_ITEMS,
+        RequestError, follows_body,
     },
     worker::{Still, Store},
 };
@@ -44,7 +43,7 @@ pub(crate) struct FollowsPermit(pub(crate) HubPermit);
 
 impl SidePermit for FollowsPermit {
     fn may_run(self, model: &Model) -> bool {
-        self.0.may_run(model) && model.hosts_active && !model.presses.awaiting_draft()
+        self.0.may_run_hosted(model)
     }
 
     fn may_start(self, model: &Model) -> bool {
@@ -54,20 +53,6 @@ impl SidePermit for FollowsPermit {
     fn slot(model: &mut Model) -> &mut Option<SideRequest<Self>> {
         &mut model.follows
     }
-}
-
-/// How a round ended, as the pace weighs it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RoundOutcome {
-    /// Every step went through.
-    Synced,
-    /// The Hub's list is longer than this device reads.
-    Over,
-    /// Follows are off for this run.
-    Off,
-    /// A request or a write failed: `wait` is how long the Hub asked the
-    /// device to wait, when it said.
-    Failed { wait: Option<Duration> },
 }
 
 /// What the screen and diagnostics read of the counts of the last round
@@ -92,27 +77,109 @@ pub struct FollowsCounts {
 }
 
 impl FollowsCounts {
-    fn of(counts: HubCounts, unrepresentable: usize) -> Self {
+    const fn of(counts: HubCounts, unrepresentable: usize) -> Self {
+        let HubCounts {
+            over,
+            other,
+            unresolved,
+            unkept,
+            unreadable,
+        } = counts;
         Self {
-            over: counts.over,
-            other: counts.other,
-            unresolved: counts.unresolved,
-            unkept: counts.unkept,
-            unreadable: counts.unreadable,
+            over,
+            other,
+            unresolved,
+            unkept,
+            unreadable,
             unrepresentable,
+        }
+    }
+
+    /// Items the Hub holds that this device could not read or keep, so it
+    /// may not show all the Hub holds.
+    const fn unread(self) -> bool {
+        self.unreadable + self.unkept + self.unresolved > 0
+    }
+}
+
+/// How a round ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RoundEnd {
+    /// Every step went through, and what it did not take in.
+    Synced(FollowsCounts),
+    /// The Hub's list is longer than this device reads.
+    Over,
+    /// This device could not keep Follows safely: nothing more was posted.
+    Storage,
+    /// A request failed, or the Hub's reply did not answer what was sent:
+    /// `wait` is how long the Hub asked the device to wait, when it said.
+    Failed { wait: Option<Duration> },
+    /// The Hub refused the token.
+    Refused,
+}
+
+/// How the pace weighs a round's end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Weighed {
+    Went,
+    /// The Hub answered with a list longer than this device reads.
+    Over,
+    Failed {
+        wait: Option<Duration>,
+    },
+}
+
+impl RoundEnd {
+    pub(crate) const fn weighed(self) -> Weighed {
+        match self {
+            Self::Synced(_) => Weighed::Went,
+            Self::Over => Weighed::Over,
+            Self::Failed { wait } => Weighed::Failed { wait },
+            Self::Storage | Self::Refused => Weighed::Failed { wait: None },
         }
     }
 }
 
-/// How the last round ended, as the screen tells it.
+impl From<RequestError> for RoundEnd {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::Refused => Self::Refused,
+            RequestError::Failed { wait, .. } => Self::Failed { wait },
+        }
+    }
+}
+
+/// The sentence the Follows line in Sources adds once a Hub is saved: the
+/// first that holds, in this order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Ended {
-    Synced,
-    Over,
-    /// This device could not keep Follows safely: nothing was posted.
+pub enum FollowsLine {
+    /// The last round could not keep what it merged safely. It may never
+    /// clear by itself, so it does not say Waiting.
     Storage,
-    /// A request failed, or the Hub's reply did not answer what was sent.
+    /// The last round that went through read items it could not keep.
+    Unread,
+    /// The last list read was longer than this device reads, or the last
+    /// round that went through left Follows out for the bound.
+    Over,
+    /// The last round failed at the Hub, not here. A refusal is not told
+    /// here: the Hub's own status says it.
     Failed,
+    /// The last round went through and nothing waits to be sent.
+    Synced,
+    Waiting,
+}
+
+/// How syncing Follows stands, as diagnostics name it once a Hub is saved
+/// and Follows are on: the first that holds, in this order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FollowsWord {
+    /// The Hub holds more than this device read or keeps.
+    Over,
+    /// The last round failed, here or at the Hub.
+    Failed,
+    /// The last round went through and nothing waits to be sent.
+    Ok,
+    Waiting,
 }
 
 /// How syncing Follows with the saved Hub stands under the permit in
@@ -120,52 +187,63 @@ enum Ended {
 /// settings or a refusal a check cleared gives.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FollowsSync {
-    synced_at: Option<Instant>,
-    ended: Option<Ended>,
-    /// The last list read was longer than this device reads.
+    /// How the last round ended.
+    ended: Option<RoundEnd>,
+    /// The last round that went through: when, and what it did not take
+    /// in.
+    went: Option<(Instant, FollowsCounts)>,
+    /// The last list read was longer than this device reads. A list read
+    /// whole clears it, however its round then ends.
     over_cap: bool,
-    /// Of the last round that went through.
-    counts: FollowsCounts,
 }
 
 impl FollowsSync {
     /// How long ago a round last went through.
     pub fn synced_age(&self) -> Option<Duration> {
-        self.synced_at.map(|at| at.elapsed())
+        self.went.map(|(at, _)| at.elapsed())
     }
 
-    /// The last round went through.
-    pub fn synced(&self) -> bool {
-        self.ended == Some(Ended::Synced)
+    /// What the last round that went through did not take in.
+    pub fn counts(&self) -> FollowsCounts {
+        self.went.map(|(_, counts)| counts).unwrap_or_default()
     }
 
-    /// The last round could not keep Follows safely on this device, so
-    /// nothing was posted. It may not clear by itself.
-    pub fn storage_failed(&self) -> bool {
-        self.ended == Some(Ended::Storage)
+    fn over(&self) -> bool {
+        self.over_cap || self.counts().over > 0
     }
 
-    /// The last round failed, here or at the Hub.
-    pub fn failed(&self) -> bool {
-        matches!(self.ended, Some(Ended::Storage | Ended::Failed))
+    /// The sentence for the Follows line, with `waiting` Follows waiting to
+    /// be sent.
+    pub fn line(&self, waiting: usize) -> FollowsLine {
+        match self.ended {
+            Some(RoundEnd::Storage) => FollowsLine::Storage,
+            _ if self.counts().unread() => FollowsLine::Unread,
+            _ if self.over() => FollowsLine::Over,
+            Some(RoundEnd::Failed { .. }) => FollowsLine::Failed,
+            Some(RoundEnd::Synced(_)) if waiting == 0 => FollowsLine::Synced,
+            _ => FollowsLine::Waiting,
+        }
     }
 
-    /// The last round that went through found items this build could not
-    /// read or keep, so the device may not show all the Hub holds.
-    pub fn unread(&self) -> bool {
-        let counts = self.counts;
-        counts.unreadable + counts.unkept + counts.unresolved > 0
+    /// The word for diagnostics, with `waiting` Follows waiting to be sent:
+    /// `None` while Follows are being read.
+    pub fn word(&self, waiting: Option<usize>) -> FollowsWord {
+        match self.ended {
+            _ if self.counts().unread() || self.over() => FollowsWord::Over,
+            Some(RoundEnd::Storage | RoundEnd::Failed { .. }) => FollowsWord::Failed,
+            Some(RoundEnd::Synced(_)) if waiting == Some(0) => FollowsWord::Ok,
+            _ => FollowsWord::Waiting,
+        }
     }
 
-    /// The Hub holds more Follows than this device keeps: the last list was
-    /// longer than it reads, or the last round that went through left some
-    /// out for the bound.
-    pub fn over(&self) -> bool {
-        self.over_cap || self.counts.over > 0
-    }
-
-    pub const fn counts(&self) -> FollowsCounts {
-        self.counts
+    /// Takes in how a round ended at `at`.
+    fn ended(&mut self, end: RoundEnd, at: Instant) {
+        match end {
+            RoundEnd::Synced(counts) => self.went = Some((at, counts)),
+            RoundEnd::Over => self.over_cap = true,
+            RoundEnd::Storage | RoundEnd::Failed { .. } | RoundEnd::Refused => {}
+        }
+        self.ended = Some(end);
     }
 }
 
@@ -198,71 +276,16 @@ impl FollowsRound {
     }
 }
 
-/// How a round ends: its pace and what it records.
-struct RoundEnd {
-    outcome: RoundOutcome,
-    ended: Option<Ended>,
-}
-
-impl RoundEnd {
-    const fn failed(wait: Option<Duration>) -> Self {
-        Self {
-            outcome: RoundOutcome::Failed { wait },
-            ended: Some(Ended::Failed),
-        }
-    }
-
-    const STORAGE: Self = Self {
-        outcome: RoundOutcome::Failed { wait: None },
-        ended: Some(Ended::Storage),
-    };
-
-    const OFF: Self = Self {
-        outcome: RoundOutcome::Off,
-        ended: None,
-    };
-}
-
-/// A write of the Hub's answer that failed ends the round: Follows are
-/// off, or this device could not keep them safely.
-fn written<T>(write: Result<T, FollowsError>) -> Result<T, RoundEnd> {
-    write.map_err(|error| match error {
-        FollowsError::Off => RoundEnd::OFF,
-        FollowsError::Full
-        | FollowsError::CannotAdvance
-        | FollowsError::Unavailable
-        | FollowsError::Unreadable => RoundEnd::STORAGE,
-    })
-}
-
 /// What the driver ran for a ticket.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FollowsRan {
     /// A check of the saved settings, run because none had succeeded in
     /// this run.
-    Checked(Result<Instant, HubError>),
-    Round(Passed<RoundOutcome>),
+    Checked(Result<Instant, CheckFailure>),
+    Round(Passed<RoundEnd>),
 }
 
 type Running = Pin<Box<dyn Future<Output = Option<FollowsRan>> + Send>>;
-
-/// Runs `request` on the Hub's own runtime and waits for it here. Dropped,
-/// as when the round is ended, it ends the request too. `None` when that
-/// runtime stopped first.
-async fn requested<T: Send + 'static>(
-    requests: &Handle,
-    request: impl Future<Output = T> + Send + 'static,
-) -> Option<T> {
-    struct Ends(AbortHandle);
-    impl Drop for Ends {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let task = requests.spawn(request);
-    let _ends = Ends(task.abort_handle());
-    task.await.ok()
-}
 
 /// What the Follows driver holds: the requests beside the checks, and the
 /// store, which only the round's writes reach, on this side. It holds the
@@ -300,14 +323,16 @@ impl FollowsSides {
     /// going, the Hub stopping, or a write its check withdrew.
     ///
     /// Every POST of a round is packed from what its one `prepare`
-    /// returned, so a press made meanwhile waits for the next round. Each
-    /// write asks, under the store's lock, whether the round still holds
-    /// its slot; one that began finishes. The round checks its slot again
-    /// before each request and before it records how it ended.
+    /// returned, so a press made before the `prepare` goes in this round,
+    /// and one made after it waits for the next. Each write asks, under the
+    /// store's lock, whether the round still holds its slot; one that began
+    /// finishes. Each request is handed over in a locked step that finds
+    /// the slot still held, and the round records how it ended only in
+    /// another.
     fn round(
         &self,
         permit: FollowsPermit,
-    ) -> Option<impl Future<Output = Option<Passed<RoundOutcome>>> + Send + use<>> {
+    ) -> Option<impl Future<Output = Option<Passed<RoundEnd>>> + Send + use<>> {
         let (client, requests, store) = (
             self.sides.client.clone(),
             self.sides.requests.clone(),
@@ -317,60 +342,31 @@ impl FollowsSides {
             &Handle::current(),
             permit,
             move |side, settings| async move {
-                let began = side.began()?;
                 let round = Round {
                     side: &side,
+                    permit: permit.0,
                     settings,
                     client,
                     requests,
                     store,
                 };
-                let end = match round.run().await? {
-                    Ok(counts) => {
-                        let at = Instant::now();
-                        return side.end(began, RoundOutcome::Synced, |model| {
-                            let sync = model.follows_round.under(permit.0);
-                            sync.synced_at = Some(at);
-                            sync.ended = Some(Ended::Synced);
-                            sync.over_cap = false;
-                            sync.counts = counts;
-                        });
-                    }
+                let (end, began) = round.run().await?;
+                let at = Instant::now();
+                side.end(began, end, |model| match end {
                     // A new permit follows a refusal: what this one found
                     // is not shown again.
-                    Err(Refused) => {
-                        return side.end(
-                            began,
-                            RoundOutcome::Failed { wait: None },
-                            Model::refusal,
-                        );
-                    }
-                    Err(Ends(end)) => end,
-                };
-                side.end(began, end.outcome, |model| {
-                    let sync = model.follows_round.under(permit.0);
-                    if let Some(ended) = end.ended {
-                        sync.ended = Some(ended);
-                        sync.over_cap |= ended == Ended::Over;
-                    }
+                    RoundEnd::Refused => model.refusal(),
+                    end => model.follows_round.under(permit.0).ended(end, at),
                 })
             },
         )
     }
 }
 
-/// Why a round stopped short of going through.
-enum Stopped {
-    /// The Hub refused the token.
-    Refused,
-    Ends(RoundEnd),
-}
-
-use Stopped::{Ends, Refused};
-
 /// One round under way.
 struct Round<'a> {
     side: &'a Side<FollowsPermit>,
+    permit: HubPermit,
     settings: HubSettings,
     client: HubClient,
     requests: Handle,
@@ -378,71 +374,88 @@ struct Round<'a> {
 }
 
 impl Round<'_> {
-    /// The round's steps: the counts of a round that went through, or why
-    /// it stopped. `None` once it has ended unanswered.
-    async fn run(self) -> Option<Result<FollowsCounts, Stopped>> {
-        self.side.step(|_| ())?;
+    /// How the round ended, and the last successful check as its GET went
+    /// out. `None` once it has ended unanswered.
+    async fn run(self) -> Option<(RoundEnd, Option<Instant>)> {
         let (client, settings) = (self.client.clone(), self.settings.clone());
-        let listed = requested(&self.requests, async move {
-            client.list_follows(&settings).await
-        });
-        let items = match listed.await? {
-            Ok(FollowsList::Items(items)) => items,
-            Ok(FollowsList::Over) => {
-                return Some(Err(Ends(RoundEnd {
-                    outcome: RoundOutcome::Over,
-                    ended: Some(Ended::Over),
-                })));
-            }
-            Err(error) => return Some(Err(stopped(error))),
+        let (listed, began) = self.request(async move { client.list_follows(&settings).await })?;
+        let end = match listed.await? {
+            Ok(FollowsList::Items(items)) => self.sync(&items).await?,
+            Ok(FollowsList::Over) => RoundEnd::Over,
+            Err(error) => error.into(),
         };
+        Some((end, began))
+    }
+
+    /// Merges the Hub's whole list, posts what the merge says the Hub
+    /// lacks and takes in each reply.
+    async fn sync(&self, items: &[Box<RawValue>]) -> Option<RoundEnd> {
+        // What the list says of the cap holds from now, however the round
+        // ends.
+        self.side.step(|model| {
+            model.follows_round.under(self.permit).over_cap = false;
+        })?;
         let list = items
             .iter()
             .map(|item| HubFollow::read(item.get()))
             .collect();
-        let prepared = self.store.prepare_follows(list, self.still()).await;
-        let send = match written(prepared) {
+        let send = match self.store.prepare_follows(list, self.still()).await {
             Ok(PreparedFollows::Durable(send)) => send,
             Ok(PreparedFollows::Withdrawn) => return None,
-            Ok(PreparedFollows::Uncertain(_)) => return Some(Err(Ends(RoundEnd::STORAGE))),
-            Err(end) => return Some(Err(Ends(end))),
+            // Off cannot follow ready in a run; were it to, nothing could
+            // be kept either.
+            Ok(PreparedFollows::Uncertain(_)) | Err(_) => return Some(RoundEnd::Storage),
         };
         let counts = send.counts();
         let mut unrepresentable = 0;
         for batch in send.into_batches(MAX_FOLLOWS_POST_ITEMS, MAX_FOLLOWS_ITEM_BYTES) {
             let body = follows_body(&batch);
-            self.side.step(|_| ())?;
+            let (client, settings) = (self.client.clone(), self.settings.clone());
+            let (posted, _) =
+                self.request(async move { client.post_follows(&settings, body).await })?;
             #[cfg(test)]
             self.side.shared.dispatch.follows_posted();
-            let (client, settings) = (self.client.clone(), self.settings.clone());
-            let posted = requested(&self.requests, async move {
-                client.post_follows(&settings, body).await
-            });
             let stored = match posted.await? {
                 Ok(items) => items
                     .iter()
                     .map(|item| HubFollow::read(item.get()))
                     .collect(),
-                Err(error) => return Some(Err(stopped(error))),
+                Err(error) => return Some(error.into()),
             };
             let acknowledged = self
                 .store
                 .acknowledge_follows(batch, stored, self.still())
                 .await;
-            match written(acknowledged) {
+            match acknowledged {
                 Ok(AcknowledgedFollows::Done {
                     reply: Ok(reply), ..
-                }) => {
-                    unrepresentable += reply.unrepresentable;
-                }
+                }) => unrepresentable += reply.unrepresentable,
                 Ok(AcknowledgedFollows::Done { reply: Err(_), .. }) => {
-                    return Some(Err(Ends(RoundEnd::failed(None))));
+                    return Some(RoundEnd::Failed { wait: None });
                 }
                 Ok(AcknowledgedFollows::Withdrawn) => return None,
-                Err(end) => return Some(Err(Ends(end))),
+                Err(_) => return Some(RoundEnd::Storage),
             }
         }
-        Some(Ok(FollowsCounts::of(counts, unrepresentable)))
+        Some(RoundEnd::Synced(FollowsCounts::of(counts, unrepresentable)))
+    }
+
+    /// Hands `request` to the Hub's runtime in the locked step that finds
+    /// the round still holding its slot ([`Side::request`]).
+    fn request<T: Send + 'static>(
+        &self,
+        request: impl Future<Output = T> + Send + 'static,
+    ) -> Option<(impl Future<Output = Option<T>>, Option<Instant>)> {
+        #[cfg(test)]
+        let request = {
+            self.side.shared.dispatch.follows_handing();
+            let shared = Arc::clone(&self.side.shared);
+            async move {
+                shared.dispatch.follows_starting().await;
+                request.await
+            }
+        };
+        self.side.request(&self.requests, request)
     }
 
     /// The check a write asks under the store's lock: whether the round
@@ -458,25 +471,17 @@ impl Round<'_> {
     }
 }
 
-fn stopped(error: RequestError) -> Stopped {
-    match error {
-        RequestError::Refused => Refused,
-        RequestError::Failed { wait, .. } => Ends(RoundEnd::failed(wait)),
-    }
-}
-
 impl FollowsSides {
     /// See [`Hub::follows_driver`].
     ///
     /// Why no press is missed, and the round's own writes make no round
-    /// due: only the viewer's edits move the store's edit count, never a
-    /// write of the Hub's answer, and a watch keeps a change its receiver
-    /// has not yet seen. An edit made at any moment, during a round or
-    /// between its write and this loop's look, is seen here at the latest
-    /// once the round's end is taken in, at the same instant, so the round
-    /// it makes due goes at most [`pace::FOLLOWS_PRESS_WAIT`] after that
-    /// end. A round's writes publish Follows, which this only reads for
-    /// whether they can be synced at all.
+    /// due: each publication of Follows carries the count of the viewer's
+    /// edits that made it, which a write of the Hub's answer leaves as it
+    /// was, and a watch keeps a change its receiver has not yet seen. An
+    /// edit made at any moment, during a round or between its write and
+    /// this loop's look, is seen here at the latest once the round's end is
+    /// taken in, at the same instant, so the round it makes due goes at
+    /// most half a minute after that end.
     pub(crate) async fn drive(self, ready: impl Future<Output = bool> + Send) {
         let now = || tokio::time::Instant::now().into_std();
         let mut state = self.sides.shared.state.subscribe();
@@ -486,9 +491,8 @@ impl FollowsSides {
             return;
         };
         let mut follows = store.follows();
+        let mut edits = follows.borrow().edits;
         follows.mark_changed();
-        let mut edits = store.follow_edits();
-        edits.mark_unchanged();
         drop(store);
         let mut pace = FollowsPace::default();
         let ready = std::pin::pin!(ready);
@@ -519,19 +523,9 @@ impl FollowsSides {
                     if changed.is_err() {
                         return;
                     }
-                    let ready = matches!(*follows.borrow_and_update(), FollowsState::Ready(_));
-                    pace.follows_ready(ready);
-                }
-                changed = edits.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    edits.mark_unchanged();
-                    let waiting = match &*follows.borrow() {
-                        FollowsState::Ready(follows) => follows.waiting(),
-                        FollowsState::Loading | FollowsState::Off => 0,
-                    };
-                    if waiting > 0 {
+                    let published = follows.borrow_and_update();
+                    pace.follows_ready(matches!(published.state, FollowsState::Ready(_)));
+                    if std::mem::replace(&mut edits, published.edits) != published.edits {
                         pace.pressed(now());
                     }
                 }
@@ -577,8 +571,9 @@ impl Hub {
     /// frame and the first catalog generation; then a round goes after the
     /// first wait, with a check first until one has succeeded in this run,
     /// at once after a later successful check, half a minute after the
-    /// viewer's last edit that leaves something to send, and every two
-    /// hours otherwise. Nothing, and no timer, while no round may run (see
+    /// viewer's last edit, and every two hours otherwise, but not sooner
+    /// for an edit after a list longer than this device reads. Nothing,
+    /// and no timer, while no round may run (see
     /// [`FollowsPermit`]) or while Follows are being read or are off. It
     /// ends once the Hub has stopped, or when `ready` resolves false.
     pub fn follows_driver(

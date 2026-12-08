@@ -1,7 +1,7 @@
 use chrono::{DateTime, Local, Utc};
 use gpui::{Div, SharedString, Styled, div, prelude::*, rgb, rgba};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
-use sparrow_hub_client::{FollowsSync, HubState};
+use sparrow_hub_client::{FollowsLine, HubState};
 
 use crate::host::DraftField;
 
@@ -157,58 +157,21 @@ pub(in super::super) enum FollowsSection {
         /// How Follows stand with the saved Hub; `None` with no Hub saved
         /// or its settings still being read, when the line is as it was
         /// before Follows were synced.
-        hub: Option<FollowsHubLine>,
+        hub: Option<FollowsLine>,
     },
     /// Couldn't be read: no button.
     Off,
 }
 
-/// The sentence the Follows line adds once a Hub is saved, the first that
-/// holds in this order. A failed request is not told here: the Hub
-/// section's status line says it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in super::super) enum FollowsHubLine {
-    /// The last round could not keep what it merged durably. It may never
-    /// clear, so it does not say Waiting.
-    Unsafe,
-    /// The last round that went through read items it could not keep.
-    Unread,
-    /// The Hub's list was longer than this device reads, or held more than
-    /// it keeps.
-    Over,
-    /// A round went through under the Hub's current permit in this run and
-    /// nothing waits to be sent.
-    Synced,
-    Waiting,
-}
-
-impl FollowsHubLine {
-    fn of(sync: FollowsSync, waiting: usize) -> Self {
-        Self::first([
-            sync.storage_failed(),
-            sync.unread(),
-            sync.over(),
-            sync.synced() && waiting == 0,
-        ])
-    }
-
-    /// The first of Unsafe, Unread, Over and Synced that `holds`, or else
-    /// Waiting.
-    fn first(holds: [bool; 4]) -> Self {
-        let lines = [Self::Unsafe, Self::Unread, Self::Over, Self::Synced];
-        (lines.into_iter().zip(holds))
-            .find_map(|(line, holds)| holds.then_some(line))
-            .unwrap_or(Self::Waiting)
-    }
-
-    const fn sentence(self) -> &'static str {
-        match self {
-            Self::Unsafe => "This device couldn’t save Follows safely, so they aren’t synced.",
-            Self::Unread => "This device couldn’t read all Follows from your Hub.",
-            Self::Over => "Your Hub holds more Follows than this device keeps.",
-            Self::Synced => "Synced with your Hub.",
-            Self::Waiting => "Waiting to sync with your Hub.",
-        }
+/// The sentence the Follows line adds once a Hub is saved.
+const fn sentence(line: FollowsLine) -> &'static str {
+    match line {
+        FollowsLine::Storage => "This device couldn’t save Follows safely, so they aren’t synced.",
+        FollowsLine::Unread => "This device couldn’t read all Follows from your Hub.",
+        FollowsLine::Over => "Your Hub holds more Follows than this device keeps.",
+        FollowsLine::Failed => "Couldn’t sync with your Hub. This device will try again.",
+        FollowsLine::Synced => "Synced with your Hub.",
+        FollowsLine::Waiting => "Waiting to sync with your Hub.",
     }
 }
 
@@ -223,7 +186,7 @@ impl FollowsSection {
             FollowsState::Ready(follows) => Self::Ready {
                 teams: follows.active_teams().count(),
                 titles: follows.active_phrases().count(),
-                hub: (hub.follows_sync()).map(|sync| FollowsHubLine::of(sync, follows.waiting())),
+                hub: (hub.follows_sync()).map(|sync| sync.line(follows.waiting())),
             },
             FollowsState::Off => Self::Off,
         }
@@ -240,7 +203,7 @@ impl FollowsSection {
 
     pub(in super::super) fn line(self) -> String {
         match self {
-            Self::Ready { hub: Some(hub), .. } => format!("{} {}", self.counted(), hub.sentence()),
+            Self::Ready { hub: Some(hub), .. } => format!("{} {}", self.counted(), sentence(hub)),
             Self::Ready { hub: None, .. } => self.counted(),
             Self::Loading => "Reading Follows…".to_owned(),
             Self::Off => FOLLOWS_OFF.to_owned(),
@@ -273,14 +236,14 @@ impl FollowsSection {
         format!("{} followed.", counted.join(" and "))
     }
 
-    /// The line's height: three lines where Follows are off, as on a phone;
-    /// two otherwise, which the longest counts with a saved Hub's sentence
-    /// fit at every size (see `assert_lines_fit`).
-    fn line_height(self) -> f32 {
-        if self == Self::Off {
-            3. * NOTE_LINE
-        } else {
-            2. * NOTE_LINE
+    /// The line's height: three lines where Follows are off, as on a phone,
+    /// and once a Hub is saved, for the longest counts with its sentence on
+    /// a narrow tablet; two otherwise, as before Follows were synced (see
+    /// `assert_lines_fit`).
+    const fn line_height(self) -> f32 {
+        match self {
+            Self::Off | Self::Ready { hub: Some(_), .. } => 3. * NOTE_LINE,
+            Self::Loading | Self::Ready { hub: None, .. } => 2. * NOTE_LINE,
         }
     }
 }
@@ -1727,8 +1690,6 @@ pub(super) mod tests {
         follows: FollowsSection::Loading,
     };
 
-    /// Every state of the Follows section, with the longest counts the
-    /// list's bound allows.
     /// Every state of the Follows section with no Hub saved, with the
     /// longest counts the list's bound allows.
     const FOLLOWS_SECTIONS: [FollowsSection; 7] = [
@@ -1741,15 +1702,16 @@ pub(super) mod tests {
         ready(250, 250, None),
     ];
 
-    const HUB_LINES: [FollowsHubLine; 5] = [
-        FollowsHubLine::Unsafe,
-        FollowsHubLine::Unread,
-        FollowsHubLine::Over,
-        FollowsHubLine::Synced,
-        FollowsHubLine::Waiting,
+    const HUB_LINES: [FollowsLine; 6] = [
+        FollowsLine::Storage,
+        FollowsLine::Unread,
+        FollowsLine::Over,
+        FollowsLine::Failed,
+        FollowsLine::Synced,
+        FollowsLine::Waiting,
     ];
 
-    const fn ready(teams: usize, titles: usize, hub: Option<FollowsHubLine>) -> FollowsSection {
+    const fn ready(teams: usize, titles: usize, hub: Option<FollowsLine>) -> FollowsSection {
         FollowsSection::Ready { teams, titles, hub }
     }
 
@@ -1789,30 +1751,15 @@ pub(super) mod tests {
                 "1 team followed. This device couldn’t save Follows safely, so they aren’t synced.",
                 "1 team followed. This device couldn’t read all Follows from your Hub.",
                 "1 team followed. Your Hub holds more Follows than this device keeps.",
+                "1 team followed. Couldn’t sync with your Hub. This device will try again.",
                 "1 team followed. Synced with your Hub.",
                 "1 team followed. Waiting to sync with your Hub.",
             ]
         );
         assert_eq!(
-            ready(0, 0, Some(FollowsHubLine::Synced)).line(),
+            ready(0, 0, Some(FollowsLine::Synced)).line(),
             "Nothing followed yet. Synced with your Hub."
         );
-    }
-
-    /// The first sentence that holds wins: a write this device could not
-    /// keep safely, then items it could not read, then a list too long,
-    /// then synced with nothing waiting.
-    #[test]
-    fn the_first_sentence_that_holds_wins() {
-        let first = FollowsHubLine::first;
-        assert_eq!(first([true; 4]), FollowsHubLine::Unsafe);
-        assert_eq!(first([false, true, true, true]), FollowsHubLine::Unread);
-        assert_eq!(first([false, false, true, true]), FollowsHubLine::Over);
-        assert_eq!(first([false, false, false, true]), FollowsHubLine::Synced);
-        assert_eq!(first([false; 4]), FollowsHubLine::Waiting);
-        // Before any round, and with a change not yet taken by the Hub.
-        let none = sparrow_hub_client::FollowsSync::default();
-        assert_eq!(FollowsHubLine::of(none, 0), FollowsHubLine::Waiting);
     }
 
     /// See Follows sits under the line and takes presses only once Follows
@@ -1912,27 +1859,34 @@ pub(super) mod tests {
 
     /// Asserts each of `share` fits the line under Share watch history, and
     /// each of `history` the line under Clear, and every line the Follows
-    /// section says fits its own, wrapped in the shipped fonts on a TV, a
-    /// desktop, phones down to the narrowest, a short landscape phone and a
-    /// tablet.
+    /// section says fits its own, wrapped in the shipped fonts on a TV,
+    /// desktops down to the smallest, phones down to the narrowest, a short
+    /// landscape phone and tablets from the narrowest.
     #[cfg(target_os = "linux")]
     pub(crate) fn assert_lines_fit(share: &[&str], history: &[&str]) {
+        // The smallest desktop is reached by resizing a larger one: from
+        // nothing, that size picks a Pocket profile.
+        let resized = Some(Profile::select(FormFactor::Desktop, (900., 520.), None));
         let sizes = [
-            (FormFactor::Television, (1920., 1080.)),
-            (FormFactor::Desktop, (1280., 720.)),
-            (FormFactor::Desktop, (876., 496.)),
-            (FormFactor::Handheld, (412., 915.)),
-            (FormFactor::Handheld, (360., 800.)),
-            (FormFactor::Handheld, (320., 640.)),
-            (FormFactor::Handheld, (915., 412.)),
-            (FormFactor::Handheld, (800., 1280.)),
+            (FormFactor::Television, (1920., 1080.), None),
+            (FormFactor::Desktop, (1280., 720.), None),
+            (FormFactor::Desktop, (876., 496.), None),
+            (FormFactor::Desktop, (876., 496.), resized),
+            (FormFactor::Desktop, (600., 960.), None),
+            (FormFactor::Handheld, (412., 915.), None),
+            (FormFactor::Handheld, (360., 800.), None),
+            (FormFactor::Handheld, (320., 640.), None),
+            (FormFactor::Handheld, (915., 412.), None),
+            (FormFactor::Handheld, (600., 960.), None),
+            (FormFactor::Handheld, (650., 960.), None),
+            (FormFactor::Handheld, (800., 1280.), None),
         ];
         crate::guide_view::setup::tests::with_shipped_fonts(|window| {
-            for (form_factor, (width, height)) in sizes {
-                let profile = Profile::select(form_factor, (width, height), None);
+            for (form_factor, (window_width, height), previous) in sizes {
+                let profile = Profile::select(form_factor, (window_width, height), previous);
                 let window_layout = Layout::placed(
                     profile,
-                    size(px(width), px(height)),
+                    size(px(window_width), px(height)),
                     Insets::default(),
                     PocketMode::Guide,
                 );
@@ -1987,7 +1941,7 @@ pub(super) mod tests {
                         let drawn = lines(&text, width) as f32 * NOTE_LINE;
                         assert!(
                             drawn <= room,
-                            "{form_factor:?} {width}x{height}: {drawn} > {room} for {text}"
+                            "{profile:?} at {window_width}x{height}: {drawn} > {room} for {text}"
                         );
                     }
                 }

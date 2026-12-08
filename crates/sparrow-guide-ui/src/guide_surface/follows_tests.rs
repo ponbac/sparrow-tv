@@ -378,7 +378,7 @@ fn back_right_after_a_press_then_the_edit_landing_changes_home_at_once(cx: &mut 
 fn a_pulled_change_waits_for_homes_next_rebuild(cx: &mut TestAppContext) {
     let (window, _directory, edits) = answering(cx, FormFactor::Desktop, (1280., 720.), &matches());
     let revision = home_revision(cx, window);
-    edits.publish(ready(&["Alpha FC"]));
+    edits.publish_pulled(ready(&["Alpha FC"]));
     cx.run_until_parked();
     assert!(!marked_in(cx, window, HomeRow::NextUp));
     assert_eq!(home_revision(cx, window), revision, "nothing rebuilt");
@@ -391,6 +391,36 @@ fn a_pulled_change_waits_for_homes_next_rebuild(cx: &mut TestAppContext) {
     // Taken once: the next minute keeps what Home has.
     next_minute(cx, window);
     assert!(marked_in(cx, window, HomeRow::NextUp));
+}
+
+/// A change the Hub wrote while an edit of the viewer's is pending waits
+/// for Home's next rebuild like any other, and the edit's failed reply,
+/// which wakes the surface, does not give it to Home early.
+#[gpui::test]
+fn a_pulled_change_waits_while_an_edit_is_pending_and_after_it_fails(cx: &mut TestAppContext) {
+    let (window, _directory, mut edits) =
+        answering(cx, FormFactor::Television, (1920., 1080.), &matches());
+    open_carriers(cx, window, 0);
+    focus_row(cx, window, 1);
+    remote(cx, window, HostKey::Activate);
+    let (target, _, answer) = sent_one(&mut edits);
+    assert_eq!(target, team("Beta FC"));
+    host_event(cx, window, HostEvent::Back);
+    assert_eq!(layer(cx, window), Layer::Screen);
+
+    edits.publish_pulled(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    assert!(!marked_in(cx, window, HomeRow::NextUp), "staged");
+    reply(cx, answer, Err(FollowsError::Unavailable));
+    assert!(
+        !marked_in(cx, window, HomeRow::NextUp),
+        "the failed reply leaves it staged"
+    );
+    next_minute(cx, window);
+    assert!(
+        marked_in(cx, window, HomeRow::NextUp),
+        "the minute takes it"
+    );
 }
 
 /// Follows that finish loading apply at once.
@@ -415,7 +445,7 @@ fn follows_leaving_loading_apply_at_once(cx: &mut TestAppContext) {
 fn an_event_sheet_opened_over_a_pulled_change_reads_it(cx: &mut TestAppContext) {
     let (window, _directory, edits) =
         answering(cx, FormFactor::Television, (1920., 1080.), &matches());
-    edits.publish(ready(&["Alpha FC"]));
+    edits.publish_pulled(ready(&["Alpha FC"]));
     cx.run_until_parked();
     open_sheet_of(cx, window, 0);
     assert!(

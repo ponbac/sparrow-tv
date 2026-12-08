@@ -688,6 +688,22 @@ async fn a_sheet_opened_over_staged_follows_reads_them_and_takes_them_once() {
     assert!(!marked(&home, "Gamma FC"));
 }
 
+/// The sheet opens on the staged set's rows: focus goes where those rows
+/// take it, not where the rows of the set Home still ranks from would.
+#[tokio::test]
+async fn a_sheet_opens_focused_on_the_staged_sets_rows() {
+    let now = fixture_now();
+    let fixture = two_matches(now).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_follows(HomeFollows::Loading);
+    home.stage_follows(following(&[]));
+    assert!(home.open_follow_sheet());
+    assert!(
+        matches!(sheet_focus(&home), CarrierFocus::Follow(_)),
+        "on a Follow row, which rows still loading would not take"
+    );
+}
+
 /// Staging under an open sheet holds the Follows as any publication then
 /// is; Follows set at once replace staged ones.
 #[tokio::test]

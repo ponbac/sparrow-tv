@@ -5,6 +5,7 @@ use std::{
     future::Future,
     net::SocketAddr,
     path::Path,
+    pin::Pin,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -16,9 +17,9 @@ use std::{
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use sparrow_core::HubFollow;
 use sparrow_installed_catalog::{
-    AcknowledgedFollows, Durability, FollowsBatch, FollowsError, FollowsState, HubDraftError,
-    HubReceived, HubSettings, HubSettingsUnavailable, HubSync, InstalledCatalog, PreparedFollows,
-    ReceivedFile, StoredHub, WatchHistoryState,
+    AcknowledgedFollows, Durability, FollowsBatch, FollowsError, HubDraftError, HubReceived,
+    HubSettings, HubSettingsUnavailable, HubSync, InstalledCatalog, PreparedFollows,
+    PublishedFollows, ReceivedFile, StoredHub, WatchHistoryState,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -257,8 +258,14 @@ pub(crate) struct DispatchProbe {
     driven: watch::Sender<Driven>,
     /// What the Follows driver has done.
     follows_driven: watch::Sender<Driven>,
-    /// How many POSTs of Follows went on to their request.
+    /// How many POSTs of Follows a round handed over.
     pub(crate) follows_posted: AtomicUsize,
+    /// Run once, on the round's thread, just before it hands its next
+    /// request over.
+    pub(crate) follows_handing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Awaited once, by the next request a round handed over, as it
+    /// starts on the Hub's runtime.
+    pub(crate) follows_starting: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
 }
 
 /// What the history driver has done: how many requests it set going, and
@@ -298,6 +305,20 @@ impl DispatchProbe {
         let packed = self.packed.lock().unwrap().take();
         if let Some(packed) = packed {
             packed();
+        }
+    }
+
+    pub(crate) fn follows_handing(&self) {
+        let handing = self.follows_handing.lock().unwrap().take();
+        if let Some(handing) = handing {
+            handing();
+        }
+    }
+
+    pub(crate) async fn follows_starting(&self) {
+        let starting = self.follows_starting.lock().unwrap().take();
+        if let Some(starting) = starting {
+            starting.await;
         }
     }
 
@@ -505,12 +526,8 @@ impl Store for HeldStore {
         self.catalog.subscribe_watch_history()
     }
 
-    fn follows(&self) -> watch::Receiver<FollowsState> {
+    fn follows(&self) -> watch::Receiver<PublishedFollows> {
         self.catalog.subscribe_follows()
-    }
-
-    fn follow_edits(&self) -> watch::Receiver<u64> {
-        self.catalog.subscribe_follow_edits()
     }
 
     fn prepare_follows(

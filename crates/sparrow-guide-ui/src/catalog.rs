@@ -19,7 +19,7 @@ use sparrow_core::{
 };
 use sparrow_hub_client::{Hub, HubState, NoHub};
 use sparrow_installed_catalog::{
-    Durability, FollowsError, FollowsState, GuidePreferenceChange, InstalledCatalog,
+    Durability, FollowsError, GuidePreferenceChange, InstalledCatalog, PublishedFollows,
     SavedSourceLocations, SourceConfigurationUpdate, WatchHistoryState,
 };
 use sparrow_installed_playback::{
@@ -139,8 +139,9 @@ struct State {
     variant_preferences: watch::Sender<Arc<VariantPreferences>>,
     /// Follows the installed catalog's Watch History on the foreground path.
     watch_history: watch::Sender<WatchHistoryState>,
-    /// Follows the installed catalog's Follows on the foreground path.
-    follows: watch::Sender<FollowsState>,
+    /// Follows the installed catalog's Follows on the foreground path,
+    /// with the count of the viewer's edits that made them.
+    follows: watch::Sender<PublishedFollows>,
     /// Set once the foreground catalog is open, and before its Watch
     /// History is forwarded: the Hub, or [`NoHub`] when it did not start.
     hub: OnceLock<Result<Hub, NoHub>>,
@@ -318,16 +319,29 @@ impl FollowEdits {
         sent
     }
 
-    /// Publishes `follows`, telling subscribers.
-    pub(crate) fn publish(&self, follows: FollowsState) {
-        self.state.follows.send_replace(follows);
+    /// Publishes `follows` as an edit of the viewer's does, telling
+    /// subscribers.
+    pub(crate) fn publish(&self, follows: sparrow_installed_catalog::FollowsState) {
+        self.state.follows.send_modify(|published| {
+            published.state = follows;
+            published.edits += 1;
+        });
     }
 
-    /// Stores `follows` as published without telling subscribers yet, as
-    /// a publication the surface has not woken for.
-    pub(crate) fn publish_unseen(&self, follows: FollowsState) {
+    /// Publishes `follows` as a write of what the Hub answered does,
+    /// telling subscribers.
+    pub(crate) fn publish_pulled(&self, follows: sparrow_installed_catalog::FollowsState) {
+        self.state
+            .follows
+            .send_modify(|published| published.state = follows);
+    }
+
+    /// Stores `follows` as an edit's publication without telling
+    /// subscribers yet, as one the surface has not woken for.
+    pub(crate) fn publish_unseen(&self, follows: sparrow_installed_catalog::FollowsState) {
         self.state.follows.send_if_modified(|published| {
-            *published = follows;
+            published.state = follows;
+            published.edits += 1;
             false
         });
     }
@@ -366,7 +380,7 @@ impl Catalog {
                 searches: BoundedBlocking::serial(),
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
                 watch_history: watch::channel(WatchHistoryState::Loading).0,
-                follows: watch::channel(FollowsState::Loading).0,
+                follows: watch::channel(PublishedFollows::default()).0,
                 hub: OnceLock::new(),
                 start_hub,
                 hub_state: watch::channel(HubState::LOADING).0,
@@ -458,14 +472,14 @@ impl Catalog {
     /// [`GuideDiagnostics`] it reads them from, so a render in between
     /// cannot report more labels than cards.
     pub fn hub_diagnostics(&self, sports: u16) -> HubDiagnostics {
-        let follows = self.state.follows.borrow().clone();
+        let follows = self.state.follows.borrow().state.clone();
         HubDiagnostics::of(&self.state.hub_state.borrow(), &follows, sports)
     }
 
     /// What this run's Follows hold now, for every diagnostic that names
     /// them.
     pub fn follows_diagnostics(&self) -> FollowsDiagnostics {
-        FollowsDiagnostics::of(&self.state.follows.borrow())
+        FollowsDiagnostics::of(&self.state.follows.borrow().state)
     }
 
     fn ensure_worker(&self) -> Option<&Worker> {
@@ -665,14 +679,15 @@ impl Catalog {
         self.state.watch_history.subscribe()
     }
 
-    /// Whether Follows are loading, ready or off, and each list an edit
-    /// publishes.
-    pub(super) fn follows(&self) -> watch::Receiver<FollowsState> {
+    /// Whether Follows are loading, ready or off, each list an edit or the
+    /// Hub's answer publishes, and which made it.
+    pub(super) fn follows(&self) -> watch::Receiver<PublishedFollows> {
         self.state.follows.subscribe()
     }
 
-    /// Follows as last published.
-    pub(super) fn current_follows(&self) -> FollowsState {
+    /// Follows as last published, with the count of the viewer's edits
+    /// that made them.
+    pub(super) fn published_follows(&self) -> PublishedFollows {
         self.state.follows.borrow().clone()
     }
 
@@ -1546,7 +1561,7 @@ impl State {
     /// out of order, and the same list is not published twice.
     fn forward_follows(&self, catalog: &InstalledCatalog) {
         self.follows.send_if_modified(|published| {
-            let current = catalog.follows();
+            let current = catalog.published_follows();
             let changed = *published != current;
             *published = current;
             changed
@@ -1789,12 +1804,12 @@ mod tests {
                     .unwrap(),
             );
             installed.load_follows().await.unwrap();
-            assert_eq!(catalog.current_follows(), FollowsState::Loading);
+            assert_eq!(catalog.published_follows().state, FollowsState::Loading);
             let alpha = FollowTarget::Team(FollowText::stored("Alpha FC").unwrap());
             let mut seen = None;
             (catalog.state)
                 .set_follow(&installed, alpha, FollowState::Active, |outcome| {
-                    seen = Some((outcome, catalog.current_follows()));
+                    seen = Some((outcome, catalog.published_follows().state));
                 })
                 .await;
             seen
@@ -1827,7 +1842,7 @@ mod tests {
         let result = headless
             .run_background_refresh(dir.path().to_path_buf(), BackgroundRefreshCancel::new());
         assert_eq!(result, BackgroundRefreshResult::NotConfigured);
-        assert_eq!(headless.current_follows(), FollowsState::Loading);
+        assert_eq!(headless.published_follows().state, FollowsState::Loading);
         let installed = headless.state.catalog.get().unwrap();
         assert_eq!(installed.follows(), FollowsState::Loading, "never opened");
         drop(headless);
@@ -1840,7 +1855,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let ready = follows.wait_for(|state| matches!(state, FollowsState::Ready(_)));
+        let ready = follows.wait_for(|published| matches!(published.state, FollowsState::Ready(_)));
         runtime
             .block_on(async { tokio::time::timeout(Duration::from_secs(10), ready).await })
             .expect("Follows load in time")
@@ -1854,7 +1869,7 @@ mod tests {
             .expect("the edit is answered in time")
             .unwrap();
         assert_eq!(outcome, Ok(Durability::Durable));
-        let FollowsState::Ready(published) = catalog.current_follows() else {
+        let FollowsState::Ready(published) = catalog.published_follows().state else {
             panic!("Follows are ready");
         };
         assert_eq!(published.active_teams().collect::<Vec<_>>(), ["alpha fc"]);
