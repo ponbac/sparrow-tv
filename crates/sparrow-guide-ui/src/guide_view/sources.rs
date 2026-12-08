@@ -27,6 +27,12 @@ const HUB_STATUS_OFFSET: f32 = 38.;
 const HUB_STATUS_HEIGHT: f32 = 52.;
 /// What sharing watch history does, or how it stands: up to three lines.
 const SHARE_LINE_HEIGHT: f32 = 78.;
+/// The sheet's notes (the Hub's status, the lines under Share watch
+/// history and Clear, why a Save failed): their text size, line height and
+/// weight, in Saira.
+const NOTE_SIZE: f32 = 18.;
+const NOTE_LINE: f32 = 26.;
+const NOTE_WEIGHT: f32 = 400.;
 /// Two lines for why a Hub Save failed.
 const HUB_FAILURE_HEIGHT: f32 = 52.;
 /// Test connection and Remove Hub share a row when each gets this width;
@@ -510,7 +516,7 @@ pub(in super::super) struct SourcePanel<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in super::super) struct ShareLine {
     pub(in super::super) text: String,
-    /// It says why sending failed.
+    /// It says why sending or reading failed.
     pub(in super::super) failed: bool,
 }
 
@@ -743,7 +749,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
             |([x, y, width, height], line)| {
                 layout.rect(x, y, width, height).overflow_hidden().child(
                     layout
-                        .text(SAIRA, 18., 26., 400.)
+                        .text(SAIRA, NOTE_SIZE, NOTE_LINE, NOTE_WEIGHT)
                         .text_color(rgba(DIM))
                         .child(line)
                         .debug_selector(|| HISTORY_LINE_SELECTOR.to_owned()),
@@ -1112,7 +1118,7 @@ fn hub_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositio
                 .overflow_hidden()
                 .child(
                     layout
-                        .text(SAIRA, 18., 26., 400.)
+                        .text(SAIRA, NOTE_SIZE, NOTE_LINE, NOTE_WEIGHT)
                         .text_color(if hub.failed { rgb(ERROR) } else { rgba(DIM) })
                         .child(hub.status.clone()),
                 ),
@@ -1154,7 +1160,7 @@ fn hub_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositio
             let ShareLine { text: line, failed } = &hub.share_line;
             layout.rect(x, y, width, height).overflow_hidden().child(
                 layout
-                    .text(SAIRA, 18., 26., 400.)
+                    .text(SAIRA, NOTE_SIZE, NOTE_LINE, NOTE_WEIGHT)
                     .text_color(if *failed { rgb(ERROR) } else { rgba(DIM) })
                     .child(line.clone())
                     .debug_selector(|| SHARE_LINE_SELECTOR.to_owned()),
@@ -1209,7 +1215,7 @@ fn hub_section(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositio
                 .map(|([x, y, width, height], line)| {
                     layout.rect(x, y, width, height).overflow_hidden().child(
                         layout
-                            .text(SAIRA, 18., 26., 400.)
+                            .text(SAIRA, NOTE_SIZE, NOTE_LINE, NOTE_WEIGHT)
                             .text_color(rgb(ERROR))
                             .child(line)
                             .debug_selector(|| HUB_FAILURE_SELECTOR.to_owned()),
@@ -1464,7 +1470,7 @@ impl<'a> SourceDetails<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gpui::{px, size};
 
     use super::*;
@@ -1536,5 +1542,78 @@ mod tests {
         };
         assert_eq!(hit(sheet.height - 5.), Some(SourceFocus::ClearHistory));
         assert_eq!(hit(sheet.height + 5.), None);
+    }
+
+    /// Asserts each of `share` fits the line under Share watch history, and
+    /// each of `history` the line under Clear, wrapped in the shipped fonts
+    /// on a TV, a desktop and phones down to the narrowest.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn assert_lines_fit(share: &[&str], history: &[&str]) {
+        let sizes = [
+            (FormFactor::Television, (1920., 1080.)),
+            (FormFactor::Desktop, (1280., 720.)),
+            (FormFactor::Desktop, (876., 496.)),
+            (FormFactor::Handheld, (412., 915.)),
+            (FormFactor::Handheld, (360., 800.)),
+            (FormFactor::Handheld, (320., 640.)),
+            (FormFactor::Handheld, (915., 412.)),
+        ];
+        crate::guide_view::setup::tests::with_shipped_fonts(|window| {
+            for (form_factor, (width, height)) in sizes {
+                let profile = Profile::select(form_factor, (width, height), None);
+                let window_layout = Layout::placed(
+                    profile,
+                    size(px(width), px(height)),
+                    Insets::default(),
+                    PocketMode::Guide,
+                );
+                let layout = window_layout.region(window_layout.m.sheet);
+                // Where the sheet places the two lines, with both shown.
+                let positions = SourcePositions::new(
+                    layout,
+                    SheetContent {
+                        diagnostics: None,
+                        hub: HubSection::Saved,
+                        hub_failure: false,
+                        history_shared: true,
+                    },
+                );
+                let lines = |text: &str, width: f32| {
+                    let mut font = gpui::font(SAIRA);
+                    font.weight = gpui::FontWeight(NOTE_WEIGHT);
+                    let wrapped = window
+                        .text_system()
+                        .shape_text(
+                            text.to_owned().into(),
+                            layout.px(NOTE_SIZE),
+                            &[gpui::TextRun {
+                                font,
+                                len: text.len(),
+                                ..gpui::TextRun::default()
+                            }],
+                            Some(layout.px(width)),
+                            None,
+                        )
+                        .unwrap();
+                    wrapped
+                        .iter()
+                        .map(|line| line.wrap_boundaries.len() + 1)
+                        .sum::<usize>()
+                };
+                let placed = [
+                    (share, positions.hub.share_line.expect("placed")),
+                    (history, positions.history_line.expect("placed")),
+                ];
+                for (texts, [_, _, width, room]) in placed {
+                    for text in texts {
+                        let drawn = lines(text, width) as f32 * NOTE_LINE;
+                        assert!(
+                            drawn <= room,
+                            "{form_factor:?} {width}x{height}: {drawn} > {room} for {text}"
+                        );
+                    }
+                }
+            }
+        });
     }
 }

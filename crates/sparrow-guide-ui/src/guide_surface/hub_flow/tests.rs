@@ -164,11 +164,15 @@ impl Drop for Fake {
 }
 
 /// What a [`Fake`] answers: `every` request, or `checks` for a check's GET
-/// when set.
+/// when set, and `reads` for a read of the Hub's Watch History.
 struct Answers {
     every: String,
     checks: Option<String>,
+    reads: String,
 }
+
+/// A page of the Hub's Watch History that holds nothing more to read.
+const NOTHING_TO_READ: &str = r#"{"records":[],"cursor":"start","hasMore":false}"#;
 
 fn response(status: &str, headers: &str, body: &str) -> String {
     format!(
@@ -182,6 +186,7 @@ impl Fake {
         let answers = Arc::new(Mutex::new(Answers {
             every: response(status, headers, body),
             checks: None,
+            reads: response("200 OK", "", NOTHING_TO_READ),
         }));
         let answering = Arc::clone(&answers);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -216,6 +221,7 @@ impl Fake {
                 let answer = {
                     let answers = answering.lock().unwrap();
                     match &answers.checks {
+                        _ if request.starts_with(b"GET /v1/history") => answers.reads.clone(),
                         Some(check) if request.starts_with(b"GET ") => check.clone(),
                         _ => answers.every.clone(),
                     }
@@ -243,6 +249,11 @@ impl Fake {
     /// Answers a check's GET from now on so, and other requests as before.
     fn answer_checks(&self, status: &str, headers: &str, body: &str) {
         self.answers.lock().unwrap().checks = Some(response(status, headers, body));
+    }
+
+    /// Answers a read of the Hub's Watch History from now on so.
+    fn answer_reads(&self, body: &str) {
+        self.answers.lock().unwrap().reads = response("200 OK", "", body);
     }
 
     fn requests(&self) -> Vec<String> {
@@ -303,17 +314,29 @@ impl World {
     }
 
     /// As [`Self::open_with`], on a catalog with a generation, whose host is
-    /// in the foreground and has drawn its first frame: the upload driver
-    /// runs, as in the app, and asks for a pass once a check succeeds, from
-    /// its first wait after this on.
+    /// in the foreground and has drawn its first frame: the history driver
+    /// runs, as in the app, and asks for a pass and a read once a check
+    /// succeeds, from its first wait after this on.
     fn open_ready(cx: &mut TestAppContext, prepare: impl FnOnce(&Path)) -> Self {
-        let (data, installed) = crate::guide_surface::input::tests::fixture_catalog(&[(
-            "XYZ SE".to_owned(),
-            "Coral Sound".to_owned(),
-        )]);
+        Self::open_on(cx, &["Coral Sound"], true, prepare)
+    }
+
+    /// As [`Self::open_ready`], with these Channels in group `XYZ SE`.
+    /// A surface on a catalog of `channels`, with a host window active
+    /// and its first frame presented when `ready`.
+    fn open_on(
+        cx: &mut TestAppContext,
+        channels: &[&str],
+        ready: bool,
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
+        let channels: Vec<(String, String)> = (channels.iter())
+            .map(|name| ("XYZ SE".to_owned(), (*name).to_owned()))
+            .collect();
+        let (data, installed) = crate::guide_surface::input::tests::fixture_catalog(&channels);
         drop(installed);
         prepare(data.path());
-        Self::open_in(cx, FormFactor::Desktop, (1280., 720.), data, true)
+        Self::open_in(cx, FormFactor::Desktop, (1280., 720.), data, ready)
     }
 
     fn open_in(
@@ -1056,18 +1079,20 @@ fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestA
     let (copied, dump) = report(cx);
     let lines: Vec<_> = copied.lines().collect();
     assert_eq!(
-        lines[lines.len() - 5..],
+        lines[lines.len() - 6..],
         [
             "hub.state=unchecked",
             "hub.contact-age-seconds=none",
             "hub.sports=0",
             "hub.sharing=off",
             "hub.sent-age-seconds=none",
+            "hub.read-age-seconds=none",
         ]
     );
     assert_eq!(
         dump,
-        "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none"
+        "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none \
+         hub_read_age=none"
     );
 
     world
@@ -1078,16 +1103,16 @@ fn diagnostics_name_the_hubs_state_and_never_its_address_or_token(cx: &mut TestA
     world.wait_until(cx, |view| view.hub.status() == HubStatus::Connected);
     let (copied, dump) = report(cx);
     let lines: Vec<_> = copied.lines().collect();
-    assert_eq!(lines[lines.len() - 5], "hub.state=ok");
+    assert_eq!(lines[lines.len() - 6], "hub.state=ok");
     // The age is the real time since the check, so only its form is fixed.
     let age = |text: &str, prefix: &str| {
         text.strip_prefix(prefix)
             .and_then(|age| age.parse::<u64>().ok())
             .unwrap_or_else(|| panic!("{text}"))
     };
-    assert!(age(lines[lines.len() - 4], "hub.contact-age-seconds=") < 60);
+    assert!(age(lines[lines.len() - 5], "hub.contact-age-seconds=") < 60);
     let dump = dump
-        .strip_suffix(" hub_sports=0 hub_sharing=off hub_sent_age=none")
+        .strip_suffix(" hub_sports=0 hub_sharing=off hub_sent_age=none hub_read_age=none")
         .unwrap();
     assert!(age(dump, "hub=ok hub_age=") < 60);
 }
@@ -3585,8 +3610,13 @@ mod share {
     use std::path::Path;
 
     use gpui::{TestAppContext, VisualTestContext};
+    use sparrow_core::ReceivedViewing;
+    use sparrow_installed_catalog::WatchHistoryState;
     use sparrow_installed_catalog::{InstalledCatalog, WatchRecord, WatchRecordId, WatchedChannel};
-    use sparrow_tv_guide::guide_screen::ScreenKey;
+    use sparrow_tv_guide::{
+        guide_screen::ScreenKey,
+        home::{HomeHistory, HomeRow, HomeState},
+    };
 
     use std::io::{Read as _, Write as _};
 
@@ -3596,9 +3626,12 @@ mod share {
     use super::{Fake, PROFILES, SAVED, TOKEN, World, save_hub};
     use crate::{
         FormFactor, SourceEvent,
-        guide_surface::hub_flow::{
-            CLEAR_SHARED, DEVICE_UNKNOWN, HubDraft, SHARE_FAILED, SHARE_OFF, SHARE_OFF_UNCERTAIN,
-            SHARE_ON, SharePress, clear_line,
+        guide_surface::{
+            home_ui::{ReceivedChange, home_history, received_change},
+            hub_flow::{
+                CLEAR_SHARED, DEVICE_UNKNOWN, HubDraft, SHARE_FAILED, SHARE_OFF,
+                SHARE_OFF_UNCERTAIN, SHARE_ON, SharePress, clear_line,
+            },
         },
         guide_view::{self, HubSection, SourceFocus},
     };
@@ -3774,6 +3807,236 @@ mod share {
     const UNAUTHORIZED: &str = r#"{"error":{"code":"unauthorized"}}"#;
     const MISCONFIGURED: &str = r#"{"error":{"code":"misconfigured"}}"#;
 
+    /// A page holding one viewing of `name` another device sent, ended
+    /// `ended` from now, read up to `cursor`.
+    fn viewing_from_another_device(name: &str, ended: chrono::TimeDelta, cursor: &str) -> String {
+        let ended = chrono::Utc::now() + ended;
+        let stamp =
+            |at: chrono::DateTime<chrono::Utc>| at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        serde_json::json!({
+            "records": [{
+                "id": WatchRecordId::random().as_str(), "deviceId": "other-device",
+                "startedAt": stamp(ended - chrono::TimeDelta::minutes(30)),
+                "endedAt": stamp(ended), "watchedSeconds": 1_200,
+                "channelName": name, "group": "XYZ SE",
+            }],
+            "cursor": cursor, "hasMore": false,
+        })
+        .to_string()
+    }
+
+    fn watched_card(world: &World, cx: &mut TestAppContext) -> Option<String> {
+        watched_cards(world, cx).into_iter().next()
+    }
+
+    /// Watched before's cards, by family title.
+    fn watched_cards(world: &World, cx: &mut TestAppContext) -> Vec<String> {
+        world.view(cx, |view| {
+            (0..)
+                .map_while(|index| view.home.card(HomeRow::Watched, index))
+                .filter_map(|card| Some(card.channel()?.family().title().to_owned()))
+                .collect()
+        })
+    }
+
+    /// Rebuilds Home as the clock's minute does, with the clock moved
+    /// `ahead`, and lets the reads that asks for go.
+    fn tick(world: &World, cx: &mut TestAppContext, ahead: chrono::TimeDelta) {
+        world
+            .window
+            .update(cx, |view, _, cx| {
+                let _ = view.set_clock(view.now + ahead);
+                view.dispatch_home_reads(cx);
+            })
+            .unwrap();
+    }
+
+    /// Clears Watch History as the sheet's Clear does: whether it cleared.
+    /// The sheet's toast follows on another runtime; the outcome it shows
+    /// is this one.
+    fn clear(world: &World) -> bool {
+        let cleared = world.catalog.clear_watch_history().unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async { tokio::time::timeout(super::DEADLINE, cleared).await })
+            .expect("the clear is reported")
+            .unwrap_or(false)
+    }
+
+    /// What another device sent ranks Home, by the Channel it names, but
+    /// only from the next rebuild Home makes anyway: an arrival never moves
+    /// a card, and one that ended far after this device's clock waits for
+    /// it. Clear takes it away at once, and succeeds only once the file
+    /// holding it is written too, which a write that failed is tried again
+    /// for.
+    #[gpui::test]
+    fn what_other_devices_sent_ranks_home_from_its_next_rebuild_until_cleared(
+        cx: &mut TestAppContext,
+    ) {
+        let fake = Fake::start("200 OK", "", r#"{"results":[]}"#);
+        fake.answer_checks(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+        // This device has watched nothing: what ranks was received. No
+        // frame is presented yet, so the history driver reads nothing.
+        let world = World::open_on(cx, &["Coral Sound", "Tide News"], false, |data| {
+            seed_sharing(data, &fake.address, None);
+        });
+        world.catalog.set_active(super::HubTestHost::ID, true);
+        // The test moves Home's clock itself: a real minute passing while
+        // it waits would rebuild Home at a moment it does not choose.
+        world
+            .window
+            .update(cx, |view, _, _| view.clock = None)
+            .unwrap();
+        world.wait_until(cx, |view| view.hub.received().is_some());
+        let loaded = world.view(cx, |view| view.hub.clone());
+        assert_eq!(
+            received_change(None, loaded.received()),
+            ReceivedChange::Keep,
+            "nothing was kept: nothing to rank"
+        );
+        // No write of what is received can be made from here: its pending
+        // path is taken. Nothing was to be written before.
+        let pending = world
+            .data
+            .path()
+            .join("private-v1")
+            .join(".hub-received-v1.pending");
+        std::fs::create_dir(&pending).unwrap();
+        // Home has settled: this device's history and Home's first reads,
+        // each of which rebuilds it, are in.
+        world.wait_until(cx, |view| {
+            matches!(view.watch_history, WatchHistoryState::Ready(_))
+                && view.home.state() != HomeState::Loading
+        });
+        // Only now may the history driver read.
+        world.catalog.guide_presented();
+
+        let revision = world.view(cx, |view| view.home.revision());
+        let hour_ago = chrono::TimeDelta::hours(-1);
+        fake.answer_reads(&viewing_from_another_device("Coral Sound", hour_ago, "c1"));
+        test_connection(&world, cx);
+        world.wait_until(cx, |view| {
+            view.hub
+                .received()
+                .is_some_and(|received| !received.viewings().is_empty())
+        });
+        let read = world.view(cx, |view| view.hub.clone());
+        assert_eq!(
+            received_change(loaded.received(), read.received()),
+            ReceivedChange::Stage
+        );
+        assert_eq!(
+            received_change(None, read.received()),
+            ReceivedChange::Stage,
+            "and so does what an earlier run kept, read after the first Home"
+        );
+        assert_eq!(
+            world.view(cx, |view| view.home.revision()),
+            revision,
+            "nothing moved"
+        );
+        assert_eq!(watched_card(&world, cx), None);
+        tick(&world, cx, chrono::TimeDelta::zero());
+        world.wait_until(cx, |view| view.home.card(HomeRow::Watched, 0).is_some());
+        assert_eq!(watched_cards(&world, cx), ["Coral Sound"]);
+
+        // A device whose clock is two days behind sent a viewing that ends
+        // that far after this one's: it counts only once this clock is
+        // within a day of it.
+        let ahead = chrono::TimeDelta::days(2);
+        fake.answer_reads(&viewing_from_another_device("Tide News", ahead, "c2"));
+        test_connection(&world, cx);
+        world.wait_until(cx, |view| {
+            view.hub
+                .received()
+                .is_some_and(|received| received.viewings().len() == 2)
+        });
+        tick(&world, cx, chrono::TimeDelta::zero());
+        assert_eq!(watched_cards(&world, cx), ["Coral Sound"], "held");
+        tick(
+            &world,
+            cx,
+            chrono::TimeDelta::days(1) + chrono::TimeDelta::minutes(1),
+        );
+        world.wait_until(cx, |view| view.home.card(HomeRow::Watched, 1).is_some());
+        let ranked = world.view(cx, |view| view.hub.received().cloned());
+        assert_eq!(
+            ranked.as_ref().map(|ranked| ranked.viewings().len()),
+            Some(2),
+            "no other read"
+        );
+
+        // The file cannot be written: Clear fails, though the local history
+        // cleared, and Home has forgotten what was received.
+        assert!(!clear(&world));
+        world.wait_until(cx, |view| {
+            view.hub
+                .received()
+                .is_some_and(|received| received.viewings().is_empty())
+        });
+        let cleared = world.view(cx, |view| view.hub.clone());
+        assert_eq!(
+            received_change(ranked.as_ref(), cleared.received()),
+            ReceivedChange::Rank
+        );
+        assert_eq!(watched_card(&world, cx), None, "gone at once");
+
+        std::fs::remove_dir(&pending).unwrap();
+        assert!(clear(&world), "written at last");
+    }
+
+    /// A viewing the Hub gives back as another device's that this device
+    /// recorded too counts once, as this device's own.
+    #[gpui::test]
+    fn a_viewing_this_device_recorded_counts_once(cx: &mut TestAppContext) {
+        let mut id = None;
+        let world = World::open_ready(cx, |data| id = Some(record_viewing(data)));
+        let id = id.unwrap();
+        world.wait_until(cx, |view| {
+            matches!(view.watch_history, WatchHistoryState::Ready(_))
+        });
+        let received = |id: &str| {
+            ReceivedViewing::from_kept(
+                &serde_json::json!({
+                    "id": id,
+                    "startedAt": "2026-12-05T19:40:00.000Z", "endedAt": "2026-12-05T19:41:05.000Z",
+                    "watchedSeconds": 60, "channelName": "Coral Sound", "group": "XYZ SE",
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let echoed = [
+            received(id.as_str()),
+            received(WatchRecordId::random().as_str()),
+        ];
+        let counted = world.view(cx, |view| {
+            match home_history(&view.watch_history, &echoed, view.now.to_utc()).0 {
+                HomeHistory::Ready(viewed) => viewed.len(),
+                other => panic!("not ranked: {other:?}"),
+            }
+        });
+        assert_eq!(counted, 2, "this device's, and the other one");
+    }
+
+    /// Every line that says what sharing does, or what Clear forgets while
+    /// it is on, fits its box at TV size and on the narrowest phone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sharing_lines_fit_their_boxes() {
+        guide_view::assert_lines_fit(
+            &[
+                SHARE_OFF,
+                SHARE_ON,
+                &format!("Nothing sent yet. {SHARE_ON}"),
+                DEVICE_UNKNOWN,
+            ],
+            &[CLEAR_SHARED],
+        );
+    }
+
     /// Sending is started the way the owner can start it, by Test
     /// connection: the line then says why it stopped, or the standing
     /// sentence once something was sent, never an age.
@@ -3833,7 +4096,10 @@ mod share {
                 .is_some_and(|sharing| sharing.sent_age().is_some())
         });
         assert_eq!(share_line(&world, cx), (SHARE_ON.to_owned(), false));
-        let body = fake.requests().last().cloned().unwrap();
+        // A read of the other devices' viewings may follow the upload.
+        let body = (fake.requests().into_iter().rev())
+            .find(|request| request.starts_with("POST "))
+            .unwrap();
         assert!(body.starts_with("POST /v1/history "), "{body}");
         assert!(body.contains("Coral Sound") && body.contains(&id));
 

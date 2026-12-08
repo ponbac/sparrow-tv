@@ -1,11 +1,13 @@
 //! The worker: the one task that reads and writes the saved settings and
 //! the device's sync record, and makes every check, one command at a time.
+//! It reads what was received through the Hub at start-up too; the writer
+//! (`writer.rs`) writes it.
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
 use sparrow_installed_catalog::{
-    DeviceId, Durability, HubDraftError, HubPosition, HubSettings, HubSettingsUnavailable, HubSync,
-    InstalledCatalog, StoredHub, WatchHistoryState,
+    DeviceId, Durability, HubDraftError, HubPosition, HubReceived, HubSettings,
+    HubSettingsUnavailable, HubSync, InstalledCatalog, ReceivedFile, StoredHub, WatchHistoryState,
 };
 use tokio::{
     runtime::Handle,
@@ -30,6 +32,15 @@ pub(crate) trait Store: Send + Sync + 'static {
     /// `None`: nothing kept.
     fn load_sync(&self) -> Pending<Result<Option<HubSync>, HubSettingsUnavailable>>;
     fn save_sync(&self, sync: HubSync) -> Pending<Result<Durability, HubSettingsUnavailable>>;
+    fn load_received(&self) -> Pending<Result<ReceivedFile, HubSettingsUnavailable>>;
+    fn save_received(
+        &self,
+        received: HubReceived,
+    ) -> Pending<Result<Durability, HubSettingsUnavailable>>;
+    fn remove_received(&self) -> Pending<Result<Durability, HubSettingsUnavailable>>;
+    /// Keeps the file's consent and position and no viewing, without the
+    /// file read: see [`InstalledCatalog::forget_hub_received_viewings`].
+    fn forget_received_viewings(&self) -> Pending<Result<Durability, HubSettingsUnavailable>>;
     /// The live Watch History, which an upload reads before each batch.
     fn history(&self) -> watch::Receiver<WatchHistoryState>;
 }
@@ -66,6 +77,29 @@ impl Store for Arc<InstalledCatalog> {
         Box::pin(async move { catalog.save_hub_sync(sync).await })
     }
 
+    fn load_received(&self) -> Pending<Result<ReceivedFile, HubSettingsUnavailable>> {
+        let catalog = Arc::clone(self);
+        Box::pin(async move { catalog.load_hub_received().await })
+    }
+
+    fn save_received(
+        &self,
+        received: HubReceived,
+    ) -> Pending<Result<Durability, HubSettingsUnavailable>> {
+        let catalog = Arc::clone(self);
+        Box::pin(async move { catalog.save_hub_received(received).await })
+    }
+
+    fn remove_received(&self) -> Pending<Result<Durability, HubSettingsUnavailable>> {
+        let catalog = Arc::clone(self);
+        Box::pin(async move { catalog.remove_hub_received().await })
+    }
+
+    fn forget_received_viewings(&self) -> Pending<Result<Durability, HubSettingsUnavailable>> {
+        let catalog = Arc::clone(self);
+        Box::pin(async move { catalog.forget_hub_received_viewings().await })
+    }
+
     fn history(&self) -> watch::Receiver<WatchHistoryState> {
         self.subscribe_watch_history()
     }
@@ -73,7 +107,7 @@ impl Store for Arc<InstalledCatalog> {
 
 pub(crate) enum Command {
     Load,
-    /// Test, or the upload driver's check, asked for when `asked` was the
+    /// Test, or the history driver's check, asked for when `asked` was the
     /// newest press.
     Check {
         asked: Press,
@@ -107,7 +141,7 @@ pub(crate) enum Command {
 }
 
 /// How a request ended.
-enum Ended<T> {
+enum RequestEnd<T> {
     /// The Hub answered, or the request failed on its own, and the answer
     /// was acted on.
     Answered(T),
@@ -120,7 +154,8 @@ enum Ended<T> {
 /// Runs the commands in the order they were queued.
 pub(crate) struct Worker {
     pub(crate) shared: Arc<Shared>,
-    pub(crate) store: Box<dyn Store>,
+    /// Shared with the writer.
+    pub(crate) store: Arc<dyn Store>,
     pub(crate) client: HubClient,
     /// The Hub's own runtime, for requests only.
     pub(crate) requests: Handle,
@@ -138,6 +173,7 @@ impl Drop for Worker {
         model.removals = 0;
         model.checks = 0;
         model.check_waiters.clear();
+        model.writer_ends();
         self.shared.publish(&model);
     }
 }
@@ -191,11 +227,23 @@ impl Worker {
         while let Some(command) = queue.recv().await {
             match command {
                 Command::Load => {
-                    let stored = self.load().await;
+                    let loaded = self.store.load().await;
+                    // What was received is read only beside settings that
+                    // were read: it belongs to their consent. However the
+                    // read ends, the writer takes over from it.
+                    let received = match &loaded {
+                        Ok(_) => Some(self.store.load_received().await),
+                        Err(_) => None,
+                    };
+                    let stored = loaded.unwrap_or_else(|error| {
+                        log::warn!("The Hub is off for this run: {error}");
+                        None
+                    });
                     let consent = stored.as_ref().and_then(StoredHub::consent).is_some();
                     let (device, position) = self.load_device(consent).await;
                     self.done(|model| {
                         model.settings.load(stored, device, position.as_ref());
+                        model.received_loaded(received);
                         model.end_stale_requests();
                     });
                 }
@@ -393,14 +441,6 @@ impl Worker {
         }
     }
 
-    async fn load(&self) -> Option<StoredHub> {
-        let loaded = self.store.load().await;
-        loaded.unwrap_or_else(|error| {
-            log::warn!("The Hub is off for this run: {error}");
-            None
-        })
-    }
-
     /// Checks the saved settings. Test, asked for at `asked`, runs unless a
     /// press came since or a Save or Remove waits. The start-up check
     /// (`None`) runs only while nothing has been pressed and nothing has
@@ -423,7 +463,7 @@ impl Worker {
             (settings.clone(), asked)
         };
         // Only this worker changes the settings, so they stay the ones
-        // checked until the check ends. The upload driver, waiting on a
+        // checked until the check ends. The history driver, waiting on a
         // check, hears what this one established.
         let _ = self
             .request(
@@ -476,10 +516,10 @@ impl Worker {
             )
             .await;
         let connected_at = match accepted {
-            Ended::Answered(Ok(answered)) => answered,
-            Ended::Answered(Err(error)) => return SaveEnd::Replied(Some(Err(error.into()))),
-            Ended::Pressed => return SaveEnd::Replied(Some(Err(HubSaveError::Superseded))),
-            Ended::Stopped => return SaveEnd::Replied(None),
+            RequestEnd::Answered(Ok(answered)) => answered,
+            RequestEnd::Answered(Err(error)) => return SaveEnd::Replied(Some(Err(error.into()))),
+            RequestEnd::Pressed => return SaveEnd::Replied(Some(Err(HubSaveError::Superseded))),
+            RequestEnd::Stopped => return SaveEnd::Replied(None),
         };
         // The consent stays only with these same settings. Only this
         // worker changes the saved record, so it is the one replaced.
@@ -510,13 +550,13 @@ impl Worker {
         target: HubChecking,
         asked: &Press,
         accept: impl FnOnce(&mut Model, Result<(), HubError>, Instant, CheckBegan) -> T,
-    ) -> Ended<T> {
+    ) -> RequestEnd<T> {
         let (task, began) = {
             let mut model = self.shared.model();
             if !model.presses.is_newest(asked)
                 || (target == HubChecking::Saved && model.changes > 0)
             {
-                return Ended::Pressed;
+                return RequestEnd::Pressed;
             }
             let client = self.client.clone();
             let task = self.requests.spawn(async move {
@@ -535,16 +575,16 @@ impl Worker {
         // A press took the request when it ended it. Otherwise it stays
         // published until the command is done.
         if model.request.is_none() {
-            return Ended::Pressed;
+            return RequestEnd::Pressed;
         }
         let accepted = match ended {
             Ok((result, answered)) => accept(&mut model, result, answered, began),
-            Err(error) if error.is_cancelled() => return Ended::Stopped,
+            Err(error) if error.is_cancelled() => return RequestEnd::Stopped,
             // A request that panicked failed on its own.
             Err(_) => accept(&mut model, Err(HubError::Unexpected), Instant::now(), began),
         };
         // What the answer changed is published in the step that made it.
         self.shared.publish(&model);
-        Ended::Answered(accepted)
+        RequestEnd::Answered(accepted)
     }
 }

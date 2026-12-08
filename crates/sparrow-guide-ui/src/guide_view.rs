@@ -50,6 +50,8 @@ pub(super) use search_panel::{
     SearchFrame, SearchHit, SearchPanel, SearchViewport, search_editor_rect, search_hit,
 };
 pub(super) use setup::{SetupPanel, render as setup_screen, setup_editor_rect, setup_hit};
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use sources::tests::assert_lines_fit;
 pub(super) use sources::{
     ClearHistoryControl, HubPanel, HubSection, ShareLine, SheetContent, SourceFocus, SourcePanel,
     hub_actions_paired, scroll_source_sheet, source_editor_rect, source_focus_shown,

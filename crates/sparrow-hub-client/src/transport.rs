@@ -17,8 +17,9 @@ use reqwest::{
     redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sparrow_core::{EventText, Screened, SharedViewing, Sport, SportAnswer};
-use sparrow_installed_catalog::{DeviceId, HubSettings, WatchRecord, WatchRecordId};
+use sparrow_installed_catalog::{DeviceId, HubCursor, HubSettings, WatchRecord, WatchRecordId};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -38,7 +39,8 @@ const MAX_ENRICH_REQUEST_BYTES: usize = 220 * 1024;
 /// An enrich answer: 200 results of at most about 100 bytes each, or an
 /// error that names at most 20 issues.
 const MAX_ENRICH_BODY_BYTES: usize = 64 * 1024;
-/// The route that appends this device's Watch History.
+/// The route that appends this device's Watch History, and reads the
+/// owner's.
 const HISTORY_ROUTE: &str = "/v1/history";
 /// The most records one upload carries: the Hub's limit.
 const MAX_UPLOAD_RECORDS: usize = 100;
@@ -49,6 +51,14 @@ const MAX_UPLOAD_REQUEST_BYTES: usize = 220 * 1024;
 /// An upload's answer echoes each record as stored: a hundred of at most
 /// about 2.8 KB each.
 const MAX_UPLOAD_BODY_BYTES: usize = 512 * 1024;
+/// The most records one read asks for, well inside the Hub's 500.
+const READ_PAGE: usize = 200;
+/// A page of the owner's Watch History: 200 records of at most about
+/// 2.8 KB each, as the Hub writes them, with every text at its limit in
+/// bytes and each byte a `"` or a `\`, which JSON doubles (the Hub's texts
+/// hold no control character), and the cursor beside them. 560 KB, with a
+/// margin for the envelope and a later Hub's added fields.
+const MAX_READ_BODY_BYTES: usize = 640 * 1024;
 
 /// Why a check found no working connection. Holds no address, token or body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -63,8 +73,8 @@ pub enum HubError {
     Unexpected,
 }
 
-/// Why a request beside the checks, to enrich or to upload, got no answer
-/// that counts. Holds no text.
+/// Why a request beside the checks, to enrich, upload or read, got no
+/// answer that counts. Holds no text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RequestError {
     /// The Hub refused the token.
@@ -293,13 +303,13 @@ impl HubClient {
     fn authorized(
         &self,
         settings: &HubSettings,
-        route: &str,
+        route: reqwest::Url,
         request: impl FnOnce(&Client, reqwest::Url) -> RequestBuilder,
     ) -> Option<RequestBuilder> {
         let mut authorization = HeaderValue::from_str(&settings.token().authorization()).ok()?;
         authorization.set_sensitive(true);
         Some(
-            request(&self.client, settings.address().route(route))
+            request(&self.client, route)
                 .header(AUTHORIZATION, authorization)
                 .header(ACCEPT_ENCODING, "identity"),
         )
@@ -315,7 +325,11 @@ impl HubClient {
     /// timing out as unreachable.
     pub(crate) async fn check(&self, settings: &HubSettings) -> Result<(), HubError> {
         let request = self
-            .authorized(settings, ENRICH_ROUTE, Client::get)
+            .authorized(
+                settings,
+                settings.address().route(ENRICH_ROUTE),
+                Client::get,
+            )
             .ok_or(HubError::Unexpected)?;
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = request.send().await.map_err(|_| HubError::Unreachable)?;
@@ -390,10 +404,49 @@ impl HubClient {
         }
     }
 
-    /// POSTs `body` as JSON to `route`. A 200, and a 400 when `refusal`
-    /// reads it, is read under `cap` and handed back; every other answer is
-    /// a [`RequestError`], decided by its status first, a 500 by its error
-    /// envelope too. Every wait has the request's ceiling.
+    /// Reads the page of the owner's Watch History after `after`, or from
+    /// the start. A page is taken as the Hub's contract states it: its
+    /// records as they came, at most as many as were asked for, for the
+    /// caller to parse one by one, and a cursor of the Hub's grammar.
+    /// [`ReadAnswer::Unknown`] only for a 400 to a request that sent
+    /// `after`, whose body, read under the check's cap, is the Hub's own
+    /// error with code `invalid_request`: a 400 from anything between
+    /// cannot make the device read from the start again.
+    pub(crate) async fn read_history(
+        &self,
+        settings: &HubSettings,
+        after: Option<&HubCursor>,
+    ) -> Result<ReadAnswer, RequestError> {
+        let mut route = settings.address().route(HISTORY_ROUTE);
+        {
+            let mut query = route.query_pairs_mut();
+            if let Some(after) = after {
+                query.append_pair("after", after.wire());
+            }
+            query.append_pair("limit", &READ_PAGE.to_string());
+        }
+        let request = self
+            .authorized(settings, route, Client::get)
+            .ok_or(FAILED)?;
+        let refusal = if after.is_some() {
+            Refusal::Envelope
+        } else {
+            Refusal::Status
+        };
+        let answered = self.send(request, HISTORY_ROUTE, MAX_READ_BODY_BYTES, refusal);
+        let (status, read) = answered.await?;
+        if status == StatusCode::OK {
+            page(&read).map(ReadAnswer::Page).ok_or(FAILED)
+        } else {
+            let stated = serde_json::from_slice::<StatedError>(&read).ok();
+            match stated {
+                Some(stated) if stated.error.code == "invalid_request" => Ok(ReadAnswer::Unknown),
+                _ => Err(FAILED),
+            }
+        }
+    }
+
+    /// POSTs `body` as JSON to `route`, as [`Self::send`] sends it.
     async fn post(
         &self,
         settings: &HubSettings,
@@ -403,10 +456,25 @@ impl HubClient {
         refusal: Refusal,
     ) -> Result<(StatusCode, Vec<u8>), RequestError> {
         let request = self
-            .authorized(settings, route, Client::post)
+            .authorized(settings, settings.address().route(route), Client::post)
             .ok_or(FAILED)?
             .header(CONTENT_TYPE, "application/json")
             .body(body);
+        self.send(request, route, cap, refusal).await
+    }
+
+    /// Sends `request` to `route`. A 200, and a 400 when `refusal` reads
+    /// it, is read under `cap`, or the check's for [`Refusal::Envelope`],
+    /// and handed back; every other answer is a [`RequestError`], decided by
+    /// its status first, a 500 by its error envelope too. Every wait has the
+    /// request's ceiling.
+    async fn send(
+        &self,
+        request: RequestBuilder,
+        route: &str,
+        cap: usize,
+        refusal: Refusal,
+    ) -> Result<(StatusCode, Vec<u8>), RequestError> {
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = request.send().await.map_err(|_| UNREACHABLE)?;
             match response.status() {
@@ -440,6 +508,10 @@ impl HubClient {
                     Err(FAILED)
                 }
                 StatusCode::BAD_REQUEST if refusal == Refusal::Status => Err(FAILED),
+                StatusCode::BAD_REQUEST if refusal == Refusal::Envelope => {
+                    let read = read_capped(response, MAX_CHECK_BODY_BYTES).await;
+                    Ok((StatusCode::BAD_REQUEST, read.ok_or(FAILED)?))
+                }
                 status @ (StatusCode::OK | StatusCode::BAD_REQUEST) => {
                     let read = read_capped(response, cap).await.ok_or(FAILED)?;
                     Ok((status, read))
@@ -452,12 +524,65 @@ impl HubClient {
     }
 }
 
-/// What a request does with a 400: read the issues it names, or fail on
-/// its status alone.
+/// What a request does with a 400: read the issues it names, read only
+/// the Hub's error under the check's cap, or fail on its status alone.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Refusal {
     Read,
+    Envelope,
     Status,
+}
+
+/// What a read of the owner's Watch History found.
+pub(crate) enum ReadAnswer {
+    Page(HistoryPage),
+    /// The Hub no longer knows the position the read was asked from.
+    Unknown,
+}
+
+/// One page as the Hub gave it. It holds record text, so it has no
+/// `Debug`.
+pub(crate) struct HistoryPage {
+    /// Each record's JSON text as it came, in the Hub's order, for the
+    /// caller to read one by one: a record it cannot read is passed over
+    /// alone.
+    pub(crate) records: Vec<Box<RawValue>>,
+    /// Where the next read starts.
+    pub(crate) cursor: HubCursor,
+    pub(crate) has_more: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WirePage {
+    records: Vec<Box<RawValue>>,
+    cursor: String,
+    has_more: bool,
+}
+
+/// A page as [`HubClient::read_history`] takes it.
+fn page(body: &[u8]) -> Option<HistoryPage> {
+    let wire: WirePage = serde_json::from_slice(body).ok()?;
+    (wire.records.len() <= READ_PAGE).then_some(())?;
+    Some(HistoryPage {
+        records: wire.records,
+        cursor: HubCursor::parse(&wire.cursor)?,
+        has_more: wire.has_more,
+    })
+}
+
+/// The Hub's own error, as its contract states every one: a code and a
+/// message.
+#[derive(Deserialize)]
+struct StatedError {
+    error: Stated,
+}
+
+#[derive(Deserialize)]
+struct Stated {
+    code: String,
+    #[expect(dead_code, reason = "required by the contract, never shown")]
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -1100,5 +1225,135 @@ mod tests {
             client.check(&settings(&address)).await,
             Err(HubError::Unreachable)
         );
+    }
+
+    /// What a read's answer is taken as: a page only as the contract states
+    /// it, and "the position is unknown" only from the Hub's own 400 to a
+    /// request that sent one.
+    #[tokio::test]
+    async fn a_read_is_a_page_or_the_hubs_own_refusal_of_its_position() {
+        let record = r#"{"id":"x","later":true}"#;
+        let page = |body: &str| answer("200 OK", "", body);
+        let bad = |body: &str| answer("400 Bad Request", "", body);
+        let stated = r#"{"error":{"code":"invalid_request","message":"after is not a cursor"}}"#;
+        let after = HubCursor::parse("c1").unwrap();
+        let too_many = format!(
+            r#"{{"records":[{}],"cursor":"c2","hasMore":false}}"#,
+            vec![record; READ_PAGE + 1].join(",")
+        );
+        let cases: [(Reply, Option<&HubCursor>, &str); 10] = [
+            (
+                page(&format!(
+                    r#"{{"records":[{record}],"cursor":"c2","hasMore":true,"x":1}}"#
+                )),
+                None,
+                "page",
+            ),
+            (
+                page(r#"{"records":[],"cursor":"c.2","hasMore":false}"#),
+                None,
+                "failed",
+            ),
+            (page(r#"{"records":[],"cursor":"c2"}"#), None, "failed"),
+            (page(&too_many), None, "failed"),
+            (bad(stated), Some(&after), "unknown"),
+            (bad(stated), None, "failed"),
+            (
+                bad(r#"{"error":{"code":"invalid_json","message":"x"}}"#),
+                Some(&after),
+                "failed",
+            ),
+            (
+                bad(r#"{"error":{"code":"invalid_request"}}"#),
+                Some(&after),
+                "failed",
+            ),
+            (
+                bad(&format!("{stated}{}", " ".repeat(MAX_CHECK_BODY_BYTES))),
+                Some(&after),
+                "failed",
+            ),
+            (
+                answer(
+                    "401 Unauthorized",
+                    "",
+                    r#"{"error":{"code":"unauthorized"}}"#,
+                ),
+                Some(&after),
+                "refused",
+            ),
+        ];
+        let client = HubClient::new().unwrap();
+        for (index, (reply, after, expected)) in cases.into_iter().enumerate() {
+            let fake = Fake::start(vec![reply]).await;
+            let read = client.read_history(&fake.settings(), after).await;
+            let found = match read {
+                Ok(ReadAnswer::Page(page)) => {
+                    assert_eq!(page.records.len(), 1);
+                    assert_eq!(page.cursor.wire(), "c2");
+                    assert!(page.has_more);
+                    "page"
+                }
+                Ok(ReadAnswer::Unknown) => "unknown",
+                Err(RequestError::Refused) => "refused",
+                Err(_) => "failed",
+            };
+            assert_eq!(found, expected, "case {index}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_asks_for_its_page_with_the_token_and_reads_it_under_its_cap() {
+        let empty = r#"{"records":[],"cursor":"c2","hasMore":false}"#;
+        let oversized = format!("{empty}{}", " ".repeat(MAX_READ_BODY_BYTES));
+        let fake = Fake::start(vec![
+            answer("200 OK", "", empty),
+            answer("200 OK", "", &oversized),
+            Reply::Now(
+                format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{oversized}\r\n0\r\n\r\n",
+                    oversized.len()
+                )
+                .into_bytes(),
+            ),
+        ])
+        .await;
+        let client = HubClient::new().unwrap();
+        let after = HubCursor::parse("aB-_9").unwrap();
+        assert!(matches!(
+            client.read_history(&fake.settings(), Some(&after)).await,
+            Ok(ReadAnswer::Page(_))
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                client.read_history(&fake.settings(), None).await,
+                Err(RequestError::Failed { .. })
+            ));
+        }
+        let request = &fake.requests()[0];
+        let target = request.split(' ').nth(1).unwrap();
+        assert_eq!(
+            target, "/v1/history?after=aB-_9&limit=200",
+            "the cursor as it came"
+        );
+        let head = request.to_ascii_lowercase();
+        assert!(head.starts_with("get "), "{head}");
+        assert!(head.contains(&format!(
+            "\r\nauthorization: bearer {}\r\n",
+            TOKEN.to_ascii_lowercase()
+        )));
+        assert!(fake.requests()[1].starts_with("GET /v1/history?limit=200 "));
+    }
+
+    #[tokio::test]
+    async fn a_read_the_hub_never_answers_is_unreachable() {
+        let fake = Fake::start(vec![Reply::Never]).await;
+        let client = HubClient::new().unwrap();
+        let settings = fake.settings();
+        let read =
+            tokio::spawn(async move { client.read_history(&settings, None).await.map(|_| ()) });
+        fake.received(1).await;
+        tokio::time::pause();
+        assert_eq!(read.await.unwrap(), Err(UNREACHABLE));
     }
 }

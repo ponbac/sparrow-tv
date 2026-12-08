@@ -1,8 +1,9 @@
-//! The uploads of this device's Watch History: the leave to send it, the
-//! guard a clear of it holds, and the driver that runs one pass at a time.
+//! The uploads of this device's Watch History: the leave to send it and
+//! to read the owner's, and the driver that runs one upload pass or one
+//! page of a read at a time. A clear holds both back (`clear.rs`).
 
 use std::{
-    fmt::{self, Debug, Formatter},
+    fmt::Debug,
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -12,36 +13,36 @@ use std::{
 use sparrow_installed_catalog::{WatchHistoryState, WatchRecordId};
 
 use crate::{
-    Hub, HubPermit, Model, Shared, SidePermit, SideRequest, Sides,
-    pace::{Passed, Ran, UploadPace, UploadTicket},
+    Hub, HubPermit, Model, Side, SidePermit, SideRequest, Sides,
+    pace::{Pace, Passed, Ran, ReadOutcome, ReadTicket, Ticket, UploadTicket},
     transport::{RequestError, UploadBatch},
 };
 
-/// Leave to send this device's Watch History: the [`HubPermit`], under the
-/// consent the saved settings record holds and with the device's id kept,
-/// while a window of the host is active, no Save, Remove or change of
-/// sharing waits, no Save press waits for its draft and no clear of Watch
-/// History is under way. Another consent gives another one. Only the
-/// upload driver holds one.
+/// Leave to send this device's Watch History and to read the viewings the
+/// owner's other devices sent: the [`HubPermit`], under the consent the
+/// saved settings record holds and with the device's id kept, while a
+/// window of the host is active, no Save, Remove or change of sharing
+/// waits, no Save press waits for its draft and no clear of Watch History
+/// is under way. Another consent gives another one. Only the history
+/// driver holds one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct UploadPermit {
+pub(crate) struct HistoryPermit {
     pub(crate) hub: HubPermit,
     pub(crate) consent: u64,
 }
 
-/// Why an upload pass stopped before the Hub had accounted for every
-/// record: `wait` is how long the Hub asked the device to wait, when it
-/// said.
+/// Why an upload pass or a page stopped before it was done: `wait` is how
+/// long the Hub asked the device to wait, when it said.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct UploadFailure {
+pub(crate) struct HistoryFailure {
     pub(crate) wait: Option<Duration>,
 }
 
 /// What an upload pass found: the Hub accounted for every record pending
 /// when it last looked, or why it stopped.
-pub(crate) type UploadOutcome = Result<(), UploadFailure>;
+pub(crate) type UploadOutcome = Result<(), HistoryFailure>;
 
-impl SidePermit for UploadPermit {
+impl SidePermit for HistoryPermit {
     fn may_run(self, model: &Model) -> bool {
         self.hub.may_run(model)
             && model.hosts_active
@@ -56,27 +57,7 @@ impl SidePermit for UploadPermit {
     }
 
     fn slot(model: &mut Model) -> &mut Option<SideRequest<Self>> {
-        &mut model.upload
-    }
-}
-
-/// A clear of Watch History under way, from [`Hub::clearing`] until it
-/// drops: no upload pass runs meanwhile.
-pub struct HistoryClear {
-    shared: Arc<Shared>,
-}
-
-impl Debug for HistoryClear {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str("HistoryClear")
-    }
-}
-
-impl Drop for HistoryClear {
-    fn drop(&mut self) {
-        let mut model = self.shared.model();
-        model.clearing -= 1;
-        self.shared.publish(&model);
+        &mut model.history
     }
 }
 
@@ -88,22 +69,37 @@ fn newest(history: &WatchHistoryState) -> Option<WatchRecordId> {
     }
 }
 
-/// What the upload driver runs for a ticket: a check or a pass.
+/// What the history driver runs for an upload ticket: a check or a pass.
 pub(crate) type Running = Pin<Box<dyn Future<Output = Option<Ran>> + Send>>;
 
+/// What ran for a ticket, once it ended.
+enum TicketEnd {
+    Upload(UploadTicket, Option<Ran>),
+    Read(ReadTicket, Option<Passed<ReadOutcome>>),
+}
+
+impl TicketEnd {
+    fn hand_to(self, pace: &mut Pace, now: Instant) {
+        match self {
+            Self::Upload(ticket, ran) => pace.completed(ticket, ran, now),
+            Self::Read(ticket, read) => pace.paged(ticket, read, now),
+        }
+    }
+}
+
 impl Sides {
-    /// See [`Hub::uploads`].
+    /// See [`Hub::history_driver`].
     pub(crate) async fn drive(self, ready: impl Future<Output = bool> + Send) {
         let now = || tokio::time::Instant::now().into_std();
         let mut state = self.shared.state.subscribe();
         // The first round takes it in, as every later change is.
         state.mark_changed();
         let mut history = self.history.clone();
-        let mut pace = UploadPace::default();
+        let mut pace = Pace::default();
         let mut grown_to = newest(&history.borrow_and_update());
         let ready = std::pin::pin!(ready);
         let mut ready = Some(ready);
-        let mut running: Option<(UploadTicket, Running)> = None;
+        let mut running: Option<Pin<Box<dyn Future<Output = TicketEnd> + Send>>> = None;
         loop {
             let due = pace.due().map(tokio::time::Instant::from_std);
             tokio::select! {
@@ -141,19 +137,37 @@ impl Sides {
                 () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)),
                     if due.is_some() =>
                 {
-                    if let Some(ticket) = pace.fired(now()) {
-                        match self.ask(ticket.permit()) {
-                            Some(asked) => running = Some((ticket, asked)),
+                    match pace.fired(now()) {
+                        Some(Ticket::Upload(ticket)) => match self.ask(ticket.permit()) {
+                            Some(asked) => {
+                                running = Some(Box::pin(async move {
+                                    TicketEnd::Upload(ticket, asked.await)
+                                }));
+                            }
                             None => pace.completed(ticket, None, now()),
-                        }
+                        },
+                        Some(Ticket::Read(ticket)) => match self.read(ticket) {
+                            Some(page) => {
+                                running = Some(Box::pin(async move {
+                                    TicketEnd::Read(ticket, page.await)
+                                }));
+                            }
+                            None => pace.paged(ticket, None, now()),
+                        },
+                        None => {}
+                    }
+                    #[cfg(test)]
+                    if running.is_some() {
+                        self.shared.dispatch.asked();
                     }
                 }
-                ran = async { running.as_mut().expect("guarded").1.as_mut().await },
+                ended = async { running.as_mut().expect("guarded").await },
                     if running.is_some() =>
                 {
-                    if let Some((ticket, _)) = running.take() {
-                        pace.completed(ticket, ran, now());
-                    }
+                    running = None;
+                    ended.hand_to(&mut pace, now());
+                    #[cfg(test)]
+                    self.shared.dispatch.ended();
                 }
             }
         }
@@ -169,13 +183,13 @@ impl Sides {
         self.shared.publish_changes(&model);
     }
 
-    /// What the driver runs when a pass is due under `permit`: the pass,
+    /// What the driver runs when an upload pass is due under `permit`: the pass,
     /// once a check of the saved settings has succeeded in this run, or
     /// else that check, which the worker makes as it makes any other, and
     /// whose success makes the pass due at once. So the worker is the one
     /// checker, and no run's first request carries a viewing. `None`, with
     /// nothing asked, unless `permit` may run.
-    pub(crate) fn ask(&self, permit: UploadPermit) -> Option<Running> {
+    pub(crate) fn ask(&self, permit: HistoryPermit) -> Option<Running> {
         let mut model = self.shared.model();
         if !permit.may_run(&model) {
             return None;
@@ -214,18 +228,12 @@ impl Sides {
     /// caller to back off. A refused token marks the saved Hub refused.
     pub(crate) fn upload(
         &self,
-        permit: UploadPermit,
+        permit: HistoryPermit,
     ) -> Option<impl Future<Output = Option<Passed>> + Send + use<>> {
         let client = self.client.clone();
         let history = self.history.clone();
         self.beside(permit, move |side, settings| async move {
-            let began = side.step(|model| model.settings.last_contact())?;
-            let ended = |model: &mut Model| model.settings.last_contact();
-            let passed = |outcome, ended| Passed {
-                outcome,
-                contact_began: began,
-                contact_ended: ended,
-            };
+            let began = side.began()?;
             // Each round moves the Hub's account forward to a later record
             // or ends the pass, so it ends once it has caught up with the
             // history, which a pass outruns.
@@ -272,43 +280,63 @@ impl Sides {
                         model.queue_sync_write();
                     })?,
                     Err(RequestError::Refused) => {
-                        let ended = side.finish(|model| {
-                            model.refusal();
-                            ended(model)
-                        })?;
-                        return Some(passed(Err(UploadFailure { wait: None }), ended));
+                        return side.end(began, Err(HistoryFailure { wait: None }), Model::refusal);
                     }
                     Err(RequestError::Failed { error, wait }) => {
-                        let ended = side.finish(|model| {
+                        let failure = Err(HistoryFailure { wait });
+                        return side.end(began, failure, |model| {
                             model.settings.pass_ended(Some(error));
-                            ended(model)
-                        })?;
-                        return Some(passed(Err(UploadFailure { wait }), ended));
+                        });
                     }
                 }
             }
-            let ended = side.finish(|model| {
-                model.settings.pass_ended(None);
-                ended(model)
-            })?;
-            Some(passed(Ok(()), ended))
+            side.end(began, Ok(()), |model| model.settings.pass_ended(None))
+        })
+    }
+}
+
+impl Side<HistoryPermit> {
+    /// The last successful check of the saved settings as an upload pass
+    /// or a page begins. `None` once the request has ended.
+    pub(crate) fn began(&self) -> Option<Option<Instant>> {
+        self.step(|model| model.settings.last_contact())
+    }
+
+    /// The last step of a pass or page that `began` so: runs `step` and
+    /// reports `outcome` with the last successful check as it began and as
+    /// it ends. `None` once the request has ended.
+    pub(crate) fn end<O>(
+        &self,
+        began: Option<Instant>,
+        outcome: O,
+        step: impl FnOnce(&mut Model),
+    ) -> Option<Passed<O>> {
+        let ended = self.finish(|model| {
+            step(model);
+            model.settings.last_contact()
+        })?;
+        Some(Passed {
+            outcome,
+            contact_began: began,
+            contact_ended: ended,
         })
     }
 }
 
 impl Hub {
-    /// The uploads of a run, for the catalog's runtime to run, and the
-    /// only way a pass starts: it asks for each pass when the pace says
-    /// (`pace.rs`), on that runtime's monotonic clock, with one timer, and
-    /// for a check first until one has succeeded in this run. Nothing is
-    /// asked for until `ready` resolves true, which the host makes wait for
-    /// the first frame and the first catalog generation, and nothing while
-    /// no pass may run (see [`UploadPermit`]), as while no window of the
+    /// The uploads and reads of a run, for the catalog's runtime to run,
+    /// and the only way an upload pass or a read starts: it asks for each
+    /// pass and each page when the pace says (`pace.rs`), on that runtime's
+    /// monotonic clock, with one timer, one request at a time, and for a
+    /// check first until one has succeeded in this run. Nothing is asked
+    /// for until `ready` resolves true, which the host makes wait for the
+    /// first frame and the first catalog generation, and nothing while no
+    /// request may run (see [`HistoryPermit`]), as while no window of the
     /// host is active ([`Self::hosts_active`]); then no timer runs either,
     /// and what was due is asked for once it may be. It runs no request
     /// itself: each runs on the Hub's own runtime. It ends once the Hub has
     /// stopped, or when `ready` resolves false.
-    pub fn uploads(
+    pub fn history_driver(
         &self,
         ready: impl Future<Output = bool> + Send + 'static,
     ) -> impl Future<Output = ()> + Send + 'static {
@@ -317,24 +345,9 @@ impl Hub {
 
     /// Whether some window of the host is active: the host says so in the
     /// step that records the change, so admission follows it before the
-    /// next batch, and the upload driver paces on the state it publishes.
+    /// next batch, and the history driver paces on the state it publishes.
     /// None is until the host says so.
     pub fn hosts_active(&self, active: bool) {
         self.sides.hosts_active(active);
-    }
-
-    /// A clear of Watch History begins: an upload pass running ends at
-    /// once, and none runs until the returned guard drops, which the clear
-    /// holds from the press that confirms it until it has finished. Never
-    /// waits: it takes only the model's lock, which no request holds across
-    /// I/O. A batch already dispatched may still reach the Hub.
-    pub fn clearing(&self) -> HistoryClear {
-        let mut model = self.sides.shared.model();
-        model.clearing += 1;
-        model.end_stale_requests();
-        self.sides.shared.publish(&model);
-        HistoryClear {
-            shared: Arc::clone(&self.sides.shared),
-        }
     }
 }

@@ -258,6 +258,9 @@ pub struct HomeScreen {
     events: Vec<EventSummary>,
     read: ReadState,
     history: HomeHistory,
+    /// A history waiting for the next rebuild Home makes anyway (see
+    /// [`Self::stage_history`]).
+    staged: Option<HomeHistory>,
     affinity: Affinity,
     exclusions: HashSet<String>,
     sports: SportsState,
@@ -291,6 +294,7 @@ impl HomeScreen {
             events: Vec::new(),
             read: ReadState::default(),
             history: HomeHistory::Loading,
+            staged: None,
             affinity: Affinity::default(),
             exclusions: HashSet::new(),
             sports: SportsState::default(),
@@ -411,12 +415,29 @@ impl HomeScreen {
         self.rebuild();
     }
 
+    /// Ranks from `history` at once, and from no history staged before it.
     pub fn set_history(&mut self, history: HomeHistory) {
+        self.staged = None;
+        self.take_history(history);
+        self.rebuild();
+    }
+
+    /// Ranks from `history` at the next rebuild Home makes anyway (the
+    /// minute, an Events read, Watch History, an exclusion), and rebuilds
+    /// nothing now: it arrives at a moment the viewer cannot foresee, as a
+    /// Sports answer does (see [`Self::sports_completed`]). It is for a
+    /// history that mostly adds; one may also lose what no viewer asked to
+    /// take away, as the oldest viewings kept do. A later staged history
+    /// replaces it, and [`Self::set_history`] drops it.
+    pub fn stage_history(&mut self, history: HomeHistory) {
+        self.staged = Some(history);
+    }
+
+    fn take_history(&mut self, history: HomeHistory) {
         self.history = history;
         // Scores fade from the latest viewing, not the clock: see
         // `ranking::weight`.
         self.affinity = Affinity::new(&self.history);
-        self.rebuild();
     }
 
     pub fn set_exclusions(&mut self, exclusions: HashSet<String>) {
@@ -630,13 +651,17 @@ impl HomeScreen {
             .find(|card| card.key() == key)
     }
 
-    /// What Watched before should read now: every eligible key in this
-    /// generation and guide window, or nothing when no key is eligible.
+    /// What Watched before should read now: the eligible keys in this
+    /// generation and guide window, the most watched as many as one query
+    /// takes, or nothing when no key is eligible. This device's history
+    /// and the viewings received from the owner's other devices can name
+    /// more Channels than that between them.
     fn watched_want(&self) -> Option<WatchedWant> {
-        let keys = self.affinity.watched_keys(&self.exclusions);
+        let mut keys = self.affinity.watched_keys(&self.exclusions);
         if keys.is_empty() {
             return None;
         }
+        keys.truncate(WatchedFamilyQuery::MAX_KEYS);
         let window = GuideWindow::at(self.now, self.offset, false);
         let query =
             WatchedFamilyQuery::new(keys, WATCHED_CAP, window.starts_at(), window.ends_at())
@@ -710,9 +735,13 @@ impl HomeScreen {
         (cards, chosen)
     }
 
-    /// Rebuilds the rows from the read Events and places focus again.
+    /// Rebuilds the rows from the read Events, and a staged history, and
+    /// places focus again.
     fn rebuild(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        if let Some(history) = self.staged.take() {
+            self.take_history(history);
+        }
         let watched = self.sync_watched();
         let (cards, chosen) = self.arrange();
         let mut rows: Vec<HomeRowView> = chosen
