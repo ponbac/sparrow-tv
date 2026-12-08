@@ -241,8 +241,12 @@ fn read_fields(fields: &serde_json::Map<String, Value>) -> Read {
     // A whole number as the Hub's `z.number().int()` takes it, `1.0`
     // included; an integer above the device's ceiling is still read, so
     // it can be compared.
-    let revision = (fields.get("revision").and_then(Value::as_number))
-        .and_then(|number| number.as_u64().or_else(|| whole_number(number)));
+    let number = fields.get("revision").and_then(Value::as_number);
+    let revision = number.and_then(|number| number.as_u64().or_else(|| whole_number(number)));
+    // Kept only as the Hub writes it, an integer: a fraction or an
+    // exponent can round while it is parsed (`0.9999999999999999` reads
+    // as 1).
+    let written = number.and_then(serde_json::Number::as_u64);
     let updated_at = fields.get("updatedAt").and_then(Value::as_str);
     let kept = (|| {
         if fields.contains_key("group") {
@@ -250,7 +254,7 @@ fn read_fields(fields: &serde_json::Map<String, Value>) -> Read {
         }
         let offer = Offer {
             state: state?,
-            revision: Revision::new(revision?)?,
+            revision: Revision::new(written?)?,
             mark: HubMark::Held,
         };
         Some(Follow::offered(

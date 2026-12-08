@@ -577,14 +577,23 @@ fn a_team_or_title_the_device_keeps_is_read_whole_and_held() {
     // Revision 0 is the Hub's to take, and the device's to keep.
     let zero = HubFollow::read(&wire("team", "Alpha FC", "active", 0, STAMP));
     assert_eq!(zero.kind(), HubFollowKind::Kept);
-    // A whole number written with a fraction is that number, as the Hub's
-    // `z.number().int()` takes it.
-    let written =
-        wire("team", "Alpha FC", "active", 1, STAMP).replace("\"revision\":1", "\"revision\":1.0");
-    assert_eq!(
-        HubFollow::read(&written).kept().unwrap().revision().get(),
-        1
-    );
+    // A revision written with a fraction or an exponent is never kept: it
+    // can round while it is parsed, as the last two do. One that is a
+    // whole number is still compared.
+    for (written, compared_as) in [
+        ("1.0", Some(1)),
+        ("1e3", Some(1000)),
+        ("0.9999999999999999", None),
+        ("9007199254740991.0", None),
+    ] {
+        let item = wire("team", "Alpha FC", "active", 1, STAMP)
+            .replace("\"revision\":1", &format!("\"revision\":{written}"));
+        let item = HubFollow::read(&item);
+        assert_eq!(item.kind(), HubFollowKind::Unrepresentable, "{written}");
+        if let Some(revision) = compared_as {
+            assert_eq!(item.version().unwrap().revision, revision, "{written}");
+        }
+    }
     // A field this build does not name is passed over.
     let later = r#"{"kind":"team","value":"Alpha FC","state":"active","revision":1,"updatedAt":"2026-12-01T10:00:00.000Z","source":"x"}"#;
     assert_eq!(HubFollow::read(later).kind(), HubFollowKind::Kept);
@@ -2174,7 +2183,16 @@ fn a_round_lost_after_prepare_then_a_press_then_a_full_round() {
             1,
         );
         assert_eq!(only(&devices[0]), &removal, "{case}");
-        settle(&mut devices, &mut hub, &[0, 1]);
+        // One round is enough: the removal is on the Hub and held here
+        // before the other device has synced at all.
+        round(&mut devices[0], &mut hub);
+        assert_eq!(
+            hub.row(&team("Alpha FC")),
+            Some(&Row::of(&removal)),
+            "{case}"
+        );
+        assert_eq!(only(&devices[0]), &held(&removal), "{case}");
+        round(&mut devices[1], &mut hub);
         assert_eq!(
             hub.row(&team("Alpha FC")),
             Some(&Row::of(&removal)),
