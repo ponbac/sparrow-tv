@@ -22,9 +22,10 @@ mod watched;
 pub use events::{EventCarrier, EventKey, EventQuery, EventSides, EventSummary};
 pub use hub::{
     EventText, Follow, FollowEditError, FollowGroup, FollowStamp, FollowState, FollowSubject,
-    FollowTarget, FollowText, Follows, HubBackoff, HubFollow, HubFollowKind, HubMark, Offer,
-    ReceivedSubject, ReceivedViewing, Revision, Screened, SharedViewing, Sport, SportAnswer,
-    SportId, SportsFailure, SportsOutcome, SubjectText, ViewingFields, follow_text,
+    FollowTarget, FollowText, Follows, HubAcknowledged, HubBackoff, HubCounts, HubFollow,
+    HubFollowKind, HubMark, HubMerge, Offer, ReceivedSubject, ReceivedViewing, ReplyMismatch,
+    Revision, Screened, SharedViewing, Sport, SportAnswer, SportId, SportsFailure, SportsOutcome,
+    SubjectText, ViewingFields, follow_text,
 };
 pub use profile::{CarriedEvent, ChannelProfile};
 use programmes::parse_instant;

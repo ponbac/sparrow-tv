@@ -395,14 +395,14 @@ fn the_501st_record_is_refused_and_unfollowing_works_at_the_bound() {
         Ok(true)
     );
     assert_eq!(follows.records().len(), Follows::MAX - 1);
-    // Tombstones count toward the bound.
+    // Tombstones no Hub has been told count toward the bound.
     let tombstones = (0..Follows::MAX)
         .map(|index| {
             record(
                 team(&format!("Alpha {index}")),
                 FollowState::Removed,
                 2,
-                HubMark::Held,
+                HubMark::Pending,
             )
         })
         .collect();
@@ -553,6 +553,8 @@ fn wire(kind: &str, value: &str, state: &str, revision: u64, stamp: &str) -> Str
 }
 
 const STAMP: &str = "2026-12-01T10:00:00.000Z";
+/// A stamp the Hub takes and this build does not keep.
+const OTHER_FORM: &str = "2026-12-01T10:00:00Z";
 
 #[test]
 fn a_team_or_title_the_device_keeps_is_read_whole_and_held() {
@@ -731,4 +733,1715 @@ fn an_item_of_the_hub_shows_no_text() {
         })
         .collect::<String>();
     assert!(!shown.to_lowercase().contains("marker"), "{shown}");
+}
+
+// Merging the Hub's list and replies.
+
+fn minutes(offset: i64) -> DateTime<Utc> {
+    now() + TimeDelta::minutes(offset)
+}
+
+fn stamp_at(offset: i64) -> FollowStamp {
+    FollowStamp::at(minutes(offset)).unwrap()
+}
+
+/// A record stamped `offset` minutes from `now()`.
+fn at(
+    target: FollowTarget,
+    state: FollowState,
+    revision: u64,
+    mark: HubMark,
+    offset: i64,
+) -> Follow {
+    let offer = Offer {
+        state,
+        revision: Revision::new(revision).unwrap(),
+        mark,
+    };
+    Follow::offered(target, offer, stamp_at(offset))
+}
+
+fn never_at(target: FollowTarget, offset: i64) -> Follow {
+    Follow::never_offered(target, stamp_at(offset))
+}
+
+/// The item the Hub would list for `follow`.
+fn item(follow: &Follow) -> HubFollow {
+    let kind = match follow.target() {
+        FollowTarget::Team(_) => "team",
+        FollowTarget::Phrase(_) => "phrase",
+        _ => panic!("only teams and titles"),
+    };
+    let state = match follow.state() {
+        FollowState::Active => "active",
+        FollowState::Removed => "removed",
+    };
+    HubFollow::read(&wire(
+        kind,
+        follow.value(),
+        state,
+        follow.revision().get(),
+        follow.updated_at().as_str(),
+    ))
+}
+
+fn held(follow: &Follow) -> Follow {
+    follow.marked(HubMark::Held)
+}
+
+fn unreadable() -> HubFollow {
+    HubFollow::read(r#"{"kind":"team","state":"active"}"#)
+}
+
+fn acked(changed: bool) -> Result<HubAcknowledged, ReplyMismatch> {
+    Ok(HubAcknowledged {
+        changed,
+        unrepresentable: 0,
+    })
+}
+
+fn merged(records: Vec<Follow>, list: &[HubFollow]) -> (Follows, HubMerge) {
+    let mut follows = Follows::new(records).unwrap();
+    let merge = follows.merge_hub(list);
+    // The file it is written to must load again.
+    assert!(Follows::new(follows.records().to_vec()).is_some());
+    (follows, merge)
+}
+
+/// Every row of the merge's table, one record against what the list holds.
+#[test]
+fn each_record_meets_the_hub_as_the_table_says() {
+    let alpha = || team("Alpha FC");
+    let hub_active = at(team("ALPHA FC"), FollowState::Active, 3, HubMark::Held, -60);
+    let hub_removed = at(
+        team("ALPHA FC"),
+        FollowState::Removed,
+        3,
+        HubMark::Held,
+        -60,
+    );
+    let ceiling = (1 << 53) - 1;
+    let hub_removed_at_ceiling = at(
+        team("ALPHA FC"),
+        FollowState::Removed,
+        ceiling,
+        HubMark::Held,
+        -60,
+    );
+    let unkeepable = HubFollow::read(&wire("team", "alpha fc", "active", 9, OTHER_FORM));
+    let cases: Vec<(&str, Follow, Option<HubFollow>, Follow, bool)> = vec![
+        (
+            "offered, the Hub prefers its version",
+            at(alpha(), FollowState::Active, 2, HubMark::Pending, 0),
+            Some(item(&hub_removed)),
+            hub_removed.clone(),
+            false,
+        ),
+        (
+            "offered and held, the Hub prefers its version",
+            at(alpha(), FollowState::Active, 2, HubMark::Held, 0),
+            Some(item(&hub_active)),
+            hub_active.clone(),
+            false,
+        ),
+        (
+            "offered, the Hub holds this very version",
+            at(
+                team("ALPHA FC"),
+                FollowState::Active,
+                3,
+                HubMark::Pending,
+                -60,
+            ),
+            Some(item(&hub_active)),
+            hub_active.clone(),
+            false,
+        ),
+        (
+            "offered and held, the device's version wins",
+            at(alpha(), FollowState::Active, 4, HubMark::Held, -90),
+            Some(item(&hub_removed)),
+            at(alpha(), FollowState::Active, 4, HubMark::Pending, -90),
+            true,
+        ),
+        (
+            "never offered, the Hub holds it active",
+            never_at(alpha(), 0),
+            Some(item(&hub_active)),
+            hub_active.clone(),
+            false,
+        ),
+        (
+            "never offered, a later Follow than the Hub's removal",
+            never_at(alpha(), 0),
+            Some(item(&hub_removed)),
+            at(alpha(), FollowState::Active, 4, HubMark::Pending, 0),
+            true,
+        ),
+        (
+            "never offered, an earlier Follow than the Hub's removal",
+            never_at(alpha(), -120),
+            Some(item(&hub_removed)),
+            hub_removed.clone(),
+            false,
+        ),
+        (
+            "never offered, a Follow stamped as the Hub's removal",
+            never_at(alpha(), -60),
+            Some(item(&hub_removed)),
+            hub_removed.clone(),
+            false,
+        ),
+        (
+            "never offered, the Hub's removal at the revision ceiling",
+            never_at(alpha(), 0),
+            Some(item(&hub_removed_at_ceiling)),
+            hub_removed_at_ceiling.clone(),
+            false,
+        ),
+        (
+            "never offered, the Hub's version cannot be kept",
+            never_at(alpha(), 0),
+            Some(unkeepable.clone()),
+            never_at(alpha(), 0),
+            false,
+        ),
+        (
+            "pending, the Hub's version cannot be kept",
+            at(alpha(), FollowState::Removed, 12, HubMark::Pending, 0),
+            Some(unkeepable.clone()),
+            at(alpha(), FollowState::Removed, 12, HubMark::Pending, 0),
+            false,
+        ),
+        (
+            "held, the Hub's version cannot be kept",
+            at(alpha(), FollowState::Active, 2, HubMark::Held, 0),
+            Some(unkeepable.clone()),
+            at(alpha(), FollowState::Active, 2, HubMark::Held, 0),
+            false,
+        ),
+        (
+            "never offered, the Hub holds nothing",
+            never_at(alpha(), 0),
+            None,
+            at(alpha(), FollowState::Active, 1, HubMark::Pending, 0),
+            true,
+        ),
+        (
+            "pending, the Hub holds nothing",
+            at(alpha(), FollowState::Removed, 5, HubMark::Pending, 0),
+            None,
+            at(alpha(), FollowState::Removed, 5, HubMark::Pending, 0),
+            true,
+        ),
+        (
+            "held, the Hub holds nothing: its database was recreated",
+            at(alpha(), FollowState::Removed, 5, HubMark::Held, 0),
+            None,
+            at(alpha(), FollowState::Removed, 5, HubMark::Pending, 0),
+            true,
+        ),
+    ];
+    for (case, local, hub, expected, sent) in cases {
+        let list: Vec<HubFollow> = hub.into_iter().collect();
+        let (follows, merge) = merged(vec![local.clone()], &list);
+        assert_eq!(only(&follows), &expected, "{case}");
+        assert_eq!(merge.changed, expected != local, "{case}");
+        let send: &[Follow] = if sent {
+            std::slice::from_ref(&expected)
+        } else {
+            &[]
+        };
+        assert_eq!(merge.send, send, "{case}");
+        let unresolved = usize::from(
+            list.iter()
+                .any(|item| item.kind() == HubFollowKind::Unrepresentable),
+        );
+        assert_eq!(
+            merge.counts,
+            HubCounts {
+                unresolved,
+                ..HubCounts::default()
+            },
+            "{case}"
+        );
+    }
+}
+
+/// With an item whose identity cannot be told, any record may be the one
+/// it holds, so no record is taken for missing from the list.
+#[test]
+fn an_unreadable_item_leaves_every_record_the_list_lacks_as_it_is() {
+    let records = vec![
+        never_at(team("Alpha FC"), 0),
+        at(
+            team("Beta FC"),
+            FollowState::Removed,
+            3,
+            HubMark::Pending,
+            0,
+        ),
+        at(
+            phrase("Orbit Cup"),
+            FollowState::Active,
+            2,
+            HubMark::Held,
+            0,
+        ),
+        at(
+            phrase("Orbit Play"),
+            FollowState::Active,
+            2,
+            HubMark::Pending,
+            0,
+        ),
+    ];
+    let hub_play = at(
+        phrase("Orbit Play"),
+        FollowState::Active,
+        1,
+        HubMark::Held,
+        0,
+    );
+    let (follows, merge) = merged(
+        records.clone(),
+        &[unreadable(), item(&hub_play), unreadable()],
+    );
+    assert_eq!(&follows.records()[..3], &records[..3]);
+    // A record the list holds is still merged, and sent when it wins.
+    assert_eq!(merge.send, [records[3].clone()]);
+    assert!(!merge.changed);
+    assert_eq!(
+        merge.counts,
+        HubCounts {
+            unreadable: 2,
+            ..HubCounts::default()
+        }
+    );
+}
+
+#[test]
+fn a_followed_item_with_no_record_is_added_held_and_a_removed_one_is_not() {
+    let beta = at(team("Beta FC"), FollowState::Active, 2, HubMark::Held, 0);
+    let cup = at(
+        phrase("Orbit Cup"),
+        FollowState::Removed,
+        3,
+        HubMark::Held,
+        0,
+    );
+    let (follows, merge) = merged(vec![], &[item(&beta), item(&cup)]);
+    assert_eq!(follows.records(), [beta]);
+    assert!(merge.changed && merge.send.is_empty());
+}
+
+#[test]
+fn sports_and_channels_in_the_file_are_left_as_they_are_and_pulled_ones_are_counted() {
+    let records = vec![
+        record(
+            sport("orbit_ball"),
+            FollowState::Active,
+            2,
+            HubMark::Pending,
+        ),
+        never(channel("XYZ SE", "Orbit Play")),
+        record(
+            channel("", "Coral Sound"),
+            FollowState::Removed,
+            4,
+            HubMark::Held,
+        ),
+    ];
+    let list = [
+        HubFollow::read(&wire("sport", "orbit_ball", "removed", 9, STAMP)),
+        HubFollow::read(
+            r#"{"kind":"channel","group":"XYZ SE","value":"Orbit Play","state":"removed","revision":9,"updatedAt":"2026-12-01T10:00:00.000Z"}"#,
+        ),
+        HubFollow::read(&wire("competition", "Orbit Cup", "active", 1, STAMP)),
+    ];
+    let (follows, merge) = merged(records.clone(), &list);
+    assert_eq!(follows.records(), records);
+    assert!(!merge.changed && merge.send.is_empty());
+    assert_eq!(
+        merge.counts,
+        HubCounts {
+            other: 3,
+            ..HubCounts::default()
+        }
+    );
+}
+
+/// A Hub lists one row per identity, so two items of one identity mean a
+/// stored key that is not what its value derives to. Here the row stored
+/// under another key shows `Beta FC`, active at revision 7, beside the real
+/// `Beta FC` row, removed at revision 2: the device does not adopt either.
+#[test]
+fn two_items_of_one_identity_leave_it_unresolved() {
+    let tombstone = at(team("Beta FC"), FollowState::Removed, 2, HubMark::Held, -60);
+    let other_row = at(team("Beta FC"), FollowState::Active, 7, HubMark::Held, 0);
+    for list in [
+        [item(&other_row), item(&tombstone)],
+        [item(&tombstone), item(&other_row)],
+    ] {
+        let (follows, merge) = merged(vec![tombstone.clone()], &list);
+        assert_eq!(follows.records(), std::slice::from_ref(&tombstone));
+        assert!(!merge.changed && merge.send.is_empty());
+        assert_eq!(
+            merge.counts,
+            HubCounts {
+                unresolved: 1,
+                ..HubCounts::default()
+            }
+        );
+        let (follows, merge) = merged(vec![], &list);
+        assert!(follows.records().is_empty());
+        assert_eq!(
+            merge.counts,
+            HubCounts {
+                unkept: 1,
+                ..HubCounts::default()
+            }
+        );
+    }
+}
+
+/// Two, three or four items of one identity, kept or not, comparable or
+/// not, in every order: the record is left exactly as it is and not sent,
+/// and with no record nothing is added.
+#[test]
+fn any_number_of_items_of_one_identity_in_any_order_leave_it_unresolved() {
+    let pool = [
+        item(&at(
+            team("Alpha FC"),
+            FollowState::Active,
+            1,
+            HubMark::Held,
+            0,
+        )),
+        item(&at(
+            team("ALPHA FC"),
+            FollowState::Removed,
+            3,
+            HubMark::Held,
+            -60,
+        )),
+        // Not kept, with a version that compares.
+        HubFollow::read(&wire("team", "alpha fc", "active", 9, OTHER_FORM)),
+        // Not kept, with no version.
+        HubFollow::read(&wire("team", "Alpha FC", "paused", 1, STAMP)),
+    ];
+    assert_eq!(
+        pool.iter().map(HubFollow::kind).collect::<Vec<_>>(),
+        [
+            HubFollowKind::Kept,
+            HubFollowKind::Kept,
+            HubFollowKind::Unrepresentable,
+            HubFollowKind::Unrepresentable,
+        ]
+    );
+    let residents = [
+        at(
+            team("Alpha FC"),
+            FollowState::Active,
+            2,
+            HubMark::Pending,
+            0,
+        ),
+        at(team("Alpha FC"), FollowState::Removed, 2, HubMark::Held, 0),
+        never_at(team("Alpha FC"), 0),
+    ];
+    let other = at(team("Beta FC"), FollowState::Active, 1, HubMark::Pending, 0);
+    // Every sequence of two, three and four items of the pool.
+    let mut lists: Vec<Vec<usize>> = vec![vec![]];
+    let mut orders = Vec::new();
+    for length in 1..=4 {
+        lists = (lists.iter())
+            .flat_map(|list| (0..pool.len()).map(move |next| [list.as_slice(), &[next]].concat()))
+            .collect();
+        if length >= 2 {
+            orders.extend(lists.iter().cloned());
+        }
+    }
+    assert_eq!(orders.len(), 16 + 64 + 256);
+    for order in &orders {
+        let list: Vec<HubFollow> = order.iter().map(|&at| pool[at].clone()).collect();
+        for resident in &residents {
+            let (follows, merge) = merged(vec![resident.clone(), other.clone()], &list);
+            assert_eq!(
+                follows.records(),
+                [resident.clone(), other.clone()],
+                "{order:?}"
+            );
+            assert_eq!(merge.send, std::slice::from_ref(&other), "{order:?}");
+            assert_eq!(
+                merge.counts,
+                HubCounts {
+                    unresolved: 1,
+                    ..HubCounts::default()
+                },
+                "{order:?}"
+            );
+        }
+        let (follows, merge) = merged(vec![], &list);
+        assert!(follows.records().is_empty(), "{order:?}");
+        assert_eq!(
+            merge.counts,
+            HubCounts {
+                unkept: 1,
+                ..HubCounts::default()
+            },
+            "{order:?}"
+        );
+    }
+}
+
+/// A Follow the Hub holds in a form this build cannot keep, with no record
+/// here, is counted, so a round cannot report everything synced while it
+/// is missing. A removal of that kind is not a Follow missing.
+#[test]
+fn a_follow_the_hub_holds_that_this_build_cannot_keep_is_counted() {
+    let list = [
+        HubFollow::read(&wire("team", "Ａｌｐｈａ ＦＣ", "active", 1, STAMP)),
+        HubFollow::read(&wire("team", "ALPHA FC", "active", 1, OTHER_FORM)),
+        HubFollow::read(&wire("phrase", "Orbit  Cup", "removed", 2, OTHER_FORM)),
+        HubFollow::read(&wire("phrase", "Orbit Play", "paused", 2, STAMP)),
+        // Says it is removed, with a revision that cannot be compared.
+        HubFollow::read(
+            &wire("team", "Beta FC", "removed", 1, STAMP)
+                .replace("\"revision\":1", "\"revision\":-1"),
+        ),
+    ];
+    assert!(
+        list.iter()
+            .all(|item| item.kind() == HubFollowKind::Unrepresentable)
+    );
+    let (follows, merge) = merged(vec![], &list);
+    assert!(follows.records().is_empty());
+    // Alpha FC once, as two items of it cannot be told apart, and Orbit
+    // Play, whose state cannot be told; neither removal.
+    assert_eq!(
+        merge.counts,
+        HubCounts {
+            unkept: 2,
+            ..HubCounts::default()
+        }
+    );
+    // With a record here it is unresolved instead.
+    let resident = at(team("Alpha FC"), FollowState::Active, 1, HubMark::Held, 0);
+    let (_, merge) = merged(vec![resident], &list);
+    assert_eq!((merge.counts.unresolved, merge.counts.unkept), (1, 1));
+}
+
+fn numbered(prefix: &str, count: usize) -> impl Iterator<Item = FollowTarget> {
+    let prefix = prefix.to_owned();
+    (0..count).map(move |index| team(&format!("{prefix} {index:03}")))
+}
+
+#[test]
+fn the_bound_keeps_every_record_not_yet_sent_before_pulled_ones() {
+    let own: Vec<Follow> = numbered("Alpha", 450)
+        .map(|target| never_at(target, 0))
+        .collect();
+    // A hundred pulled, each a minute newer than the last.
+    let pulled: Vec<Follow> = numbered("Beta", 100)
+        .enumerate()
+        .map(|(index, target)| at(target, FollowState::Active, 1, HubMark::Held, index as i64))
+        .collect();
+    let list: Vec<HubFollow> = pulled.iter().map(item).collect();
+    let (follows, merge) = merged(own.clone(), &list);
+    assert_eq!(follows.records().len(), Follows::MAX);
+    assert_eq!(merge.send.len(), 450, "every own record is offered");
+    assert_eq!(merge.counts.over, 50);
+    // The newest fifty were kept.
+    assert_eq!(
+        &follows.records()[450..],
+        &pulled[50..].iter().rev().cloned().collect::<Vec<_>>()[..]
+    );
+    // A resident Follow is never given up for a pulled one.
+    let resident: Vec<Follow> = numbered("Alpha", Follows::MAX)
+        .map(|target| at(target, FollowState::Active, 1, HubMark::Held, -600))
+        .collect();
+    let mut list: Vec<HubFollow> = resident.iter().map(item).collect();
+    list.extend(pulled.iter().map(item));
+    let (follows, merge) = merged(resident.clone(), &list);
+    assert_eq!(follows.records(), resident);
+    assert!(!merge.changed);
+    assert_eq!(merge.counts.over, 100);
+}
+
+#[test]
+fn a_pulled_follow_takes_the_place_of_the_oldest_tombstone_the_hub_holds() {
+    let actives: Vec<Follow> = numbered("Alpha", 495)
+        .map(|target| at(target, FollowState::Active, 1, HubMark::Held, 0))
+        .collect();
+    // Five tombstones, the oldest first.
+    let tombstones: Vec<Follow> = numbered("Gamma", 5)
+        .enumerate()
+        .map(|(index, target)| at(target, FollowState::Removed, 2, HubMark::Held, index as i64))
+        .collect();
+    let mut records = actives.clone();
+    records.extend(tombstones.iter().cloned());
+    let pulled = |count: usize| -> Vec<Follow> {
+        numbered("Beta", count)
+            .map(|target| at(target, FollowState::Active, 1, HubMark::Held, 0))
+            .collect()
+    };
+    for (count, kept_tombstones, over) in [(3, 2, 0), (5, 0, 0), (7, 0, 2)] {
+        let mut list: Vec<HubFollow> = records.iter().map(item).collect();
+        let new = pulled(count);
+        list.extend(new.iter().map(item));
+        let (follows, merge) = merged(records.clone(), &list);
+        assert_eq!(merge.counts.over, over, "{count}");
+        let mut expected = actives.clone();
+        // The newest tombstones stay.
+        expected.extend(tombstones[5 - kept_tombstones..].iter().cloned());
+        expected.extend(new.into_iter().take(count - over));
+        assert_eq!(follows.records(), expected, "{count}");
+    }
+    // A pending tombstone is never given up.
+    let mut records: Vec<Follow> = numbered("Alpha", 499)
+        .map(|target| at(target, FollowState::Active, 1, HubMark::Held, 0))
+        .collect();
+    records.push(at(
+        team("Gamma"),
+        FollowState::Removed,
+        2,
+        HubMark::Pending,
+        -900,
+    ));
+    let mut list: Vec<HubFollow> = records[..499].iter().map(item).collect();
+    list.push(item(&at(
+        team("Gamma"),
+        FollowState::Active,
+        1,
+        HubMark::Held,
+        -900,
+    )));
+    list.extend(pulled(2).iter().map(item));
+    let (follows, merge) = merged(records.clone(), &list);
+    assert_eq!(follows.records(), records);
+    assert_eq!(merge.counts.over, 2);
+    assert_eq!(merge.send, [records[499].clone()]);
+}
+
+/// Below the bound a held tombstone stays, beside what is pulled.
+#[test]
+fn a_held_tombstone_stays_while_there_is_room() {
+    let tombstone = at(
+        team("Gamma FC"),
+        FollowState::Removed,
+        2,
+        HubMark::Held,
+        -60,
+    );
+    let pulled = at(team("Beta FC"), FollowState::Active, 1, HubMark::Held, 0);
+    let (follows, merge) = merged(vec![tombstone.clone()], &[item(&tombstone), item(&pulled)]);
+    assert_eq!(follows.records(), [tombstone, pulled]);
+    assert_eq!(merge.counts, HubCounts::default());
+    assert!(merge.send.is_empty());
+}
+
+/// A held tombstone this read does not show on the Hub (an unreadable item
+/// makes absence prove nothing, or the Hub's row cannot be kept) never
+/// gives way: nothing else would tell a recreated Hub of that removal.
+#[test]
+fn only_a_tombstone_the_list_holds_as_kept_gives_way() {
+    let mut records: Vec<Follow> = numbered("Alpha", 499)
+        .map(|target| at(target, FollowState::Active, 1, HubMark::Held, 0))
+        .collect();
+    let tombstone = at(team("Gamma"), FollowState::Removed, 2, HubMark::Held, -900);
+    records.push(tombstone.clone());
+    let pulled = at(team("Beta FC"), FollowState::Active, 1, HubMark::Held, 0);
+    let mut confirmed: Vec<HubFollow> = records.iter().map(item).collect();
+    confirmed.push(item(&pulled));
+    let unresolved = {
+        let mut list = confirmed.clone();
+        list[499] = HubFollow::read(&wire("team", "Gamma", "removed", 2, OTHER_FORM));
+        list
+    };
+    let absent = {
+        let mut list = confirmed.clone();
+        list[499] = unreadable();
+        list
+    };
+    for (case, list) in [("unresolved", unresolved), ("absent", absent)] {
+        let (follows, merge) = merged(records.clone(), &list);
+        assert_eq!(follows.records(), records, "{case}");
+        assert_eq!(merge.counts.over, 1, "{case}");
+        // A second merge of the same list counts the same.
+        let mut again = follows.clone();
+        assert_eq!(again.merge_hub(&list).counts, merge.counts, "{case}");
+    }
+    let (follows, merge) = merged(records.clone(), &confirmed);
+    assert_eq!(state_of(&follows, &team("Gamma")), None);
+    assert!(follows.is_active(&team("Beta FC")));
+    assert_eq!(merge.counts.over, 0);
+}
+
+#[test]
+fn the_counts_hold_only_numbers() {
+    let records = vec![
+        never_at(team("Alpha FC"), 0),
+        at(team("Beta FC"), FollowState::Active, 2, HubMark::Held, 0),
+    ];
+    let list = [
+        HubFollow::read(&wire("team", "beta fc", "active", 9, OTHER_FORM)),
+        HubFollow::read(&wire("sport", "football", "active", 1, STAMP)),
+        HubFollow::read(r#"{"kind":"channel","group":"","value":"Orbit Play"}"#),
+        unreadable(),
+    ];
+    let (_, merge) = merged(records, &list);
+    assert_eq!(
+        merge.counts,
+        HubCounts {
+            over: 0,
+            other: 2,
+            unresolved: 1,
+            unkept: 0,
+            unreadable: 1,
+        }
+    );
+    let shown = format!("{merge:?}");
+    assert!(
+        !shown.contains("Alpha") && !shown.contains("Beta"),
+        "{shown}"
+    );
+}
+
+// A POST's reply.
+
+#[test]
+fn a_reply_that_stored_what_was_sent_marks_it_held() {
+    let sent = at(
+        team("Alpha FC"),
+        FollowState::Removed,
+        4,
+        HubMark::Pending,
+        0,
+    );
+    let mut follows = Follows::new(vec![sent.clone()]).unwrap();
+    assert_eq!(
+        follows.acknowledge(std::slice::from_ref(&sent), &[item(&sent)]),
+        acked(true)
+    );
+    assert_eq!(only(&follows), &held(&sent));
+    // A second delivery changes nothing.
+    assert_eq!(
+        follows.acknowledge(std::slice::from_ref(&sent), &[item(&sent)]),
+        acked(false)
+    );
+}
+
+/// The owner unfollows while the POST of the Follow is in flight: the
+/// reply is for the revision before, so the removal stays pending and is
+/// sent next.
+#[test]
+fn a_removal_made_while_the_post_is_in_flight_stays_pending() {
+    let mut follows = Follows::new(vec![never_at(team("Alpha FC"), 0)]).unwrap();
+    let merge = follows.merge_hub(&[]);
+    assert_eq!(
+        follows.set(&team("Alpha FC"), FollowState::Removed, minutes(1)),
+        Ok(true)
+    );
+    let removal = only(&follows).clone();
+    assert_eq!(removal.revision().get(), 2);
+    let stored: Vec<HubFollow> = merge.send.iter().map(item).collect();
+    assert_eq!(follows.acknowledge(&merge.send, &stored), acked(false));
+    assert_eq!(only(&follows), &removal);
+    assert_eq!(removal.offer().unwrap().mark, HubMark::Pending);
+    let next = follows.merge_hub(&stored);
+    assert_eq!(next.send, [removal]);
+}
+
+#[test]
+fn a_reply_holding_another_devices_winner_is_taken_whole() {
+    let sent = at(
+        team("Alpha FC"),
+        FollowState::Active,
+        3,
+        HubMark::Pending,
+        0,
+    );
+    let winner = at(
+        team("ALPHA FC"),
+        FollowState::Removed,
+        5,
+        HubMark::Held,
+        -30,
+    );
+    let mut follows = Follows::new(vec![sent.clone()]).unwrap();
+    assert_eq!(follows.acknowledge(&[sent], &[item(&winner)]), acked(true));
+    assert_eq!(only(&follows), &winner);
+}
+
+#[test]
+fn a_reply_winner_this_build_cannot_keep_leaves_the_record_as_it_is() {
+    let sent = at(
+        team("Alpha FC"),
+        FollowState::Active,
+        3,
+        HubMark::Pending,
+        0,
+    );
+    let mut follows = Follows::new(vec![sent.clone()]).unwrap();
+    let unkeepable = HubFollow::read(&wire("team", "alpha fc", "active", 9, OTHER_FORM));
+    assert_eq!(
+        follows.acknowledge(std::slice::from_ref(&sent), &[unkeepable]),
+        Ok(HubAcknowledged {
+            changed: false,
+            unrepresentable: 1,
+        })
+    );
+    assert_eq!(only(&follows), &sent);
+}
+
+#[test]
+fn a_reply_for_a_record_no_longer_held_adds_nothing() {
+    let sent = at(
+        team("Alpha FC"),
+        FollowState::Active,
+        3,
+        HubMark::Pending,
+        0,
+    );
+    let mut follows = Follows::default();
+    assert_eq!(
+        follows.acknowledge(std::slice::from_ref(&sent), &[item(&sent)]),
+        acked(false)
+    );
+    assert!(follows.records().is_empty());
+}
+
+#[test]
+fn a_reply_that_does_not_answer_what_was_sent_changes_nothing() {
+    let alpha = at(
+        team("Alpha FC"),
+        FollowState::Active,
+        3,
+        HubMark::Pending,
+        0,
+    );
+    let beta = at(
+        team("Beta FC"),
+        FollowState::Removed,
+        2,
+        HubMark::Pending,
+        0,
+    );
+    let sent = [alpha.clone(), beta.clone()];
+    let weaker = at(team("Beta FC"), FollowState::Active, 2, HubMark::Held, 0);
+    let cases: Vec<(&str, Vec<HubFollow>)> = vec![
+        ("one item short", vec![item(&alpha)]),
+        (
+            "one item too many",
+            vec![item(&alpha), item(&beta), item(&beta)],
+        ),
+        ("out of place", vec![item(&beta), item(&alpha)]),
+        (
+            "another identity",
+            vec![item(&alpha), item(&never(team("Gamma FC")))],
+        ),
+        (
+            "a weaker version than was sent",
+            vec![item(&alpha), item(&weaker)],
+        ),
+        ("an unreadable item", vec![item(&alpha), unreadable()]),
+        (
+            "an item of another kind",
+            vec![item(&alpha), item(&never(phrase("Beta FC")))],
+        ),
+    ];
+    for (case, stored) in cases {
+        let mut follows = Follows::new(sent.to_vec()).unwrap();
+        assert_eq!(
+            follows.acknowledge(&sent, &stored),
+            Err(ReplyMismatch),
+            "{case}"
+        );
+        assert_eq!(follows.records(), sent, "{case}");
+    }
+}
+
+/// The Hub answers by position, finding the row by its own key: a row
+/// stored from older limits derives another identity here, and is taken in
+/// place, leaving its record as it is, while the rest of the reply applies.
+#[test]
+fn a_row_this_build_cannot_keep_is_taken_in_place_whatever_it_derives_to() {
+    let long = at(phrase("Long"), FollowState::Active, 1, HubMark::Pending, 0);
+    let beta = at(
+        team("Beta FC"),
+        FollowState::Removed,
+        2,
+        HubMark::Pending,
+        0,
+    );
+    let sent = [long.clone(), beta.clone()];
+    let stored = [
+        // The Hub's row won: a higher revision from another device.
+        HubFollow::read(&wire("phrase", &"x".repeat(400), "active", 2, STAMP)),
+        item(&beta),
+    ];
+    assert!(!stored[0].is_of(&long));
+    let mut follows = Follows::new(sent.to_vec()).unwrap();
+    assert_eq!(
+        follows.acknowledge(&sent, &stored),
+        Ok(HubAcknowledged {
+            changed: true,
+            unrepresentable: 1,
+        })
+    );
+    assert_eq!(follows.records(), [long, held(&beta)]);
+}
+
+/// A row whose version is weaker than the one sent in its place, or a row
+/// this build cannot keep of another kind, is not what the Hub answers:
+/// the whole reply is refused, so the record beside it is not marked held
+/// either.
+#[test]
+fn a_weaker_row_or_one_of_another_kind_refuses_the_reply() {
+    let alpha = at(
+        team("Alpha FC"),
+        FollowState::Active,
+        3,
+        HubMark::Pending,
+        0,
+    );
+    let beta = at(
+        team("Beta FC"),
+        FollowState::Removed,
+        4,
+        HubMark::Pending,
+        0,
+    );
+    let sent = [alpha.clone(), beta.clone()];
+    let refused = [
+        ("weaker", wire("team", "Beta FC", "active", 2, OTHER_FORM)),
+        // A revision written `1.0` is still revision 1, and compared.
+        (
+            "weaker, written 1.0",
+            wire("team", "Beta FC", "removed", 1, STAMP)
+                .replace("\"revision\":1", "\"revision\":1.0"),
+        ),
+        // A legacy value can hide its key, never its kind.
+        (
+            "of another kind",
+            wire("phrase", &"x".repeat(400), "active", 5, STAMP),
+        ),
+    ];
+    for (case, row) in refused {
+        let mut follows = Follows::new(sent.to_vec()).unwrap();
+        assert_eq!(
+            follows.acknowledge(&sent, &[item(&alpha), HubFollow::read(&row)]),
+            Err(ReplyMismatch),
+            "{case}"
+        );
+        assert_eq!(follows.records(), sent, "{case}");
+    }
+    // The same long row of the sent kind is taken in place.
+    let mut follows = Follows::new(sent.to_vec()).unwrap();
+    let long = HubFollow::read(&wire("team", &"x".repeat(400), "active", 5, STAMP));
+    assert_eq!(
+        follows.acknowledge(&sent, &[item(&alpha), long]),
+        Ok(HubAcknowledged {
+            changed: true,
+            unrepresentable: 1,
+        })
+    );
+}
+
+/// A record evicted and followed again while its POST was in flight is no
+/// longer one a Hub was offered: it meets the Hub only through the first
+/// offer of the next merge.
+#[test]
+fn a_reply_leaves_a_record_no_hub_was_offered_alone() {
+    let sent = at(
+        team("Alpha FC"),
+        FollowState::Active,
+        1,
+        HubMark::Pending,
+        0,
+    );
+    let again = never_at(team("Alpha FC"), 5);
+    let winner = at(team("Alpha FC"), FollowState::Removed, 6, HubMark::Held, 3);
+    for stored in [item(&sent), item(&winner)] {
+        let mut follows = Follows::new(vec![again.clone()]).unwrap();
+        assert_eq!(
+            follows.acknowledge(std::slice::from_ref(&sent), &[stored]),
+            acked(false)
+        );
+        assert_eq!(only(&follows), &again);
+    }
+}
+
+// A new Follow at the bound.
+
+#[test]
+fn a_new_follow_at_the_bound_takes_the_place_of_the_oldest_held_tombstone() {
+    let mut records: Vec<Follow> = numbered("Alpha", 497)
+        .map(|target| never_at(target, 0))
+        .collect();
+    // Two equally old tombstones: the first by identity gives way.
+    records.push(at(
+        team("Gamma 2"),
+        FollowState::Removed,
+        2,
+        HubMark::Held,
+        -60,
+    ));
+    records.push(at(
+        team("Gamma 1"),
+        FollowState::Removed,
+        2,
+        HubMark::Held,
+        -60,
+    ));
+    records.push(at(
+        team("Gamma 0"),
+        FollowState::Removed,
+        2,
+        HubMark::Held,
+        -30,
+    ));
+    let mut follows = Follows::new(records.clone()).unwrap();
+    assert_eq!(
+        follows.set(&team("Beta FC"), FollowState::Active, now()),
+        Ok(true)
+    );
+    assert_eq!(follows.records().len(), Follows::MAX);
+    assert_eq!(state_of(&follows, &team("Gamma 1")), None);
+    assert_eq!(
+        state_of(&follows, &team("Gamma 2")),
+        Some(FollowState::Removed)
+    );
+    assert!(follows.is_active(&team("Beta FC")));
+    assert_eq!(
+        follows.set(&team("Beta FC 2"), FollowState::Active, now()),
+        Ok(true)
+    );
+    assert_eq!(state_of(&follows, &team("Gamma 2")), None);
+    assert_eq!(
+        follows.set(&team("Beta FC 3"), FollowState::Active, now()),
+        Ok(true)
+    );
+    assert_eq!(state_of(&follows, &team("Gamma 0")), None);
+    let before = follows.clone();
+    assert_eq!(
+        follows.set(&team("Beta FC 4"), FollowState::Active, now()),
+        Err(FollowEditError::Full)
+    );
+    assert_eq!(follows, before);
+}
+
+#[test]
+fn a_pending_tombstone_or_a_sport_never_gives_way() {
+    let mut records: Vec<Follow> = numbered("Alpha", 498)
+        .map(|target| never_at(target, 0))
+        .collect();
+    records.push(at(
+        team("Gamma"),
+        FollowState::Removed,
+        2,
+        HubMark::Pending,
+        -600,
+    ));
+    records.push(record(
+        sport("orbit_ball"),
+        FollowState::Removed,
+        2,
+        HubMark::Held,
+    ));
+    let mut follows = Follows::new(records.clone()).unwrap();
+    assert_eq!(
+        follows.set(&team("Beta FC"), FollowState::Active, now()),
+        Err(FollowEditError::Full)
+    );
+    assert_eq!(follows.records(), records);
+}
+
+// Two or three devices and a Hub.
+
+/// One row of the Hub's table, with its fields as text, as the Hub stores
+/// and compares them. It is found by its own key, which need not be what
+/// its value derives to (a row from older limits).
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    kind: &'static str,
+    value: String,
+    state: &'static str,
+    revision: u64,
+    updated_at: String,
+}
+
+impl Row {
+    fn of(follow: &Follow) -> Self {
+        Self {
+            kind: match follow.target() {
+                FollowTarget::Team(_) => "team",
+                FollowTarget::Phrase(_) => "phrase",
+                _ => panic!("only teams and titles"),
+            },
+            value: follow.value().to_owned(),
+            state: match follow.state() {
+                FollowState::Active => "active",
+                FollowState::Removed => "removed",
+            },
+            revision: follow.revision().get(),
+            updated_at: follow.updated_at().as_str().to_owned(),
+        }
+    }
+
+    fn item(&self) -> HubFollow {
+        HubFollow::read(&wire(
+            self.kind,
+            &self.value,
+            self.state,
+            self.revision,
+            &self.updated_at,
+        ))
+    }
+}
+
+/// The Hub's merge, as `hub/src/follows.ts` runs it: every posted item
+/// merged by its key, when the `WHERE` says so, and then each item's row
+/// read back by that key, in order.
+#[derive(Default)]
+struct Hub {
+    rows: std::collections::BTreeMap<Identity, Row>,
+}
+
+impl Hub {
+    fn list(&self) -> Vec<HubFollow> {
+        self.rows.values().map(Row::item).collect()
+    }
+
+    fn post(&mut self, sent: &[Follow]) -> Vec<HubFollow> {
+        for follow in sent {
+            let offered = Row::of(follow);
+            let row = (self.rows.entry(follow.identity.clone())).or_insert_with(|| offered.clone());
+            if replaces(&offered, row) {
+                *row = offered;
+            }
+        }
+        (sent.iter())
+            .map(|follow| self.rows[&follow.identity].item())
+            .collect()
+    }
+
+    fn row(&self, target: &FollowTarget) -> Option<&Row> {
+        self.rows.get(&target.identity())
+    }
+
+    fn active(&self, target: &FollowTarget) -> bool {
+        self.row(target).is_some_and(|row| row.state == "active")
+    }
+}
+
+/// The `WHERE` of the Hub's upsert, written out on the row's text as the
+/// SQL has it rather than through the order under test, so the two cannot
+/// share a mistake.
+fn replaces(excluded: &Row, row: &Row) -> bool {
+    excluded.revision > row.revision
+        || (excluded.revision == row.revision
+            && ((excluded.state == "removed" && row.state == "active")
+                || (excluded.state == row.state
+                    && (excluded.updated_at > row.updated_at
+                        || (excluded.updated_at == row.updated_at && excluded.value > row.value)))))
+}
+
+/// One round: the list, the merge, and a POST of what it says to send.
+fn round(device: &mut Follows, hub: &mut Hub) {
+    let merge = device.merge_hub(&hub.list());
+    if !merge.send.is_empty() {
+        let stored = hub.post(&merge.send);
+        assert_eq!(device.acknowledge(&merge.send, &stored), acked(true));
+    }
+}
+
+/// Every device holds exactly what the Hub holds of each name it has a
+/// record of, held, and every Follow the Hub holds.
+fn assert_agree(devices: &[&Follows], hub: &Hub, why: &str) {
+    for (index, device) in devices.iter().enumerate() {
+        for record in device.records() {
+            let row = hub.rows.get(&record.identity);
+            assert_eq!(row, Some(&Row::of(record)), "{why}: device {index}");
+            assert_eq!(
+                record.offer().map(|offer| offer.mark),
+                Some(HubMark::Held),
+                "{why}: device {index}"
+            );
+        }
+        for (identity, row) in &hub.rows {
+            if row.state == "active" {
+                assert!(device.find(identity).is_some(), "{why}: device {index}");
+            }
+        }
+    }
+}
+
+/// Runs a round on each device in `order`, twice over, as rounds may fall.
+fn settle(devices: &mut [Follows], hub: &mut Hub, order: &[usize]) {
+    for _ in 0..2 {
+        for &index in order {
+            round(&mut devices[index], hub);
+        }
+    }
+}
+
+fn orders(count: usize) -> Vec<Vec<usize>> {
+    match count {
+        2 => vec![vec![0, 1], vec![1, 0]],
+        _ => vec![vec![0, 1, 2], vec![2, 1, 0], vec![1, 2, 0]],
+    }
+}
+
+#[test]
+fn a_removal_reaches_the_other_device_and_a_follow_there_wins_by_revision() {
+    for order in orders(2) {
+        let mut hub = Hub::default();
+        let mut devices = [Follows::default(), Follows::default()];
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+            .unwrap();
+        settle(&mut devices, &mut hub, &order);
+        assert!(devices[1].is_active(&team("Alpha FC")));
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Removed, minutes(10))
+            .unwrap();
+        settle(&mut devices, &mut hub, &order);
+        assert!(!devices[1].is_active(&team("Alpha FC")));
+        // The other device keeps the tombstone, so following again there
+        // advances past it, though its clock runs an hour slow.
+        devices[1]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(20 - 60))
+            .unwrap();
+        settle(&mut devices, &mut hub, &order);
+        assert!(hub.active(&team("Alpha FC")), "{order:?}");
+        assert!(devices[0].is_active(&team("Alpha FC")), "{order:?}");
+        assert_agree(&[&devices[0], &devices[1]], &hub, &format!("{order:?}"));
+    }
+}
+
+#[test]
+fn a_follow_from_a_device_that_never_synced_meets_a_removal_on_the_hub_once_by_clock() {
+    for order in orders(2) {
+        let start = |devices: &mut [Follows; 2], hub: &mut Hub| {
+            devices[0]
+                .set(&team("Alpha FC"), FollowState::Active, minutes(-120))
+                .unwrap();
+            round(&mut devices[0], hub);
+            devices[0]
+                .set(&team("Alpha FC"), FollowState::Removed, minutes(0))
+                .unwrap();
+            round(&mut devices[0], hub);
+        };
+        // Followed after the removal: the Follow wins.
+        let mut hub = Hub::default();
+        let mut devices = [Follows::default(), Follows::default()];
+        start(&mut devices, &mut hub);
+        devices[1]
+            .set(&team("ALPHA FC"), FollowState::Active, minutes(60))
+            .unwrap();
+        settle(&mut devices, &mut hub, &order);
+        assert!(hub.active(&team("Alpha FC")), "{order:?}");
+        assert!(devices[0].is_active(&team("Alpha FC")), "{order:?}");
+        assert_agree(
+            &[&devices[0], &devices[1]],
+            &hub,
+            &format!("later {order:?}"),
+        );
+
+        // Followed before the removal: the removal wins and its tombstone
+        // stays, so a second press wins whatever the clock says.
+        let mut hub = Hub::default();
+        let mut devices = [Follows::default(), Follows::default()];
+        start(&mut devices, &mut hub);
+        devices[1]
+            .set(&team("ALPHA FC"), FollowState::Active, minutes(-60))
+            .unwrap();
+        settle(&mut devices, &mut hub, &order);
+        assert!(!hub.active(&team("Alpha FC")), "{order:?}");
+        assert_eq!(
+            state_of(&devices[1], &team("Alpha FC")),
+            Some(FollowState::Removed)
+        );
+        assert_agree(
+            &[&devices[0], &devices[1]],
+            &hub,
+            &format!("earlier {order:?}"),
+        );
+        devices[1]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(-59))
+            .unwrap();
+        settle(&mut devices, &mut hub, &order);
+        assert!(hub.active(&team("Alpha FC")), "{order:?}");
+        assert!(devices[0].is_active(&team("Alpha FC")), "{order:?}");
+        assert_agree(
+            &[&devices[0], &devices[1]],
+            &hub,
+            &format!("again {order:?}"),
+        );
+    }
+}
+
+#[test]
+fn a_recreated_hub_database_gets_back_follows_and_removals() {
+    for order in orders(3) {
+        let mut hub = Hub::default();
+        let mut devices = [Follows::default(), Follows::default(), Follows::default()];
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+            .unwrap();
+        devices[0]
+            .set(&team("Beta FC"), FollowState::Active, minutes(0))
+            .unwrap();
+        settle(&mut devices, &mut hub, &[0, 1, 2]);
+        // Device 2 is away while Beta FC is removed.
+        devices[0]
+            .set(&team("Beta FC"), FollowState::Removed, minutes(10))
+            .unwrap();
+        settle(&mut devices, &mut hub, &[0, 1]);
+        assert!(devices[2].is_active(&team("Beta FC")));
+        // The Hub's database is recreated empty.
+        let mut hub = Hub::default();
+        settle(&mut devices, &mut hub, &order);
+        assert!(hub.active(&team("Alpha FC")), "{order:?}");
+        // Device 2 may post Beta FC first, at the revision it held; the
+        // tombstone's higher revision wins as soon as a device carrying it
+        // has synced, and device 2 takes it.
+        assert!(!hub.active(&team("Beta FC")), "{order:?}");
+        assert!(!devices[2].is_active(&team("Beta FC")), "{order:?}");
+        assert_agree(
+            &[&devices[0], &devices[1], &devices[2]],
+            &hub,
+            &format!("{order:?}"),
+        );
+    }
+}
+
+#[test]
+fn a_press_during_a_post_in_flight_is_sent_next_and_wins() {
+    let mut hub = Hub::default();
+    let mut devices = [Follows::default(), Follows::default()];
+    devices[0]
+        .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+        .unwrap();
+    let merge = devices[0].merge_hub(&hub.list());
+    let stored = hub.post(&merge.send);
+    // The press lands before the reply is applied.
+    devices[0]
+        .set(&team("Alpha FC"), FollowState::Removed, minutes(1))
+        .unwrap();
+    assert_eq!(devices[0].acknowledge(&merge.send, &stored), acked(false));
+    round(&mut devices[1], &mut hub);
+    assert!(devices[1].is_active(&team("Alpha FC")));
+    settle(&mut devices, &mut hub, &[0, 1]);
+    assert!(!hub.active(&team("Alpha FC")));
+    assert!(!devices[1].is_active(&team("Alpha FC")));
+    assert_agree(&[&devices[0], &devices[1]], &hub, "in flight");
+}
+
+/// A known limit, pinned: a Follow made and removed on a device before its
+/// first read leaves no record there, so another device's Follow of that
+/// name arrives and is shown. That unfollow was of something this device
+/// never knew the Hub held; keeping it would need a tombstone for a Follow
+/// no Hub was offered, which the file has no shape for.
+#[test]
+fn a_follow_made_and_removed_before_the_first_read_leaves_nothing_to_stop_another_devices() {
+    let mut hub = Hub::default();
+    let mut devices = [Follows::default(), Follows::default()];
+    devices[1]
+        .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+        .unwrap();
+    round(&mut devices[1], &mut hub);
+    devices[0]
+        .set(&team("Alpha FC"), FollowState::Active, minutes(5))
+        .unwrap();
+    devices[0]
+        .set(&team("Alpha FC"), FollowState::Removed, minutes(6))
+        .unwrap();
+    assert!(devices[0].records().is_empty());
+    round(&mut devices[0], &mut hub);
+    assert!(devices[0].is_active(&team("Alpha FC")));
+    assert_agree(&[&devices[0], &devices[1]], &hub, "known limit");
+}
+
+/// The Hub's database recreated empty, with device 0 holding a removal at
+/// revision 2 and device 1 a later Follow of that name no Hub was offered.
+/// This is the one clock rule meeting a Hub that forgot, and the order of
+/// the first rounds decides:
+///
+/// - device 1 first: its Follow is offered at revision 1 against nothing;
+///   device 0's removal at revision 2 then beats it. Removed.
+/// - device 0 first: its removal is posted again; device 1's Follow then
+///   meets it by clock, is later, and is offered at revision 3. Followed.
+///
+/// Either way every device and the Hub agree.
+#[test]
+fn a_recreated_hub_meets_a_follow_no_hub_was_offered_by_the_order_of_rounds() {
+    for (order, followed) in [([1, 0], false), ([0, 1], true)] {
+        let mut hub = Hub::default();
+        let mut devices = [Follows::default(), Follows::default()];
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(-120))
+            .unwrap();
+        round(&mut devices[0], &mut hub);
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Removed, minutes(-60))
+            .unwrap();
+        round(&mut devices[0], &mut hub);
+        devices[1]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+            .unwrap();
+        let mut hub = Hub::default();
+        settle(&mut devices, &mut hub, &order);
+        assert_eq!(hub.active(&team("Alpha FC")), followed, "{order:?}");
+        assert_eq!(devices[0].is_active(&team("Alpha FC")), followed);
+        assert_agree(&[&devices[0], &devices[1]], &hub, &format!("{order:?}"));
+    }
+}
+
+/// Device 1 posts a higher revision between device 0's read and its POST:
+/// the Hub keeps device 1's, and device 0 takes it from the reply.
+#[test]
+fn overlapping_rounds_take_the_winner_from_the_reply() {
+    let mut hub = Hub::default();
+    let mut devices = [Follows::default(), Follows::default()];
+    devices[0]
+        .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+        .unwrap();
+    settle(&mut devices, &mut hub, &[0, 1]);
+    devices[0]
+        .set(&team("Alpha FC"), FollowState::Removed, minutes(10))
+        .unwrap();
+    let merge = devices[0].merge_hub(&hub.list());
+    devices[1]
+        .set(&team("Alpha FC"), FollowState::Removed, minutes(11))
+        .unwrap();
+    devices[1]
+        .set(&team("Alpha FC"), FollowState::Active, minutes(12))
+        .unwrap();
+    round(&mut devices[1], &mut hub);
+    let stored = hub.post(&merge.send);
+    assert_eq!(devices[0].acknowledge(&merge.send, &stored), acked(true));
+    assert!(devices[0].is_active(&team("Alpha FC")));
+    assert_eq!(only(&devices[0]).revision().get(), 3);
+    assert_agree(&[&devices[0], &devices[1]], &hub, "overlap");
+}
+
+#[test]
+fn one_name_followed_on_two_devices_that_never_synced_is_one_follow() {
+    for order in orders(2) {
+        let mut hub = Hub::default();
+        let mut devices = [Follows::default(), Follows::default()];
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+            .unwrap();
+        devices[1]
+            .set(&team("ALPHA  FC"), FollowState::Active, minutes(5))
+            .unwrap();
+        settle(&mut devices, &mut hub, &order);
+        assert_eq!(hub.rows.len(), 1);
+        assert!(hub.active(&team("Alpha FC")), "{order:?}");
+        assert_agree(&[&devices[0], &devices[1]], &hub, &format!("{order:?}"));
+    }
+}
+
+/// A round that wrote its `prepare` and then lost its POST, or the POST's
+/// reply, leaves the record offered: the unfollow after it is a tombstone
+/// at revision 2, and the next round puts that removal on the Hub.
+#[test]
+fn a_round_lost_after_prepare_then_a_press_then_a_full_round() {
+    for (case, reached) in [("POST lost", false), ("reply lost", true)] {
+        let mut hub = Hub::default();
+        let mut devices = [Follows::default(), Follows::default()];
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+            .unwrap();
+        let merge = devices[0].merge_hub(&hub.list());
+        assert_eq!(merge.send.len(), 1);
+        if reached {
+            hub.post(&merge.send);
+            assert!(hub.active(&team("Alpha FC")), "{case}");
+        }
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Removed, minutes(1))
+            .unwrap();
+        let removal = at(
+            team("Alpha FC"),
+            FollowState::Removed,
+            2,
+            HubMark::Pending,
+            1,
+        );
+        assert_eq!(only(&devices[0]), &removal, "{case}");
+        settle(&mut devices, &mut hub, &[0, 1]);
+        assert_eq!(
+            hub.row(&team("Alpha FC")),
+            Some(&Row::of(&removal)),
+            "{case}"
+        );
+        assert_eq!(only(&devices[0]), &held(&removal), "{case}");
+        // A removal is not added where there is no record of it.
+        assert!(devices[1].records().is_empty(), "{case}");
+        assert_agree(&[&devices[0], &devices[1]], &hub, case);
+    }
+}
+
+#[test]
+fn a_round_with_nothing_changed_changes_nothing_and_sends_nothing() {
+    let mut hub = Hub::default();
+    let mut devices = [Follows::default(), Follows::default()];
+    devices[0]
+        .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+        .unwrap();
+    devices[0]
+        .set(&phrase("Orbit Cup"), FollowState::Active, minutes(0))
+        .unwrap();
+    settle(&mut devices, &mut hub, &[0, 1]);
+    devices[1]
+        .set(&phrase("Orbit Cup"), FollowState::Removed, minutes(5))
+        .unwrap();
+    settle(&mut devices, &mut hub, &[1, 0]);
+    for device in &mut devices {
+        let before = device.clone();
+        let merge = device.merge_hub(&hub.list());
+        assert!(!merge.changed && merge.send.is_empty());
+        assert_eq!(merge.counts, HubCounts::default());
+        assert_eq!(*device, before);
+    }
+}
+
+/// Both devices full: a new Follow on one takes the place of its oldest
+/// held tombstone, and on the other the pulled Follow takes the place of
+/// the same removal, which the Hub keeps.
+#[test]
+fn two_full_devices_agree_at_the_bound() {
+    let mut hub = Hub::default();
+    let mut records: Vec<Follow> = numbered("Alpha", 498)
+        .map(|target| at(target, FollowState::Active, 1, HubMark::Held, 0))
+        .collect();
+    records.push(at(
+        team("Gamma 0"),
+        FollowState::Removed,
+        2,
+        HubMark::Held,
+        -60,
+    ));
+    records.push(at(
+        team("Gamma 1"),
+        FollowState::Removed,
+        2,
+        HubMark::Held,
+        -30,
+    ));
+    hub.post(&records);
+    let mut devices = [
+        Follows::new(records.clone()).unwrap(),
+        Follows::new(records).unwrap(),
+    ];
+    devices[0]
+        .set(&team("Beta FC"), FollowState::Active, minutes(0))
+        .unwrap();
+    settle(&mut devices, &mut hub, &[0, 1]);
+    for device in &devices {
+        assert_eq!(device.records().len(), Follows::MAX);
+        assert!(device.is_active(&team("Beta FC")));
+        assert_eq!(state_of(device, &team("Gamma 0")), None);
+        assert_eq!(
+            state_of(device, &team("Gamma 1")),
+            Some(FollowState::Removed)
+        );
+    }
+    assert!(hub.row(&team("Gamma 0")).is_some());
+    assert_agree(&[&devices[0], &devices[1]], &hub, "bound");
+}
+
+/// One round as [`round`] runs it, saying what was posted and what the
+/// reply did.
+fn posted_round(
+    device: &mut Follows,
+    hub: &mut Hub,
+) -> (usize, Option<Result<HubAcknowledged, ReplyMismatch>>) {
+    let merge = device.merge_hub(&hub.list());
+    if merge.send.is_empty() {
+        return (0, None);
+    }
+    let stored = hub.post(&merge.send);
+    (
+        merge.send.len(),
+        Some(device.acknowledge(&merge.send, &stored)),
+    )
+}
+
+/// The Hub holds the key `long` with a 400-byte value from older limits,
+/// active at revision 1; the device follows `Long` and `Beta FC`. The Hub
+/// finds `Long` by that key, which is not on the wire.
+///
+/// - The row is older: the first POST replaces it, and the record is held.
+/// - The row is later: it stays, `Long` is posted again each round and
+///   answered by a row this build cannot keep, while `Beta FC` is held in
+///   the first. An unfollow, at revision 2, then beats the row and
+///   everything settles.
+#[test]
+fn a_row_from_older_limits_meets_a_device_following_that_name() {
+    let legacy = |offset: i64| {
+        let mut hub = Hub::default();
+        hub.rows.insert(
+            Identity {
+                kind: Kind::Phrase,
+                group: String::new(),
+                key: "long".to_owned(),
+            },
+            Row {
+                kind: "phrase",
+                value: "x".repeat(400),
+                state: "active",
+                revision: 1,
+                updated_at: stamp_at(offset).as_str().to_owned(),
+            },
+        );
+        let mut device = Follows::default();
+        for target in [phrase("Long"), team("Beta FC")] {
+            device
+                .set(&target, FollowState::Active, minutes(0))
+                .unwrap();
+        }
+        (hub, device)
+    };
+    let answered = |changed, unrepresentable| {
+        Some(Ok(HubAcknowledged {
+            changed,
+            unrepresentable,
+        }))
+    };
+
+    let (mut hub, mut device) = legacy(-60);
+    assert_eq!(posted_round(&mut device, &mut hub), (2, answered(true, 0)));
+    assert_eq!(hub.row(&phrase("Long")).unwrap().value, "Long");
+    assert_eq!(posted_round(&mut device, &mut hub), (0, None));
+    assert_agree(&[&device], &hub, "older row");
+
+    let (mut hub, mut device) = legacy(60);
+    assert_eq!(posted_round(&mut device, &mut hub), (2, answered(true, 1)));
+    assert_eq!(
+        device
+            .find(&team("Beta FC").identity())
+            .map(|at| device.records()[at].offer().unwrap().mark),
+        Some(HubMark::Held)
+    );
+    for _ in 0..3 {
+        assert_eq!(posted_round(&mut device, &mut hub), (1, answered(false, 1)));
+        assert_eq!(hub.row(&phrase("Long")).unwrap().value.len(), 400);
+    }
+    device
+        .set(&phrase("Long"), FollowState::Removed, minutes(1))
+        .unwrap();
+    assert_eq!(posted_round(&mut device, &mut hub), (1, answered(true, 0)));
+    assert_eq!(
+        hub.row(&phrase("Long")),
+        Some(&Row::of(&at(
+            phrase("Long"),
+            FollowState::Removed,
+            2,
+            HubMark::Held,
+            1,
+        )))
+    );
+    assert_eq!(posted_round(&mut device, &mut hub), (0, None));
+    assert_agree(&[&device], &hub, "later row");
+}
+
+/// The limit of recovery, pinned. Two full devices learn a removal and
+/// give its tombstone up to admit a pulled Follow; a third, offline, still
+/// holds the Follow from before. The Hub is recreated empty and all three
+/// sync: the name is followed again everywhere. The last copy of the
+/// removal was given up for room, by decision.
+#[test]
+fn a_removal_given_up_for_room_is_not_recovered_by_a_recreated_hub() {
+    let mut records: Vec<Follow> = numbered("Alpha", 498)
+        .map(|target| at(target, FollowState::Active, 1, HubMark::Held, 0))
+        .collect();
+    records.push(at(
+        team("Beta FC"),
+        FollowState::Active,
+        1,
+        HubMark::Held,
+        0,
+    ));
+    // A newer tombstone, so the removal of Beta FC is the one to give way.
+    records.push(at(
+        team("Gamma FC"),
+        FollowState::Removed,
+        2,
+        HubMark::Held,
+        60,
+    ));
+    let mut hub = Hub::default();
+    hub.post(&records);
+    let mut devices = [
+        Follows::new(records.clone()).unwrap(),
+        Follows::new(records.clone()).unwrap(),
+        Follows::new(records).unwrap(),
+    ];
+    devices[0]
+        .set(&team("Beta FC"), FollowState::Removed, minutes(10))
+        .unwrap();
+    settle(&mut devices, &mut hub, &[0, 1]);
+    // Another device follows Orbit Cup.
+    hub.post(&[at(
+        phrase("Orbit Cup"),
+        FollowState::Active,
+        1,
+        HubMark::Held,
+        20,
+    )]);
+    settle(&mut devices, &mut hub, &[0, 1]);
+    for device in &devices[..2] {
+        assert_eq!(device.records().len(), Follows::MAX);
+        assert!(device.is_active(&phrase("Orbit Cup")));
+        assert_eq!(state_of(device, &team("Beta FC")), None);
+    }
+    assert!(devices[2].is_active(&team("Beta FC")));
+
+    let mut hub = Hub::default();
+    for _ in 0..2 {
+        settle(&mut devices, &mut hub, &[0, 1, 2]);
+    }
+    assert!(hub.active(&team("Beta FC")));
+    for device in &devices {
+        assert!(device.is_active(&team("Beta FC")));
+        assert!(device.is_active(&phrase("Orbit Cup")));
+    }
+    assert_agree(&[&devices[0], &devices[1], &devices[2]], &hub, "recreated");
+}
+
+/// Two synced devices remove one Follow offline, at the same revision with
+/// different stamps: the later stamp wins, whichever device syncs first.
+#[test]
+fn one_follow_removed_on_two_devices_offline_has_one_winner() {
+    for order in orders(2) {
+        let mut hub = Hub::default();
+        let mut devices = [Follows::default(), Follows::default()];
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Active, minutes(0))
+            .unwrap();
+        settle(&mut devices, &mut hub, &[0, 1]);
+        devices[0]
+            .set(&team("Alpha FC"), FollowState::Removed, minutes(10))
+            .unwrap();
+        devices[1]
+            .set(&team("Alpha FC"), FollowState::Removed, minutes(20))
+            .unwrap();
+        settle(&mut devices, &mut hub, &order);
+        let winner = at(team("Alpha FC"), FollowState::Removed, 2, HubMark::Held, 20);
+        assert_eq!(
+            hub.row(&team("Alpha FC")),
+            Some(&Row::of(&winner)),
+            "{order:?}"
+        );
+        for device in &devices {
+            assert_eq!(only(device), &winner, "{order:?}");
+        }
+        assert_agree(&[&devices[0], &devices[1]], &hub, &format!("{order:?}"));
+    }
 }

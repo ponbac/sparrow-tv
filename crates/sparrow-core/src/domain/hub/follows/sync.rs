@@ -4,10 +4,6 @@
 //!
 //! Only the merge in this module tree decides which version wins, so the
 //! order and the views it takes are private to it.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the merge in the next commit compares with it")
-)]
 
 use std::{
     cmp::Ordering,

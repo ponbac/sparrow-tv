@@ -11,4 +11,8 @@ disallowed-methods = [
     { path = "sparrow_installed_catalog::InstalledCatalog::save_hub_received", reason = "what is received through the Hub has one owner: use sparrow_hub_client::Hub", allow-invalid = true },
     { path = "sparrow_installed_catalog::InstalledCatalog::forget_hub_received_viewings", reason = "what is received through the Hub has one owner: use sparrow_hub_client::Hub", allow-invalid = true },
     { path = "sparrow_installed_catalog::InstalledCatalog::remove_hub_received", reason = "what is received through the Hub has one owner: use sparrow_hub_client::Hub", allow-invalid = true },
+    # Follows meet the Hub's only through the store, under its lock and
+    # with its durability check.
+    { path = "sparrow_core::Follows::merge_hub", reason = "Follows are merged with the Hub's through the store: use InstalledCatalog::prepare_hub_follows / acknowledge_hub_follows", allow-invalid = true },
+    { path = "sparrow_core::Follows::acknowledge", reason = "Follows are merged with the Hub's through the store: use InstalledCatalog::prepare_hub_follows / acknowledge_hub_follows", allow-invalid = true },
 ]
