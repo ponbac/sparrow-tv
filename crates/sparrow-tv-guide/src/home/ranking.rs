@@ -9,7 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
-use sparrow_core::{Sport, WatchedChannelKey, follow_text, watch_history_group};
+use sparrow_core::{EventSummary, Sport, WatchedChannelKey, follow_text, watch_history_group};
 
 use super::{
     HomeRow,
@@ -118,11 +118,31 @@ fn weight(viewed: &Viewed, newest: DateTime<Utc>) -> f64 {
     seconds / 60. * 0.5_f64.powf(age.as_seconds_f64() / FADE_HALF_LIFE.as_seconds_f64())
 }
 
-/// A watched Event: its sides or title, normalized, and its start.
+/// The text of a watched Event: its sides or title, normalized.
 #[derive(Eq, Hash, PartialEq)]
 enum Watched {
-    Sides(String, String, DateTime<Utc>),
-    Title(String, DateTime<Utc>),
+    Sides(String, String),
+    Title(String),
+}
+
+/// How many Events the viewings of one text watched, from their recorded
+/// starts. A match's recorded start is the Event's start when it was tuned,
+/// which moves with its listings: a listing that appears between two
+/// viewings, an update to how starts are taken, or another device's catalog
+/// can record one match at two starts. Starts within the catalog's join
+/// bound of the earliest are therefore one Event, taken as the catalog
+/// joins listings.
+fn events_watched(mut starts: Vec<DateTime<Utc>>) -> usize {
+    starts.sort_unstable();
+    let mut events = 0;
+    let mut first = None;
+    for start in starts {
+        if first.is_none_or(|first| start - first > EventSummary::MAX_START_SPREAD) {
+            events += 1;
+            first = Some(start);
+        }
+    }
+    events
 }
 
 /// The sides and titles the owner watches, the services they watch on, and
@@ -163,12 +183,12 @@ impl Affinity {
     fn events(history: &HomeHistory) -> Self {
         #[derive(Default)]
         struct Tally {
-            events: HashSet<Watched>,
+            starts: HashMap<Watched, Vec<DateTime<Utc>>>,
             weight: Option<Weight>,
         }
         impl Tally {
-            fn add(&mut self, event: Watched, weight: Weight) {
-                self.events.insert(event);
+            fn add(&mut self, event: Watched, starts_at: DateTime<Utc>, weight: Weight) {
+                self.starts.entry(event).or_default().push(starts_at);
                 match &mut self.weight {
                     Some(total) => total.add(weight),
                     None => self.weight = Some(weight),
@@ -213,24 +233,39 @@ impl Affinity {
                     // listed at home. It then needs its two Events on one
                     // side before it counts.
                     let (home, away) = (follow_text(home), follow_text(away));
-                    let event = || Watched::Sides(home.clone(), away.clone(), subject.starts_at);
-                    sides.entry(home.clone()).or_default().add(event(), record);
+                    let event = || Watched::Sides(home.clone(), away.clone());
+                    let start = subject.starts_at;
+                    sides
+                        .entry(home.clone())
+                        .or_default()
+                        .add(event(), start, record);
                     if away != home {
-                        sides.entry(away.clone()).or_default().add(event(), record);
+                        sides
+                            .entry(away.clone())
+                            .or_default()
+                            .add(event(), start, record);
                     }
                 }
                 None => {
                     let title = follow_text(&subject.title);
-                    let event = Watched::Title(title.clone(), subject.starts_at);
-                    titles.entry(title).or_default().add(event, record);
+                    let event = Watched::Title(title.clone());
+                    titles
+                        .entry(title)
+                        .or_default()
+                        .add(event, subject.starts_at, record);
                 }
             }
         }
         let counted = |tallies: HashMap<String, Tally>, minimum: usize| {
             tallies
                 .into_iter()
-                .filter(|(_, tally)| tally.events.len() >= minimum)
-                .filter_map(|(key, tally)| Some((key, tally.weight?)))
+                .filter_map(|(key, tally)| {
+                    let events: usize = tally.starts.into_values().map(events_watched).sum();
+                    if events < minimum {
+                        return None;
+                    }
+                    Some((key, tally.weight?))
+                })
                 .collect()
         };
         Self {
@@ -609,6 +644,43 @@ mod tests {
         assert_eq!(weight.last, now() - TimeDelta::days(1));
         // Beta and Delta each appear once.
         assert_eq!(twice.score(Some(("Beta FC", "Delta FC")), "x"), None);
+    }
+
+    /// One match's recorded start moves with its listings, so two
+    /// viewings of it count once: one recorded at its earliest start, as
+    /// earlier builds recorded it, and one at its latest, or one received
+    /// from another device whose catalog listed it differently. The same sides a day apart, or past the join bound, are
+    /// two matches.
+    #[test]
+    fn one_match_watched_twice_counts_once_though_its_recorded_start_moved() {
+        let kickoff = now() - TimeDelta::days(1);
+        let counts = |starts: &[(DateTime<Utc>, &str)]| {
+            let records = starts.iter().map(|&(starts_at, group)| Viewed {
+                group: group.into(),
+                subject: Some(ViewedSubject {
+                    starts_at,
+                    ..match_of("Alpha FC", "Beta FC", 0).unwrap()
+                }),
+                ..viewed(60, TimeDelta::days(1), None)
+            });
+            affinity(records.collect())
+                .score(Some(("Alpha FC", "Gamma FC")), "x")
+                .is_some()
+        };
+        let minutes = TimeDelta::minutes;
+        let local = "Orbit Play XYZ SE";
+        let received = "Tidecast XYZ NO";
+        assert!(!counts(&[(kickoff - minutes(55), local), (kickoff, local)]));
+        assert!(!counts(&[
+            (kickoff - minutes(50), received),
+            (kickoff, local)
+        ]));
+        assert!(!counts(&[(kickoff - minutes(75), local), (kickoff, local)]));
+        assert!(counts(&[(kickoff - minutes(76), local), (kickoff, local)]));
+        assert!(counts(&[
+            (kickoff - TimeDelta::days(1), local),
+            (kickoff, local)
+        ]));
     }
 
     #[test]

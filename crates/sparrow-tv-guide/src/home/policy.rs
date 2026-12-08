@@ -41,9 +41,8 @@ pub const VIEWING_CAP: TimeDelta = TimeDelta::minutes(90);
 pub const FADE_HALF_LIFE: TimeDelta = TimeDelta::days(30);
 /// A side counts once it appears in this many watched Events. One match
 /// names the opponent as well as the team followed; a side seen in two
-/// different matches is one the owner comes back to. Watched Events are
-/// distinct recorded side-and-start pairs, so the same match watched again
-/// after a refresh moved its start counts twice.
+/// different matches is one the owner comes back to. One match watched
+/// twice counts once, though its recorded start moved between viewings.
 pub const SIDE_MIN_EVENTS: usize = 2;
 /// A title counts once it appears in this many watched Events. A titled
 /// Event, such as a race series, names nothing else, so one viewing is
