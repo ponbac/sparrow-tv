@@ -8,6 +8,7 @@ pub(super) mod band;
 pub(super) mod board;
 mod carrier_sheet;
 mod channel_icon;
+mod follows_sheet;
 mod glow;
 mod group_slide;
 mod groups;
@@ -48,6 +49,18 @@ pub(crate) use carrier_sheet::{
     follow_selector as carrier_follow_selector,
 };
 pub(super) use channel_icon::family_icon;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use follows_sheet::tests::assert_lines_fit as assert_follows_lines_fit;
+#[cfg(test)]
+pub(crate) use follows_sheet::{
+    EMPTY_SELECTOR as FOLLOWS_EMPTY_LINE, LINE_SELECTOR as FOLLOWS_SHEET_LINE,
+    LIST_SELECTOR as FOLLOWS_LIST, SHEET_SELECTOR as FOLLOWS_SHEET,
+    name_selector as follows_name_selector, removed_selector as follows_removed_selector,
+    row_selector as follows_row_selector,
+};
+pub(super) use follows_sheet::{
+    FollowsSheet, hit as follows_sheet_hit, pitch as follows_pitch, render as follows_sheet,
+};
 pub(crate) use group_slide::{GroupSlide, SlideFrame};
 pub(super) use groups::{group_filter_rect, group_sheet, group_sheet_hit};
 pub(crate) use lane::LaneViewport;
@@ -59,13 +72,14 @@ pub(super) use setup::{SetupPanel, render as setup_screen, setup_editor_rect, se
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use sources::tests::assert_lines_fit;
 pub(super) use sources::{
-    ClearHistoryControl, HubPanel, HubSection, ShareLine, SheetContent, SourceFocus, SourcePanel,
-    hub_actions_paired, scroll_source_sheet, source_editor_rect, source_focus_shown,
-    source_sheet_hit, sources_sheet,
+    ClearHistoryControl, FollowsSection, HubPanel, HubSection, ShareLine, SheetContent,
+    SourceFocus, SourcePanel, hub_actions_paired, scroll_source_sheet, source_editor_rect,
+    source_focus_shown, source_sheet_hit, sources_sheet,
 };
 #[cfg(test)]
 pub(super) use sources::{
-    HISTORY_LINE_SELECTOR, HUB_FAILURE_SELECTOR, SHARE_LINE_SELECTOR, hub_selector,
+    FOLLOWS_LINE_SELECTOR, HISTORY_LINE_SELECTOR, HUB_FAILURE_SELECTOR, SEE_FOLLOWS_SELECTOR,
+    SHARE_LINE_SELECTOR, hub_selector,
 };
 pub(crate) use timeline::RailViewport;
 

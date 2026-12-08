@@ -8,6 +8,7 @@ use gpui::{
 };
 use sparrow_core::ChannelDirection;
 use sparrow_tv_guide::{
+    follows_list::FollowsListFocus,
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
     guide_screen::{GuideMode, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus},
     home::{HomeCard, HomeFocus},
@@ -51,6 +52,8 @@ pub(super) enum HitTarget {
     Home(HomeFocus),
     /// A control in Home's Carrier sheet.
     Carrier(CarrierHit),
+    /// Close or a row in the list of Follows.
+    Follows(FollowsListFocus),
     /// The docked picture and its caption.
     Dock,
     /// The fullscreen picture.
@@ -264,6 +267,14 @@ impl GuideSurface {
                 return Some(
                     self.source_sheet_target(sheet, sheet_point)
                         .map_or(HitTarget::Scrim, HitTarget::Source),
+                )
+                .filter(scrim);
+            }
+            Layer::Follows => {
+                let list = self.follows_list()?;
+                return Some(
+                    guide_view::follows_sheet_hit(sheet, list, &self.follows_viewport, sheet_point)
+                        .map_or(HitTarget::Scrim, HitTarget::Follows),
                 )
                 .filter(scrim);
             }
@@ -732,6 +743,7 @@ impl GuideSurface {
                 });
             }
             HitTarget::Carrier(hit) => self.activate_carrier(hit, window, cx),
+            HitTarget::Follows(hit) => self.press_follows(hit, cx),
             HitTarget::Screen(focus) => self.activate_screen(focus, window, cx),
         }
         cx.notify();
@@ -829,6 +841,12 @@ impl GuideSurface {
                     self.set_volume_step(0.05 * lines.y.signum());
                 }
                 self.reveal_player_controls(cx);
+            }
+            Some(HitTarget::Follows(_)) | None if layer == Layer::Follows && in_sheet => {
+                if let Some(rows) = self.scroll_rows(dy, guide_view::follows_pitch(sheet), pixels) {
+                    self.follows_viewport.scroll(rows);
+                    moved = true;
+                }
             }
             Some(HitTarget::Source(_)) | None if layer == Layer::Sources && in_sheet => {
                 // An armed control scrolled out of view must not stay confirmable.
@@ -1045,9 +1063,8 @@ impl GuideSurface {
             "tab" if guide_keys => self.next_region(modifiers.shift, cx),
             // Watch takes them so they reach neither the hidden Guide nor the host.
             "pageup" | "pagedown" | "home" | "end" | "tab" if layer == Layer::Watch => {}
-            "up" | "down"
-                if modifiers.control && !self.playback.fullscreen() && layer != Layer::Carriers =>
-            {
+            // Sheets swallow Channel keys, as they do the remote's.
+            "up" | "down" if modifiers.control && !self.playback.fullscreen() && !sheet => {
                 let direction = if key == "up" {
                     ChannelDirection::Previous
                 } else {
@@ -1114,6 +1131,9 @@ impl GuideSurface {
                 if !self.setup_settling() {
                     self.setup_back(window, cx);
                 }
+            }
+            Layer::Follows => {
+                self.close_follows(cx);
             }
             Layer::Sources => self.close_sources(cx),
             Layer::Search => {

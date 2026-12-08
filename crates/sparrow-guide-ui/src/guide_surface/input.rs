@@ -13,7 +13,10 @@
 //!
 //! The player's own controls, the fullscreen band and the Pocket player
 //! chrome, take presses on their elements and stop propagation, so the root
-//! listener resolves only the presses that land outside them.
+//! listener resolves only the presses that land outside them. While a sheet
+//! is the pointer's layer and drawn in the frame they take none: a press on
+//! them is outside the sheet, so the root listener takes it as the sheet's
+//! scrim.
 
 use sparrow_tv_guide::{
     guide_screen::{ScreenFocus, ToolbarFocus},
@@ -29,6 +32,8 @@ use crate::guide_view::PocketMode;
 pub(super) enum Layer {
     /// First-launch Setup owns every key, Back and the remote's media keys.
     Setup,
+    /// The list of Follows, opened over the Sources sheet it returns to.
+    Follows,
     /// The Sources sheet.
     Sources,
     Search,
@@ -47,11 +52,11 @@ pub(super) enum Layer {
 }
 
 impl Layer {
-    /// Sources, Search, the Carrier sheet or Choose groups.
+    /// Follows, Sources, Search, the Carrier sheet or Choose groups.
     pub(super) fn is_sheet(self) -> bool {
         matches!(
             self,
-            Self::Sources | Self::Search | Self::Carriers | Self::Groups
+            Self::Follows | Self::Sources | Self::Search | Self::Carriers | Self::Groups
         )
     }
 }
@@ -62,6 +67,8 @@ impl GuideSurface {
     pub(super) fn modal_layer(&self) -> Option<Layer> {
         if self.setup.is_some() {
             Some(Layer::Setup)
+        } else if self.follows_list().is_some() {
+            Some(Layer::Follows)
         } else if self.source.is_some() {
             Some(Layer::Sources)
         } else if self.search.state().view() != SearchView::Closed {
@@ -647,6 +654,285 @@ pub(super) mod tests {
 
             host_event(cx, window, HostEvent::Back);
             assert_eq!(layer(cx, window), Layer::Screen, "Back closes {sheet:?}");
+        }
+    }
+
+    /// A sheet takes every press outside it as its scrim, the player's
+    /// controls beside it included. On each phone layout where the player
+    /// takes presses on its own elements, a tap on the control drawn beside
+    /// each sheet closes that sheet, one level, and leaves playback as it
+    /// was.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "finds the player's controls by debug selector, which GPUI records only with debug assertions"
+    )]
+    fn a_tap_on_the_player_beside_each_sheet_closes_it_and_leaves_playback(
+        cx: &mut TestAppContext,
+    ) {
+        use sparrow_core::Follows;
+        use sparrow_installed_catalog::FollowsState;
+        use sparrow_tv_guide::{
+            home::{HomeFocus, HomeRow},
+            search::SearchView,
+        };
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        enum Sheet {
+            Follows,
+            Sources,
+            Event,
+            Groups,
+            Search,
+            Desk,
+        }
+        let layouts = [
+            ((915., 412.), PlayerClick::Control(PlaybackControl::Pause)),
+            ((412., 915.), PlayerClick::Watch),
+        ];
+        let sheets = [
+            Sheet::Follows,
+            Sheet::Sources,
+            Sheet::Event,
+            Sheet::Groups,
+            Sheet::Search,
+            Sheet::Desk,
+        ];
+        for (size, control) in layouts {
+            for sheet in sheets {
+                let (catalog, edits) = Catalog::answering_follows();
+                edits.publish(FollowsState::Ready(Arc::new(Follows::default())));
+                let host = RecordingHost::new(FormFactor::Handheld);
+                let window = launch_on(cx, host, size, Arc::new(catalog));
+                let _directory = home_ui::tests::load_events(cx, window);
+                window
+                    .update(cx, |view, _, cx| {
+                        view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                        let shown = match sheet {
+                            Sheet::Event => Shown::Home,
+                            _ => Shown::Guide,
+                        };
+                        view.show(shown, cx);
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                let ground = layer(cx, window);
+                let below = match sheet {
+                    Sheet::Follows => Layer::Sources,
+                    _ => ground,
+                };
+                window
+                    .update(cx, |view, window, cx| match sheet {
+                        Sheet::Follows | Sheet::Sources => {
+                            view.open_sources(cx);
+                            if sheet == Sheet::Follows {
+                                view.focus_source(SourceFocus::SeeFollows);
+                                view.open_follows(cx);
+                            }
+                        }
+                        Sheet::Event => {
+                            assert!(view.home.set_focus(HomeFocus::Card {
+                                row: HomeRow::NextUp,
+                                index: 0,
+                            }));
+                        }
+                        Sheet::Groups => {
+                            assert!(
+                                view.screen
+                                    .set_focus(ScreenFocus::GroupLane(LaneFocus::ChooseGroups))
+                            );
+                        }
+                        Sheet::Search | Sheet::Desk => {
+                            view.open_inline_search(false, window, cx);
+                            if sheet == Sheet::Desk {
+                                // A term the catalog is asked for offers the desk.
+                                let timer = view.search.set_generation(view.screen.generation());
+                                view.schedule_search(timer, cx);
+                                let timer = view.search.edit("Alpha".into());
+                                view.schedule_search(timer, cx);
+                                let effect = view.search.activate(SearchFocus::Desk);
+                                view.search_effect(effect, Some((window, false)), cx);
+                            }
+                        }
+                    })
+                    .unwrap();
+                match sheet {
+                    Sheet::Event => remote(cx, window, HostKey::Menu),
+                    Sheet::Groups => remote(cx, window, HostKey::Activate),
+                    _ => cx.run_until_parked(),
+                }
+                let open = match sheet {
+                    Sheet::Follows => Layer::Follows,
+                    Sheet::Sources => Layer::Sources,
+                    Sheet::Event => Layer::Carriers,
+                    Sheet::Groups => Layer::Groups,
+                    Sheet::Search | Sheet::Desk => Layer::Search,
+                };
+                assert_eq!(layer(cx, window), open, "{size:?}: {sheet:?} is open");
+                if sheet == Sheet::Desk {
+                    let desk = window
+                        .update(cx, |view, _, _| view.search.state().view())
+                        .unwrap();
+                    assert_eq!(desk, SearchView::Desk, "{size:?}");
+                }
+                let still = |cx: &mut TestAppContext| {
+                    window
+                        .update(cx, |view, _, _| {
+                            let attempted = [Command::Pause, Command::Fullscreen]
+                                .map(|command| view.playback.attempted(&command));
+                            (attempted, view.pocket_mode(), view.playback.fullscreen())
+                        })
+                        .unwrap()
+                };
+                let before = still(cx);
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let selector: &'static str = format!("{control:?}").leak();
+                let at = VisualTestContext::from_window(window.into(), cx)
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{size:?}: {selector} is drawn beside {sheet:?}"));
+                click(cx, window, at.center());
+                assert_eq!(
+                    layer(cx, window),
+                    below,
+                    "{size:?}: the tap closes {sheet:?}"
+                );
+                assert_eq!(
+                    still(cx),
+                    before,
+                    "{size:?}: playback as it was under {sheet:?}"
+                );
+                if sheet == Sheet::Follows {
+                    // Sources masks the Watch choice; closing it too shows
+                    // that the tap armed none.
+                    host_event(cx, window, HostEvent::Back);
+                    assert_eq!(layer(cx, window), ground, "{size:?}: Watch was not armed");
+                    assert_eq!(still(cx), before, "{size:?}: playback as it was");
+                }
+            }
+        }
+    }
+
+    /// The player's controls give way to a sheet only in a frame that draws
+    /// it. The first frame of leaving fullscreen draws the player alone, so
+    /// a tap on Pause there pauses and the sheet under it stays open; once
+    /// the screen is drawn again, the same tap is the sheet's scrim.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "finds the player's controls by debug selector, which GPUI records only with debug assertions"
+    )]
+    fn the_player_gives_way_only_to_a_sheet_drawn_beside_it(cx: &mut TestAppContext) {
+        let pause: &'static str =
+            format!("{:?}", PlayerClick::Control(PlaybackControl::Pause)).leak();
+        for sheet in [Layer::Search, Layer::Sources] {
+            let window = surface(cx, FormFactor::Handheld, (915., 412.));
+            let _directory = home_ui::tests::load_events(cx, window);
+            window
+                .update(cx, |view, window, cx| {
+                    view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                    view.show(Shown::Guide, cx);
+                    match sheet {
+                        Layer::Search => view.open_inline_search(false, window, cx),
+                        _ => view.open_sources(cx),
+                    }
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(layer(cx, window), sheet);
+            window
+                .update(cx, |view, _, cx| {
+                    view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+                    view.reveal_player_controls(cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let pauses = |cx: &mut TestAppContext| {
+                window
+                    .update(cx, |view, _, _| view.playback.attempts(&Command::Pause))
+                    .unwrap()
+            };
+
+            // The exit's first frame, drawn as the update ends: the picture
+            // and its band still cover the screen.
+            window
+                .update(cx, |view, _, cx| {
+                    view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                })
+                .unwrap();
+            let before = pauses(cx);
+            let at = VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds(pause)
+                .unwrap_or_else(|| panic!("{sheet:?}: Pause is drawn as the exit begins"));
+            click(cx, window, at.center());
+            assert_eq!(pauses(cx), before + 1, "{sheet:?}: the drawn player paused");
+            assert_eq!(layer(cx, window), sheet, "{sheet:?} stays open under it");
+
+            // The exit done, the sheet is drawn beside the player.
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let still = |cx: &mut TestAppContext| {
+                window
+                    .update(cx, |view, _, _| {
+                        (
+                            view.playback.attempts(&Command::Pause),
+                            view.pocket_mode(),
+                            view.playback.fullscreen(),
+                        )
+                    })
+                    .unwrap()
+            };
+            let before = still(cx);
+            let at = VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds(pause)
+                .unwrap_or_else(|| panic!("{sheet:?}: Pause is drawn beside it"));
+            click(cx, window, at.center());
+            assert_eq!(layer(cx, window), Layer::Screen, "the tap closes {sheet:?}");
+            assert_eq!(still(cx), before, "{sheet:?}: playback as it was");
+        }
+    }
+
+    /// On the desktop Ctrl+Up and Ctrl+Down are the Channel keys, and
+    /// every sheet swallows them by the remote's rule: they change channel
+    /// only with no sheet open.
+    #[gpui::test]
+    fn each_sheet_swallows_the_keyboards_channel_keys(cx: &mut TestAppContext) {
+        let window = docked(cx, FormFactor::Desktop);
+        cx.simulate_keystrokes(window.into(), "ctrl-down");
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.playback.zapped(), "no sheet: it zaps")
+            })
+            .unwrap();
+        for sheet in [
+            Layer::Sources,
+            Layer::Search,
+            Layer::Groups,
+            Layer::Carriers,
+        ] {
+            let window = docked(cx, FormFactor::Desktop);
+            let _catalog = (sheet == Layer::Carriers).then(|| {
+                let catalog = home_ui::tests::load_events(cx, window);
+                window
+                    .update(cx, |view, _, cx| view.show(Shown::Home, cx))
+                    .unwrap();
+                home_ui::tests::open_carriers(cx, window, 0);
+                catalog
+            });
+            if sheet != Layer::Carriers {
+                open_sheet(cx, window, sheet);
+            }
+            for keys in ["ctrl-down", "ctrl-up"] {
+                cx.simulate_keystrokes(window.into(), keys);
+                window
+                    .update(cx, |view, _, _| {
+                        assert!(!view.playback.zapped(), "{sheet:?} swallows {keys}");
+                        assert_eq!(view.top_layer(), sheet, "{sheet:?} stays open");
+                    })
+                    .unwrap();
+            }
         }
     }
 

@@ -16,6 +16,7 @@ use sparrow_core::{
 use sparrow_hub_client::HubState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageStatus, PageUpdate,
+    follows_list::FollowsListFocus,
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
     guide_screen::{
         GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GroupVisibilityChange, GuideMode, GuideRead,
@@ -40,7 +41,10 @@ use crate::{
 };
 
 #[cfg(test)]
+mod follows_list_tests;
+#[cfg(test)]
 mod follows_tests;
+mod follows_ui;
 mod home_ui;
 mod hub_flow;
 mod input;
@@ -67,10 +71,20 @@ const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_millis(2500);
 pub(super) enum Said {
     /// Shown in the toast.
     Plain(&'static str),
-    /// A Follow edit's words, with the Event whose sheet the press was made
-    /// in: shown in that Event's sheet line while its sheet is open, and in
-    /// the toast otherwise.
-    Follow(&'static str, Option<EventKey>),
+    /// A Follow edit's words, with where its press was made: shown in that
+    /// sheet's own line while that same sheet is open, and in the toast
+    /// otherwise.
+    Follow(&'static str, FollowOrigin),
+}
+
+/// Where a Follow press was made, passed with the write rather than read
+/// back from whatever is open when its reply comes.
+#[derive(Clone, PartialEq)]
+pub(super) enum FollowOrigin {
+    /// The sheet of this Event, wherever it opens again.
+    Event(EventKey),
+    /// This opening of the list of Follows, and no later one.
+    List(u64),
 }
 
 impl Said {
@@ -102,6 +116,9 @@ pub struct GuideDiagnostics {
     /// The Guide's focus, the dock's or the group sheet's: `None` while
     /// Home's own focus holds the keys, which `home` names.
     pub focus: Option<&'static str>,
+    /// The focus in the list of Follows while it is open over the Sources
+    /// sheet: Close or a row's index, never what the row names.
+    pub follows: Option<FollowsListFocus>,
     /// The focused Channel's number: on Home, the focused Event card's
     /// default member's, or the focused Channel card's.
     pub channel: Option<u32>,
@@ -248,6 +265,8 @@ pub struct WorkflowDiagnostics {
     pub hidden_groups: usize,
     pub groups_open: bool,
     pub sources_open: bool,
+    /// Whether the list of Follows is open over the Sources sheet.
+    pub follows_open: bool,
     pub editor_open: bool,
     pub setup: &'static str,
     pub setup_focus: &'static str,
@@ -262,6 +281,7 @@ impl Default for WorkflowDiagnostics {
             hidden_groups: 0,
             groups_open: false,
             sources_open: false,
+            follows_open: false,
             editor_open: false,
             setup: "None",
             setup_focus: "None",
@@ -288,10 +308,15 @@ impl GuideDiagnostics {
         )
     }
 
-    /// The control that holds the keys, as every diagnostic names it.
+    /// The control that holds the keys, as every diagnostic names it. The
+    /// list of Follows is the topmost sheet while it is open.
     pub fn focus_name(&self) -> String {
-        self.focus
-            .map_or_else(|| home_focus_name(&self.home), str::to_owned)
+        match (self.follows, self.focus) {
+            (Some(FollowsListFocus::Close), _) => "follows:close".to_owned(),
+            (Some(FollowsListFocus::Row(row)), _) => format!("follows:row:{row}"),
+            (None, Some(focus)) => focus.to_owned(),
+            (None, None) => home_focus_name(&self.home),
+        }
     }
 }
 
@@ -336,6 +361,7 @@ impl Default for GuideDiagnostics {
             },
             mode: GuideMode::Now,
             focus: None,
+            follows: None,
             channel: None,
             group_index: None,
             chip_index: None,
@@ -361,6 +387,7 @@ pub struct GuideSurface {
     screen: GuideScreen,
     home: HomeScreen,
     carrier_viewport: guide_view::SheetViewport,
+    follows_viewport: guide_view::SheetViewport,
     focus: FocusHandle,
     group_slide: guide_view::GroupSlide,
     arrival: guide_view::arrival::Arrival,
@@ -421,9 +448,15 @@ pub struct GuideSurface {
     _hub_updates: Task<()>,
     /// The one timer Home's Sports reads wait on, and the moment it ends.
     sports_timer: Option<(Instant, Task<()>)>,
+    /// Follows as the surface last took them from the catalog: what the
+    /// Sources sheet's Follows section reads.
+    follows: sparrow_installed_catalog::FollowsState,
     _follows_updates: Task<()>,
     /// The one Follow edit pending, until its reply.
     follow_edit: Option<Task<()>>,
+    /// How many times the list of Follows has opened, so a press's words
+    /// name the opening it was made in.
+    follows_openings: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -672,6 +705,7 @@ impl GuideSurface {
             screen,
             home,
             carrier_viewport: Default::default(),
+            follows_viewport: Default::default(),
             focus,
             group_slide: Default::default(),
             arrival: Default::default(),
@@ -729,8 +763,10 @@ impl GuideSurface {
             hub,
             _hub_updates: hub_updates,
             sports_timer: None,
+            follows: follows_state,
             _follows_updates: follows_updates,
             follow_edit: None,
+            follows_openings: 0,
         }
     }
 
@@ -1183,8 +1219,10 @@ impl GuideSurface {
         self.group_viewport.follow_focus();
         self.search_viewport.follow_focus();
         self.carrier_viewport.follow_focus();
+        self.follows_viewport.follow_focus();
         match self.top_layer() {
             Layer::Setup => return self.setup_key(key, window, cx),
+            Layer::Follows => return self.follows_key(key, cx),
             Layer::Sources => return self.source_key(key, window, cx),
             Layer::Search => {
                 let effect = self.search.key(key);
@@ -1411,16 +1449,30 @@ impl GuideSurface {
     fn sheet_words(&self) -> Option<&'static str> {
         let (chooser, _) = self.home.chooser().filter(|_| self.carrier_sheet_open())?;
         match &self.feedback {
-            Some(Said::Follow(words, Some(about))) if about == chooser.event() => Some(words),
+            Some(Said::Follow(words, FollowOrigin::Event(about))) if about == chooser.event() => {
+                Some(words)
+            }
             _ => None,
         }
     }
 
-    /// What the toast says: whatever shows, unless the open sheet's line
+    /// The open list's line, when what shows is the words of a press made
+    /// in this same opening of it.
+    fn follows_words(&self) -> Option<&'static str> {
+        let opening = self.follows_opening()?;
+        match &self.feedback {
+            Some(Said::Follow(words, FollowOrigin::List(about))) if *about == opening => {
+                Some(words)
+            }
+            _ => None,
+        }
+    }
+
+    /// What the toast says: whatever shows, unless an open sheet's line
     /// says it.
     fn toast(&self) -> Option<&'static str> {
         let said = self.feedback.as_ref()?;
-        self.sheet_words().is_none().then(|| said.words())
+        (self.sheet_words().is_none() && self.follows_words().is_none()).then(|| said.words())
     }
 
     fn sync_view(&mut self, cx: &mut Context<Self>) {
@@ -1709,6 +1761,7 @@ fn guide_diagnostics(surface: &GuideSurface, focused_dock: Option<u32>) -> Guide
         home,
         mode: screen.mode(),
         focus,
+        follows: surface.follows_list().map(|list| list.focus()),
         channel,
         group_index,
         chip_index,
@@ -2038,6 +2091,7 @@ impl Render for GuideSurface {
             hidden_groups: self.screen.exclusions().len(),
             groups_open: self.screen.group_chooser().is_some(),
             sources_open: self.sources_sheet_open(),
+            follows_open: self.follows_list().is_some(),
             editor_open: self.active_editor.is_some() || self.source_editor_open(),
             setup: self
                 .setup
@@ -2063,6 +2117,14 @@ impl Render for GuideSurface {
                 root.cursor(self.cursor())
                     .on_mouse_move(cx.listener(Self::mouse_move))
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::mouse_down))
+                    // The host's form factor, so a desktop window narrowed
+                    // into the Pocket layout keeps it.
+                    .when(self.host.form_factor() == FormFactor::Desktop, |root| {
+                        root.on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(Self::secondary_down),
+                        )
+                    })
                     .on_scroll_wheel(cx.listener(Self::scroll_wheel))
                     // Register exit at the window level so keyboard input cannot suppress it
                     // via element hitbox hover filtering.
@@ -2115,10 +2177,13 @@ impl Render for GuideSurface {
             !cx.reduce_motion(),
             window,
         );
+        // The screen and its sheets fade out under the fullscreen picture and
+        // are not drawn at all once it covers them.
+        let opacity = (1. - frame.fullscreen * 1.45).max(0.);
         let player = self.playback.render(
             window,
             layout,
-            self.player_pointer(cx),
+            self.player_pointer(opacity > 0., cx),
             minute,
             cx.reduce_motion(),
             frame,
@@ -2131,7 +2196,6 @@ impl Render for GuideSurface {
             .playback
             .ambient
             .layer(window, layout, picture, cx.reduce_motion());
-        let opacity = (1. - frame.fullscreen * 1.45).max(0.);
         if opacity == 0. {
             if frame.fullscreen >= 1. {
                 self.arrival.leave();
@@ -2296,6 +2360,10 @@ impl Render for GuideSurface {
                     )
                     .children(
                         self.sources_sheet(window)
+                            .map(|sheet| in_area(sheet_area, sheet)),
+                    )
+                    .children(
+                        self.follows_sheet(window)
                             .map(|sheet| in_area(sheet_area, sheet)),
                     )
                     .children(search.map(|search| in_area(sheet_area, search)))
@@ -3134,8 +3202,8 @@ mod watch_history_tests {
     fn a_press_after_keyboard_navigation_leaves_the_sheet_where_it_is(cx: &mut TestAppContext) {
         let window = ready_surface(cx);
         // Tall enough that the control stays in view when the sheet follows
-        // focus past the Hub section to Update.
-        cx.simulate_window_resize(window.into(), size(px(960.), px(720.)));
+        // focus past the Follows and Hub sections to Update.
+        cx.simulate_window_resize(window.into(), size(px(960.), px(800.)));
         cx.run_until_parked();
         let before = control_rows(cx, window);
         let mut rows = before.clone();

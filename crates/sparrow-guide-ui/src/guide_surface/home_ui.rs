@@ -1,10 +1,10 @@
 //! Home beside the Guide: which screen is shown, Home's keys, pointer and
 //! actions, its reads, and Watch History as it ranks it.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use gpui::{Context, Window};
+use gpui::{Context, MouseDownEvent, Window};
 use sparrow_core::{CatalogAccess, ReceivedViewing, SportsFailure};
 use sparrow_hub_client::{Enriched, HubReceivedViewings, HubState};
 use sparrow_installed_catalog::{Durability, FollowsError, FollowsState, WatchHistoryState};
@@ -16,7 +16,7 @@ use sparrow_tv_guide::{
     },
 };
 
-use super::{GuideSurface, Layer, Said};
+use super::{FollowOrigin, GuideSurface, Layer, Said, pointer_ui::HitTarget};
 use crate::guide_view::{self, CarrierHit};
 
 /// The screen under the band's toolbar.
@@ -361,10 +361,39 @@ impl GuideSurface {
         {
             return false;
         }
+        self.follow_sheet_opened(cx);
+        true
+    }
+
+    /// A secondary press on the desktop: on an Event card on Home it opens
+    /// that card's sheet on its first Follow row, as the menu key does on a
+    /// focused card, also with the dock focused. It never tunes.
+    ///
+    /// Every guard is checked before anything moves, so a press turned
+    /// down changes nothing. All of them follow from the hit test, which is
+    /// the primary press's and answers for the layer the pointer is on: it
+    /// finds a Home card only on Home's own screen, with no sheet, search,
+    /// editor or fullscreen picture over it. The card's own guards are
+    /// `HomeScreen::open_follow_sheet_at`'s.
+    pub(super) fn secondary_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(HitTarget::Home(focus)) = self.hit_test(window, event.position) else {
+            return;
+        };
+        if self.home.open_follow_sheet_at(focus) {
+            self.clear_dock_focus();
+            self.follow_sheet_opened(cx);
+        }
+    }
+
+    fn follow_sheet_opened(&mut self, cx: &mut Context<Self>) {
         self.carrier_viewport.follow_focus();
         self.sync_view(cx);
         cx.notify();
-        true
     }
 
     fn home_action(&mut self, action: HomeAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -378,7 +407,9 @@ impl GuideSurface {
             HomeAction::Search => self.open_inline_search(false, window, cx),
             HomeAction::Update => self.open_sources_on_update(cx),
             HomeAction::Sources => self.open_sources(cx),
-            HomeAction::Follow(press) => self.follow(press, cx),
+            HomeAction::Follow { press, event } => {
+                self.follow(press, FollowOrigin::Event(event), cx);
+            }
         }
         self.sync_view(cx);
     }
@@ -389,17 +420,17 @@ impl GuideSurface {
     /// the sheet or the catalog do meanwhile. The catalog publishes the
     /// outcome before it replies, so whichever of the two the surface sees
     /// first, the reply ends the pending edit with the outcome on screen.
-    /// Its words name the Event whose sheet the press was made in, so they
-    /// show in that sheet and in no other.
-    fn follow(&mut self, press: FollowPress, cx: &mut Context<Self>) {
+    /// Its words name `about`, the sheet the press was made in, which each
+    /// caller passes, so they show in that sheet and in no other.
+    pub(super) fn follow(
+        &mut self,
+        press: FollowPress,
+        about: FollowOrigin,
+        cx: &mut Context<Self>,
+    ) {
         if self.follow_edit.is_some() {
             return;
         }
-        // A press is made in the open sheet, which stays open for it.
-        let about = self
-            .home
-            .chooser()
-            .map(|(chooser, _)| chooser.event().clone());
         let Some(reply) = self.catalog.set_follow(press.target, press.want) else {
             self.say(Some(Said::Follow(FOLLOW_NOT_SAVED, about)), cx);
             return;
@@ -435,14 +466,36 @@ impl GuideSurface {
         }));
     }
 
-    /// Gives Home the Follows the catalog now publishes: Home ranks from
-    /// them at once, or holds them under an open sheet. Follows that change
-    /// nothing Home shows, such as a reply's after its publication, cost no
-    /// redraw.
+    /// Takes the Follows the catalog now publishes. Home ranks from them
+    /// at once, or holds them under an open sheet, and the Sources sheet's
+    /// Follows section reads them. Follows that change nothing either
+    /// shows, such as a reply's after its publication, cost no redraw.
+    ///
+    /// While the list of Follows is open, Home is held with the Follows it
+    /// had, so nothing moves behind the list as its rows are pressed; the
+    /// list's close gives them to Home. Only the list redraws, and only
+    /// when a row reads otherwise.
     pub(super) fn take_follows(&mut self, cx: &mut Context<Self>) {
-        let follows = self.catalog.current_follows();
-        if self.home.set_follows(home_follows(&follows)) {
+        let before = std::mem::replace(&mut self.follows, self.catalog.current_follows());
+        if let Some(list) = self.follows_list() {
+            match (&before, &self.follows) {
+                // The same publication again reads alike without a look.
+                (FollowsState::Ready(before), FollowsState::Ready(after))
+                    if Arc::ptr_eq(before, after) || list.reads_alike(before, after) => {}
+                (_, FollowsState::Ready(_)) => cx.notify(),
+                // A ready list never goes back to loading or off; were it
+                // to, the list has nothing to read and closes.
+                _ => self.close_follows(cx),
+            }
+            return;
+        }
+        self.retire_closed_follows_focus();
+        let section = |follows| guide_view::FollowsSection::of(follows);
+        let sources = self.sources_sheet_open() && section(&before) != section(&self.follows);
+        if self.home.set_follows(home_follows(&self.follows)) {
             self.sync_view(cx);
+            cx.notify();
+        } else if sources {
             cx.notify();
         }
     }

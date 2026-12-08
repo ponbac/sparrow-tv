@@ -43,6 +43,21 @@ describe("Agent Control snapshot fixture", () => {
     expect<unknown>(parseAgentWireResponse(older)).toEqual(older);
   });
 
+  test("the list of Follows' focus parses, and nothing that names a row", () => {
+    // agent_control/tests.rs makes these same names from the Rust side.
+    const parses = (focus: string) => {
+      const snapshot = structuredClone(fixture);
+      snapshot.result.guide.focus = focus;
+      return parseAgentWireResponse(snapshot) !== null;
+    };
+    expect(["follows:row:3", "follows:close"].map(parses)).toEqual([true, true]);
+    expect(
+      ["follows:row:", "follows:row:x", "follows:Alpha FC", "follows:row:3:Alpha"].map(
+        parses,
+      ),
+    ).toEqual([false, false, false, false]);
+  });
+
   test("a snapshot from an app before Follows still parses", () => {
     const older: { result: { guide: { followed?: number; follows?: unknown } } } =
       structuredClone(fixture);

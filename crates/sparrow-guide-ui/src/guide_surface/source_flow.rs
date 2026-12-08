@@ -19,15 +19,19 @@ use sparrow_tv_guide::{
 
 use super::{
     FollowsDiagnostics, GuideSurface, HubDiagnostics,
+    follows_ui::FollowsSlot,
     hub_flow::{self, HubDraft},
 };
 use sparrow_hub_client::{HubRevision, HubState};
-use sparrow_installed_catalog::{SavedSourceLocations, WatchHistoryState};
+use sparrow_installed_catalog::{FollowsState, SavedSourceLocations, WatchHistoryState};
 
 use crate::{
     ClipboardTarget, DraftField, DraftForm, DraftStatus, FieldEdit, SourceEvent,
     catalog::{self, SourceSaveFailure},
-    guide_view::{self, ClearHistoryControl, HubSection, SheetContent, SourceFocus, SourcePanel},
+    guide_view::{
+        self, ClearHistoryControl, FollowsSection, HubSection, SheetContent, SourceFocus,
+        SourcePanel,
+    },
 };
 
 const SOURCE_OPEN_FAILED: &str = "Couldn’t open Source Configuration.";
@@ -90,6 +94,8 @@ pub(super) struct SourceFlow {
     pub(super) share_presses: u64,
     /// The Hub form's own draft. Only the sheet has one.
     pub(super) hub: HubSlot,
+    /// The list of Follows, while it is open over the sheet.
+    pub(super) follows: FollowsSlot,
 }
 
 /// Where the sheet keeps its Hub draft. Only [`GuideSurface::set_hub_draft`]
@@ -264,12 +270,17 @@ impl SourceFlow {
     }
 
     /// What sizes the sheet's content.
-    pub(super) fn content<'a>(&'a self, hub: &HubState) -> SheetContent<'a> {
+    pub(super) fn content<'a>(
+        &'a self,
+        hub: &HubState,
+        follows: &FollowsState,
+    ) -> SheetContent<'a> {
         SheetContent {
             diagnostics: self.diagnostics.as_deref(),
             hub: self.hub_section(hub),
             hub_failure: self.hub_failure().is_some(),
             history_shared: hub.sharing().is_some(),
+            follows: FollowsSection::of(follows),
         }
     }
 
@@ -485,9 +496,13 @@ impl GuideSurface {
             .is_some_and(|source| source.presentation == Presentation::Sheet)
     }
 
+    /// The Sources sheet is shown with Backdrop focused, so the backdrop
+    /// previews under it: not while the list of Follows covers it.
     pub(super) fn backdrop_preview_focused(&self) -> bool {
         self.source.as_ref().is_some_and(|source| {
-            source.presentation == Presentation::Sheet && source.focus == SourceFocus::Backdrop
+            source.presentation == Presentation::Sheet
+                && source.focus == SourceFocus::Backdrop
+                && source.follows.get().is_none()
         })
     }
 
@@ -593,7 +608,7 @@ impl GuideSurface {
         presentation: Presentation,
         cx: &mut Context<Self>,
     ) {
-        if let Some(previous) = self.source.take() {
+        if let Some(previous) = self.take_source(cx) {
             if let Some(FieldRequest::Edit(generation, ..)) = previous.request {
                 self.host.close_editor(generation);
             }
@@ -626,6 +641,7 @@ impl GuideSurface {
             hub_presses: 0,
             share_presses: 0,
             hub: HubSlot(None),
+            follows: FollowsSlot::default(),
         });
         if !requested && let Some(source) = self.source.as_mut() {
             source.report_open_failure(DraftForm::Sources, SOURCE_OPEN_FAILED);
@@ -705,8 +721,15 @@ impl GuideSurface {
         cx.notify();
     }
 
+    /// Takes the Sources session out, the one way one ends: the list of
+    /// Follows over it closes first, by its own way out.
+    fn take_source(&mut self, cx: &mut Context<Self>) -> Option<SourceFlow> {
+        self.close_follows(cx);
+        self.source.take()
+    }
+
     pub(super) fn close_sources(&mut self, cx: &mut Context<Self>) {
-        if let Some(source) = self.source.take() {
+        if let Some(source) = self.take_source(cx) {
             if let Some(FieldRequest::Edit(generation, ..)) = source.request {
                 self.host.close_editor(generation);
             }
@@ -719,11 +742,12 @@ impl GuideSurface {
         }
     }
 
+    /// The Sources sheet as drawn: not while the list of Follows is drawn
+    /// in its place, so the scrim is drawn once.
     pub(super) fn sources_sheet(&self, window: &Window) -> Option<Div> {
-        let source = self
-            .source
-            .as_ref()
-            .filter(|source| source.presentation == Presentation::Sheet)?;
+        let source = self.source.as_ref().filter(|source| {
+            source.presentation == Presentation::Sheet && source.follows.get().is_none()
+        })?;
         let status = self.catalog.status();
         Some(guide_view::sources_sheet(
             self.sheet_layout(window),
@@ -745,6 +769,7 @@ impl GuideSurface {
                 copy_label: source.copy.label(),
                 copied: source.copy == DiagnosticCopy::Copied,
                 feedback: source.subtitle(),
+                follows: FollowsSection::of(&self.follows),
                 hub: HubDraft::panel(source, &self.hub),
             },
         ))
@@ -762,7 +787,7 @@ impl GuideSurface {
             .filter(|source| source.presentation == Presentation::Sheet)?;
         guide_view::source_sheet_hit(
             layout,
-            source.content(&self.hub),
+            source.content(&self.hub, &self.follows),
             (
                 source.clear_control(&self.watch_history).enabled(),
                 self.update.enabled(),
@@ -783,7 +808,7 @@ impl GuideSurface {
             return false;
         };
         let focus = (source.focus, source.editing());
-        let content = source.content(&self.hub);
+        let content = source.content(&self.hub, &self.follows);
         let shown = guide_view::scroll_source_sheet(layout, content, focus, source.scroll, 0.);
         let scrolled =
             guide_view::scroll_source_sheet(layout, content, focus, source.scroll, travel);
@@ -804,7 +829,7 @@ impl GuideSurface {
         if let Some(source) = &mut self.source {
             source.scroll = Some(guide_view::scroll_source_sheet(
                 sheet,
-                source.content(&self.hub),
+                source.content(&self.hub, &self.follows),
                 (source.focus, source.editing()),
                 source.scroll,
                 0.,
@@ -1042,21 +1067,27 @@ impl GuideSurface {
         // away comes back into view with it. A pointer press already acts on
         // what is drawn.
         let focus = (source.focus, source.editing());
-        let shown = |source: &SourceFlow, hub| {
-            guide_view::source_focus_shown(sheet, source.content(hub), focus, source.scroll)
+        let shown = |source: &SourceFlow, hub, follows| {
+            guide_view::source_focus_shown(
+                sheet,
+                source.content(hub, follows),
+                focus,
+                source.scroll,
+            )
         };
-        if !source.pointer_press && !shown(source, &self.hub) {
+        if !source.pointer_press && !shown(source, &self.hub, &self.follows) {
             source.scroll = None;
         }
         // A sheet too short for the whole control cannot show a key its
         // confirmation.
-        let confirmable = source.pointer_press || shown(source, &self.hub);
+        let confirmable = source.pointer_press || shown(source, &self.hub, &self.follows);
         let status = self.catalog.status();
         let configured = status
             .as_ref()
             .is_some_and(|s| s.configuration().is_configured());
         let update_enabled = self.update.enabled();
         let history_enabled = source.clear_control(&self.watch_history).enabled();
+        let follows = FollowsSection::of(&self.follows);
         let hub = source.hub_section(&self.hub);
         // Any press ends the first one; only a second press on the same
         // control in time acts.
@@ -1080,11 +1111,12 @@ impl GuideSurface {
             ScreenKey::Arrow(direction) => {
                 source.scroll = None;
                 let paired = guide_view::hub_actions_paired(sheet);
-                let rows: [(&[SourceFocus], bool); 19] = [
+                let rows: [(&[SourceFocus], bool); 20] = [
                     (&[SourceFocus::Close], true),
                     (&[SourceFocus::Backdrop], true),
                     (&[SourceFocus::Ambient], true),
                     (&[SourceFocus::ClearHistory], history_enabled),
+                    (&[SourceFocus::SeeFollows], follows.opens()),
                     (&[SourceFocus::HubSetUp], hub.shows(SourceFocus::HubSetUp)),
                     (
                         if paired {
@@ -1134,6 +1166,7 @@ impl GuideSurface {
                 SourceFocus::HubSave => self.submit_hub_draft(),
                 SourceFocus::Update if update_enabled => self.activate_update(),
                 SourceFocus::Refresh if configured => self.request_source_refresh(cx),
+                SourceFocus::SeeFollows => self.open_follows(cx),
 
                 SourceFocus::Diagnostics => {
                     source.diagnostics = if source.diagnostics.is_some() {
@@ -1416,7 +1449,7 @@ impl GuideSurface {
         if source.presentation == Presentation::Setup {
             if result.is_ok() {
                 // The Activity closed the draft. Setup continues without one.
-                self.source = None;
+                self.take_source(cx);
             }
             if let Some(setup) = self.setup.as_mut() {
                 match &result {

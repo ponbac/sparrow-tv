@@ -997,6 +997,53 @@ fn a_save_the_hub_refuses_stores_nothing_and_says_so(cx: &mut TestAppContext) {
     }
 }
 
+/// A refused Save points at the token field, but a reply that lands while
+/// the list of Follows is over the sheet leaves the list where it is, and
+/// closing the list comes back on See Follows, not on the field.
+#[gpui::test]
+fn a_save_refused_under_the_list_of_follows_returns_to_see_follows(cx: &mut TestAppContext) {
+    let fake = Fake::start(
+        "401 Unauthorized",
+        "",
+        r#"{"error":{"code":"unauthorized","message":"no"}}"#,
+    );
+    let world = World::open_with(cx, FormFactor::Desktop, (1280., 720.), |data| {
+        save_follows(data, "Alpha FC");
+    });
+    world.wait_until(cx, |view| {
+        guide_view::FollowsSection::of(&view.follows).opens()
+    });
+    world.activate(cx, SourceFocus::HubSetUp);
+    world.type_into(cx, DraftField::HubAddress);
+    world.type_into(cx, DraftField::HubToken);
+    let session = world.hub_session(cx);
+    world.activate(cx, SourceFocus::HubSave);
+    world.activate(cx, SourceFocus::SeeFollows);
+    let open = |world: &World, cx: &mut TestAppContext| {
+        world.view(cx, |view| view.follows_list().is_some())
+    };
+    assert!(open(&world, cx), "the list opened while the Save waits");
+    world.source_event(
+        cx,
+        session,
+        SourceEvent::HubSubmit {
+            attempt: 1,
+            address: fake.address.clone(),
+            token: TOKEN.to_owned(),
+        },
+    );
+    world.wait_until(cx, |view| {
+        view.source
+            .as_ref()
+            .is_some_and(|source| source.feedback().is_some())
+    });
+    assert_eq!(world.feedback(cx), Some("The Hub refused this token."));
+    assert!(open(&world, cx), "the reply left the list open");
+    world.key(cx, "escape");
+    assert!(!open(&world, cx));
+    assert_eq!(world.focus(cx), Some(SourceFocus::SeeFollows));
+}
+
 #[gpui::test]
 fn test_connection_checks_the_saved_hub_and_remove_needs_a_second_press(cx: &mut TestAppContext) {
     const ALLOWED: &str = r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#;
