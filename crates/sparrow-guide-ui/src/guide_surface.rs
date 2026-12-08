@@ -1196,7 +1196,8 @@ impl GuideSurface {
                 self.sync_update_state(window, layout);
                 cx.notify();
             }
-            // `centre_key` takes every release.
+            // Only a centre press on a Home Event card acts on its release,
+            // in `centre_key`; every other key acts on its press.
             HostEvent::KeyUp { .. } => {}
             // Before activation only Home's way to the Guide, and Back from
             // it, work: see `press`.

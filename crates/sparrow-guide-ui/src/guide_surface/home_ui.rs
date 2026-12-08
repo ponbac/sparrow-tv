@@ -346,14 +346,12 @@ impl GuideSurface {
         self.home_action(action, window, cx);
     }
 
-    /// The remote's menu key and the desktop's `I`: opens the focused Event
-    /// card's sheet on its first Follow row. Only on Home's own screen with
-    /// nothing over it; elsewhere the key does nothing. Returns whether a
-    /// sheet opened. Its callers, `host_event`, `shortcut` and the centre
-    /// button's hold, return before a surface that is not activated gets
-    /// here.
+    /// The remote's menu key, the desktop's `I` and a held OK: opens the
+    /// focused Event card's sheet on its first Follow row. Only on an
+    /// activated surface's Home, on its own screen with nothing over it;
+    /// elsewhere the key does nothing. Returns whether a sheet opened.
     pub(super) fn open_follow_sheet(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.keys_on_home() || !self.home.open_follow_sheet() {
+        if self.activation.is_none() || !self.keys_on_home() || !self.home.open_follow_sheet() {
             return false;
         }
         self.follow_sheet_opened(cx);

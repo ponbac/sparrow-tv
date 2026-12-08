@@ -1,17 +1,19 @@
-//! The remote's centre button on a Home Event card: a tap tunes on its
-//! release, and a hold opens the card's Follow rows, as the menu key does.
-//! The Shield keeps the menu key for itself, so the hold is the remote's
-//! one way there. Everywhere else the button acts on its press.
+//! The television remote's centre button on a Home Event card: a tap
+//! tunes on its release, and a hold opens the card's sheet on its Follow
+//! rows. The Shield keeps the menu key for itself, so the hold is the
+//! remote's one way there from a card with one listing. Everywhere else,
+//! and on every other form factor, the button acts on its press.
 
 use gpui::{Context, Window};
 use sparrow_core::{CatalogGeneration, EventKey};
 use sparrow_tv_guide::{guide_screen::ScreenKey, home::HomeFocus};
 
 use super::GuideSurface;
-use crate::{HostEvent, HostKey};
+use crate::{FormFactor, HostEvent, HostKey};
 
 /// The centre button down on a Home Event card, until its release, its
-/// first repeat, or any other remote key.
+/// first repeat, or any other remote key. It is a key, not a device: a
+/// keyboard's Enter held with the remote's OK can end the other's press.
 #[derive(Default)]
 pub(super) struct CentrePress(Option<PressedCard>);
 
@@ -68,7 +70,6 @@ impl GuideSurface {
                 }
                 true
             }
-            HostEvent::KeyUp { .. } => true,
             HostEvent::Key { .. } | HostEvent::Back => {
                 self.centre_press.0 = None;
                 false
@@ -81,10 +82,17 @@ impl GuideSurface {
         self.pressed_card().as_ref() == Some(pressed)
     }
 
-    /// The Event card a centre press on Home waits on: one the menu key
-    /// would open, on Home's own screen with nothing over it.
+    /// The Event card a centre press on a television's Home waits on, on
+    /// Home's own screen with nothing over it. The card itself, not its
+    /// "+N" chip: OK on the chip already opens the sheet that holds the
+    /// Follow rows. A phone's keyboard Enter acts at once, as it always
+    /// has; a desktop sends no remote keys and has `I` and the secondary
+    /// click.
     fn pressed_card(&self) -> Option<PressedCard> {
-        if self.activation.is_none() || !self.keys_on_home() {
+        if self.host.form_factor() != FormFactor::Television
+            || self.activation.is_none()
+            || !self.keys_on_home()
+        {
             return None;
         }
         let focus @ HomeFocus::Card { .. } = self.home.focus() else {

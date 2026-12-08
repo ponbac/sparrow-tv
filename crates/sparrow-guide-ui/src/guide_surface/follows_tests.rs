@@ -1680,7 +1680,10 @@ fn holding_ok_on_an_event_card_opens_its_follow_rows_and_nothing_else(cx: &mut T
 
 /// A press of OK acts only on what it went down on. Focus moving, a layer
 /// over Home, a new catalog generation with the same Event, another key or
-/// the Activity stopping each leave its release and its hold doing nothing.
+/// a canceled release each leave its release and its hold doing nothing.
+/// The Shield sends that canceled release when the window loses focus, the
+/// Activity pauses or stops, or a key it does not route goes down: a TV
+/// surface does not watch its window's activation.
 #[gpui::test]
 fn a_press_of_ok_does_nothing_once_its_card_is_not_held(cx: &mut TestAppContext) {
     let channels = started();
@@ -1723,7 +1726,7 @@ fn a_press_of_ok_does_nothing_once_its_card_is_not_held(cx: &mut TestAppContext)
         ok_down(cx, window, false);
         ok_up(cx, window, true);
         end(cx);
-        nothing(cx, "the Activity stopping");
+        nothing(cx, "a canceled release");
     }
 
     // The same Event, on the same focus, in another generation.
@@ -1830,6 +1833,81 @@ fn the_desktops_enter_tunes_an_event_card_at_its_press(cx: &mut TestAppContext) 
     let tuned = tunes_started(cx, window);
     assert_ne!(tuned, before);
     key_down(cx, window, "enter", true);
+    assert_eq!(tunes_started(cx, window), tuned);
+    assert_eq!(sheet_focus(cx, window), None);
+}
+
+/// OK with no press waiting, a repeat or a release whose press ended or
+/// was never seen, does nothing.
+#[gpui::test]
+fn ok_with_no_press_waiting_does_nothing(cx: &mut TestAppContext) {
+    let (window, _directory, mut commands) =
+        taking_tunes(cx, FormFactor::Television, (1920., 1080.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    ok_down(cx, window, true);
+    ok_up(cx, window, false);
+    assert_eq!(tunes_started(cx, window), before);
+    assert_eq!(sheet_focus(cx, window), None);
+    assert_eq!(layer(cx, window), Layer::Screen);
+    assert!(commands.try_recv().is_err(), "playback is left alone");
+}
+
+/// A second press of OK before the first's release takes over from it, and
+/// its release tunes once. An arrow rolled into OK, its release coming
+/// while OK is down, leaves the press to tune the card OK went down on.
+#[gpui::test]
+fn a_new_press_of_ok_takes_over_and_a_rolled_arrow_leaves_it(cx: &mut TestAppContext) {
+    let (window, _directory, _commands) =
+        taking_tunes(cx, FormFactor::Television, (1920., 1080.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    ok_down(cx, window, false);
+    ok_down(cx, window, false);
+    assert_eq!(tunes_started(cx, window), before, "both presses wait");
+    ok_up(cx, window, false);
+    let tuned = tunes_started(cx, window);
+    assert_ne!(tuned, before, "the release tunes");
+    ok_up(cx, window, false);
+    assert_eq!(tunes_started(cx, window), tuned, "once");
+
+    focus_home(cx, window, HomeFocus::Toolbar(ToolbarFocus::Search));
+    let down = HostKey::Arrow(Direction::Down);
+    host_event(
+        cx,
+        window,
+        HostEvent::Key {
+            key: down,
+            held: false,
+        },
+    );
+    let focus = window.update(cx, |view, _, _| view.home.focus()).unwrap();
+    assert_eq!(focus, STARTED, "the arrow reaches the card");
+    ok_down(cx, window, false);
+    host_event(
+        cx,
+        window,
+        HostEvent::KeyUp {
+            key: down,
+            canceled: false,
+        },
+    );
+    assert_eq!(tunes_started(cx, window), tuned, "the press waits");
+    ok_up(cx, window, false);
+    assert_ne!(tunes_started(cx, window), tuned, "and tunes");
+}
+
+/// Only a television waits for OK's release. On a phone a keyboard's Enter
+/// on an Event card tunes at its press, as it always has; a hold opens no
+/// Follow rows and the release does nothing more.
+#[gpui::test]
+fn on_a_phone_ok_on_an_event_card_tunes_at_its_press(cx: &mut TestAppContext) {
+    let (window, _directory, _commands) =
+        taking_tunes(cx, FormFactor::Handheld, (412., 915.), &started(), &[]);
+    let before = tunes_started(cx, window);
+    ok_down(cx, window, false);
+    let tuned = tunes_started(cx, window);
+    assert_ne!(tuned, before, "the press tunes");
+    ok_down(cx, window, true);
+    ok_up(cx, window, false);
     assert_eq!(tunes_started(cx, window), tuned);
     assert_eq!(sheet_focus(cx, window), None);
 }
