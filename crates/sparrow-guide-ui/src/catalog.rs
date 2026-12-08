@@ -1344,15 +1344,20 @@ impl State {
                 hub.check_at_start_up();
             }
         });
-        // The history driver waits for the same two, so no upload pass or
-        // read competes with the first frames, the first tune or the first
-        // refresh, and pauses while no host window is active.
-        let (presented, generated) = (self.first_frame(), self.first_generation());
-        if let Some(hub) = self.hub() {
-            tokio::spawn(hub.history_driver(async move {
+        // The history and Follows drivers wait for the same two, so no
+        // upload pass, read or round of Follows competes with the first
+        // frames, the first tune or the first refresh, and each pauses while
+        // no host window is active.
+        let ready = || {
+            let (presented, generated) = (self.first_frame(), self.first_generation());
+            async move {
                 let (presented, generated) = tokio::join!(presented, generated);
                 presented && generated
-            }));
+            }
+        };
+        if let Some(hub) = self.hub() {
+            tokio::spawn(hub.history_driver(ready()));
+            tokio::spawn(hub.follows_driver(ready()));
         }
     }
 

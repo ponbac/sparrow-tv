@@ -14,9 +14,11 @@ use std::{
 };
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use sparrow_core::HubFollow;
 use sparrow_installed_catalog::{
-    Durability, HubDraftError, HubReceived, HubSettings, HubSettingsUnavailable, HubSync,
-    InstalledCatalog, ReceivedFile, StoredHub, WatchHistoryState,
+    AcknowledgedFollows, Durability, FollowsBatch, FollowsError, FollowsState, HubDraftError,
+    HubReceived, HubSettings, HubSettingsUnavailable, HubSync, InstalledCatalog, PreparedFollows,
+    ReceivedFile, StoredHub, WatchHistoryState,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -27,13 +29,14 @@ use tokio::{
 };
 
 mod enrich;
+mod follows;
 mod read;
 mod upload;
 
 use crate::{
     Hub, HubActivity, HubCheck, HubChecking, HubClient, HubError, HubRevision, HubSaveError,
     HubState, HubStatus, SavedHub,
-    worker::{Pending, Store},
+    worker::{Pending, Still, Store},
 };
 
 pub(crate) const TOKEN: &str = "tok-3f9a!~private";
@@ -53,6 +56,11 @@ pub(crate) enum Reply {
     /// Sent, and then the connection stays open with nothing more.
     Stalled(Vec<u8>),
     Never,
+    /// A 200 whose body is the request's: what a Hub that held none of the
+    /// Follows posted stores.
+    Echo,
+    /// [`Reply::Echo`], sent once the test releases it.
+    HeldEcho(oneshot::Receiver<()>),
 }
 
 /// The length of a request whose head has arrived: its head and the body
@@ -125,10 +133,15 @@ impl Fake {
                         .iter_mut()
                         .find(|(prefix, _)| request.starts_with(prefix))
                         .and_then(|(_, replies)| replies.pop_front());
-                    record.send_modify(|requests| requests.push(request));
+                    record.send_modify(|requests| requests.push(request.clone()));
                     let bytes = match reply {
                         None => return,
                         Some(Reply::Now(bytes)) => bytes,
+                        Some(Reply::Echo) => echoed(&request),
+                        Some(Reply::HeldEcho(release)) => {
+                            let _ = release.await;
+                            echoed(&request)
+                        }
                         Some(Reply::Held(bytes, release)) => {
                             let _ = release.await;
                             bytes
@@ -172,18 +185,31 @@ impl Fake {
     /// Waits until the fake has received `count` requests whose request
     /// line starts with `prefix`.
     pub(crate) async fn received_with(&self, prefix: &str, count: usize) {
-        let mut requests = self.requests.clone();
-        let received = requests.wait_for(|requests| {
-            (requests.iter())
-                .filter(|request| request.starts_with(prefix))
-                .count()
-                >= count
-        });
-        tokio::time::timeout(DEADLINE, received)
+        tokio::time::timeout(DEADLINE, self.arrived_with(prefix, count))
             .await
-            .expect("the request arrives")
+            .expect("the request arrives");
+    }
+
+    /// As [`Self::received_with`], with no deadline of its own: for a
+    /// paused clock, whose deadline would pass at once.
+    pub(crate) async fn arrived_with(&self, prefix: &str, count: usize) {
+        let mut requests = self.requests.clone();
+        requests
+            .wait_for(|requests| {
+                (requests.iter())
+                    .filter(|request| request.starts_with(prefix))
+                    .count()
+                    >= count
+            })
+            .await
             .unwrap();
     }
+}
+
+/// A 200 whose body is `request`'s.
+fn echoed(request: &str) -> Vec<u8> {
+    let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    answer("200 OK", body)
 }
 
 fn answer(status: &str, body: &str) -> Vec<u8> {
@@ -216,6 +242,8 @@ enum Op {
     SaveReceived,
     RemoveReceived,
     ForgetReceived,
+    PrepareFollows,
+    AcknowledgeFollows,
 }
 
 /// Where a test stands between a pass packing a batch and dispatching it,
@@ -227,6 +255,10 @@ pub(crate) struct DispatchProbe {
     /// How many batches went on to their request.
     dispatched: AtomicUsize,
     driven: watch::Sender<Driven>,
+    /// What the Follows driver has done.
+    follows_driven: watch::Sender<Driven>,
+    /// How many POSTs of Follows went on to their request.
+    pub(crate) follows_posted: AtomicUsize,
 }
 
 /// What the history driver has done: how many requests it set going, and
@@ -250,11 +282,27 @@ impl DispatchProbe {
         self.driven.subscribe()
     }
 
+    pub(crate) fn follows_asked(&self) {
+        self.follows_driven.send_modify(|driven| driven.asked += 1);
+    }
+
+    pub(crate) fn follows_ended(&self) {
+        self.follows_driven.send_modify(|driven| driven.ended += 1);
+    }
+
+    pub(crate) fn follows_driven(&self) -> watch::Receiver<Driven> {
+        self.follows_driven.subscribe()
+    }
+
     pub(crate) fn packed(&self) {
         let packed = self.packed.lock().unwrap().take();
         if let Some(packed) = packed {
             packed();
         }
+    }
+
+    pub(crate) fn follows_posted(&self) {
+        self.follows_posted.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(crate) fn dispatched(&self) {
@@ -274,6 +322,10 @@ struct HeldStore {
     fails: Arc<Mutex<Vec<Op>>>,
     /// Writes that succeed with their durability uncertain.
     uncertain: Arc<Mutex<Vec<Op>>>,
+    /// How many writes of Follows a round began have finished.
+    follows_written: Arc<watch::Sender<usize>>,
+    /// Runs in the round's own step, as the next write of Follows returns.
+    on_follows_written: OnWritten,
     /// Declared after `catalog`, so it signals once the catalog is let go.
     _dropped: DropSignal,
 }
@@ -452,7 +504,84 @@ impl Store for HeldStore {
     fn history(&self) -> watch::Receiver<WatchHistoryState> {
         self.catalog.subscribe_watch_history()
     }
+
+    fn follows(&self) -> watch::Receiver<FollowsState> {
+        self.catalog.subscribe_follows()
+    }
+
+    fn follow_edits(&self) -> watch::Receiver<u64> {
+        self.catalog.subscribe_follow_edits()
+    }
+
+    fn prepare_follows(
+        &self,
+        list: Vec<HubFollow>,
+        still: Still,
+    ) -> Pending<Result<PreparedFollows, FollowsError>> {
+        let (hold, catalog) = (self.hold(Op::PrepareFollows), Arc::clone(&self.catalog));
+        let fails = self.fails(Op::PrepareFollows);
+        // A directory that could not be synced: written, published, and
+        // nothing to post.
+        let uncertain = take(&self.uncertain, Op::PrepareFollows);
+        self.begun(async move {
+            hold.await;
+            if fails {
+                return Err(FollowsError::Unavailable);
+            }
+            match catalog.prepare_hub_follows(list, still).await {
+                Ok(PreparedFollows::Durable(send)) if uncertain => {
+                    Ok(PreparedFollows::Uncertain(send.counts()))
+                }
+                prepared => prepared,
+            }
+        })
+    }
+
+    fn acknowledge_follows(
+        &self,
+        sent: FollowsBatch,
+        stored: Vec<HubFollow>,
+        still: Still,
+    ) -> Pending<Result<AcknowledgedFollows, FollowsError>> {
+        let (hold, catalog) = (self.hold(Op::AcknowledgeFollows), Arc::clone(&self.catalog));
+        let fails = self.fails(Op::AcknowledgeFollows);
+        self.begun(async move {
+            hold.await;
+            if fails {
+                return Err(FollowsError::Unavailable);
+            }
+            catalog.acknowledge_hub_follows(sent, stored, still).await
+        })
+    }
 }
+
+impl HeldStore {
+    /// A write of Follows the round has begun, held or not: it runs on
+    /// when the round is dropped, as the catalog's write does once it
+    /// holds the store's lock, so only its `still` keeps an ended round's
+    /// answer out. Counted once it finished.
+    fn begun<T: Send + 'static>(
+        &self,
+        write: impl Future<Output = Result<T, FollowsError>> + Send + 'static,
+    ) -> Pending<Result<T, FollowsError>> {
+        let written = Arc::clone(&self.follows_written);
+        let write = tokio::spawn(async move {
+            let result = write.await;
+            written.send_modify(|written| *written += 1);
+            result
+        });
+        let then = self.on_follows_written.lock().unwrap().take();
+        Box::pin(async move {
+            let result = write.await.unwrap_or(Err(FollowsError::Unavailable));
+            if let Some(then) = then {
+                then();
+            }
+            result
+        })
+    }
+}
+
+type OnWritten = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 /// A store operation held before it touches the disk.
 struct Held {
@@ -469,6 +598,8 @@ struct World {
     holds: Holds,
     fails: Arc<Mutex<Vec<Op>>>,
     uncertain: Arc<Mutex<Vec<Op>>>,
+    follows_written: Arc<watch::Sender<usize>>,
+    on_follows_written: OnWritten,
     state: watch::Receiver<HubState>,
     publish: watch::Sender<HubState>,
     /// Resolve once the worker of each Hub started by [`World::start`]
@@ -500,6 +631,8 @@ impl World {
             holds: Arc::default(),
             fails: Arc::default(),
             uncertain: Arc::default(),
+            follows_written: Arc::default(),
+            on_follows_written: Arc::default(),
             state,
             publish,
             stopped: Mutex::default(),
@@ -613,6 +746,8 @@ impl World {
             holds: Arc::clone(&self.holds),
             fails: Arc::clone(&self.fails),
             uncertain: Arc::clone(&self.uncertain),
+            follows_written: Arc::clone(&self.follows_written),
+            on_follows_written: Arc::clone(&self.on_follows_written),
             _dropped: dropped,
         };
         let hub = Hub::with(store, self.publish.clone(), runtime, client).unwrap();
@@ -1833,6 +1968,8 @@ fn the_share_reason_hides_only_behind_the_failure_the_status_shows() {
         revision: HubRevision(2),
         permit: None,
         history: None,
+        follows: None,
+        follows_sync: None,
         sharing: Some(crate::HubSharingStatus {
             sent_at: None,
             read_at: None,

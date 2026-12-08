@@ -139,10 +139,10 @@ enum Kind {
 
 /// When one kind of request is next due, and its backoff.
 #[derive(Debug, Default)]
-struct Lane {
+pub(crate) struct Lane {
     /// Due without waiting for anything else: the first, one after a
     /// check, the next page, or one after a backoff or an interval.
-    soon: Option<Instant>,
+    pub(crate) soon: Option<Instant>,
     /// The backoff after the last one failed, until one succeeds.
     wait: Duration,
     /// None before this: the backoff's end.
@@ -156,7 +156,7 @@ struct Lane {
 
 impl Lane {
     /// Due at `soon`, with nothing else held against it.
-    fn starting(soon: Option<Instant>) -> Self {
+    pub(crate) fn starting(soon: Option<Instant>) -> Self {
         Self {
             soon,
             ..Self::default()
@@ -165,7 +165,7 @@ impl Lane {
 
     /// When it is due, at `soon` or at `also`, the sooner, but never before
     /// a backoff ends.
-    fn due(&self, also: Option<Instant>) -> Option<Instant> {
+    pub(crate) fn due(&self, also: Option<Instant>) -> Option<Instant> {
         let due = match (self.soon, also) {
             (Some(soon), Some(also)) => soon.min(also),
             (due, None) | (None, due) => due?,
@@ -179,13 +179,13 @@ impl Lane {
     }
 
     /// Due at once, a backoff notwithstanding.
-    const fn again_at(&mut self, now: Instant) {
+    pub(crate) const fn again_at(&mut self, now: Instant) {
         self.soon = Some(now);
         self.not_before = None;
         self.unanswered_until = None;
     }
 
-    const fn succeeded(&mut self) {
+    pub(crate) const fn succeeded(&mut self) {
         self.wait = Duration::ZERO;
         self.not_before = None;
         self.unanswered_until = None;
@@ -194,16 +194,26 @@ impl Lane {
     /// Backs off, believing a wait the Hub stated within
     /// [`HISTORY_BACKOFF`], and is due again then.
     fn failed(&mut self, stated: Option<Duration>, now: Instant) {
-        let not_before = now + HISTORY_BACKOFF.failed(self.wait, stated);
-        self.wait = not_before - now;
+        self.back_off(HISTORY_BACKOFF.failed(self.wait, stated), now);
+    }
+
+    /// Backs off as [`Self::failed`] does, but takes a wait the Hub stated
+    /// whole, however long: it is never asked again sooner than it said.
+    pub(crate) fn failed_honoring(&mut self, stated: Option<Duration>, now: Instant) {
+        let doubled = HISTORY_BACKOFF.doubled(self.wait);
+        self.back_off(stated.map_or(doubled, |stated| stated.max(doubled)), now);
+    }
+
+    fn back_off(&mut self, wait: Duration, now: Instant) {
+        self.wait = wait;
         self.unanswered_until = None;
-        self.not_before = Some(not_before);
-        self.soon = Some(not_before);
+        self.not_before = Some(now + wait);
+        self.soon = self.not_before;
     }
 
     /// Ended unanswered while leave stood: due again after the shortest
     /// wait.
-    fn unanswered(&mut self, now: Instant) {
+    pub(crate) fn unanswered(&mut self, now: Instant) {
         let until = now + HISTORY_BACKOFF.shortest;
         self.unanswered_until = Some(until);
         self.soon = Some(until);
@@ -211,7 +221,7 @@ impl Lane {
 
     /// Leave was withdrawn with no ticket out: what ended unanswered is due
     /// when it returns.
-    const fn withdrawn(&mut self, now: Instant) {
+    pub(crate) const fn withdrawn(&mut self, now: Instant) {
         if self.unanswered_until.take().is_some() {
             self.soon = Some(now);
         }

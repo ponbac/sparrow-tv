@@ -5,9 +5,11 @@
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
+use sparrow_core::HubFollow;
 use sparrow_installed_catalog::{
-    DeviceId, Durability, HubDraftError, HubPosition, HubReceived, HubSettings,
-    HubSettingsUnavailable, HubSync, InstalledCatalog, ReceivedFile, StoredHub, WatchHistoryState,
+    AcknowledgedFollows, DeviceId, Durability, FollowsBatch, FollowsError, FollowsState,
+    HubDraftError, HubPosition, HubReceived, HubSettings, HubSettingsUnavailable, HubSync,
+    InstalledCatalog, PreparedFollows, ReceivedFile, StoredHub, WatchHistoryState,
 };
 use tokio::{
     runtime::Handle,
@@ -22,8 +24,8 @@ use crate::{
     transport::HubClient,
 };
 
-/// What the owner reads and writes: the catalog's private store, and the
-/// Watch History it shares.
+/// What the owner reads and writes: the catalog's private store, the
+/// Watch History it shares and the Follows it syncs.
 pub(crate) trait Store: Send + Sync + 'static {
     fn load(&self) -> Pending<Result<Option<StoredHub>, HubSettingsUnavailable>>;
     /// Replaces the record atomically: on `Err` the one before stands.
@@ -43,9 +45,31 @@ pub(crate) trait Store: Send + Sync + 'static {
     fn forget_received_viewings(&self) -> Pending<Result<Durability, HubSettingsUnavailable>>;
     /// The live Watch History, which an upload reads before each batch.
     fn history(&self) -> watch::Receiver<WatchHistoryState>;
+    /// Follows as published.
+    fn follows(&self) -> watch::Receiver<FollowsState>;
+    /// The viewer's edits of Follows: see
+    /// [`InstalledCatalog::subscribe_follow_edits`].
+    fn follow_edits(&self) -> watch::Receiver<u64>;
+    /// See [`InstalledCatalog::prepare_hub_follows`].
+    fn prepare_follows(
+        &self,
+        list: Vec<HubFollow>,
+        still: Still,
+    ) -> Pending<Result<PreparedFollows, FollowsError>>;
+    /// See [`InstalledCatalog::acknowledge_hub_follows`].
+    fn acknowledge_follows(
+        &self,
+        sent: FollowsBatch,
+        stored: Vec<HubFollow>,
+        still: Still,
+    ) -> Pending<Result<AcknowledgedFollows, FollowsError>>;
 }
 
 pub(crate) type Pending<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Whether a write of the Hub's answer about Follows may still begin:
+/// asked once, under the store's lock, which is taken before the model's.
+pub(crate) type Still = Box<dyn FnOnce() -> bool + Send>;
 
 #[expect(
     clippy::disallowed_methods,
@@ -102,6 +126,33 @@ impl Store for Arc<InstalledCatalog> {
 
     fn history(&self) -> watch::Receiver<WatchHistoryState> {
         self.subscribe_watch_history()
+    }
+
+    fn follows(&self) -> watch::Receiver<FollowsState> {
+        self.subscribe_follows()
+    }
+
+    fn follow_edits(&self) -> watch::Receiver<u64> {
+        self.subscribe_follow_edits()
+    }
+
+    fn prepare_follows(
+        &self,
+        list: Vec<HubFollow>,
+        still: Still,
+    ) -> Pending<Result<PreparedFollows, FollowsError>> {
+        let catalog = Arc::clone(self);
+        Box::pin(async move { catalog.prepare_hub_follows(list, still).await })
+    }
+
+    fn acknowledge_follows(
+        &self,
+        sent: FollowsBatch,
+        stored: Vec<HubFollow>,
+        still: Still,
+    ) -> Pending<Result<AcknowledgedFollows, FollowsError>> {
+        let catalog = Arc::clone(self);
+        Box::pin(async move { catalog.acknowledge_hub_follows(sent, stored, still).await })
     }
 }
 

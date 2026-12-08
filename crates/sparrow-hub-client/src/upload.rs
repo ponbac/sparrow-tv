@@ -295,14 +295,15 @@ impl Sides {
     }
 }
 
-impl Side<HistoryPermit> {
-    /// The last successful check of the saved settings as an upload pass
-    /// or a page begins. `None` once the request has ended.
+impl<P: SidePermit> Side<P> {
+    /// The last successful check of the saved settings as an upload pass,
+    /// a page or a round of Follows begins. `None` once the request has
+    /// ended.
     pub(crate) fn began(&self) -> Option<Option<Instant>> {
         self.step(|model| model.settings.last_contact())
     }
 
-    /// The last step of a pass or page that `began` so: runs `step` and
+    /// The last step of a request that `began` so: runs `step` and
     /// reports `outcome` with the last successful check as it began and as
     /// it ends. `None` once the request has ended.
     pub(crate) fn end<O>(

@@ -26,6 +26,8 @@ fn state(upload: Option<HistoryPermit>, last_contact: Option<Instant>) -> HubSta
         revision: HubRevision(1),
         permit: upload.map(|upload| upload.hub),
         history: upload,
+        follows: None,
+        follows_sync: None,
         sharing: None,
         received: None,
     }
@@ -34,7 +36,7 @@ fn state(upload: Option<HistoryPermit>, last_contact: Option<Instant>) -> HubSta
 
 impl HubState {
     /// Only `last_contact` reads the saved Hub here.
-    fn with_contact(mut self, last_contact: Option<Instant>) -> Self {
+    pub(crate) fn with_contact(mut self, last_contact: Option<Instant>) -> Self {
         if let Some(at) = last_contact {
             self.setup = HubSetup::Saved(crate::SavedHub {
                 address: sparrow_installed_catalog::HubSettings::from_draft(

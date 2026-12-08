@@ -19,7 +19,9 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sparrow_core::{EventText, Screened, SharedViewing, Sport, SportAnswer};
-use sparrow_installed_catalog::{DeviceId, HubCursor, HubSettings, WatchRecord, WatchRecordId};
+use sparrow_installed_catalog::{
+    DeviceId, FollowsBatch, HubCursor, HubSettings, WatchRecord, WatchRecordId,
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -59,6 +61,27 @@ const READ_PAGE: usize = 200;
 /// hold no control character), and the cursor beside them. 560 KB, with a
 /// margin for the envelope and a later Hub's added fields.
 const MAX_READ_BODY_BYTES: usize = 640 * 1024;
+/// The route of the owner's Follows: a GET lists every one, tombstones
+/// included, and a POST merges some.
+const FOLLOWS_ROUTE: &str = "/v1/follows";
+/// The most Follows one POST carries: the Hub's limit, and the device's
+/// bound, so a device's whole list could go in one were it not for bytes.
+pub(crate) const MAX_FOLLOWS_POST_ITEMS: usize = 500;
+/// The most bytes of one POST of Follows. The Hub refuses a body over
+/// 256 KiB, and 500 records at their longest (a 300-byte value of quotes,
+/// each written as two, about 720 bytes on the wire) would pass that.
+const MAX_FOLLOWS_REQUEST_BYTES: usize = 220 * 1024;
+/// A POST of Follows is `{"follows":[`, its items joined by commas, `]}`.
+const FOLLOWS_HEAD: &[u8] = br#"{"follows":["#;
+const FOLLOWS_TAIL: &[u8] = b"]}";
+/// The most bytes the items of one POST of Follows take.
+pub(crate) const MAX_FOLLOWS_ITEM_BYTES: usize =
+    MAX_FOLLOWS_REQUEST_BYTES - FOLLOWS_HEAD.len() - FOLLOWS_TAIL.len();
+/// The Hub's whole list of Follows, read in one GET, and the reply to a
+/// POST: about 8,000 rows of usual length, or 1,000 at the Hub's limits.
+/// Nothing prunes the list, so a longer one is told apart from a failure:
+/// see [`FollowsList::Over`].
+const MAX_FOLLOWS_BODY_BYTES: usize = 1024 * 1024;
 
 /// Why a check found no working connection. Holds no address, token or body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -267,6 +290,19 @@ impl UploadBatch {
     }
 }
 
+/// The body of one POST of Follows: the items of a batch, in order.
+pub(crate) fn follows_body(batch: &FollowsBatch) -> Vec<u8> {
+    let mut bytes = FOLLOWS_HEAD.to_vec();
+    for (at, item) in batch.items().iter().enumerate() {
+        if at > 0 {
+            bytes.push(b',');
+        }
+        bytes.extend_from_slice(item.as_bytes());
+    }
+    bytes.extend_from_slice(FOLLOWS_TAIL);
+    bytes
+}
+
 impl HubClient {
     pub(crate) fn new() -> Option<Self> {
         Self::build(Client::builder())
@@ -446,6 +482,57 @@ impl HubClient {
         }
     }
 
+    /// Lists every Follow the Hub holds: each item's JSON text as it came,
+    /// for the caller to read one by one, or that the list was longer than
+    /// this device reads.
+    pub(crate) async fn list_follows(
+        &self,
+        settings: &HubSettings,
+    ) -> Result<FollowsList, RequestError> {
+        let request = self
+            .authorized(
+                settings,
+                settings.address().route(FOLLOWS_ROUTE),
+                Client::get,
+            )
+            .ok_or(FAILED)?;
+        let answered = self.send_body(
+            request,
+            FOLLOWS_ROUTE,
+            MAX_FOLLOWS_BODY_BYTES,
+            Refusal::Status,
+        );
+        match answered.await? {
+            (StatusCode::OK, Body::Read(read)) => {
+                follows(&read).map(FollowsList::Items).ok_or(FAILED)
+            }
+            (StatusCode::OK, Body::Over) => Ok(FollowsList::Over),
+            _ => Err(FAILED),
+        }
+    }
+
+    /// Merges the Follows in `body` (see [`follows_body`]): the item the Hub
+    /// stored for each, in order, as JSON text. Every other answer, a 400
+    /// or a 413 included, is a failure: the batch was packed to the Hub's
+    /// limits from records valid by type, so either means a bug.
+    pub(crate) async fn post_follows(
+        &self,
+        settings: &HubSettings,
+        body: Vec<u8>,
+    ) -> Result<Vec<Box<RawValue>>, RequestError> {
+        let answered = self.post(
+            settings,
+            FOLLOWS_ROUTE,
+            body,
+            MAX_FOLLOWS_BODY_BYTES,
+            Refusal::Status,
+        );
+        match answered.await? {
+            (StatusCode::OK, read) => follows(&read).ok_or(FAILED),
+            _ => Err(FAILED),
+        }
+    }
+
     /// POSTs `body` as JSON to `route`, as [`Self::send`] sends it.
     async fn post(
         &self,
@@ -475,6 +562,21 @@ impl HubClient {
         cap: usize,
         refusal: Refusal,
     ) -> Result<(StatusCode, Vec<u8>), RequestError> {
+        match self.send_body(request, route, cap, refusal).await? {
+            (status, Body::Read(read)) => Ok((status, read)),
+            (_, Body::Over) => Err(FAILED),
+        }
+    }
+
+    /// Sends `request` as [`Self::send`] does, telling a body longer than
+    /// `cap` apart from one that could not be read.
+    async fn send_body(
+        &self,
+        request: RequestBuilder,
+        route: &str,
+        cap: usize,
+        refusal: Refusal,
+    ) -> Result<(StatusCode, Body), RequestError> {
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = request.send().await.map_err(|_| UNREACHABLE)?;
             match response.status() {
@@ -510,11 +612,11 @@ impl HubClient {
                 StatusCode::BAD_REQUEST if refusal == Refusal::Status => Err(FAILED),
                 StatusCode::BAD_REQUEST if refusal == Refusal::Envelope => {
                     let read = read_capped(response, MAX_CHECK_BODY_BYTES).await;
-                    Ok((StatusCode::BAD_REQUEST, read.ok_or(FAILED)?))
+                    Ok((StatusCode::BAD_REQUEST, Body::Read(read.ok_or(FAILED)?)))
                 }
                 status @ (StatusCode::OK | StatusCode::BAD_REQUEST) => {
-                    let read = read_capped(response, cap).await.ok_or(FAILED)?;
-                    Ok((status, read))
+                    let body = read_within(response, cap).await.ok_or(FAILED)?;
+                    Ok((status, body))
                 }
                 _ => Err(FAILED),
             }
@@ -531,6 +633,34 @@ enum Refusal {
     Read,
     Envelope,
     Status,
+}
+
+/// A body read under its cap, or that it was longer.
+enum Body {
+    Read(Vec<u8>),
+    Over,
+}
+
+/// What a GET of the owner's Follows found. Its items hold Follow text, so
+/// it has no `Debug`.
+pub(crate) enum FollowsList {
+    /// Each item's JSON text as it came, in the Hub's order.
+    Items(Vec<Box<RawValue>>),
+    /// The list is longer than this device reads: no failure of the Hub's,
+    /// and nothing asking again soon would change.
+    Over,
+}
+
+#[derive(Deserialize)]
+struct WireFollows {
+    follows: Vec<Box<RawValue>>,
+}
+
+/// A list of Follows, or a POST's reply, as the Hub's contract states it.
+fn follows(body: &[u8]) -> Option<Vec<Box<RawValue>>> {
+    serde_json::from_slice::<WireFollows>(body)
+        .ok()
+        .map(|wire| wire.follows)
 }
 
 /// What a read of the owner's Watch History found.
@@ -660,21 +790,31 @@ struct Issue {
 
 /// The body, read as a stream that stops at `cap` bytes. `None` when it
 /// is longer or the stream fails.
-async fn read_capped(mut response: Response, cap: usize) -> Option<Vec<u8>> {
+async fn read_capped(response: Response, cap: usize) -> Option<Vec<u8>> {
+    match read_within(response, cap).await? {
+        Body::Read(body) => Some(body),
+        Body::Over => None,
+    }
+}
+
+/// The body, read as a stream that stops at `cap` bytes, or that it is
+/// longer, as its length says or as it grows. `None` when the stream fails
+/// first.
+async fn read_within(mut response: Response, cap: usize) -> Option<Body> {
     if response
         .content_length()
         .is_some_and(|length| length > cap as u64)
     {
-        return None;
+        return Some(Body::Over);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if chunk.len() > cap - body.len() {
-            return None;
+            return Some(Body::Over);
         }
         body.extend_from_slice(&chunk);
     }
-    Some(body)
+    Some(Body::Read(body))
 }
 
 fn error_envelope(body: &[u8]) -> Option<ErrorEnvelope> {

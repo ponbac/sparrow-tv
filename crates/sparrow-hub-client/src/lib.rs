@@ -5,12 +5,15 @@
 //! catalog refresh or shutdown, and a clear waits only for the disk, to
 //! forget what was received through it. The only requests are the check on
 //! Save and on Test, at most one after start-up, the enrich requests Home
-//! asks for, one at a time, and, only while the owner has turned sharing
-//! on, the uploads of this device's Watch History and the reads of the
-//! viewings the owner's other devices sent, one request at a time, with a
-//! check before a run's first, which the worker makes like any other.
+//! asks for, one at a time, the rounds that sync Follows while a Hub is
+//! saved (`follows.rs`), and, only while the owner has turned sharing on,
+//! the uploads of this device's Watch History and the reads of the
+//! viewings the owner's other devices sent, one request at a time; the
+//! rounds and the history requests each with a check before a run's
+//! first, which the worker makes like any other.
 
 mod clear;
+mod follows;
 mod pace;
 mod presses;
 mod read;
@@ -23,7 +26,7 @@ mod writer;
 use std::{
     fmt::{self, Debug, Formatter},
     future::Future,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
 };
 
@@ -39,6 +42,8 @@ use tokio::{
 };
 
 pub use clear::{HistoryClear, NoHub};
+pub use follows::{FollowsCounts, FollowsSync};
+use follows::{FollowsPermit, FollowsRound};
 use presses::{Awaited, Press, Presses};
 use settings::{CheckBegan, Checked, Settings, Setup};
 pub use transport::HubError;
@@ -155,6 +160,8 @@ pub struct HubState {
     revision: HubRevision,
     permit: Option<HubPermit>,
     history: Option<HistoryPermit>,
+    follows: Option<FollowsPermit>,
+    follows_sync: Option<FollowsSync>,
     sharing: Option<HubSharingStatus>,
     received: Option<HubReceivedViewings>,
 }
@@ -166,6 +173,8 @@ impl HubState {
         revision: HubRevision(0),
         permit: None,
         history: None,
+        follows: None,
+        follows_sync: None,
         sharing: None,
         received: None,
     };
@@ -177,6 +186,8 @@ impl HubState {
         revision: HubRevision(1),
         permit: None,
         history: None,
+        follows: None,
+        follows_sync: None,
         sharing: None,
         received: None,
     };
@@ -191,6 +202,17 @@ impl HubState {
     /// owner's, now: see [`HistoryPermit`]. Nothing else decides it.
     pub(crate) const fn history_permit(&self) -> Option<HistoryPermit> {
         self.history
+    }
+
+    /// Leave to sync Follows now: see [`FollowsPermit`].
+    pub(crate) const fn follows_permit(&self) -> Option<FollowsPermit> {
+        self.follows
+    }
+
+    /// How syncing Follows with the saved Hub stands, while a Hub is
+    /// saved; `None` while none is, or the settings are being read.
+    pub const fn follows_sync(&self) -> Option<FollowsSync> {
+        self.follows_sync
     }
 
     /// The viewings received from the owner's other devices under the
@@ -494,6 +516,9 @@ pub enum HubSaveError {
 pub struct Hub {
     runtime: Option<Runtime>,
     sides: Sides,
+    /// For the Follows driver, which runs where the store lives. Weak, so
+    /// a stopped worker leaves nothing holding the catalog.
+    store: Weak<dyn Store>,
 }
 
 /// What a request beside the worker's commands needs: the model, the Hub's
@@ -535,6 +560,10 @@ struct Model {
     /// so one history request runs at a time: neither it nor an enrich
     /// request waits for or ends the other.
     history: Option<SideRequest<HistoryPermit>>,
+    /// The running round of Follows, likewise.
+    follows: Option<SideRequest<FollowsPermit>>,
+    /// What the last rounds found, under the permit they ran under.
+    follows_round: FollowsRound,
     next_side: u64,
     /// Remove commands queued or running.
     removals: usize,
@@ -758,6 +787,7 @@ impl Model {
         for abort in [
             self.enrichment.take().map(|running| running.abort),
             self.history.take().map(|running| running.abort),
+            self.follows.take().map(|running| running.abort),
         ]
         .into_iter()
         .flatten()
@@ -781,6 +811,7 @@ impl Model {
         }
         end_stale::<HubPermit>(self);
         end_stale::<HistoryPermit>(self);
+        end_stale::<FollowsPermit>(self);
     }
 
     /// The one way the saved record is replaced. A request asked under
@@ -857,6 +888,21 @@ impl Sides {
         R: FnOnce(Side<P>, HubSettings) -> F,
         F: Future<Output = Option<T>> + Send + 'static,
     {
+        self.beside_on(&self.requests, permit, run)
+    }
+
+    /// Starts a request beside the worker's commands as [`Self::beside`]
+    /// does, on `runtime`.
+    fn beside_on<P: SidePermit, T: Send + 'static, F, R>(
+        &self,
+        runtime: &Handle,
+        permit: P,
+        run: R,
+    ) -> Option<impl Future<Output = Option<T>> + Send + use<P, T, F, R>>
+    where
+        R: FnOnce(Side<P>, HubSettings) -> F,
+        F: Future<Output = Option<T>> + Send + 'static,
+    {
         let mut model = self.shared.model();
         if P::slot(&mut model).is_some() || !permit.may_start(&model) {
             return None;
@@ -869,7 +915,7 @@ impl Sides {
             id,
             kind: std::marker::PhantomData,
         };
-        let task = self.requests.spawn(run(side, settings));
+        let task = runtime.spawn(run(side, settings));
         *P::slot(&mut model) = Some(SideRequest {
             id,
             permit,
@@ -916,6 +962,8 @@ impl Hub {
                 request: None,
                 enrichment: None,
                 history: None,
+                follows: None,
+                follows_round: FollowsRound::default(),
                 next_side: 0,
                 removals: 0,
                 changes: 0,
@@ -943,7 +991,7 @@ impl Hub {
         };
         worker_runtime.spawn(worker.run(queue));
         let part = writer::WriterPart::new(Arc::clone(&shared));
-        worker_runtime.spawn(writer::run(part, store, woken));
+        worker_runtime.spawn(writer::run(part, Arc::clone(&store), woken));
         shared.model().queue(Command::Load);
         Some(Self {
             sides: Sides {
@@ -953,6 +1001,7 @@ impl Hub {
                 history,
             },
             runtime: Some(runtime),
+            store: Arc::downgrade(&store),
         })
     }
 
@@ -1238,6 +1287,13 @@ impl Shared {
             (model.history.as_ref()).is_none_or(|running| running.permit.may_run(model)),
             "an upload or a read outlived its permit"
         );
+        debug_assert!(
+            (model.follows.as_ref()).is_none_or(|running| running.permit.may_run(model)),
+            "a round of Follows outlived its permit"
+        );
+        let permit = model.settings.permit();
+        let follows_sync = matches!(model.settings.setup(), Setup::Saved { .. })
+            .then(|| model.follows_round.sync(permit));
         let setup = match model.settings.setup() {
             Setup::Loading => HubSetup::Loading,
             Setup::Off => HubSetup::Off,
@@ -1255,8 +1311,12 @@ impl Shared {
             setup,
             activity: model.activity(),
             revision: model.settings.revision(),
-            permit: model.settings.permit(),
+            permit,
             history: model.history_permit(),
+            follows: permit
+                .map(FollowsPermit)
+                .filter(|permit| permit.may_run(model)),
+            follows_sync,
             sharing: model.settings.sharing_status(),
             received: model.settings.received(),
         }
