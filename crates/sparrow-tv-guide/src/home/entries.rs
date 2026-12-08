@@ -98,20 +98,19 @@ impl Entry {
         self.numbered.then(|| self.members[0].channel.number())
     }
 
-    /// The earliest start among the entry's members.
-    pub fn starts_at(&self) -> DateTime<Utc> {
-        self.members
-            .iter()
-            .map(Member::starts_at)
-            .min()
-            .expect("an entry has a member")
+    /// The start every member shares, or none when their own starts
+    /// differ: an entry whose 4K feed opens later than its HD one has not
+    /// started as a whole when the HD one has.
+    pub fn common_start(&self) -> Option<DateTime<Utc>> {
+        let first = self.members[0].starts_at;
+        (self.members.iter())
+            .all(|member| member.starts_at == first)
+            .then_some(first)
     }
 
     /// Whether the members' own starts differ, so each chip names its own.
     pub fn mixed_starts(&self) -> bool {
-        self.members
-            .iter()
-            .any(|member| member.starts_at != self.members[0].starts_at)
+        self.common_start().is_none()
     }
 
     pub(crate) fn label_key(&self) -> Option<&str> {

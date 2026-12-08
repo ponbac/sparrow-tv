@@ -252,15 +252,20 @@ fn reveal(
 }
 
 /// The line under an entry's name: its Channel Group when a Service Label
-/// names the entry, and its own start when that is not the card's. A
-/// pre-show's entry starts before the card and reads "Started" once it has.
+/// names the entry, and the start its members share when that is not the
+/// card's. A pre-show's entry starts before the card and reads "Started"
+/// once it has. An entry whose members start apart names no start: each
+/// chip names its own.
 pub(crate) fn entry_detail(entry: &Entry, card: &EventCard, now: DateTime<Utc>) -> String {
     let mut detail = Vec::new();
     if entry.label().is_some() && !entry.group().is_empty() {
         detail.push(entry.group().to_owned());
     }
-    if entry.starts_at() != card.starts_at() {
-        detail.push(start_line(entry.starts_at(), now).0);
+    if let Some(starts) = entry
+        .common_start()
+        .filter(|&starts| starts != card.starts_at())
+    {
+        detail.push(start_line(starts, now).0);
     }
     detail.join(" · ")
 }
