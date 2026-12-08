@@ -743,10 +743,9 @@ fn a_storage_failure_after_an_unread_list_is_told_first_on_screen() {
     assert_eq!(world.standing(), (FollowsLine::Storage, FollowsWord::Over));
 }
 
-/// The bound's worth of records, each at the value limit, takes two POSTs,
-/// each under the byte limit, and every one ends held.
-#[test]
-fn five_hundred_long_records_take_two_posts_and_all_end_held() {
+/// A Hub answering two POSTs, and the bound's worth of records, each at
+/// the value limit, which take two.
+fn two_posts() -> (World, Fake) {
     let world = World::new();
     let fake = world.follows_hub(checks(1), vec![listed(&[])], vec![Reply::Echo, Reply::Echo]);
     world.store(fake.settings());
@@ -768,6 +767,14 @@ fn five_hundred_long_records_take_two_posts_and_all_end_held() {
     world.seed_follows(file.as_bytes());
     world.load_follows();
     assert_eq!(world.follows().waiting(), Follows::MAX);
+    (world, fake)
+}
+
+/// The bound's worth of records, each at the value limit, takes two POSTs,
+/// each under the byte limit, and every one ends held.
+#[test]
+fn five_hundred_long_records_take_two_posts_and_all_end_held() {
+    let (world, fake) = two_posts();
     let hub = world.hub();
     assert_eq!(world.synced(&hub), SYNCED);
 
@@ -783,6 +790,17 @@ fn five_hundred_long_records_take_two_posts_and_all_end_held() {
     let items: usize = posted(&fake).iter().map(|body| values(body).len()).sum();
     assert_eq!(items, Follows::MAX);
     assert_eq!(world.follows().waiting(), 0, "every one held");
+}
+
+/// A write of what the Hub answered the first of two POSTs that fails
+/// ends the round there: the second is not sent.
+#[test]
+fn a_failed_write_after_the_first_post_sends_no_more() {
+    let (world, fake) = two_posts();
+    let hub = world.hub();
+    world.fail(Op::AcknowledgeFollows);
+    assert_eq!(world.synced(&hub), RoundEnd::Storage);
+    assert_eq!(count(&fake, POST), 1);
 }
 
 /// A POST the Hub refuses, one too large, and replies that do not answer

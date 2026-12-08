@@ -18,6 +18,7 @@ mod pace;
 mod presses;
 mod read;
 mod settings;
+mod side;
 mod transport;
 mod upload;
 mod worker;
@@ -33,7 +34,7 @@ use std::{
 use sparrow_core::{EventText, ReceivedViewing, SportsFailure, SportsOutcome};
 pub use sparrow_installed_catalog::{Durability, HubDraftError};
 use sparrow_installed_catalog::{
-    HubAddress, HubSettings, HubSettingsUnavailable, InstalledCatalog, StoredHub, WatchHistoryState,
+    HubAddress, HubSettingsUnavailable, InstalledCatalog, StoredHub, WatchHistoryState,
 };
 use tokio::{
     runtime::{Builder, Handle, Runtime},
@@ -46,6 +47,7 @@ pub use follows::{FollowsCounts, FollowsLine, FollowsSync, FollowsWord};
 use follows::{FollowsPermit, FollowsRound};
 use presses::{Awaited, Press, Presses};
 use settings::{CheckBegan, Checked, Settings, Setup};
+use side::{Side, SidePermit, SideRequest, SideRuntime};
 pub use transport::HubError;
 use transport::{EnrichBody, Failure, HubClient, RequestError};
 use upload::HistoryPermit;
@@ -529,7 +531,7 @@ pub struct Hub {
 #[derive(Clone)]
 struct Sides {
     shared: Arc<Shared>,
-    requests: Handle,
+    requests: SideRuntime,
     client: HubClient,
     history: watch::Receiver<WatchHistoryState>,
 }
@@ -614,51 +616,6 @@ struct Request {
     abort: AbortHandle,
 }
 
-/// A request beside the worker's commands, and the permit it runs under.
-struct SideRequest<P> {
-    id: u64,
-    permit: P,
-    abort: AbortHandle,
-    /// The request it last handed to another runtime, which ends with it
-    /// (see [`Side::request`]).
-    handed: Option<AbortHandle>,
-}
-
-impl<P> SideRequest<P> {
-    /// Ends the request, and what it handed to another runtime.
-    fn end(self) {
-        self.abort.abort();
-        if let Some(handed) = self.handed {
-            handed.abort();
-        }
-    }
-}
-
-/// The permit a request beside the checks runs under, and whether it may
-/// run now.
-trait SidePermit: Copy + Eq + Send + 'static {
-    /// The one test of whether a request under this permit may run: the
-    /// worker takes commands, no Save or Remove waits and the permit is
-    /// the saved Hub's; for an upload, a read or a round of Follows, also
-    /// that a window of the host is active and no Save press waits for its
-    /// draft; for an upload or a read, also that it is under the consent
-    /// in force, no change of sharing waits and no clear of Watch History
-    /// is under way. A request is admitted only when it holds, and ends
-    /// wherever it stops holding.
-    fn may_run(self, model: &Model) -> bool;
-
-    /// Whether a request under this permit may start now: it may run, and
-    /// for an upload or a read, a check of the saved settings succeeded in
-    /// this run, so no run's first request carries a viewing. A round of
-    /// Follows is only asked for once one has.
-    fn may_start(self, model: &Model) -> bool {
-        self.may_run(model)
-    }
-
-    /// Where the model keeps the running request of this kind.
-    fn slot(model: &mut Model) -> &mut Option<SideRequest<Self>>;
-}
-
 impl SidePermit for HubPermit {
     fn may_run(self, model: &Model) -> bool {
         model.running() && model.changes == 0 && model.settings.permit() == Some(self)
@@ -677,93 +634,6 @@ impl HubPermit {
     /// and that no Save press waits for its draft.
     fn may_run_hosted(self, model: &Model) -> bool {
         self.may_run(model) && model.hosts_active && !model.presses.awaiting_draft()
-    }
-}
-
-/// A running request beside the checks, as its task holds it. It frees its
-/// slot however the task ends, a panic included, unless a newer request
-/// took it.
-struct Side<P: SidePermit> {
-    shared: Arc<Shared>,
-    id: u64,
-    /// The Hub's runtime, which only [`Self::request`] hands work to.
-    requests: Handle,
-    kind: std::marker::PhantomData<P>,
-}
-
-impl<P: SidePermit> Side<P> {
-    /// Runs `step` in one locked step, only while the request still holds
-    /// its slot: no press, no change of settings or sharing, no clear and
-    /// no host going ended it. What the step changed is published in the same step.
-    /// `None`, with nothing run, once the request has ended.
-    ///
-    /// Holding the slot means the permit may still run: every change that
-    /// could stop it ends the request in the same locked step (see
-    /// `Model::end_stale_requests`), and `Shared::publish` asserts it.
-    fn step<R>(&self, step: impl FnOnce(&mut Model) -> R) -> Option<R> {
-        let mut model = self.shared.model();
-        P::slot(&mut model)
-            .as_ref()
-            .is_some_and(|running| running.id == self.id)
-            .then(|| {
-                let stepped = step(&mut model);
-                self.shared.publish_changes(&model);
-                stepped
-            })
-    }
-
-    /// Hands `request` to the Hub's runtime in one locked step, only while
-    /// the request still holds its slot, and records it there before the lock
-    /// is let go: whatever ends the slot from then on ends it too, before
-    /// or while it runs, so nothing is handed over for settings that were
-    /// replaced or removed, or for a host that went. Returns, with what it
-    /// handed over, the last successful check of the saved settings at
-    /// that moment. The answer is awaited outside the lock: `None` when the
-    /// request was ended unanswered. `None`, with nothing handed over, once
-    /// the request has ended.
-    fn request<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
-        &self,
-        request: F,
-    ) -> Option<(
-        impl Future<Output = Option<T>> + use<P, T, F>,
-        Option<Instant>,
-    )> {
-        let (task, contact) = self.step(|model| {
-            let task = self.requests.spawn(request);
-            if let Some(running) = P::slot(model) {
-                running.handed = Some(task.abort_handle());
-            }
-            (task, model.settings.last_contact())
-        })?;
-        Some((async move { task.await.ok() }, contact))
-    }
-
-    /// The last step: frees the slot, then runs `step`.
-    fn finish<R>(&self, step: impl FnOnce(&mut Model) -> R) -> Option<R> {
-        self.step(|model| {
-            *P::slot(model) = None;
-            step(model)
-        })
-    }
-
-    /// The Hub refused the token this request carried, which, the request
-    /// still holding its slot, is the saved one: it is marked refused, as
-    /// a check would mark it.
-    fn refused(&self) -> Option<()> {
-        self.finish(Model::refusal)
-    }
-}
-
-impl<P: SidePermit> Drop for Side<P> {
-    /// What the request handed over ends with it, however it ended.
-    fn drop(&mut self) {
-        let mut model = self.shared.model();
-        let slot = P::slot(&mut model);
-        if slot.as_ref().is_some_and(|running| running.id == self.id)
-            && let Some(running) = slot.take()
-        {
-            running.end();
-        }
     }
 }
 
@@ -933,62 +803,6 @@ impl Model {
     }
 }
 
-impl Sides {
-    /// Starts a request beside the worker's commands on the Hub's own
-    /// runtime, when `permit` may start and no request of its kind runs.
-    /// It takes the saved settings in the locked step that admits it, and
-    /// holds its slot until it ends. The future resolves to `None` when the
-    /// request was ended unanswered: by a press, new settings, a refusal,
-    /// a change of sharing, a clear, the last host going, or the Hub
-    /// stopping.
-    fn beside<P: SidePermit, T: Send + 'static, F, R>(
-        &self,
-        permit: P,
-        run: R,
-    ) -> Option<impl Future<Output = Option<T>> + Send + use<P, T, F, R>>
-    where
-        R: FnOnce(Side<P>, HubSettings) -> F,
-        F: Future<Output = Option<T>> + Send + 'static,
-    {
-        self.beside_on(&self.requests, permit, run)
-    }
-
-    /// Starts a request beside the worker's commands as [`Self::beside`]
-    /// does, on `runtime`.
-    fn beside_on<P: SidePermit, T: Send + 'static, F, R>(
-        &self,
-        runtime: &Handle,
-        permit: P,
-        run: R,
-    ) -> Option<impl Future<Output = Option<T>> + Send + use<P, T, F, R>>
-    where
-        R: FnOnce(Side<P>, HubSettings) -> F,
-        F: Future<Output = Option<T>> + Send + 'static,
-    {
-        let mut model = self.shared.model();
-        if P::slot(&mut model).is_some() || !permit.may_start(&model) {
-            return None;
-        }
-        let settings = model.settings.saved_settings()?.clone();
-        let id = model.next_side;
-        model.next_side += 1;
-        let side = Side {
-            shared: Arc::clone(&self.shared),
-            id,
-            requests: self.requests.clone(),
-            kind: std::marker::PhantomData,
-        };
-        let task = runtime.spawn(run(side, settings));
-        *P::slot(&mut model) = Some(SideRequest {
-            id,
-            permit,
-            abort: task.abort_handle(),
-            handed: None,
-        });
-        Some(async move { task.await.ok().flatten() })
-    }
-}
-
 impl Hub {
     /// Starts the Hub's runtime for its requests and, on `catalog_runtime`,
     /// the worker that reads the saved settings into `state`. Makes no
@@ -1061,7 +875,7 @@ impl Hub {
         Some(Self {
             sides: Sides {
                 shared,
-                requests: runtime.handle().clone(),
+                requests: SideRuntime::new(runtime.handle().clone()),
                 client,
                 history,
             },

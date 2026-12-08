@@ -633,8 +633,9 @@ impl Worker {
     /// Sends one request, published as `target`, for a command `by` asked
     /// for at `asked`. Under the model's lock in one step each: it starts
     /// only if no press came since, and for a driver only while a window of
-    /// the host is active, and once it ends `accept` acts on the answer
-    /// only if no press ended it. A press aborts it; so does a Save or
+    /// the host is active or once the owner pressed Test while it was
+    /// queued, and once it ends `accept` acts on the answer only if no
+    /// press ended it. A press aborts it; so does a Save or
     /// Remove queued behind a check of the saved Hub.
     async fn request<T>(
         &self,
