@@ -19,6 +19,7 @@ use sparrow_tv_guide::{
 
 use super::{
     FollowsDiagnostics, GuideSurface, HubDiagnostics,
+    follows_ui::FollowsSlot,
     hub_flow::{self, HubDraft},
 };
 use sparrow_hub_client::{HubRevision, HubState};
@@ -93,6 +94,8 @@ pub(super) struct SourceFlow {
     pub(super) share_presses: u64,
     /// The Hub form's own draft. Only the sheet has one.
     pub(super) hub: HubSlot,
+    /// The list of Follows, while it is open over the sheet.
+    pub(super) follows: FollowsSlot,
 }
 
 /// Where the sheet keeps its Hub draft. Only [`GuideSurface::set_hub_draft`]
@@ -493,9 +496,13 @@ impl GuideSurface {
             .is_some_and(|source| source.presentation == Presentation::Sheet)
     }
 
+    /// The Sources sheet is shown with Backdrop focused, so the backdrop
+    /// previews under it: not while the list of Follows covers it.
     pub(super) fn backdrop_preview_focused(&self) -> bool {
         self.source.as_ref().is_some_and(|source| {
-            source.presentation == Presentation::Sheet && source.focus == SourceFocus::Backdrop
+            source.presentation == Presentation::Sheet
+                && source.focus == SourceFocus::Backdrop
+                && source.follows.get().is_none()
         })
     }
 
@@ -601,7 +608,7 @@ impl GuideSurface {
         presentation: Presentation,
         cx: &mut Context<Self>,
     ) {
-        if let Some(previous) = self.source.take() {
+        if let Some(previous) = self.take_source(cx) {
             if let Some(FieldRequest::Edit(generation, ..)) = previous.request {
                 self.host.close_editor(generation);
             }
@@ -634,6 +641,7 @@ impl GuideSurface {
             hub_presses: 0,
             share_presses: 0,
             hub: HubSlot(None),
+            follows: FollowsSlot::default(),
         });
         if !requested && let Some(source) = self.source.as_mut() {
             source.report_open_failure(DraftForm::Sources, SOURCE_OPEN_FAILED);
@@ -713,8 +721,15 @@ impl GuideSurface {
         cx.notify();
     }
 
+    /// Takes the Sources session out, the one way one ends: the list of
+    /// Follows over it closes first, by its own way out.
+    fn take_source(&mut self, cx: &mut Context<Self>) -> Option<SourceFlow> {
+        self.close_follows(cx);
+        self.source.take()
+    }
+
     pub(super) fn close_sources(&mut self, cx: &mut Context<Self>) {
-        if let Some(source) = self.source.take() {
+        if let Some(source) = self.take_source(cx) {
             if let Some(FieldRequest::Edit(generation, ..)) = source.request {
                 self.host.close_editor(generation);
             }
@@ -727,11 +742,12 @@ impl GuideSurface {
         }
     }
 
+    /// The Sources sheet as drawn: not while the list of Follows is drawn
+    /// in its place, so the scrim is drawn once.
     pub(super) fn sources_sheet(&self, window: &Window) -> Option<Div> {
-        let source = self
-            .source
-            .as_ref()
-            .filter(|source| source.presentation == Presentation::Sheet)?;
+        let source = self.source.as_ref().filter(|source| {
+            source.presentation == Presentation::Sheet && source.follows.get().is_none()
+        })?;
         let status = self.catalog.status();
         Some(guide_view::sources_sheet(
             self.sheet_layout(window),
@@ -1150,6 +1166,7 @@ impl GuideSurface {
                 SourceFocus::HubSave => self.submit_hub_draft(),
                 SourceFocus::Update if update_enabled => self.activate_update(),
                 SourceFocus::Refresh if configured => self.request_source_refresh(cx),
+                SourceFocus::SeeFollows => self.open_follows(cx),
 
                 SourceFocus::Diagnostics => {
                     source.diagnostics = if source.diagnostics.is_some() {
@@ -1432,7 +1449,7 @@ impl GuideSurface {
         if source.presentation == Presentation::Setup {
             if result.is_ok() {
                 // The Activity closed the draft. Setup continues without one.
-                self.source = None;
+                self.take_source(cx);
             }
             if let Some(setup) = self.setup.as_mut() {
                 match &result {

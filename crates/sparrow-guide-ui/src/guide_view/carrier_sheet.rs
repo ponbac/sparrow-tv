@@ -11,8 +11,8 @@ use sparrow_tv_guide::home::{
 };
 
 use super::{
-    CELL, DIM, ICE, Layout, ON_ICE, ON_ICE_DIM, PANEL, PLATE, Pointer, SAIRA, SAIRA_TITLE, TEXT,
-    clock_time, close_button,
+    CELL, DIM, ICE, Layout, ON_ICE, ON_ICE_DIM, PANEL, PLATE, SAIRA, SAIRA_TITLE, TEXT, clock_time,
+    close_button,
     home::{heading, start_line},
     layout::SheetViewport,
 };
@@ -37,8 +37,6 @@ const CHIP_GAP: f32 = 10.;
 const CLOSE: [f32; 4] = [-78., 30., 48., 48.];
 /// A Follow row's height, where a touch profile does not need it taller.
 const FOLLOW_HEIGHT: f32 = 64.;
-/// The least a Follow row is tall on a touch profile, in logical pixels.
-const FOLLOW_TOUCH_PX: f32 = 48.;
 /// A dimmed line in the list: two lines of [`dim_line`]'s text, as far as
 /// it wraps.
 const DIM_LINE_HEIGHT: f32 = 52.;
@@ -152,14 +150,6 @@ fn entry_height(row_width: f32, entry: &Entry) -> f32 {
         })
 }
 
-/// A Follow row's height: at least [`FOLLOW_TOUCH_PX`] on a touch profile.
-fn follow_height(layout: Layout) -> f32 {
-    match layout.profile.pointer() {
-        Some(Pointer::Coarse) => FOLLOW_HEIGHT.max(FOLLOW_TOUCH_PX / layout.unit),
-        _ => FOLLOW_HEIGHT,
-    }
-}
-
 /// What the sheet's list holds, top to bottom.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Item {
@@ -176,7 +166,7 @@ enum Item {
 /// revealing focus all read this.
 fn spans(layout: Layout, card: &EventCard, follows: &SheetFollows) -> Vec<(Item, Range<f32>)> {
     let row_width = row_width(layout);
-    let follow = follow_height(layout);
+    let follow = layout.touch_row(FOLLOW_HEIGHT);
     let items = (0..follows.rows().len())
         .map(|slot| (Item::Follow(slot), follow))
         .chain(

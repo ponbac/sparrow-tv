@@ -96,6 +96,14 @@ pub(super) struct PlaybackUi {
 
 #[cfg(test)]
 impl PlaybackUi {
+    /// How many times the surface tried to send a command like `command`.
+    pub(super) fn attempts(&self, command: &Command) -> usize {
+        let command = std::mem::discriminant(command);
+        (self.attempted.borrow().iter())
+            .filter(|sent| **sent == command)
+            .count()
+    }
+
     /// Whether the surface tried to send a command like `command`.
     pub(super) fn attempted(&self, command: &Command) -> bool {
         self.attempted
@@ -874,9 +882,11 @@ impl GuideSurface {
             self.playback.dock_focus = false;
         }
         if entering {
-            // Fullscreen hides the Carrier sheet: it closes rather than keep
-            // the keys under the picture.
+            // Fullscreen hides the Carrier sheet and the list of Follows:
+            // they close rather than keep the keys under the picture. The
+            // Sources sheet under the list keeps them, as any sheet does.
             self.home.close_chooser();
+            self.close_follows(cx);
             self.playback.dock_focus = false;
             self.playback.controls_visible = false;
             self.playback.control = None;
@@ -1591,8 +1601,21 @@ impl GuideSurface {
     }
 
     /// Band controls take pointer presses directly; the band is never cached.
-    pub(super) fn player_pointer(&self, cx: &Context<Self>) -> Option<PlayerPointer> {
+    /// `screen_drawn` is whether this frame draws the screen and its sheets
+    /// beside the player, which a frame of the fullscreen picture's exit
+    /// does not.
+    pub(super) fn player_pointer(
+        &self,
+        screen_drawn: bool,
+        cx: &Context<Self>,
+    ) -> Option<PlayerPointer> {
         if self.host.form_factor() == crate::FormFactor::Television {
+            return None;
+        }
+        // A sheet drawn in this frame takes every press outside it as its
+        // scrim, the player's controls beside it on a phone included, so
+        // they take none. A sheet not drawn yet leaves them the press.
+        if screen_drawn && self.pointer_layer().is_sheet() {
             return None;
         }
         let view = cx.weak_entity();

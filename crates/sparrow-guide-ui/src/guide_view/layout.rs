@@ -671,7 +671,21 @@ impl Layout {
     pub(crate) fn sheet_width(self) -> f32 {
         self.m.sheet_width.min(self.width)
     }
+
+    /// A row a finger presses, `height` layout units tall where the
+    /// pointer is not a finger, and at least [`TOUCH_ROW_PX`] logical
+    /// pixels where it is.
+    pub(super) fn touch_row(self, height: f32) -> f32 {
+        match self.profile.pointer() {
+            Some(Pointer::Coarse) => height.max(TOUCH_ROW_PX / self.unit),
+            _ => height,
+        }
+    }
 }
+
+/// The least a row a finger presses is tall on a touch profile, in
+/// logical pixels.
+const TOUCH_ROW_PX: f32 = 48.;
 
 /// Whether a point lies inside an x, y, width and height rectangle.
 pub(crate) fn contains([x, y, width, height]: [f32; 4], [px, py]: [f32; 2]) -> bool {
@@ -707,6 +721,12 @@ impl SheetViewport {
 
     pub(in super::super) fn follow_focus(&mut self) {
         self.follow_focus = true;
+    }
+
+    /// Keeps the list where it is drawn, as for a press on what is drawn
+    /// there: the next key reveals focus again.
+    pub(in super::super) fn hold(&mut self) {
+        self.follow_focus = false;
     }
 
     /// Whether focus is to be revealed: not after the wheel moved the list.

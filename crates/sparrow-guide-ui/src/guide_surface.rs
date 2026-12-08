@@ -43,6 +43,7 @@ use crate::{
 mod follows_list_tests;
 #[cfg(test)]
 mod follows_tests;
+mod follows_ui;
 mod home_ui;
 mod hub_flow;
 mod input;
@@ -363,6 +364,7 @@ pub struct GuideSurface {
     screen: GuideScreen,
     home: HomeScreen,
     carrier_viewport: guide_view::SheetViewport,
+    follows_viewport: guide_view::SheetViewport,
     focus: FocusHandle,
     group_slide: guide_view::GroupSlide,
     arrival: guide_view::arrival::Arrival,
@@ -677,6 +679,7 @@ impl GuideSurface {
             screen,
             home,
             carrier_viewport: Default::default(),
+            follows_viewport: Default::default(),
             focus,
             group_slide: Default::default(),
             arrival: Default::default(),
@@ -1189,8 +1192,10 @@ impl GuideSurface {
         self.group_viewport.follow_focus();
         self.search_viewport.follow_focus();
         self.carrier_viewport.follow_focus();
+        self.follows_viewport.follow_focus();
         match self.top_layer() {
             Layer::Setup => return self.setup_key(key, window, cx),
+            Layer::Follows => return self.follows_key(key, cx),
             Layer::Sources => return self.source_key(key, window, cx),
             Layer::Search => {
                 let effect = self.search.key(key);
@@ -2121,10 +2126,13 @@ impl Render for GuideSurface {
             !cx.reduce_motion(),
             window,
         );
+        // The screen and its sheets fade out under the fullscreen picture and
+        // are not drawn at all once it covers them.
+        let opacity = (1. - frame.fullscreen * 1.45).max(0.);
         let player = self.playback.render(
             window,
             layout,
-            self.player_pointer(cx),
+            self.player_pointer(opacity > 0., cx),
             minute,
             cx.reduce_motion(),
             frame,
@@ -2137,7 +2145,6 @@ impl Render for GuideSurface {
             .playback
             .ambient
             .layer(window, layout, picture, cx.reduce_motion());
-        let opacity = (1. - frame.fullscreen * 1.45).max(0.);
         if opacity == 0. {
             if frame.fullscreen >= 1. {
                 self.arrival.leave();
@@ -2302,6 +2309,10 @@ impl Render for GuideSurface {
                     )
                     .children(
                         self.sources_sheet(window)
+                            .map(|sheet| in_area(sheet_area, sheet)),
+                    )
+                    .children(
+                        self.follows_sheet(window)
                             .map(|sheet| in_area(sheet_area, sheet)),
                     )
                     .children(search.map(|search| in_area(sheet_area, search)))

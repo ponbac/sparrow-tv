@@ -100,12 +100,13 @@ pub(crate) enum PlayerClick {
 pub(crate) type PlayerPointer = Rc<dyn Fn(PlayerClick, &mut Window, &mut App)>;
 
 fn clickable(element: Div, pointer: Option<&PlayerPointer>, click: PlayerClick) -> Div {
+    // Selected also while it takes no press, so a test finds what is drawn.
+    let element = element.debug_selector(move || format!("{click:?}"));
     let Some(pointer) = pointer else {
         return element;
     };
     let pointer = Rc::clone(pointer);
     element
-        .debug_selector(|| format!("{click:?}"))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
