@@ -17,17 +17,18 @@ const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
 const HISTORY_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
 const HISTORY_ROW_Y: f32 = HISTORY_HEADING_Y + 38.;
-/// What Clear promises while sharing is on, under the control: up to
-/// three lines, as on a phone.
-const HISTORY_LINE_HEIGHT: f32 = 78.;
+/// What Clear promises while sharing is on, under the control: up to four
+/// lines, which it takes on a narrow tablet and the smallest desktop.
+const HISTORY_LINE_HEIGHT: f32 = 104.;
 /// Clear's line, while Watch History is shared, sits under Clear; the rows
 /// below move by as much.
 const HISTORY_LINE_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + 6.;
 /// From the Hub heading to its status line.
 const HUB_STATUS_OFFSET: f32 = 38.;
 const HUB_STATUS_HEIGHT: f32 = 52.;
-/// What sharing watch history does, or how it stands: up to three lines.
-const SHARE_LINE_HEIGHT: f32 = 78.;
+/// What sharing watch history does, or how it stands: up to four lines,
+/// which the longest takes on a narrow tablet and the smallest desktop.
+const SHARE_LINE_HEIGHT: f32 = 104.;
 /// The sheet's notes (the Hub's status, the lines under Share watch
 /// history and Clear, why a Save failed): their text size, line height and
 /// weight, in Saira.
