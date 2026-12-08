@@ -133,12 +133,62 @@ pub struct FollowsToSend {
 }
 
 impl FollowsToSend {
-    pub fn records(&self) -> &[Follow] {
+    #[cfg(test)]
+    pub(crate) fn records(&self) -> &[Follow] {
         &self.records
     }
 
     pub const fn counts(&self) -> HubCounts {
         self.counts
+    }
+
+    /// The records in order, packed into batches of at most `items`
+    /// records whose items, as [`Follow::hub_item`] writes them and joined
+    /// by commas, take at most `bytes`. A batch's first record always
+    /// fits. Nothing to post is no batch.
+    pub fn into_batches(self, items: usize, bytes: usize) -> Vec<FollowsBatch> {
+        let mut batches: Vec<FollowsBatch> = Vec::new();
+        let mut used = 0;
+        for record in self.records {
+            let item = record.hub_item();
+            let fits = batches
+                .last()
+                .is_some_and(|batch| batch.records.len() < items && used + 1 + item.len() <= bytes);
+            if fits && let Some(batch) = batches.last_mut() {
+                used += 1 + item.len();
+                batch.records.push(record);
+                batch.items.push(item);
+            } else {
+                used = item.len();
+                batches.push(FollowsBatch {
+                    records: vec![record],
+                    items: vec![item],
+                });
+            }
+        }
+        batches
+    }
+}
+
+/// Records posted together, taken from one durable `prepare`: only
+/// [`FollowsToSend::into_batches`] makes one, so a reply is only ever
+/// taken in against what was written before it was sent. `Debug` shows
+/// how many, never text.
+pub struct FollowsBatch {
+    records: Vec<Follow>,
+    items: Vec<String>,
+}
+
+impl FollowsBatch {
+    /// Each record as an item of the POST, in order.
+    pub fn items(&self) -> &[String] {
+        &self.items
+    }
+}
+
+impl std::fmt::Debug for FollowsBatch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "FollowsBatch({} records)", self.records.len())
     }
 }
 
@@ -159,6 +209,10 @@ pub enum AcknowledgedFollows {
 
 pub(crate) struct FollowsStore {
     state: watch::Sender<FollowsState>,
+    /// How many edits the viewer made in this run that changed Follows.
+    /// The Hub's writes never count, so a reader can tell a press from the
+    /// Hub's answer.
+    edits: watch::Sender<u64>,
     /// Serializes the load and the edits; each runs on the blocking pool.
     pub(crate) mutation: Arc<Mutex<()>>,
     /// Whether the file on disk may not survive a crash: from the load,
@@ -173,6 +227,7 @@ impl FollowsStore {
     pub(crate) fn new() -> Self {
         Self {
             state: watch::channel(FollowsState::Loading).0,
+            edits: watch::channel(0).0,
             mutation: Arc::new(Mutex::new(())),
             uncertain: AtomicBool::new(true),
         }
@@ -180,6 +235,10 @@ impl FollowsStore {
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<FollowsState> {
         self.state.subscribe()
+    }
+
+    pub(crate) fn subscribe_edits(&self) -> watch::Receiver<u64> {
+        self.edits.subscribe()
     }
 
     pub(crate) fn state(&self) -> FollowsState {
@@ -233,7 +292,11 @@ impl FollowsStore {
         if !follows.set(target, want, now)? {
             return Ok(self.confirm(root, sync));
         }
-        self.write(root, follows, sync)
+        let written = self.write(root, follows, sync)?;
+        // Counted after the publication, so whoever sees the count finds
+        // the Follows it counts.
+        self.edits.send_modify(|edits| *edits += 1);
+        Ok(written)
     }
 
     /// Merges the Hub's list into the Follows as they are now, and writes
@@ -282,7 +345,7 @@ impl FollowsStore {
     pub(crate) fn acknowledge(
         &self,
         root: &Path,
-        sent: &[Follow],
+        sent: &FollowsBatch,
         stored: &[HubFollow],
         still: impl FnOnce() -> bool,
     ) -> Result<AcknowledgedFollows, FollowsError> {
@@ -292,7 +355,7 @@ impl FollowsStore {
     fn acknowledge_with_directory_sync(
         &self,
         root: &Path,
-        sent: &[Follow],
+        sent: &FollowsBatch,
         stored: &[HubFollow],
         still: impl FnOnce() -> bool,
         sync: SyncDirectory,
@@ -302,7 +365,7 @@ impl FollowsStore {
                 clippy::disallowed_methods,
                 reason = "the store's own reply, under its lock and with its durability check"
             )]
-            let reply = follows.acknowledge(sent, stored);
+            let reply = follows.acknowledge(&sent.records, stored);
             (reply.is_ok_and(|reply| reply.changed), reply)
         })?;
         Ok(match done {

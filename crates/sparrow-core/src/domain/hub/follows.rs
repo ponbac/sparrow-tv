@@ -448,6 +448,19 @@ impl Follows {
         self.active_keys(Kind::Phrase)
     }
 
+    /// The team and title records a Hub has yet to hold as they are: never
+    /// offered, or pending.
+    pub fn waiting(&self) -> usize {
+        (self.records.iter())
+            .filter(|record| {
+                record.identity.kind.sent()
+                    && record
+                        .offer
+                        .is_none_or(|offer| offer.mark == HubMark::Pending)
+            })
+            .count()
+    }
+
     /// Whether the Follow with `target`'s identity is followed: a target
     /// with no record, or with a tombstone, is not.
     pub fn is_active(&self, target: &FollowTarget) -> bool {

@@ -1,6 +1,6 @@
 //! How a device's Follows meet the Hub's: the order in which the Hub picks
-//! one version of a Follow over another, and what an item of the Hub's
-//! list is to this device.
+//! one version of a Follow over another, what an item of the Hub's list is
+//! to this device, and what a Follow is on the wire.
 //!
 //! Only the merge in this module tree decides which version wins, so the
 //! order and the views it takes are private to it.
@@ -10,6 +10,7 @@ use std::{
     fmt::{self, Debug, Formatter},
 };
 
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{
@@ -77,6 +78,44 @@ impl Follow {
             FollowTarget::Sport(id) => id.as_str(),
             FollowTarget::Channel { name, .. } => name.as_str(),
         }
+    }
+}
+
+/// One Follow as an item of a POST to the Hub: the one place this device
+/// spells the Hub's fields, beside [`read_fields`], which reads them back.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFollow<'a> {
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<&'a str>,
+    value: &'a str,
+    state: &'static str,
+    revision: u64,
+    updated_at: &'a str,
+}
+
+impl Follow {
+    /// This Follow as one item of a POST to the Hub, as JSON text.
+    pub fn hub_item(&self) -> String {
+        let (kind, group) = match &self.target {
+            FollowTarget::Team(_) => ("team", None),
+            FollowTarget::Phrase(_) => ("phrase", None),
+            FollowTarget::Sport(_) => ("sport", None),
+            FollowTarget::Channel { group, .. } => ("channel", Some(group.as_str())),
+        };
+        let item = WireFollow {
+            kind,
+            group,
+            value: self.value(),
+            state: match self.state() {
+                FollowState::Active => "active",
+                FollowState::Removed => "removed",
+            },
+            revision: self.revision().get(),
+            updated_at: self.updated_at.as_str(),
+        };
+        serde_json::to_string(&item).expect("strings and an integer serialize")
     }
 }
 

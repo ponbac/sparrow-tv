@@ -514,6 +514,17 @@ fn echo(send: &FollowsToSend) -> Vec<HubFollow> {
     send.records().iter().map(item).collect()
 }
 
+/// `records` in one batch, as `prepare` would hand them out.
+fn batch(records: Vec<Follow>) -> FollowsBatch {
+    let send = FollowsToSend {
+        records,
+        counts: HubCounts::default(),
+    };
+    let mut batches = send.into_batches(usize::MAX, usize::MAX);
+    assert_eq!(batches.len(), 1);
+    batches.remove(0)
+}
+
 #[test]
 fn prepare_writes_the_merge_and_returns_what_to_send_as_written() {
     let root = TempDir::new().unwrap();
@@ -540,9 +551,9 @@ fn acknowledge_writes_what_the_hub_stored() {
     let store = seeded(root.path(), &hub_records());
     let send = durable(store.prepare(root.path(), &[], still));
     let stored = echo(&send);
-    let sent = send.records();
+    let sent = batch(send.records().to_vec());
     assert_eq!(
-        acknowledged(store.acknowledge(root.path(), sent, &stored, still)),
+        acknowledged(store.acknowledge(root.path(), &sent, &stored, still)),
         (applied(true), Durability::Durable)
     );
     let on_disk = ready(&loaded(root.path()));
@@ -559,7 +570,7 @@ fn acknowledge_writes_what_the_hub_stored() {
     // A reply that does not answer what was sent changes nothing.
     let before = fs::read(root.path().join(FOLLOWS_FILE)).unwrap();
     let published = ready(&store);
-    let (reply, _) = acknowledged(store.acknowledge(root.path(), sent, &stored[..1], still));
+    let (reply, _) = acknowledged(store.acknowledge(root.path(), &sent, &stored[..1], still));
     assert_eq!(reply, Err(ReplyMismatch));
     assert_eq!(fs::read(root.path().join(FOLLOWS_FILE)).unwrap(), before);
     assert!(Arc::ptr_eq(&ready(&store), &published));
@@ -586,14 +597,14 @@ fn a_write_withdrawn_by_its_check_writes_and_publishes_nothing() {
         store.prepare(root.path(), &[item(&gamma)], withdrawn()),
         Ok(PreparedFollows::Withdrawn)
     ));
-    let sent = vec![record(
-        team("Beta FC"),
-        FollowState::Removed,
-        3,
-        HubMark::Pending,
-    )];
+    let beta = record(team("Beta FC"), FollowState::Removed, 3, HubMark::Pending);
     assert_eq!(
-        store.acknowledge(root.path(), &sent, &[item(&sent[0])], withdrawn()),
+        store.acknowledge(
+            root.path(),
+            &batch(vec![beta.clone()]),
+            &[item(&beta)],
+            withdrawn()
+        ),
         Ok(AcknowledgedFollows::Withdrawn)
     );
     assert_eq!(asked.load(Ordering::Relaxed), 2, "asked once per write");
@@ -691,7 +702,7 @@ fn a_write_whose_sync_failed_gives_nothing_to_post_until_a_later_sync() {
     assert_eq!(
         acknowledged(store.acknowledge_with_directory_sync(
             root.path(),
-            &pending,
+            &batch(pending.clone()),
             &[],
             still,
             failing,
@@ -739,15 +750,15 @@ fn a_hub_write_that_fails_changes_nothing() {
     );
     assert!(Arc::ptr_eq(&ready(&store), &published));
     assert_eq!(fs::read(root.path().join(FOLLOWS_FILE)).unwrap(), before);
-    let sent = vec![record(
-        team("Beta FC"),
-        FollowState::Removed,
-        3,
-        HubMark::Pending,
-    )];
+    let beta = record(team("Beta FC"), FollowState::Removed, 3, HubMark::Pending);
     assert_eq!(
         store
-            .acknowledge(root.path(), &sent, &[item(&sent[0])], still)
+            .acknowledge(
+                root.path(),
+                &batch(vec![beta.clone()]),
+                &[item(&beta)],
+                still
+            )
             .map(|_| ()),
         Err(FollowsError::Unavailable)
     );
@@ -781,10 +792,76 @@ fn a_file_written_by_both_hub_writes_reads_back() {
     let pulled = record(phrase("Orbit Play"), FollowState::Active, 7, HubMark::Held);
     let send = durable(store.prepare(root.path(), &[item(&pulled)], still));
     assert!(!send.records().is_empty());
-    let (reply, _) =
-        acknowledged(store.acknowledge(root.path(), send.records(), &echo(&send), still));
+    let stored = echo(&send);
+    let sent = batch(send.records().to_vec());
+    let (reply, _) = acknowledged(store.acknowledge(root.path(), &sent, &stored, still));
     assert_eq!(reply, applied(true));
     let reread = loaded(root.path());
     assert_eq!(ready(&reread), ready(&store));
     assert_eq!(ready(&reread).records().len(), kept.records().len() + 1);
+}
+
+/// Batches take the records in order, as many as fit by count and by the
+/// bytes of their items joined by commas, and the first of a batch always
+/// fits.
+#[test]
+fn what_to_send_is_packed_in_order_by_count_and_by_bytes() {
+    let records: Vec<Follow> = (0..5)
+        .map(|n| {
+            record(
+                team(&format!("Team {n}")),
+                FollowState::Active,
+                2,
+                HubMark::Pending,
+            )
+        })
+        .collect();
+    let item = records[0].hub_item().len();
+    let send = |records: &[Follow]| FollowsToSend {
+        records: records.to_vec(),
+        counts: HubCounts::default(),
+    };
+    let sizes = |batches: Vec<FollowsBatch>| -> Vec<usize> {
+        batches.iter().map(|batch| batch.items().len()).collect()
+    };
+    assert_eq!(sizes(send(&records).into_batches(2, usize::MAX)), [2, 2, 1]);
+    assert_eq!(sizes(send(&records).into_batches(5, 3 * item + 2)), [3, 2]);
+    assert_eq!(
+        sizes(send(&records).into_batches(5, 3 * item + 1)),
+        [2, 2, 1]
+    );
+    assert_eq!(sizes(send(&records).into_batches(5, 1)), [1, 1, 1, 1, 1]);
+    assert!(send(&[]).into_batches(5, 1).is_empty());
+    let batches = send(&records).into_batches(2, usize::MAX);
+    let items: Vec<&String> = batches.iter().flat_map(FollowsBatch::items).collect();
+    let written: Vec<String> = records.iter().map(Follow::hub_item).collect();
+    assert_eq!(items, written.iter().collect::<Vec<_>>());
+    assert_eq!(format!("{:?}", batches[0]), "FollowsBatch(2 records)");
+}
+
+/// Only the viewer's edits count, once published; the Hub's writes and an
+/// edit that changes nothing do not.
+#[test]
+fn only_an_edit_that_changes_follows_is_counted() {
+    let root = TempDir::new().unwrap();
+    let store = seeded(root.path(), &hub_records());
+    let edits = store.subscribe_edits();
+    let mut follows = store.subscribe();
+    follows.borrow_and_update();
+    let gamma = || store.set(root.path(), &team("Gamma FC"), FollowState::Active, now());
+    assert_eq!(gamma(), Ok(Durability::Durable));
+    assert_eq!(*edits.borrow(), 1);
+    assert!(follows.has_changed().unwrap());
+    assert_eq!(gamma(), Ok(Durability::Durable));
+    assert_eq!(*edits.borrow(), 1, "nothing changed");
+    let send = durable(store.prepare(root.path(), &[], still));
+    let stored = echo(&send);
+    let (reply, _) = acknowledged(store.acknowledge(
+        root.path(),
+        &batch(send.records().to_vec()),
+        &stored,
+        still,
+    ));
+    assert_eq!(reply, applied(true));
+    assert_eq!(*edits.borrow(), 1, "the Hub's writes are not edits");
 }

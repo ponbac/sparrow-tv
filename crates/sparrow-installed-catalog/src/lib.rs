@@ -18,8 +18,8 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use sparrow_core::{
-    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError, Follow,
-    FollowState, FollowTarget, HubFollow, SourceConfiguration, SparrowCore, SystemClock,
+    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError, FollowState,
+    FollowTarget, HubFollow, SourceConfiguration, SparrowCore, SystemClock,
 };
 use sparrow_snapshot_store::{AtomicFileSnapshotStore, InstanceLock, InstanceLockError};
 use sparrow_source_http::HttpSourceAccess;
@@ -27,7 +27,7 @@ use tokio::{runtime::Handle, sync::Mutex};
 
 pub use config_store::{ConfigurationStoreError, SavedSourceLocations, ensure_private_directory};
 pub use follows::{
-    AcknowledgedFollows, FollowsError, FollowsState, FollowsToSend, PreparedFollows,
+    AcknowledgedFollows, FollowsBatch, FollowsError, FollowsState, FollowsToSend, PreparedFollows,
 };
 pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
@@ -245,6 +245,13 @@ impl InstalledCatalog {
         self.follows.subscribe()
     }
 
+    /// Counts the edits [`Self::set_follow`] made that changed Follows in
+    /// this run, each counted once its Follows are published. Writes of
+    /// what the Hub answers are not counted.
+    pub fn subscribe_follow_edits(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.follows.subscribe_edits()
+    }
+
     /// Follows as last published.
     pub fn follows(&self) -> FollowsState {
         self.follows.state()
@@ -285,11 +292,10 @@ impl InstalledCatalog {
     }
 
     /// Takes in the Hub's reply to a POST of `sent`, one write at a time,
-    /// as [`Self::prepare_hub_follows`] does. `sent` is the batch posted,
-    /// taken from [`FollowsToSend::records`].
+    /// as [`Self::prepare_hub_follows`] does.
     pub async fn acknowledge_hub_follows(
         self: &Arc<Self>,
-        sent: Vec<Follow>,
+        sent: FollowsBatch,
         stored: Vec<HubFollow>,
         still: impl FnOnce() -> bool + Send + 'static,
     ) -> Result<AcknowledgedFollows, FollowsError> {
