@@ -638,6 +638,25 @@ async fn a_match_listed_from_its_pre_show_to_kickoff_is_one_event_starting_at_ki
 }
 
 #[tokio::test]
+async fn two_listings_with_two_sides_join_75_minutes_apart_and_not_76() {
+    let listed = |start: &str| {
+        (
+            "XYZ Stream SE",
+            format!("{start} Alpha ‧ Beta Stream SE 5/12 XYZSE"),
+        )
+    };
+    for (later, events) in [("19:15", 1), ("19:16", 2)] {
+        let rows = [listed("18:00"), listed(later)];
+        let rows: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|(group, name)| (*group, name.as_str()))
+            .collect();
+        let core = events_core(&playlist(&rows), VALIDATED_AT).await;
+        assert_eq!(all_events(&core).len(), events, "18:00 and {later}");
+    }
+}
+
+#[tokio::test]
 async fn a_merged_event_never_spans_more_than_its_bound() {
     // The bound is measured from an Event's earliest listing. 12:08 is
     // within ten minutes of both 12:00 and 12:16, which are not within ten
@@ -1153,7 +1172,7 @@ async fn a_listing_with_another_match_text_never_changes_an_event() {
             "12:00 Home VS Ash",
             "12:00 Home VS Ash U17",
             "12:15 Home VS Ash U19",
-            "13:30 Home VS Ash U17",
+            "13:16 Home VS Ash U17",
         ]
         .iter()
         .chain(extra)
@@ -1163,7 +1182,7 @@ async fn a_listing_with_another_match_text_never_changes_an_event() {
         rows
     };
     let before = noon(&[]);
-    let after = noon(&["13:30 Home VS Ash"]);
+    let after = noon(&["13:16 Home VS Ash"]);
     let before = event_contents(
         &events_core(&core_of(&before.iter().collect::<Vec<_>>()), VALIDATED_AT).await,
     );

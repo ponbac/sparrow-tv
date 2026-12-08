@@ -339,7 +339,10 @@ impl Debug for EventCard {
 /// The default member. With `now`, only members already started count, or
 /// else those within [`EARLY_OPEN`]; without it every member does. The
 /// entry on the most watched service wins, then the highest quality, a
-/// member without one lowest; ties go to catalog order.
+/// member without one lowest; ties go to catalog order. A started feed is
+/// known to play and one about to open may still refuse, so a running
+/// pre-show wins over the most watched service opening for kickoff, though
+/// the card shows the later start.
 fn choose(entries: &[Entry], affinity: &Affinity, now: Option<DateTime<Utc>>) -> Option<Place> {
     let within = |limit: Option<DateTime<Utc>>| {
         entries

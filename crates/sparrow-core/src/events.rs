@@ -41,7 +41,11 @@ const EVENT_KEY_DOMAIN: &[u8] = b"sparrow-event-key-v4\0";
 /// match spans an hour. Listings of the same two sides that are different
 /// Contests, such as a youth fixture of the same clubs or another leg, are
 /// hours or days apart. Seventy-five minutes takes an hour's pre-show with a
-/// quarter of an hour to spare and stays far below those gaps.
+/// quarter of an hour to spare and stays far below those gaps. Accepted: the
+/// same two sides meeting twice within it, as in a short-format
+/// doubleheader, become one Event. Holding apart listings on one service was
+/// considered and rejected, since one service lists both a pre-show and the
+/// kickoff of one match.
 pub(crate) const SIDED_START_SPREAD: Duration = Duration::minutes(75);
 /// A title alone is a weaker signal, so its starts must nearly agree.
 const TITLE_START_SPREAD: Duration = Duration::minutes(10);
@@ -418,11 +422,12 @@ fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
 }
 
 /// Builds one Event from its listings, in start order. Its start is the
-/// latest, the best estimate of when the Contest starts: a listing joins an
-/// Event only within a bound that exists for pre-shows, so every earlier
-/// start is one. Its key takes the earliest, the start the bound is
-/// measured from. It shows the title and sides of the listing with the
-/// shortest title, which never feed matching or the key.
+/// latest, the best estimate of when the Contest starts: a listing with two
+/// sides joins only within a bound that exists for pre-shows, so its
+/// earlier starts are pre-shows, and a title's listings differ by minutes
+/// at most, as clocks that disagree do. Its key takes the earliest, the
+/// start the bound is measured from. It shows the title and sides of the
+/// listing with the shortest title, which never feed matching or the key.
 fn event_record(candidates: &[Candidate], cluster: &[usize]) -> EventRecord {
     let earliest = &candidates[cluster[0]];
     let latest = &candidates[cluster[cluster.len() - 1]];

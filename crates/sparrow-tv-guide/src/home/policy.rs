@@ -8,7 +8,8 @@ use sparrow_core::HubBackoff;
 /// How long after its start an Event with two sides stays on Home. A
 /// listing states a start and no end, and an Event's start is its kickoff
 /// as best its listings tell it; three hours covers a match with extra time
-/// and penalties.
+/// and penalties, and the build-up before it when its only listing is a
+/// pre-show's.
 pub const SIDED_SHOWN_FOR: TimeDelta = TimeDelta::hours(3);
 /// How long after its start an Event with a title alone stays on Home. A
 /// titled listing, such as a race or a show, is usually shorter than a
