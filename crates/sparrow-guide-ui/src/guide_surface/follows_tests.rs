@@ -1045,10 +1045,11 @@ fn assert_time_fits(
     assert!(time.right() <= end, "{size:?} {time:?}");
 }
 
-/// Alpha against Beta, started, on one service: Activate on its card
-/// tunes at once, with no sheet.
+/// Alpha against Delta, started, on one service: Activate on its card
+/// tunes at once, with no sheet. No match of [`matches`] has its sides, so
+/// beside them it stays its own Event.
 fn started() -> Vec<(String, String)> {
-    vec![(ORBIT.to_owned(), event("Alpha FC", "Beta FC", -10))]
+    vec![(ORBIT.to_owned(), event("Alpha FC", "Delta FC", -10))]
 }
 
 const STARTED: HomeFocus = HomeFocus::Card {

@@ -1741,7 +1741,7 @@ mod watch_history_end_to_end {
     use super::*;
 
     /// Serves one invented playlist once on loopback.
-    fn serve_playlist(body: &'static [u8]) -> (String, std::thread::JoinHandle<()>) {
+    fn serve_playlist(body: String) -> (String, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -1753,35 +1753,50 @@ mod watch_history_end_to_end {
                 body.len()
             );
             stream.write_all(head.as_bytes()).unwrap();
-            stream.write_all(body).unwrap();
+            stream.write_all(body.as_bytes()).unwrap();
         });
         (format!("http://{address}/catalog.m3u"), server)
     }
 
     /// An installed catalog of one invented Channel, `Fjord Sport HD`.
     async fn fjord_catalog(data: &std::path::Path) -> (Arc<InstalledCatalog>, ChannelSummary) {
+        let (catalog, channels) =
+            catalog_of(data, &[("Fjordline", "Fjord Sport HD".to_owned())]).await;
+        (catalog, channels[0].clone())
+    }
+
+    /// An installed catalog of `channels`, each a Channel Group and a name,
+    /// and its Channels in catalog order.
+    async fn catalog_of(
+        data: &std::path::Path,
+        channels: &[(&str, String)],
+    ) -> (Arc<InstalledCatalog>, Vec<ChannelSummary>) {
         let catalog = InstalledCatalog::prepare(data)
             .unwrap()
             .finish_open()
             .await
             .unwrap();
-        let (location, server) = serve_playlist(
-            b"#EXTM3U\n#EXTINF:-1 group-title=\"Fjordline\",Fjord Sport HD\nhttps://media.fixture.invalid/fjord-sport\n",
-        );
+        let mut playlist = String::from("#EXTM3U\n");
+        for (index, (group, name)) in channels.iter().enumerate() {
+            playlist.push_str(&format!(
+                "#EXTINF:-1 group-title=\"{group}\",{name}\nhttps://media.fixture.invalid/{index}\n"
+            ));
+        }
+        let (location, server) = serve_playlist(playlist);
         catalog
             .replace_configuration(SourceConfigurationUpdate::parse(location, None).unwrap())
             .await
             .unwrap();
         server.join().unwrap();
-        let channel = catalog
+        let listed = catalog
             .core()
             .list_channels(ChannelQuery::all(PageRequest::first(
-                PageLimit::new(1).unwrap(),
+                PageLimit::new(PageLimit::MAX).unwrap(),
             )))
             .unwrap()
-            .items()[0]
-            .clone();
-        (catalog, channel)
+            .items()
+            .to_vec();
+        (catalog, listed)
     }
 
     fn noon() -> chrono::DateTime<chrono::Utc> {
@@ -1875,6 +1890,44 @@ mod watch_history_end_to_end {
         assert_eq!(catalog.watch_history().records().len(), 1);
 
         // The recorder ends once the runner and its owner are gone.
+        drop(runner);
+        assert_eq!(recording.await.unwrap(), Ok(()));
+    }
+
+    /// Watch History records an Event's start, which is its latest
+    /// Carrier's, even for a viewing of a Carrier that started earlier.
+    #[tokio::test]
+    async fn a_viewing_of_a_pre_show_records_the_events_start() {
+        let data = tempfile::TempDir::new().unwrap();
+        let today = chrono::Utc::now().date_naive();
+        let listing = |time: &str| {
+            format!(
+                "NEXT | ALPHA FC VS BETA UNITED | {} {time} UTC | PPV 1",
+                today.format("%a %d %b")
+            )
+        };
+        let (catalog, channels) = catalog_of(
+            data.path(),
+            &[
+                ("Fjordline", listing("10:00")),
+                ("Tideline", listing("10:55")),
+            ],
+        )
+        .await;
+        let pre_show = channels
+            .iter()
+            .find(|channel| channel.name().contains("10:00"))
+            .unwrap();
+        let (runner, recording) = playing(&catalog, pre_show).await;
+        runner.stop().await.unwrap();
+        runner.flush_watch_history().await;
+
+        let stored = read_json(&catalog.private_root().join("watch-history-v1.json"));
+        let kickoff = today.and_hms_opt(10, 55, 0).unwrap().and_utc();
+        assert_eq!(
+            stored["records"][0]["subject"]["startsAt"],
+            kickoff.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+        );
         drop(runner);
         assert_eq!(recording.await.unwrap(), Ok(()));
     }

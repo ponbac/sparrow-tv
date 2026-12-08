@@ -98,20 +98,19 @@ impl Entry {
         self.numbered.then(|| self.members[0].channel.number())
     }
 
-    /// The earliest start among the entry's members.
-    pub fn starts_at(&self) -> DateTime<Utc> {
-        self.members
-            .iter()
-            .map(Member::starts_at)
-            .min()
-            .expect("an entry has a member")
+    /// The start every member shares, or none when their own starts
+    /// differ: an entry whose 4K feed opens later than its HD one has not
+    /// started as a whole when the HD one has.
+    pub fn common_start(&self) -> Option<DateTime<Utc>> {
+        let first = self.members[0].starts_at;
+        (self.members.iter())
+            .all(|member| member.starts_at == first)
+            .then_some(first)
     }
 
     /// Whether the members' own starts differ, so each chip names its own.
     pub fn mixed_starts(&self) -> bool {
-        self.members
-            .iter()
-            .any(|member| member.starts_at != self.members[0].starts_at)
+        self.common_start().is_none()
     }
 
     pub(crate) fn label_key(&self) -> Option<&str> {
@@ -138,12 +137,11 @@ impl Debug for Entry {
 /// An entry and a member within it.
 type Place = (usize, usize);
 
-/// One Event on Home: its text, the earliest start among its visible
-/// Carriers, and those Carriers folded into entries.
+/// One Event on Home: its text, its start, and its visible Carriers folded
+/// into entries.
 #[derive(Clone)]
 pub struct EventCard {
     event: EventSummary,
-    starts_at: DateTime<Utc>,
     entries: Vec<Entry>,
     default: Option<Place>,
     shown: Place,
@@ -201,7 +199,9 @@ impl EventCard {
                     && entry.label_key == entries[index].label_key
             });
         }
-        let starts_at = entries.iter().map(Entry::starts_at).min()?;
+        if entries.is_empty() {
+            return None;
+        }
         let default = choose(&entries, affinity, Some(now));
         let shown = default
             .or_else(|| choose(&entries, affinity, None))
@@ -209,7 +209,6 @@ impl EventCard {
         let sides = event.sides().map(|sides| (sides.home(), sides.away()));
         Some(Self {
             event: event.clone(),
-            starts_at,
             entries,
             default,
             shown,
@@ -256,9 +255,11 @@ impl EventCard {
         self.event.sides().map(|sides| (sides.home(), sides.away()))
     }
 
-    /// The earliest start among the visible Carriers.
+    /// The Event's start, its kickoff as best every listing tells it,
+    /// hidden or not: a hidden listing is still evidence of when the match
+    /// starts. What can be tuned, and from when, is each member's own start.
     pub fn starts_at(&self) -> DateTime<Utc> {
-        self.starts_at
+        self.event.starts_at()
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -338,7 +339,10 @@ impl Debug for EventCard {
 /// The default member. With `now`, only members already started count, or
 /// else those within [`EARLY_OPEN`]; without it every member does. The
 /// entry on the most watched service wins, then the highest quality, a
-/// member without one lowest; ties go to catalog order.
+/// member without one lowest; ties go to catalog order. A started feed is
+/// known to play and one about to open may still refuse, so a running
+/// pre-show wins over the most watched service opening for kickoff, though
+/// the card shows the later start.
 fn choose(entries: &[Entry], affinity: &Affinity, now: Option<DateTime<Utc>>) -> Option<Place> {
     let within = |limit: Option<DateTime<Utc>>| {
         entries

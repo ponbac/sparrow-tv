@@ -34,11 +34,25 @@ use listing::Listing;
 pub(crate) use listing::Shape;
 
 const EVENT_KEY_DOMAIN: &[u8] = b"sparrow-event-key-v4\0";
-/// How far after an Event's earliest start a listing with two sides may
-/// start and still join it: services open with studio pre-shows.
-const SIDED_START_SPREAD: Duration = Duration::minutes(45);
+/// How far after an Event's earliest listing a listing with two sides may
+/// start and still join it. Services open a match's Event Channel with a
+/// studio pre-show of up to about an hour and list the pre-show's start,
+/// while others list a few minutes before kickoff or kickoff itself, so one
+/// match spans an hour. Listings of the same two sides that are different
+/// Contests, such as a youth fixture of the same clubs or another leg, are
+/// hours or days apart. Seventy-five minutes takes an hour's pre-show with a
+/// quarter of an hour to spare and stays far below those gaps. Accepted: the
+/// same two sides meeting twice within it, as in a short-format
+/// doubleheader, become one Event. Holding apart listings on one service was
+/// considered and rejected, since one service lists both a pre-show and the
+/// kickoff of one match.
+pub(crate) const SIDED_START_SPREAD: Duration = Duration::minutes(75);
 /// A title alone is a weaker signal, so its starts must nearly agree.
 const TITLE_START_SPREAD: Duration = Duration::minutes(10);
+const _: () = assert!(
+    TITLE_START_SPREAD.num_seconds() <= SIDED_START_SPREAD.num_seconds(),
+    "EventSummary::MAX_START_SPREAD is the sided bound, so it must be the wider"
+);
 /// First words of a side, or every word of a title, that a provider lists
 /// before the contestants are known.
 const PLACEHOLDER_WORDS: [&str; 5] = ["unknown", "x", "tba", "tbd", "tbc"];
@@ -61,6 +75,7 @@ pub(crate) struct EventRecord {
     pub(crate) key: EventKey,
     pub(crate) title: SharedText,
     pub(crate) sides: Option<EventSides>,
+    /// The latest start among its Carriers.
     pub(crate) starts_at: DateTime<Utc>,
     /// The Channels that carry the Event, in Channel Catalog order.
     pub(crate) carriers: Box<[CarrierRecord]>,
@@ -251,7 +266,7 @@ impl Candidate {
         })
     }
 
-    /// How far after an Event's earliest start this listing may start.
+    /// How far after an Event's earliest listing this listing may start.
     fn spread(&self) -> Duration {
         if self.sides.is_some() {
             SIDED_START_SPREAD
@@ -375,7 +390,7 @@ fn is_placeholder_title(title: &str) -> bool {
 ///
 /// Listings with the same match text are taken in start order. Each joins
 /// the current Event while it starts within the bound of that Event's
-/// earliest start, and opens a new one otherwise. Equal match text is an
+/// earliest listing, and opens a new one otherwise. Equal match text is an
 /// equivalence, so a listing can fit only one Event, and the result depends
 /// on content alone, never on playlist order or on other match texts.
 fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
@@ -406,11 +421,16 @@ fn assemble(candidates: &[Candidate]) -> Vec<EventRecord> {
     records
 }
 
-/// Builds one Event from its listings, the earliest first. Its start is the
-/// earliest. It shows the title and sides of the listing with the shortest
-/// title, which never feed matching or the key.
+/// Builds one Event from its listings, in start order. Its start is the
+/// latest, the best estimate of when the Contest starts: a listing with two
+/// sides joins only within a bound that exists for pre-shows, so its
+/// earlier starts are pre-shows, and a title's listings differ by minutes
+/// at most, as clocks that disagree do. Its key takes the earliest, the
+/// start the bound is measured from. It shows the title and sides of the
+/// listing with the shortest title, which never feed matching or the key.
 fn event_record(candidates: &[Candidate], cluster: &[usize]) -> EventRecord {
     let earliest = &candidates[cluster[0]];
+    let latest = &candidates[cluster[cluster.len() - 1]];
     let shown = cluster
         .iter()
         .map(|position| &candidates[*position])
@@ -451,16 +471,16 @@ fn event_record(candidates: &[Candidate], cluster: &[usize]) -> EventRecord {
                 SharedText::from_owned(away.clone()),
             )
         }),
-        starts_at: earliest.starts_at,
+        starts_at: latest.starts_at,
         carriers: carriers.into_boxed_slice(),
     }
 }
 
-/// An Event key is a function of the Event's match text and earliest start,
-/// and of nothing else, so no other Event can move it. Two Events never share
-/// both. The match text is hashed as its kind and each field length-prefixed,
-/// so no text can imitate a boundary. It is not scoped to a Source
-/// Configuration and is promised only within one device's catalog.
+/// An Event key is a function of the Event's match text and earliest listed
+/// start, and of nothing else, so no other Event can move it. Two Events
+/// never share both. The match text is hashed as its kind and each field
+/// length-prefixed, so no text can imitate a boundary. It is not scoped to a
+/// Source Configuration and is promised only within one device's catalog.
 fn event_key(starts_at: DateTime<Utc>, match_text: &MatchText) -> EventKey {
     let mut hasher = Hasher::new();
     hasher.update(EVENT_KEY_DOMAIN);

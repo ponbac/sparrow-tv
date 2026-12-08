@@ -776,11 +776,12 @@ pub(super) mod tests {
             playback_ui::tests::{RecordingHost, playing_snapshot},
             pointer_ui::HitTarget,
         },
-        guide_view::{CarrierHit, PocketMode},
+        guide_view::{self, CarrierHit, PocketMode},
     };
 
     const ORBIT: &str = "Orbit Play XYZ SE";
     const TIDE: &str = "Tidecast XYZ SE";
+    const PLAIN_EVENTS: &str = "XYZ Events SE";
     const FIRST: HomeFocus = HomeFocus::Card {
         row: HomeRow::NextUp,
         index: 0,
@@ -1247,6 +1248,160 @@ pub(super) mod tests {
         host_event(cx, window, HostEvent::Back);
         assert_eq!(layer(cx, window), Layer::Screen);
         assert_eq!(shown(cx, window), Shown::Home);
+    }
+
+    /// Each Carrier sheet entry's detail line, by Channel Group, at
+    /// `clock`, for the one Event card Home holds.
+    fn entry_lines(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        clock: chrono::DateTime<chrono::FixedOffset>,
+    ) -> Vec<(String, String)> {
+        window
+            .update(cx, |view, _, _| {
+                view.set_clock(clock);
+                let card = (view.home.rows().iter())
+                    .flat_map(|row| row.cards.iter().filter_map(HomeCard::event))
+                    .next()
+                    .expect("the card");
+                (card.entries().iter())
+                    .map(|entry| {
+                        let line = guide_view::carrier_entry_detail(entry, card, clock.to_utc());
+                        (entry.group().to_owned(), line)
+                    })
+                    .collect()
+            })
+            .unwrap()
+    }
+
+    /// Home on one match listed by Channel Group at the given minutes from
+    /// `now`, an optional quality prefix making two listings on one group
+    /// two members of one entry.
+    fn one_match(
+        cx: &mut TestAppContext,
+        now: chrono::DateTime<chrono::FixedOffset>,
+        listings: &[(&str, &str, i64)],
+    ) -> (WindowHandle<GuideSurface>, tempfile::TempDir) {
+        let window = docked(cx, FormFactor::Desktop);
+        window
+            .update(cx, |view, _, _| {
+                view.set_clock(now);
+            })
+            .unwrap();
+        let channels: Vec<(String, String)> = (listings.iter())
+            .map(|&(group, quality, minutes)| {
+                let name = event_at("Alpha FC", "Beta FC", at(now, minutes));
+                (
+                    group.to_owned(),
+                    name.replacen("| ", &format!("| {quality}"), 1),
+                )
+            })
+            .collect();
+        let directory = load_m3u(cx, window, &channels, true);
+        (window, directory)
+    }
+
+    fn at(now: chrono::DateTime<chrono::FixedOffset>, minutes: i64) -> chrono::DateTime<Utc> {
+        now.to_utc() + TimeDelta::minutes(minutes)
+    }
+
+    /// Noon tomorrow, or a time past it: one instant for the fixture and
+    /// the surface's clock, so midnight passing while a test runs changes
+    /// nothing.
+    fn tomorrow_at(hour: u32, minute: u32) -> chrono::DateTime<chrono::FixedOffset> {
+        (chrono::Local::now().date_naive() + chrono::Days::new(1))
+            .and_hms_opt(hour, minute, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap()
+            .fixed_offset()
+    }
+
+    /// A match whose first service opens with a pre-show: the card starts
+    /// at the latest listing, here a 4K feed in the pre-show's own entry,
+    /// and the sheet names the start an earlier entry's members share,
+    /// "Started" once it has and "Starts" before, before the card's start
+    /// and after it. The pre-show's entry, whose feeds start apart, names
+    /// none: its chips name their own. The started pre-show is the member
+    /// the card tunes.
+    #[gpui::test]
+    fn a_carrier_sheet_entry_reads_started_or_starts_by_its_members_start(cx: &mut TestAppContext) {
+        const SOLO: &str = "Solo XYZ SE";
+        let now = tomorrow_at(12, 0);
+        let (window, _catalog) = one_match(
+            cx,
+            now,
+            &[
+                (ORBIT, "HD: ", -30),
+                (ORBIT, "4K: ", 20),
+                (TIDE, "", -10),
+                (SOLO, "", 15),
+            ],
+        );
+        window
+            .update(cx, |view, _, _| {
+                let card = view
+                    .home
+                    .card(HomeRow::NextUp, 0)
+                    .and_then(HomeCard::event)
+                    .expect("the card starts at its latest listing, in Next up");
+                assert_eq!(card.starts_at(), at(now, 20));
+                assert_eq!(card.entries()[0].members().len(), 2);
+                let tunes = card.default_member().unwrap();
+                assert_eq!(tunes.starts_at(), at(now, -30));
+            })
+            .unwrap();
+        let clock = |minutes| guide_view::clock_time(at(now, minutes));
+        let lines =
+            |pairs: [(&str, String); 3]| pairs.map(|(group, line)| (group.to_owned(), line));
+        assert_eq!(
+            entry_lines(cx, window, now),
+            lines([
+                (ORBIT, String::new()),
+                (TIDE, format!("Started {}", clock(-10))),
+                (SOLO, format!("Starts {}", clock(15))),
+            ])
+        );
+        let after_kickoff = now + TimeDelta::minutes(25);
+        assert_eq!(
+            entry_lines(cx, window, after_kickoff),
+            lines([
+                (ORBIT, String::new()),
+                (TIDE, format!("Started {}", clock(-10))),
+                (SOLO, format!("Started {}", clock(15))),
+            ])
+        );
+    }
+
+    /// A pre-show that opens before midnight for a kickoff after it reads
+    /// as started on both sides of midnight, and a later entry's start
+    /// names its day until that day comes.
+    #[gpui::test]
+    fn a_carrier_sheet_entry_reads_right_across_midnight(cx: &mut TestAppContext) {
+        let now = tomorrow_at(23, 40);
+        let (window, _catalog) = one_match(
+            cx,
+            now,
+            &[(ORBIT, "", -10), (TIDE, "", 40), (PLAIN_EVENTS, "", 45)],
+        );
+        let clock = |minutes| guide_view::clock_time(at(now, minutes));
+        assert_eq!(
+            entry_lines(cx, window, now),
+            [
+                (ORBIT.to_owned(), format!("Started {}", clock(-10))),
+                (TIDE.to_owned(), format!("Tomorrow {}", clock(40))),
+                (PLAIN_EVENTS.to_owned(), String::new()),
+            ]
+        );
+        assert_eq!(
+            entry_lines(cx, window, now + TimeDelta::minutes(42)),
+            [
+                (ORBIT.to_owned(), format!("Started {}", clock(-10))),
+                (TIDE.to_owned(), format!("Started {}", clock(40))),
+                (PLAIN_EVENTS.to_owned(), String::new()),
+            ]
+        );
     }
 
     #[gpui::test]
