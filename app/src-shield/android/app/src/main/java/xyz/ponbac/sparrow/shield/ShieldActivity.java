@@ -16,7 +16,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.util.SparseArray;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -32,7 +31,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class ShieldActivity extends Activity implements SurfaceHolder.Callback {
     private static final AtomicLong NEXT_HOST_ID = new AtomicLong(1);
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final SparseArray<RoutedPress> hostPresses = new SparseArray<>();
+    private final HostPresses hostPresses = new HostPresses();
     private long hostId;
     private TvTextEditor editor;
     private SourceDraft sourceDraft;
@@ -122,14 +121,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     protected void onStop() {
         started = false;
         playback.onActivityStopped();
-        // A press held through the stop gets no Up here, and its later Up
-        // continues no press. The surface must not act on it.
-        for (int i = 0; i < hostPresses.size(); i++) {
-            if (hostPresses.valueAt(i).routeToHost()) {
-                nativeHostKey(hostId, hostPresses.keyAt(i), KeyEvent.ACTION_UP, 0, 0, true);
-            }
-        }
-        hostPresses.clear();
+        cancelHostPresses();
         editor.retirePendingRequests();
         editor.cancel();
         nativeCatalogActive(hostId, false);
@@ -158,6 +150,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         activityResumed = false;
         nativeUpdateActivityPaused(hostId);
         playback.setAmbientResumed(false);
+        cancelHostPresses();
         nativePause(hostId);
         super.onPause();
     }
@@ -215,16 +208,30 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     }
 
     @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused) {
+            cancelHostPresses();
+        }
+    }
+
+    // A dialog, an overlay, picture-in-picture, a pause or a stop takes the
+    // keys: a press held then gets its Up elsewhere, or later an Up that is
+    // not its own. The host hears it ended canceled and acts on nothing.
+    private void cancelHostPresses() {
+        for (int code : hostPresses.cancel()) {
+            nativeHostKey(hostId, code, KeyEvent.ACTION_UP, 0, 0, true);
+        }
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
         int action = event.getAction();
         boolean down = action == KeyEvent.ACTION_DOWN;
         boolean up = action == KeyEvent.ACTION_UP;
-        RoutedPress press = hostPresses.get(code);
-        boolean continuesPress = press != null && event.getDownTime() == press.downTime();
-        if (up || (down && !continuesPress)) {
-            hostPresses.remove(code);
-        }
+        HostPresses.Press press = hostPresses.follow(code, down, up, event.getDownTime());
+        boolean continuesPress = press != null;
         // Finish an existing guide press on the route that received its Down.
         if (editor.isOpen() && !(up && continuesPress)) {
             return super.dispatchKeyEvent(event);
@@ -237,14 +244,22 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         // cancels the arrival wherever it is pressed.
         boolean hostKey = isPlaybackKey(code) || isMenuKey(code);
         if ((!down && !up) || !(isGuideKey(code) || (routeToHost && hostKey))) {
+            // Any other key ends a press the host waits on, as a routed one
+            // would; this one still goes where it went.
+            if (down && event.getRepeatCount() == 0) {
+                cancelHostPresses();
+            }
             return super.dispatchKeyEvent(event);
         }
         if (down && !continuesPress) {
-            hostPresses.put(code, new RoutedPress(event.getDownTime(), routeToHost));
+            hostPresses.begin(code, event.getDownTime(), event.getRepeatCount(), routeToHost);
         }
         if (routeToHost) {
+            // An Up that ends no press known here, as after a cancel, is
+            // canceled too: it is not the release of anything pressed.
+            boolean canceled = event.isCanceled() || (up && !continuesPress);
             nativeHostKey(
-                    hostId, code, action, event.getMetaState(), event.getRepeatCount(), event.isCanceled());
+                    hostId, code, action, event.getMetaState(), event.getRepeatCount(), canceled);
         } else {
             nativeKey(code, action, event.getMetaState());
         }
@@ -523,8 +538,6 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
     private static boolean isMenuKey(int code) {
         return code == KeyEvent.KEYCODE_MENU;
     }
-
-    private record RoutedPress(long downTime, boolean routeToHost) {}
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
     private static final class BackCallbacks {

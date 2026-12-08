@@ -269,27 +269,47 @@ pub(super) const fn host_key_event(
             key,
             held: repeat > 0,
         }),
-        1 => Some(HostEvent::KeyUp { key, canceled }),
+        // An Up ends the key that went down: Enter let go with Shift held
+        // is the plain Enter's release. A modified key acts on nothing, so
+        // that release is canceled.
+        1 => {
+            let plain = host_key(code, 0);
+            let modified = matches!(key, HostKey::Other) && !matches!(plain, HostKey::Other);
+            Some(HostEvent::KeyUp {
+                key: plain,
+                canceled: canceled || modified,
+            })
+        }
         _ => None,
     }
 }
 
 // This crate builds only for Android, so its tests never run on the host.
-// The checks that the menu key, and the centre button's press, hold and
-// release, reach the surface fail the build instead. A constant cannot run
+// The checks that the remote's presses, holds and releases reach the
+// surface as it reads them fail the build instead. A constant cannot run
 // `HostEvent`'s destructor, so each event is forgotten.
 macro_rules! routes {
-    ($code:literal, $action:literal, $repeat:literal, $canceled:literal => $event:pat) => {{
-        let event = host_key_event($code, $action, 0, $repeat, $canceled);
-        assert!(matches!(event, Some($event)));
+    ($code:literal, $action:literal, $modifiers:literal, $repeat:literal, $canceled:literal => $event:pat) => {{
+        let event = host_key_event($code, $action, $modifiers, $repeat, $canceled);
+        assert!(matches!(event, $event));
         std::mem::forget(event);
     }};
 }
 const _: () = {
-    routes!(82, 0, 0, false => HostEvent::Key { key: HostKey::Menu, held: false });
-    routes!(23, 0, 1, false => HostEvent::Key { key: HostKey::Activate, held: true });
-    routes!(23, 1, 0, false => HostEvent::KeyUp { key: HostKey::Activate, canceled: false });
-    routes!(23, 1, 0, true => HostEvent::KeyUp { key: HostKey::Activate, canceled: true });
+    use HostEvent::{Key, KeyUp};
+    use HostKey::{Activate, Menu};
+    routes!(82, 0, 0, 0, false => Some(Key { key: Menu, held: false }));
+    routes!(23, 0, 0, 0, false => Some(Key { key: Activate, held: false }));
+    routes!(23, 0, 0, 1, false => Some(Key { key: Activate, held: true }));
+    routes!(23, 1, 0, 0, false => Some(KeyUp { key: Activate, canceled: false }));
+    routes!(23, 1, 0, 0, true => Some(KeyUp { key: Activate, canceled: true }));
+    routes!(66, 0, 0, 0, false => Some(Key { key: Activate, held: false }));
+    routes!(66, 1, 0, 0, false => Some(KeyUp { key: Activate, canceled: false }));
+    // Shift (META_SHIFT_ON) came down during a plain Enter's press.
+    routes!(66, 1, 1, 0, false => Some(KeyUp { key: Activate, canceled: true }));
+    let unknown = host_key_event(23, 2, 0, 0, false);
+    assert!(unknown.is_none());
+    std::mem::forget(unknown);
 };
 
 pub(super) fn register_scheduler_context(
