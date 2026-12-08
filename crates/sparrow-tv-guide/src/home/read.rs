@@ -62,13 +62,8 @@ impl EventsRead {
     }
 
     fn pages(&self, catalog: &CatalogAccess) -> ReadOutcome {
-        // Core filters on an Event's start, the latest of every Carrier's,
-        // while a card starts at its latest visible Carrier, which is never
-        // later and at most the spread earlier: the window reaches forward
-        // by the spread, and not back.
         let starts = self.anchor - SIDED_SHOWN_FOR;
-        let ends =
-            self.anchor + EVENT_HORIZON + EVENT_REREAD_AFTER + EventSummary::MAX_START_SPREAD;
+        let ends = self.anchor + EVENT_HORIZON + EVENT_REREAD_AFTER;
         let limit = PageLimit::new(PageLimit::MAX).expect("the largest page is valid");
         let mut page = PageRequest::first(limit);
         let mut events = Vec::new();

@@ -136,8 +136,9 @@ pub struct EventSummary {
 }
 
 impl EventSummary {
-    /// How much earlier than the Event a Carrier can start, at most. No
-    /// Carrier starts later than the Event.
+    /// The widest bound within which listings of one Contest join one
+    /// Event, measured from the earliest: a Carrier starts at most this much
+    /// before the Event, and never after it.
     pub const MAX_START_SPREAD: TimeDelta = crate::events::SIDED_START_SPREAD;
 
     pub(crate) fn new(

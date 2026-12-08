@@ -138,12 +138,11 @@ impl Debug for Entry {
 /// An entry and a member within it.
 type Place = (usize, usize);
 
-/// One Event on Home: its text, its start as its visible Carriers give it,
-/// and those Carriers folded into entries.
+/// One Event on Home: its text, its start, and its visible Carriers folded
+/// into entries.
 #[derive(Clone)]
 pub struct EventCard {
     event: EventSummary,
-    starts_at: DateTime<Utc>,
     entries: Vec<Entry>,
     default: Option<Place>,
     shown: Place,
@@ -201,9 +200,9 @@ impl EventCard {
                     && entry.label_key == entries[index].label_key
             });
         }
-        let starts_at = (entries.iter().flat_map(|entry| &entry.members))
-            .map(Member::starts_at)
-            .max()?;
+        if entries.is_empty() {
+            return None;
+        }
         let default = choose(&entries, affinity, Some(now));
         let shown = default
             .or_else(|| choose(&entries, affinity, None))
@@ -211,7 +210,6 @@ impl EventCard {
         let sides = event.sides().map(|sides| (sides.home(), sides.away()));
         Some(Self {
             event: event.clone(),
-            starts_at,
             entries,
             default,
             shown,
@@ -258,12 +256,11 @@ impl EventCard {
         self.event.sides().map(|sides| (sides.home(), sides.away()))
     }
 
-    /// The latest start among the visible Carriers, as the catalog takes an
-    /// Event's: the best estimate of kickoff, since a Carrier that starts
-    /// earlier opens with a pre-show. A hidden Carrier never moves it, and a
-    /// member that has started can be tuned before it.
+    /// The Event's start, its kickoff as best every listing tells it,
+    /// hidden or not: a hidden listing is still evidence of when the match
+    /// starts. What can be tuned, and from when, is each member's own start.
     pub fn starts_at(&self) -> DateTime<Utc> {
-        self.starts_at
+        self.event.starts_at()
     }
 
     pub fn entries(&self) -> &[Entry] {
