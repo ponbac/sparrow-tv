@@ -18,15 +18,17 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use sparrow_core::{
-    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError, FollowState,
-    FollowTarget, SourceConfiguration, SparrowCore, SystemClock,
+    BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError, Follow,
+    FollowState, FollowTarget, HubFollow, SourceConfiguration, SparrowCore, SystemClock,
 };
 use sparrow_snapshot_store::{AtomicFileSnapshotStore, InstanceLock, InstanceLockError};
 use sparrow_source_http::HttpSourceAccess;
 use tokio::{runtime::Handle, sync::Mutex};
 
 pub use config_store::{ConfigurationStoreError, SavedSourceLocations, ensure_private_directory};
-pub use follows::{FollowsError, FollowsState};
+pub use follows::{
+    AcknowledgedFollows, FollowsError, FollowsState, FollowsToSend, PreparedFollows,
+};
 pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
     GuidePreferences,
@@ -264,6 +266,34 @@ impl InstalledCatalog {
         now: DateTime<Utc>,
     ) -> Result<Durability, FollowsError> {
         self.with_follows(move |store, root| store.set(root, &target, want, now))
+            .await
+    }
+
+    /// Merges the Hub's list into Follows, one write at a time, against
+    /// the Follows as they are when it runs, and writes them when that
+    /// changed them. `still` is asked once, when the write holds the lock
+    /// and before anything is written; false withdraws it. A write it
+    /// admits finishes. Records to post come only with a durable result,
+    /// exactly as written.
+    pub async fn prepare_hub_follows(
+        self: &Arc<Self>,
+        list: Vec<HubFollow>,
+        still: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<PreparedFollows, FollowsError> {
+        self.with_follows(move |store, root| store.prepare(root, &list, still))
+            .await
+    }
+
+    /// Takes in the Hub's reply to a POST of `sent`, one write at a time,
+    /// as [`Self::prepare_hub_follows`] does. `sent` is the batch posted,
+    /// taken from [`FollowsToSend::records`].
+    pub async fn acknowledge_hub_follows(
+        self: &Arc<Self>,
+        sent: Vec<Follow>,
+        stored: Vec<HubFollow>,
+        still: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<AcknowledgedFollows, FollowsError> {
+        self.with_follows(move |store, root| store.acknowledge(root, &sent, &stored, still))
             .await
     }
 
