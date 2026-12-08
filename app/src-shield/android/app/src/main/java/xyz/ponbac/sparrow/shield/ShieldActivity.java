@@ -230,7 +230,14 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         int action = event.getAction();
         boolean down = action == KeyEvent.ACTION_DOWN;
         boolean up = action == KeyEvent.ACTION_UP;
-        HostPresses.Press press = hostPresses.follow(code, down, up, event.getDownTime());
+        HostPresses.Step step = hostPresses.follow(code, down, up, event.getDownTime());
+        if (step.endedHostPress()) {
+            // This event is another press's: a repeat or an Up of it must
+            // not be taken for the hold or the release of the one the host
+            // still waits on.
+            nativeHostKey(hostId, code, KeyEvent.ACTION_UP, 0, 0, true);
+        }
+        HostPresses.Press press = step.continued();
         boolean continuesPress = press != null;
         // Finish an existing guide press on the route that received its Down.
         if (editor.isOpen() && !(up && continuesPress)) {

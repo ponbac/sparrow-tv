@@ -14,16 +14,23 @@ final class HostPresses {
     private final Map<Integer, Press> presses = new HashMap<>();
 
     /**
-     * The press a key event continues, or null. Every Up, and a Down that
-     * continues no press, ends the key's press.
+     * What a key event is to its key's press: the press it continues, or
+     * null, and whether it ended a press routed to the host that it does
+     * not continue. That press's own Up went elsewhere, so the host must
+     * be told it ended canceled before it hears of this event.
      */
-    Press follow(int code, boolean down, boolean up, long downTime) {
+    record Step(Press continued, boolean endedHostPress) {}
+
+    /** Every Up, and a Down that continues no press, ends the key's press. */
+    Step follow(int code, boolean down, boolean up, long downTime) {
         Press press = presses.get(code);
         boolean continues = press != null && press.downTime() == downTime;
-        if (up || (down && !continues)) {
+        boolean ends = up || (down && !continues);
+        if (ends) {
             presses.remove(code);
         }
-        return continues ? press : null;
+        boolean endedHostPress = ends && !continues && press != null && press.routeToHost();
+        return new Step(continues ? press : null, endedHostPress);
     }
 
     /** A first Down starts a press. A repeat with no press known starts none. */
