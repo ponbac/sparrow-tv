@@ -15,7 +15,8 @@ mod received;
 
 pub use follows::{
     Follow, FollowEditError, FollowGroup, FollowStamp, FollowState, FollowSubject, FollowTarget,
-    FollowText, Follows, HubMark, Offer, Revision, SportId, follow_text,
+    FollowText, Follows, HubAcknowledged, HubCounts, HubFollow, HubFollowKind, HubMark, HubMerge,
+    Offer, ReplyMismatch, Revision, SportId, follow_text,
 };
 pub use received::{ReceivedSubject, ReceivedViewing};
 
