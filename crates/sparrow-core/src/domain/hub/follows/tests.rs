@@ -1,6 +1,9 @@
 use chrono::{DateTime, TimeDelta, Utc};
 
-use super::*;
+use super::{
+    sync::{HubVersion, hub_order, hub_prefers},
+    *,
+};
 
 fn now() -> DateTime<Utc> {
     "2026-12-06T18:00:00Z".parse().unwrap()
@@ -450,5 +453,282 @@ fn debug_shows_no_text() {
         FollowGroup::stored("Marker XYZ").unwrap(),
     );
     assert!(!shown.contains("Marker"), "{shown}");
+    assert!(!shown.to_lowercase().contains("marker"), "{shown}");
+}
+
+/// Cases run against the Hub's own code as well: identity pairs, and two
+/// versions of one Follow with the one the Hub keeps.
+const HUB_VECTORS: &str = include_str!("hub-vectors.json");
+
+fn vectors() -> serde_json::Value {
+    serde_json::from_str(HUB_VECTORS).unwrap()
+}
+
+fn wire_version(item: &serde_json::Value) -> HubVersion<'_> {
+    HubVersion {
+        state: match item["state"].as_str().unwrap() {
+            "active" => FollowState::Active,
+            "removed" => FollowState::Removed,
+            other => panic!("state {other}"),
+        },
+        revision: item["revision"].as_u64().unwrap(),
+        updated_at: item["updatedAt"].as_str().unwrap(),
+        value: item["value"].as_str().unwrap(),
+    }
+}
+
+#[test]
+fn identity_agrees_with_the_hub_vectors() {
+    let vectors = vectors();
+    let pairs = vectors["identity"].as_array().unwrap();
+    assert!(pairs.len() >= 10);
+    for pair in pairs {
+        let why = pair["why"].as_str().unwrap();
+        let (a, b) = (pair["a"].as_str().unwrap(), pair["b"].as_str().unwrap());
+        let same = pair["same"].as_bool().unwrap();
+        assert_eq!(follow_text(a) == follow_text(b), same, "{why}");
+    }
+}
+
+#[test]
+fn hub_prefers_agrees_with_the_hub_vectors() {
+    let vectors = vectors();
+    let cases = vectors["merge"].as_array().unwrap();
+    assert!(cases.len() >= 10);
+    for case in cases {
+        let why = case["why"].as_str().unwrap();
+        let (held, offered) = (wire_version(&case["held"]), wire_version(&case["offered"]));
+        assert_eq!(follow_text(held.value), follow_text(offered.value), "{why}");
+        let offered_wins = match case["winner"].as_str().unwrap() {
+            "offered" => true,
+            "held" => false,
+            other => panic!("{why}: winner {other}"),
+        };
+        assert_eq!(hub_prefers(offered, held), offered_wins, "{why}");
+        // The order is strict: of two different versions exactly one wins,
+        // and only the very same version is equal.
+        let equal = (held.state, held.revision, held.updated_at, held.value)
+            == (
+                offered.state,
+                offered.revision,
+                offered.updated_at,
+                offered.value,
+            );
+        let expected = match (offered_wins, equal) {
+            (true, _) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Equal,
+            (false, false) => std::cmp::Ordering::Less,
+        };
+        assert_eq!(hub_order(offered, held), expected, "{why}");
+        assert_eq!(
+            hub_order(held, offered),
+            expected.reverse(),
+            "{why}: reversed"
+        );
+    }
+}
+
+#[test]
+fn an_equal_version_is_never_preferred() {
+    for state in [FollowState::Active, FollowState::Removed] {
+        let version = HubVersion {
+            state,
+            revision: 3,
+            updated_at: "2026-12-01T10:00:00.000Z",
+            value: "Alpha FC",
+        };
+        assert!(!hub_prefers(version, version), "{state:?}");
+    }
+}
+
+fn wire(kind: &str, value: &str, state: &str, revision: u64, stamp: &str) -> String {
+    serde_json::json!({
+        "kind": kind,
+        "value": value,
+        "state": state,
+        "revision": revision,
+        "updatedAt": stamp,
+    })
+    .to_string()
+}
+
+const STAMP: &str = "2026-12-01T10:00:00.000Z";
+
+#[test]
+fn a_team_or_title_the_device_keeps_is_read_whole_and_held() {
+    let item = HubFollow::read(&wire("team", "Alpha FC", "removed", 4, STAMP));
+    assert_eq!(item.kind(), HubFollowKind::Kept);
+    let kept = item.kept().unwrap();
+    assert!(matches!(kept.target(), FollowTarget::Team(value) if value.as_str() == "Alpha FC"));
+    assert_eq!(kept.state(), FollowState::Removed);
+    assert_eq!(kept.revision().get(), 4);
+    assert_eq!(kept.updated_at().as_str(), STAMP);
+    assert_eq!(kept.offer().unwrap().mark, HubMark::Held);
+    assert!(item.is_of(&never(team("ALPHA  fc"))));
+    assert!(!item.is_of(&never(phrase("Alpha FC"))));
+
+    let title = HubFollow::read(&wire("phrase", "Orbit Cup", "active", 1, STAMP));
+    assert!(matches!(
+        title.kept().unwrap().target(),
+        FollowTarget::Phrase(_)
+    ));
+    // Revision 0 is the Hub's to take, and the device's to keep.
+    let zero = HubFollow::read(&wire("team", "Alpha FC", "active", 0, STAMP));
+    assert_eq!(zero.kind(), HubFollowKind::Kept);
+    // A whole number written with a fraction is that number, as the Hub's
+    // `z.number().int()` takes it.
+    let written =
+        wire("team", "Alpha FC", "active", 1, STAMP).replace("\"revision\":1", "\"revision\":1.0");
+    assert_eq!(
+        HubFollow::read(&written).kept().unwrap().revision().get(),
+        1
+    );
+    // A field this build does not name is passed over.
+    let later = r#"{"kind":"team","value":"Alpha FC","state":"active","revision":1,"updatedAt":"2026-12-01T10:00:00.000Z","source":"x"}"#;
+    assert_eq!(HubFollow::read(later).kind(), HubFollowKind::Kept);
+}
+
+#[test]
+fn a_team_or_title_the_device_cannot_keep_still_has_its_identity() {
+    let long = "x".repeat(400);
+    let grouped = r#"{"kind":"team","group":"XYZ SE","value":"Alpha FC","state":"active","revision":1,"updatedAt":"2026-12-01T10:00:00.000Z"}"#.to_owned();
+    let cases = [
+        (
+            "a value from older, wider limits",
+            wire("phrase", &long, "active", 1, STAMP),
+        ),
+        (
+            "a value the screen changes",
+            wire("team", " Alpha FC", "active", 1, STAMP),
+        ),
+        (
+            "a stamp in another form",
+            wire("team", "Alpha FC", "active", 1, "2026-12-01T10:00:00Z"),
+        ),
+        (
+            "a revision above the ceiling",
+            wire("team", "Alpha FC", "active", 1 << 53, STAMP),
+        ),
+        ("a group on a team", grouped),
+        (
+            "an unknown state",
+            wire("team", "Alpha FC", "paused", 1, STAMP),
+        ),
+        (
+            "a negative revision",
+            wire("team", "Alpha FC", "active", 1, STAMP)
+                .replace("\"revision\":1", "\"revision\":-1"),
+        ),
+        (
+            "no stamp",
+            wire("team", "Alpha FC", "active", 1, STAMP)
+                .replace(",\"updatedAt\":\"2026-12-01T10:00:00.000Z\"", ""),
+        ),
+    ];
+    for (case, item) in cases {
+        let read = HubFollow::read(&item);
+        assert_eq!(read.kind(), HubFollowKind::Unrepresentable, "{case}");
+        assert!(read.kept().is_none(), "{case}");
+    }
+    let long_item = HubFollow::read(&wire("phrase", &long, "active", 1, STAMP));
+    let identity = long_item.identity().unwrap();
+    assert_eq!(identity.key, follow_text(&long));
+    assert_eq!(identity.kind, Kind::Phrase);
+    // Its version is compared as the Hub would.
+    let version = long_item.version().unwrap();
+    assert_eq!((version.revision, version.value), (1, long.as_str()));
+    // A value that only the screen changes is still that Follow.
+    let spaced = HubFollow::read(&wire("team", " Alpha FC", "active", 1, STAMP));
+    assert!(spaced.is_of(&never(team("Alpha FC"))));
+    // With a field that cannot be compared, it has no version.
+    let negative =
+        wire("team", "Alpha FC", "active", 1, STAMP).replace("\"revision\":1", "\"revision\":-1");
+    assert!(HubFollow::read(&negative).version().is_none());
+    assert!(
+        HubFollow::read(&wire("team", "Alpha FC", "paused", 1, STAMP))
+            .version()
+            .is_none()
+    );
+    let fraction =
+        wire("team", "Alpha FC", "active", 1, STAMP).replace("\"revision\":1", "\"revision\":1.5");
+    assert!(HubFollow::read(&fraction).version().is_none());
+    // A revision above the device's ceiling is still compared.
+    let above = HubFollow::read(&wire("team", "Alpha FC", "active", 1 << 53, STAMP));
+    assert_eq!(above.version().unwrap().revision, 1 << 53);
+    // Its state is read alone: a row that says it is removed is known
+    // removed even when its version cannot be compared.
+    let removed = HubFollow::read(
+        &wire("team", "Alpha FC", "removed", 1, STAMP).replace("\"revision\":1", "\"revision\":-1"),
+    );
+    assert_eq!(removed.kind(), HubFollowKind::Unrepresentable);
+    assert!(removed.version().is_none());
+    assert!(removed.removed());
+    assert!(!HubFollow::read(&negative).removed());
+    assert!(HubFollow::read(&wire("team", "Alpha FC", "removed", 1, STAMP)).removed());
+}
+
+#[test]
+fn a_team_or_title_without_a_value_or_an_item_of_no_kind_is_unreadable() {
+    for item in [
+        r#"{"kind":"team","state":"active","revision":1,"updatedAt":"2026-12-01T10:00:00.000Z"}"#,
+        r#"{"kind":"phrase","value":7,"state":"active","revision":1,"updatedAt":"2026-12-01T10:00:00.000Z"}"#,
+        r#"{"value":"Alpha FC","state":"active","revision":1,"updatedAt":"2026-12-01T10:00:00.000Z"}"#,
+        r#"{"kind":1,"value":"Alpha FC"}"#,
+        r#"["team","Alpha FC"]"#,
+        r#""Alpha FC""#,
+        "not JSON",
+    ] {
+        let read = HubFollow::read(item);
+        assert_eq!(read.kind(), HubFollowKind::Unreadable, "{item}");
+        assert!(
+            read.identity().is_none() && read.version().is_none(),
+            "{item}"
+        );
+    }
+}
+
+/// A value longer than the outbound screen reads is refused before it is
+/// normalized, so a hostile item costs no more than a page of text.
+#[test]
+fn a_value_longer_than_the_screen_reads_is_unreadable() {
+    let limit = 4_096;
+    let at_limit = HubFollow::read(&wire("phrase", &"x".repeat(limit), "active", 1, STAMP));
+    assert_eq!(at_limit.kind(), HubFollowKind::Unrepresentable);
+    for value in ["x".repeat(limit + 1), "Alpha FC ".repeat(70_000)] {
+        let read = HubFollow::read(&wire("team", &value, "active", 1, STAMP));
+        assert_eq!(read.kind(), HubFollowKind::Unreadable, "{}", value.len());
+        assert!(read.identity().is_none());
+    }
+}
+
+#[test]
+fn a_sport_a_channel_or_an_unknown_kind_is_other() {
+    for item in [
+        wire("sport", "football", "active", 1, STAMP),
+        r#"{"kind":"channel","group":"XYZ SE","value":"Orbit Play","state":"active","revision":1,"updatedAt":"2026-12-01T10:00:00.000Z"}"#.to_owned(),
+        wire("competition", "Orbit Cup", "active", 1, STAMP),
+        r#"{"kind":"sport"}"#.to_owned(),
+    ] {
+        let read = HubFollow::read(&item);
+        assert_eq!(read.kind(), HubFollowKind::Other, "{item}");
+        assert!(read.identity().is_none(), "{item}");
+    }
+}
+
+#[test]
+fn an_item_of_the_hub_shows_no_text() {
+    let items = [
+        wire("team", "Marker FC", "active", 1, STAMP),
+        wire("phrase", &"Marker ".repeat(60), "active", 1, STAMP),
+        wire("sport", "marker", "active", 1, STAMP),
+        r#"{"kind":"team"}"#.to_owned(),
+    ];
+    let shown = items
+        .iter()
+        .map(|item| {
+            let read = HubFollow::read(item);
+            format!("{read:?} {:?}", read.version())
+        })
+        .collect::<String>();
     assert!(!shown.to_lowercase().contains("marker"), "{shown}");
 }

@@ -12,6 +12,10 @@ use super::{
     received::{MAX_SAFE_INTEGER, hub_instant},
 };
 
+mod sync;
+
+pub use sync::{HubFollow, HubFollowKind};
+
 /// Normalizes a side, title or Service Label for comparison: the Hub's
 /// `normalizeText`, so a Follow made here has the identity the Hub computes
 /// from the value it is sent.
