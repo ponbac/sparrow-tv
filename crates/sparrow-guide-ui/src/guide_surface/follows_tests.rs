@@ -1,7 +1,10 @@
 //! Follows on the surface: the sheet's Follow rows, the mark on a card, and
 //! how a press on a row is carried to its outcome.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use gpui::{
     AppContext, Bounds, KeyDownEvent, Keystroke, Modifiers, Pixels, PlatformInput, TestAppContext,
@@ -219,7 +222,8 @@ fn a_click_placed_on_a_follow_row_writes_it_and_the_sheet_stays(cx: &mut TestApp
 }
 
 /// The reply that follows an edit's publication changes nothing Home
-/// shows, so Home's revision moves once, for the publication.
+/// shows, so Home's revision moves once, for the publication, and the
+/// surface asks for no frame.
 #[gpui::test]
 fn a_reply_after_its_publication_costs_home_no_pass(cx: &mut TestAppContext) {
     let (window, _directory, mut edits) =
@@ -238,7 +242,17 @@ fn a_reply_after_its_publication_costs_home_no_pass(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let published = revision(cx);
     assert_ne!(published, pressed, "the row changed");
+    let view = window.root(cx).unwrap();
+    let frames = Arc::new(AtomicUsize::new(0));
+    let _observing = cx.update(|cx| {
+        let frames = frames.clone();
+        cx.observe(&view, move |_, _| {
+            frames.fetch_add(1, Ordering::Relaxed);
+        })
+    });
     reply(cx, answer, Ok(Durability::Durable));
+    assert!(!pending(cx, window));
+    assert_eq!(frames.load(Ordering::Relaxed), 0, "no frame for the reply");
     assert_eq!(revision(cx), published);
     assert!(following(cx, window, 0));
 }
@@ -493,6 +507,12 @@ fn the_toast_shows_the_newest_words(cx: &mut TestAppContext) {
     assert_eq!(said(cx, window), (None, Some(OTHER)));
     reply(cx, answer, Err(FollowsError::Unavailable));
     assert_eq!(said(cx, window), (None, Some(FOLLOW_NOT_SAVED)), "newer");
+    // A key with nothing to say, as an arrow in the Guide, leaves an edit's
+    // words their time.
+    window
+        .update(cx, |view, _, cx| view.show_feedback(None, cx))
+        .unwrap();
+    assert_eq!(said(cx, window), (None, Some(FOLLOW_NOT_SAVED)), "kept");
     other(cx);
     assert_eq!(said(cx, window), (None, Some(OTHER)), "newer again");
     assert_eq!(feedback(cx, window), None);

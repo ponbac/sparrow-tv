@@ -425,10 +425,12 @@ impl GuideSurface {
                     // says nothing, and the row shows what the store holds.
                     Err(_) => None,
                 };
+                // A reply with nothing to say draws nothing: the row was
+                // drawn when its Follows were taken.
                 if let Some(words) = words {
                     view.say(Some(Said::Follow(words, about)), cx);
+                    cx.notify();
                 }
-                cx.notify();
             });
         }));
     }

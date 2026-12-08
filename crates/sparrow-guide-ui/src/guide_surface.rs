@@ -1380,7 +1380,14 @@ impl GuideSurface {
         Some("Couldn’t save channel groups.")
     }
 
+    /// Shows what a key or a press had to say, or clears what the last one
+    /// said. A Follow edit's words were said by its write, not by a key, so
+    /// a key with nothing to say leaves them their time; a key with
+    /// something to say replaces them.
     fn show_feedback(&mut self, feedback: Option<&'static str>, cx: &mut Context<Self>) {
+        if feedback.is_none() && matches!(self.feedback, Some(Said::Follow(..))) {
+            return;
+        }
         self.say(feedback.map(Said::Plain), cx);
     }
 

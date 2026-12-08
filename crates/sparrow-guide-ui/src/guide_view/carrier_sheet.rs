@@ -578,15 +578,19 @@ pub(super) mod tests {
     /// geometry tests use, cut these lines after two rather than run them
     /// onto a control; no device draws one.
     pub(crate) fn assert_lines_fit(words: &[&str]) {
+        // Each size, and the size its window shrank from if that decides
+        // the layout: a desktop window keeps its desktop layout a little
+        // below the size it would need to get one.
         let sizes = [
-            (FormFactor::Television, (1920., 1080.)),
-            (FormFactor::Television, (1280., 720.)),
-            (FormFactor::Desktop, (1280., 720.)),
-            (FormFactor::Desktop, (876., 496.)),
-            (FormFactor::Handheld, (412., 915.)),
-            (FormFactor::Handheld, (360., 800.)),
-            (FormFactor::Handheld, (320., 640.)),
-            (FormFactor::Handheld, (915., 412.)),
+            (FormFactor::Television, (1920., 1080.), None),
+            (FormFactor::Television, (1280., 720.), None),
+            (FormFactor::Desktop, (1280., 720.), None),
+            (FormFactor::Desktop, (876., 496.), Some((900., 520.))),
+            (FormFactor::Desktop, (876., 496.), None),
+            (FormFactor::Handheld, (412., 915.), None),
+            (FormFactor::Handheld, (360., 800.), None),
+            (FormFactor::Handheld, (320., 640.), None),
+            (FormFactor::Handheld, (915., 412.), None),
         ];
         let dimmed = [
             note_line(FollowNote::MatchesAnother),
@@ -594,8 +598,12 @@ pub(super) mod tests {
             FOLLOWS_OFF,
         ];
         with_shipped_fonts(|window| {
-            for (form_factor, (width, height)) in sizes {
-                let profile = Profile::select(form_factor, (width, height), None);
+            for (form_factor, (width, height), shrank_from) in sizes {
+                let before = shrank_from.map(|size| Profile::select(form_factor, size, None));
+                let profile = Profile::select(form_factor, (width, height), before);
+                if shrank_from.is_some() {
+                    assert!(matches!(profile, Profile::Desktop(_)), "{profile:?}");
+                }
                 let window_layout = Layout::placed(
                     profile,
                     size(px(width), px(height)),
