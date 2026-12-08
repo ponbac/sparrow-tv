@@ -7,8 +7,8 @@ use std::sync::{
 };
 
 use gpui::{
-    AppContext, Bounds, KeyDownEvent, Keystroke, Modifiers, Pixels, PlatformInput, TestAppContext,
-    WindowHandle,
+    AppContext, Bounds, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext, WindowHandle,
 };
 use sparrow_core::{FollowState, FollowTarget, FollowText, Follows};
 use sparrow_installed_catalog::{Durability, FollowsError, FollowsState};
@@ -30,7 +30,7 @@ use super::{
     },
     home_ui::{FOLLOW_NOT_SAVED, FOLLOW_UNCERTAIN, FOLLOWS_FULL},
     input::tests::{
-        fixture_catalog, host_event, launch, launch_on, layer, load_m3u, remote, show_catalog,
+        find, fixture_catalog, host_event, launch, launch_on, layer, load_m3u, remote, show_catalog,
     },
     playback_ui::tests::{RecordingHost, playing_snapshot, tune_revision},
     pointer_ui::HitTarget,
@@ -1236,5 +1236,237 @@ fn diagnostics_count_follows_and_never_name_one(cx: &mut TestAppContext) {
     let text = format!("{dump}\n{follows:?}").to_lowercase();
     for name in ["alpha", "beta", "gamma", "orbit cup", "xyz_ball"] {
         assert!(!text.contains(name), "{name} in {text}");
+    }
+}
+
+/// A secondary press and its release at `at`, as the desktop sends them.
+fn right_click(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, at: Point<Pixels>) {
+    for event in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Right,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    ] {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })
+        .unwrap();
+    }
+    cx.run_until_parked();
+}
+
+/// Where a press lands on Home's `focus`.
+fn at_home(
+    cx: &mut TestAppContext,
+    window: WindowHandle<GuideSurface>,
+    focus: HomeFocus,
+) -> Point<Pixels> {
+    find(cx, window, |hit| hit == Some(HitTarget::Home(focus)))
+}
+
+const NEXT: HomeFocus = HomeFocus::Card {
+    row: HomeRow::NextUp,
+    index: 0,
+};
+
+/// [`started`], [`matches`] and an ordinary Channel, on the desktop, with
+/// the started card focused and nothing followed.
+fn right_clickable(
+    cx: &mut TestAppContext,
+    size: (f32, f32),
+) -> (WindowHandle<GuideSurface>, TempDir, Receiver<Command>) {
+    let mut channels = started();
+    channels.extend(matches());
+    channels.extend(
+        [(LINEAR, "Orbit One HD"), (LINEAR, "Orbit One 4K")]
+            .map(|(group, name)| (group.to_owned(), name.to_owned())),
+    );
+    taking_tunes(cx, FormFactor::Desktop, size, &channels, &[])
+}
+
+/// A secondary press on an Event card other than the focused one opens
+/// that card's sheet on its first Follow row and tunes nothing, also with
+/// the dock focused, and also in a desktop window narrow enough for the
+/// Pocket layout.
+#[gpui::test]
+fn a_right_press_on_an_event_card_opens_its_sheet_on_its_follow_rows(cx: &mut TestAppContext) {
+    for size in [(1280., 720.), (412., 860.)] {
+        let (window, _directory, mut commands) = right_clickable(cx, size);
+        let before = tunes_started(cx, window);
+        let at = at_home(cx, window, NEXT);
+        right_click(cx, window, at);
+        assert_eq!(layer(cx, window), Layer::Carriers, "{size:?}");
+        assert_eq!(sheet_focus(cx, window), Some(CarrierFocus::Follow(0)));
+        let (focus, opened) = window
+            .update(cx, |view, _, _| {
+                let card = view.home.card(HomeRow::NextUp, 0).unwrap().event().unwrap();
+                let opened = view.home.chooser().unwrap().0.event() == card.key();
+                (view.home.focus(), opened)
+            })
+            .unwrap();
+        assert_eq!(focus, NEXT, "{size:?}");
+        assert!(opened, "{size:?}: that card's sheet");
+        assert_eq!(tunes_started(cx, window), before, "{size:?}: no tune");
+        assert!(commands.try_recv().is_err(), "{size:?}: no command");
+        host_event(cx, window, HostEvent::Back);
+
+        // The dock takes focus from the Switch.
+        window
+            .update(cx, |view, _, cx| {
+                view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                assert!(view.set_toolbar_focus(ToolbarFocus::Switch));
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "left");
+        let docked = window
+            .update(cx, |view, _, _| view.playback.dock_focused())
+            .unwrap();
+        if !docked {
+            assert!(size.0 < 600., "only the Pocket layout has no dock to focus");
+            continue;
+        }
+        let at = at_home(cx, window, STARTED);
+        right_click(cx, window, at);
+        assert_eq!(
+            layer(cx, window),
+            Layer::Carriers,
+            "{size:?}: from the dock"
+        );
+        let docked = window
+            .update(cx, |view, _, _| view.playback.dock_focused())
+            .unwrap();
+        assert!(!docked, "{size:?}: the card took focus from the dock");
+        assert_eq!(tunes_started(cx, window), before, "{size:?}: no tune");
+    }
+}
+
+/// Everything a press turned down leaves as it was.
+#[derive(Debug, PartialEq)]
+struct Still {
+    layer: Layer,
+    focus: HomeFocus,
+    sheet: Option<CarrierFocus>,
+    docked: bool,
+    tunes: u64,
+}
+
+fn still(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> Still {
+    window
+        .update(cx, |view, _, _| Still {
+            layer: view.top_layer(),
+            focus: view.home.focus(),
+            sheet: view
+                .home
+                .chooser()
+                .map(|(chooser, _)| chooser.focus().clone()),
+            docked: view.playback.dock_focused(),
+            tunes: tune_revision(view),
+        })
+        .unwrap()
+}
+
+/// A secondary press anywhere but on an Event card on Home's own screen
+/// changes nothing, focus included, and never tunes. A card from an older
+/// generation is turned down by `HomeScreen::open_follow_sheet_at`, in
+/// `sparrow-tv-guide`'s Follows tests: a surface draws its next frame from
+/// the new generation's read before a press could land on one.
+#[gpui::test]
+fn a_right_press_anywhere_else_changes_nothing(cx: &mut TestAppContext) {
+    // Each place from the dock and from a focused Event card, which a
+    // press must neither leave nor open the sheet of.
+    let places = [
+        "a Channel card",
+        "the +N chip",
+        "the toolbar",
+        "an open sheet",
+        "the Guide",
+        "fullscreen",
+        "a phone",
+    ];
+    let places = places
+        .into_iter()
+        .flat_map(|place| [(place, true), (place, false)]);
+    for (place, from_dock) in places {
+        if place == "a phone" {
+            if from_dock {
+                continue;
+            }
+            let (window, _directory, _edits) =
+                answering(cx, FormFactor::Handheld, (412., 915.), &matches());
+            let before = still(cx, window);
+            let at = at_home(cx, window, NEXT);
+            right_click(cx, window, at);
+            assert_eq!(still(cx, window), before, "{place}");
+            continue;
+        }
+        let (window, _directory, mut commands) = right_clickable(cx, (1280., 720.));
+        watch_orbit(cx, window);
+        if from_dock {
+            window
+                .update(cx, |view, _, cx| {
+                    view.playback_update(playing_snapshot(false, TvPlaybackPhase::Playing), cx);
+                    assert!(view.set_toolbar_focus(ToolbarFocus::Switch));
+                })
+                .unwrap();
+            cx.simulate_keystrokes(window.into(), "left");
+        }
+        let mut at = at_home(cx, window, NEXT);
+        match place {
+            "a Channel card" => at = at_home(cx, window, WATCHED),
+            "the +N chip" => {
+                at = find(cx, window, |hit| {
+                    matches!(hit, Some(HitTarget::Home(HomeFocus::More { .. })))
+                });
+            }
+            "the toolbar" => {
+                at = find(cx, window, |hit| {
+                    matches!(
+                        hit,
+                        Some(HitTarget::Toolbar(_) | HitTarget::Home(HomeFocus::Toolbar(_)))
+                    )
+                });
+            }
+            "an open sheet" => {
+                window
+                    .update(cx, |view, _, cx| view.open_sources(cx))
+                    .unwrap();
+            }
+            "the Guide" => {
+                window
+                    .update(cx, |view, _, cx| view.show(Shown::Guide, cx))
+                    .unwrap();
+            }
+            _ => {
+                window
+                    .update(cx, |view, _, cx| {
+                        view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                assert_eq!(layer(cx, window), Layer::Fullscreen);
+            }
+        }
+        cx.run_until_parked();
+        while commands.try_recv().is_ok() {}
+        let before = still(cx, window);
+        // Fullscreen and the Guide take focus from the dock themselves.
+        let undocks = ["fullscreen", "the Guide"].contains(&place);
+        assert!(before.docked == from_dock || undocks, "{place}: {before:?}");
+        assert!(
+            from_dock || before.focus == STARTED || place == "the Guide",
+            "{place}: {before:?}"
+        );
+        right_click(cx, window, at);
+        assert_eq!(still(cx, window), before, "{place}");
+        assert!(commands.try_recv().is_err(), "{place}: no command");
     }
 }

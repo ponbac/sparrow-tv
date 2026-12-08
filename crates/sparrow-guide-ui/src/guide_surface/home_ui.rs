@@ -4,7 +4,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use gpui::{Context, Window};
+use gpui::{Context, MouseDownEvent, Window};
 use sparrow_core::{CatalogAccess, ReceivedViewing, SportsFailure};
 use sparrow_hub_client::{Enriched, HubReceivedViewings, HubState};
 use sparrow_installed_catalog::{Durability, FollowsError, FollowsState, WatchHistoryState};
@@ -16,7 +16,7 @@ use sparrow_tv_guide::{
     },
 };
 
-use super::{FollowOrigin, GuideSurface, Layer, Said};
+use super::{FollowOrigin, GuideSurface, Layer, Said, pointer_ui::HitTarget};
 use crate::guide_view::{self, CarrierHit};
 
 /// The screen under the band's toolbar.
@@ -361,10 +361,39 @@ impl GuideSurface {
         {
             return false;
         }
+        self.follow_sheet_opened(cx);
+        true
+    }
+
+    /// A secondary press on the desktop: on an Event card on Home it opens
+    /// that card's sheet on its first Follow row, as the menu key does on a
+    /// focused card, also with the dock focused. It never tunes.
+    ///
+    /// Every guard is checked before anything moves, so a press turned
+    /// down changes nothing. All of them follow from the hit test, which is
+    /// the primary press's and answers for the layer the pointer is on: it
+    /// finds a Home card only on Home's own screen, with no sheet, search,
+    /// editor or fullscreen picture over it. The card's own guards are
+    /// `HomeScreen::open_follow_sheet_at`'s.
+    pub(super) fn secondary_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(HitTarget::Home(focus)) = self.hit_test(window, event.position) else {
+            return;
+        };
+        if self.home.open_follow_sheet_at(focus) {
+            self.clear_dock_focus();
+            self.follow_sheet_opened(cx);
+        }
+    }
+
+    fn follow_sheet_opened(&mut self, cx: &mut Context<Self>) {
         self.carrier_viewport.follow_focus();
         self.sync_view(cx);
         cx.notify();
-        true
     }
 
     fn home_action(&mut self, action: HomeAction, window: &mut Window, cx: &mut Context<Self>) {

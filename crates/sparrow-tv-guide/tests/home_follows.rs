@@ -734,6 +734,40 @@ async fn the_follow_sheet_opens_only_on_a_current_event_card_with_no_sheet_open(
     }));
     assert!(!home.open_follow_sheet(), "a Channel card");
 
+    // A secondary press finds the same places, checked before it moves
+    // focus: only an Event card's own face opens its sheet.
+    let started = HomeFocus::Card {
+        row: HomeRow::StartedRecently,
+        index: 0,
+    };
+    let pressed = [
+        (home.focus(), "a Channel card"),
+        (HomeFocus::Toolbar(ToolbarFocus::Search), "the toolbar"),
+        (HomeFocus::OpenGuide, "Open the guide"),
+        (
+            HomeFocus::More {
+                row: HomeRow::StartedRecently,
+                index: 0,
+            },
+            "the +N chip",
+        ),
+    ];
+    // From the toolbar, so a press that moved focus before turning down
+    // would show it.
+    let before = HomeFocus::Toolbar(ToolbarFocus::Search);
+    assert!(home.set_focus(before));
+    for (focus, place) in pressed {
+        assert!(!home.open_follow_sheet_at(focus), "{place}");
+        assert_eq!(home.focus(), before, "{place}: focus stays");
+    }
+    assert!(home.open_follow_sheet_at(started));
+    assert_eq!(home.focus(), started);
+    assert_eq!(sheet_focus(&home), CarrierFocus::Follow(0));
+    let opened = sheet_focus(&home);
+    assert!(!home.open_follow_sheet_at(started), "a sheet already open");
+    assert_eq!(sheet_focus(&home), opened);
+    assert!(home.close_chooser());
+
     assert!(home.set_focus(HomeFocus::Toolbar(ToolbarFocus::Search)));
     assert!(!home.open_follow_sheet(), "the toolbar");
 
@@ -757,6 +791,12 @@ async fn the_follow_sheet_opens_only_on_a_current_event_card_with_no_sheet_open(
     home.catalog_status(&second.core().status());
     assert_eq!(titles(&home, HomeRow::StartedRecently), ["Alpha FC"]);
     assert!(!home.open_follow_sheet(), "a stale card");
+    assert!(home.set_focus(HomeFocus::Toolbar(ToolbarFocus::Search)));
+    assert!(
+        !home.open_follow_sheet_at(started),
+        "a press on a stale card"
+    );
+    assert_eq!(home.focus(), HomeFocus::Toolbar(ToolbarFocus::Search));
 }
 
 #[tokio::test]

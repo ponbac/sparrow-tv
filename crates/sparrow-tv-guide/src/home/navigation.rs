@@ -302,6 +302,26 @@ impl HomeScreen {
         true
     }
 
+    /// Opens the sheet of the Event card at `focus` on its Follow rows, as
+    /// a secondary press there does: on a card, not its "+N" chip, the
+    /// toolbar or Open the guide; an Event, not a Channel; with no sheet
+    /// open and not from an older generation. Every check is made before
+    /// focus moves, so a press it turns down changes nothing. Returns
+    /// whether it opened.
+    pub fn open_follow_sheet_at(&mut self, focus: HomeFocus) -> bool {
+        let HomeFocus::Card { row, index } = focus else {
+            return false;
+        };
+        if self.sheet.is_some()
+            || self.stale()
+            || !matches!(self.card(row, index), Some(HomeCard::Event(_)))
+        {
+            return false;
+        }
+        // Both hold on the card checked above.
+        self.set_focus(focus) && self.open_follow_sheet()
+    }
+
     /// Moves focus to a control under the pointer without scrolling.
     /// Returns false when it is not on Home.
     pub fn set_focus(&mut self, focus: HomeFocus) -> bool {

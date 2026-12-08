@@ -2102,6 +2102,14 @@ impl Render for GuideSurface {
                 root.cursor(self.cursor())
                     .on_mouse_move(cx.listener(Self::mouse_move))
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::mouse_down))
+                    // The host's form factor, so a desktop window narrowed
+                    // into the Pocket layout keeps it.
+                    .when(self.host.form_factor() == FormFactor::Desktop, |root| {
+                        root.on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(Self::secondary_down),
+                        )
+                    })
                     .on_scroll_wheel(cx.listener(Self::scroll_wheel))
                     // Register exit at the window level so keyboard input cannot suppress it
                     // via element hitbox hover filtering.
