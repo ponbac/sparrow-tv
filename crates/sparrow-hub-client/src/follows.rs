@@ -437,6 +437,10 @@ impl Round<'_> {
                 .acknowledge_follows(batch, stored, self.still())
                 .await;
             match acknowledged {
+                // Whether this write is known to survive a crash is not
+                // asked: the Hub holds what was posted, so a crash that
+                // undoes the write leaves records waiting that the next
+                // round finds equal on the Hub and marks held again.
                 Ok(AcknowledgedFollows::Done {
                     reply: Ok(reply), ..
                 }) => unrepresentable += reply.unrepresentable,
