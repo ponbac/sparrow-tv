@@ -1,5 +1,8 @@
 use sparrow_guide_ui::{FollowsDiagnostics, HubDiagnostics};
-use sparrow_tv_guide::home::{CarrierPosition, HomeDiagnostics, HomeFocus, HomeRow, HomeState};
+use sparrow_tv_guide::{
+    follows_list::FollowsListFocus,
+    home::{CarrierPosition, HomeDiagnostics, HomeFocus, HomeRow, HomeState},
+};
 use tokio::{io::AsyncBufReadExt, net::TcpListener};
 
 use super::*;
@@ -285,6 +288,18 @@ fn the_guide_object_names_home_and_its_focus() {
         guide_json(&follow, OFF, LOADING)["focus"],
         "home:carriers:follow:1"
     );
+    // The list of Follows over the Sources sheet names its focus by index;
+    // cli.test.ts parses these same names.
+    for (focus, name) in [
+        (FollowsListFocus::Row(3), "follows:row:3"),
+        (FollowsListFocus::Close, "follows:close"),
+    ] {
+        let list = GuideDiagnostics {
+            follows: Some(focus),
+            ..home
+        };
+        assert_eq!(guide_json(&list, OFF, LOADING)["focus"], name);
+    }
     let guide = GuideDiagnostics {
         screen: "guide",
         focus: Some("Channel"),

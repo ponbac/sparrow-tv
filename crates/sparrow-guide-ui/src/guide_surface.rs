@@ -16,6 +16,7 @@ use sparrow_core::{
 use sparrow_hub_client::HubState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageStatus, PageUpdate,
+    follows_list::FollowsListFocus,
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
     guide_screen::{
         GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GroupVisibilityChange, GuideMode, GuideRead,
@@ -115,6 +116,9 @@ pub struct GuideDiagnostics {
     /// The Guide's focus, the dock's or the group sheet's: `None` while
     /// Home's own focus holds the keys, which `home` names.
     pub focus: Option<&'static str>,
+    /// The focus in the list of Follows while it is open over the Sources
+    /// sheet: Close or a row's index, never what the row names.
+    pub follows: Option<FollowsListFocus>,
     /// The focused Channel's number: on Home, the focused Event card's
     /// default member's, or the focused Channel card's.
     pub channel: Option<u32>,
@@ -261,6 +265,8 @@ pub struct WorkflowDiagnostics {
     pub hidden_groups: usize,
     pub groups_open: bool,
     pub sources_open: bool,
+    /// Whether the list of Follows is open over the Sources sheet.
+    pub follows_open: bool,
     pub editor_open: bool,
     pub setup: &'static str,
     pub setup_focus: &'static str,
@@ -275,6 +281,7 @@ impl Default for WorkflowDiagnostics {
             hidden_groups: 0,
             groups_open: false,
             sources_open: false,
+            follows_open: false,
             editor_open: false,
             setup: "None",
             setup_focus: "None",
@@ -301,10 +308,15 @@ impl GuideDiagnostics {
         )
     }
 
-    /// The control that holds the keys, as every diagnostic names it.
+    /// The control that holds the keys, as every diagnostic names it. The
+    /// list of Follows is the topmost sheet while it is open.
     pub fn focus_name(&self) -> String {
-        self.focus
-            .map_or_else(|| home_focus_name(&self.home), str::to_owned)
+        match (self.follows, self.focus) {
+            (Some(FollowsListFocus::Close), _) => "follows:close".to_owned(),
+            (Some(FollowsListFocus::Row(row)), _) => format!("follows:row:{row}"),
+            (None, Some(focus)) => focus.to_owned(),
+            (None, None) => home_focus_name(&self.home),
+        }
     }
 }
 
@@ -349,6 +361,7 @@ impl Default for GuideDiagnostics {
             },
             mode: GuideMode::Now,
             focus: None,
+            follows: None,
             channel: None,
             group_index: None,
             chip_index: None,
@@ -1748,6 +1761,7 @@ fn guide_diagnostics(surface: &GuideSurface, focused_dock: Option<u32>) -> Guide
         home,
         mode: screen.mode(),
         focus,
+        follows: surface.follows_list().map(|list| list.focus()),
         channel,
         group_index,
         chip_index,
@@ -2077,6 +2091,7 @@ impl Render for GuideSurface {
             hidden_groups: self.screen.exclusions().len(),
             groups_open: self.screen.group_chooser().is_some(),
             sources_open: self.sources_sheet_open(),
+            follows_open: self.follows_list().is_some(),
             editor_open: self.active_editor.is_some() || self.source_editor_open(),
             setup: self
                 .setup

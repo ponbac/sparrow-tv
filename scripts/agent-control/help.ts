@@ -184,7 +184,8 @@ Reading a snapshot:
   entry and member (home:carriers:1:0), Follow row (home:carriers:follow:0)
   or its Close (home:carriers:close), a toolbar control (home:toolbar:switch),
   home:openGuide or home:none; on the Guide it is the Guide's focus kind,
-  such as Channel, or Dock. channel is the focused
+  such as Channel, or Dock. In the list of Follows it is follows:close or a
+  row's index (follows:row:0). channel is the focused
   Channel Number, on Home the focused card's default Channel. history is
   loading, ready or off. hub is there unless the app predates the Hub: state
   is loading, off (no Hub set up), unchecked, checking, removing, ok,

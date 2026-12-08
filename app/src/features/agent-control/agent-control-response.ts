@@ -40,7 +40,13 @@ const diagnostics = z.object({
 const guide = z.object({
   screen: z.enum(["home", "guide"]),
   homeState: z.enum(["loading", "ready", "empty", "readFailed"]),
-  focus: z.string().regex(/^(?:[A-Za-z]{1,32}|home:[A-Za-z0-9:]{1,48})$/),
+  // A Guide focus kind, a Home focus, or the list of Follows' Close or row
+  // index: never what a row names.
+  focus: z
+    .string()
+    .regex(
+      /^(?:[A-Za-z]{1,32}|home:[A-Za-z0-9:]{1,48}|follows:(?:close|row:\d{1,4}))$/,
+    ),
   channel: count.nullable(),
   rows: z.object({
     forYou: count,

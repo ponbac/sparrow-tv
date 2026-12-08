@@ -1345,6 +1345,41 @@ fn a_removed_rows_mark_is_never_cut_by_its_name(cx: &mut TestAppContext) {
     }
 }
 
+/// Diagnostics say the list is open and where its focus is, by index, and
+/// never what a row names.
+#[gpui::test]
+fn diagnostics_name_the_lists_focus_and_never_a_row(cx: &mut TestAppContext) {
+    let published = ready(&[team("Marker FC"), phrase("Marker Gala")]);
+    let (window, _edits) = sources(cx, FormFactor::Desktop, (1280., 720.), Some(published));
+    let shown = |cx: &mut TestAppContext| {
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                let (guide, workflows) = view.catalog.guide_diagnostics();
+                let list = format!("{:?}", view.follows_list());
+                (guide.focus_name(), workflows.follows_open, list, guide)
+            })
+            .unwrap()
+    };
+    let (focus, open, ..) = shown(cx);
+    assert!(!open && !focus.starts_with("follows:"), "{focus}");
+
+    open_list(cx, window);
+    remote(cx, window, HostKey::Arrow(Direction::Down));
+    let (focus, open, list, guide) = shown(cx);
+    assert_eq!((focus.as_str(), open), ("follows:row:1", true));
+    let text = format!("{} {focus} {list} {:?}", guide.home_fields(), guide.follows).to_lowercase();
+    assert!(!text.contains("marker"), "{text}");
+
+    remote(cx, window, HostKey::Arrow(Direction::Up));
+    remote(cx, window, HostKey::Arrow(Direction::Up));
+    assert_eq!(shown(cx).0, "follows:close");
+    host_event(cx, window, HostEvent::Back);
+    let (focus, open, ..) = shown(cx);
+    assert!(!open && !focus.starts_with("follows:"), "{focus}");
+}
+
 /// The fullscreen picture closes the list as it arrives; the Sources sheet
 /// under it keeps the keys on See Follows, and two presses of OK there
 /// neither open the list under the picture nor remove a Follow.
