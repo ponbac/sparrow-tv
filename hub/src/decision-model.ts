@@ -40,9 +40,10 @@ export class DecisionModelTransportError extends Error {
 }
 
 /**
- * The endpoint refused the Hub itself (HTTP 401, 403 or 429): a bad or unfunded key,
- * or a rate limit. It says nothing about the input, so it does not count toward the
- * input's backoff; the model is treated as unavailable for the rest of the request.
+ * The endpoint refused the Hub itself (HTTP 401, 402, 403 or 429): a bad key, spent
+ * credits or a spend cap, a key without access, or a rate limit. It says nothing about
+ * the input, so it does not count toward the input's backoff; the model is treated as
+ * unavailable for the rest of the request. The next request tries again.
  */
 export class DecisionModelRefused extends Error {
   readonly _tag = 'DecisionModelRefused'
@@ -108,8 +109,12 @@ export type Fetch = (request: Request) => Promise<Response>
 
 const SPORT_QUESTION = 'sport'
 
-/** HTTP statuses that refuse the Hub rather than the input. */
-const REFUSAL_STATUSES: ReadonlySet<number> = new Set([401, 403, 429])
+/**
+ * HTTP statuses that refuse the Hub rather than the input. The gateway answers 402 when
+ * the team's credits are spent or a spend cap is hit; counted against the input, it
+ * would spend the request's budget and record a failure streak for every listing tried.
+ */
+const REFUSAL_STATUSES: ReadonlySet<number> = new Set([401, 402, 403, 429])
 
 /** Fixed instructions; listing text never enters them (it travels only in `input`). */
 const SPORT_INSTRUCTIONS =
