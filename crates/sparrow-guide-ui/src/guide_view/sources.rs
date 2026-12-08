@@ -1,6 +1,7 @@
 use chrono::{DateTime, Local, Utc};
 use gpui::{Div, SharedString, Styled, div, prelude::*, rgb, rgba};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
+use sparrow_hub_client::{FollowsSync, HubState};
 
 use crate::host::DraftField;
 
@@ -152,19 +153,76 @@ pub(in super::super) enum FollowsSection {
     Ready {
         teams: usize,
         titles: usize,
+        /// How Follows stand with the saved Hub; `None` with no Hub saved
+        /// or its settings still being read, when the line is as it was
+        /// before Follows were synced.
+        hub: Option<FollowsHubLine>,
     },
     /// Couldn't be read: no button.
     Off,
 }
 
+/// The sentence the Follows line adds once a Hub is saved, the first that
+/// holds in this order. A failed request is not told here: the Hub
+/// section's status line says it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) enum FollowsHubLine {
+    /// The last round could not keep what it merged durably. It may never
+    /// clear, so it does not say Waiting.
+    Unsafe,
+    /// The last round that went through read items it could not keep.
+    Unread,
+    /// The Hub's list was longer than this device reads, or held more than
+    /// it keeps.
+    Over,
+    /// A round went through under the Hub's current permit in this run and
+    /// nothing waits to be sent.
+    Synced,
+    Waiting,
+}
+
+impl FollowsHubLine {
+    fn of(sync: FollowsSync, waiting: usize) -> Self {
+        Self::first([
+            sync.storage_failed(),
+            sync.unread(),
+            sync.over(),
+            sync.synced() && waiting == 0,
+        ])
+    }
+
+    /// The first of Unsafe, Unread, Over and Synced that `holds`, or else
+    /// Waiting.
+    fn first(holds: [bool; 4]) -> Self {
+        let lines = [Self::Unsafe, Self::Unread, Self::Over, Self::Synced];
+        (lines.into_iter().zip(holds))
+            .find_map(|(line, holds)| holds.then_some(line))
+            .unwrap_or(Self::Waiting)
+    }
+
+    const fn sentence(self) -> &'static str {
+        match self {
+            Self::Unsafe => "This device couldn’t save Follows safely, so they aren’t synced.",
+            Self::Unread => "This device couldn’t read all Follows from your Hub.",
+            Self::Over => "Your Hub holds more Follows than this device keeps.",
+            Self::Synced => "Synced with your Hub.",
+            Self::Waiting => "Waiting to sync with your Hub.",
+        }
+    }
+}
+
 impl FollowsSection {
-    pub(in super::super) fn of(follows: &sparrow_installed_catalog::FollowsState) -> Self {
+    pub(in super::super) fn of(
+        follows: &sparrow_installed_catalog::FollowsState,
+        hub: &HubState,
+    ) -> Self {
         use sparrow_installed_catalog::FollowsState;
         match follows {
             FollowsState::Loading => Self::Loading,
             FollowsState::Ready(follows) => Self::Ready {
                 teams: follows.active_teams().count(),
                 titles: follows.active_phrases().count(),
+                hub: (hub.follows_sync()).map(|sync| FollowsHubLine::of(sync, follows.waiting())),
             },
             FollowsState::Off => Self::Off,
         }
@@ -179,15 +237,25 @@ impl FollowsSection {
         self != Self::Off
     }
 
-    fn line(self) -> String {
+    pub(in super::super) fn line(self) -> String {
+        match self {
+            Self::Ready { hub: Some(hub), .. } => format!("{} {}", self.counted(), hub.sentence()),
+            Self::Ready { hub: None, .. } => self.counted(),
+            Self::Loading => "Reading Follows…".to_owned(),
+            Self::Off => FOLLOWS_OFF.to_owned(),
+        }
+    }
+
+    /// What is followed, in the words used with no Hub saved.
+    fn counted(self) -> String {
         let (teams, titles) = match self {
-            Self::Loading => return "Reading Follows…".to_owned(),
-            Self::Off => return FOLLOWS_OFF.to_owned(),
+            Self::Loading | Self::Off => return String::new(),
             Self::Ready {
                 teams: 0,
                 titles: 0,
+                ..
             } => return "Nothing followed yet.".to_owned(),
-            Self::Ready { teams, titles } => (teams, titles),
+            Self::Ready { teams, titles, .. } => (teams, titles),
         };
         let count = |count: usize, one: &str, many: &str| match count {
             0 => None,
@@ -205,7 +273,8 @@ impl FollowsSection {
     }
 
     /// The line's height: three lines where Follows are off, as on a phone;
-    /// two otherwise.
+    /// two otherwise, which the longest counts with a saved Hub's sentence
+    /// fit at every size (see `assert_lines_fit`).
     fn line_height(self) -> f32 {
         if self == Self::Off {
             3. * NOTE_LINE
@@ -1659,30 +1728,37 @@ pub(super) mod tests {
 
     /// Every state of the Follows section, with the longest counts the
     /// list's bound allows.
+    /// Every state of the Follows section with no Hub saved, with the
+    /// longest counts the list's bound allows.
     const FOLLOWS_SECTIONS: [FollowsSection; 7] = [
         FollowsSection::Loading,
         FollowsSection::Off,
-        FollowsSection::Ready {
-            teams: 0,
-            titles: 0,
-        },
-        FollowsSection::Ready {
-            teams: 1,
-            titles: 0,
-        },
-        FollowsSection::Ready {
-            teams: 0,
-            titles: 1,
-        },
-        FollowsSection::Ready {
-            teams: 1,
-            titles: 2,
-        },
-        FollowsSection::Ready {
-            teams: 250,
-            titles: 250,
-        },
+        ready(0, 0, None),
+        ready(1, 0, None),
+        ready(0, 1, None),
+        ready(1, 2, None),
+        ready(250, 250, None),
     ];
+
+    const HUB_LINES: [FollowsHubLine; 5] = [
+        FollowsHubLine::Unsafe,
+        FollowsHubLine::Unread,
+        FollowsHubLine::Over,
+        FollowsHubLine::Synced,
+        FollowsHubLine::Waiting,
+    ];
+
+    const fn ready(teams: usize, titles: usize, hub: Option<FollowsHubLine>) -> FollowsSection {
+        FollowsSection::Ready { teams, titles, hub }
+    }
+
+    /// Every line the section says: each state with no Hub, and the
+    /// longest counts with each sentence a saved Hub adds.
+    fn every_follows_section() -> Vec<FollowsSection> {
+        (FOLLOWS_SECTIONS.into_iter())
+            .chain(HUB_LINES.map(|line| ready(250, 250, Some(line))))
+            .collect()
+    }
 
     #[test]
     fn the_follows_line_counts_teams_and_titles() {
@@ -1699,11 +1775,43 @@ pub(super) mod tests {
                 "250 teams and 250 titles followed.",
             ]
         );
-        let three = FollowsSection::Ready {
-            teams: 3,
-            titles: 0,
-        };
-        assert_eq!(three.line(), "3 teams followed.");
+        assert_eq!(ready(3, 0, None).line(), "3 teams followed.");
+    }
+
+    /// With a Hub saved a second sentence always follows the counts, with
+    /// nothing followed too.
+    #[test]
+    fn a_saved_hub_adds_a_sentence_to_the_follows_line() {
+        assert_eq!(
+            HUB_LINES.map(|line| ready(1, 0, Some(line)).line()),
+            [
+                "1 team followed. This device couldn’t save Follows safely, so they aren’t synced.",
+                "1 team followed. This device couldn’t read all Follows from your Hub.",
+                "1 team followed. Your Hub holds more Follows than this device keeps.",
+                "1 team followed. Synced with your Hub.",
+                "1 team followed. Waiting to sync with your Hub.",
+            ]
+        );
+        assert_eq!(
+            ready(0, 0, Some(FollowsHubLine::Synced)).line(),
+            "Nothing followed yet. Synced with your Hub."
+        );
+    }
+
+    /// The first sentence that holds wins: a write this device could not
+    /// keep safely, then items it could not read, then a list too long,
+    /// then synced with nothing waiting.
+    #[test]
+    fn the_first_sentence_that_holds_wins() {
+        let first = FollowsHubLine::first;
+        assert_eq!(first([true; 4]), FollowsHubLine::Unsafe);
+        assert_eq!(first([false, true, true, true]), FollowsHubLine::Unread);
+        assert_eq!(first([false, false, true, true]), FollowsHubLine::Over);
+        assert_eq!(first([false, false, false, true]), FollowsHubLine::Synced);
+        assert_eq!(first([false; 4]), FollowsHubLine::Waiting);
+        // Before any round, and with a change not yet taken by the Hub.
+        let none = sparrow_hub_client::FollowsSync::default();
+        assert_eq!(FollowsHubLine::of(none, 0), FollowsHubLine::Waiting);
     }
 
     /// See Follows sits under the line and takes presses only once Follows
@@ -1720,10 +1828,7 @@ pub(super) mod tests {
         );
         let sheet = window.region(window.m.sheet);
         let content = |follows| SheetContent { follows, ..NO_HUB };
-        let ready = FollowsSection::Ready {
-            teams: 1,
-            titles: 0,
-        };
+        let ready = ready(1, 0, None);
         let hit = |follows, y: f32| {
             source_sheet_hit(
                 sheet,
@@ -1807,7 +1912,8 @@ pub(super) mod tests {
     /// Asserts each of `share` fits the line under Share watch history, and
     /// each of `history` the line under Clear, and every line the Follows
     /// section says fits its own, wrapped in the shipped fonts on a TV, a
-    /// desktop and phones down to the narrowest.
+    /// desktop, phones down to the narrowest, a short landscape phone and a
+    /// tablet.
     #[cfg(target_os = "linux")]
     pub(crate) fn assert_lines_fit(share: &[&str], history: &[&str]) {
         let sizes = [
@@ -1818,6 +1924,7 @@ pub(super) mod tests {
             (FormFactor::Handheld, (360., 800.)),
             (FormFactor::Handheld, (320., 640.)),
             (FormFactor::Handheld, (915., 412.)),
+            (FormFactor::Handheld, (800., 1280.)),
         ];
         crate::guide_view::setup::tests::with_shipped_fonts(|window| {
             for (form_factor, (width, height)) in sizes {
@@ -1862,7 +1969,7 @@ pub(super) mod tests {
                         .map(|line| line.wrap_boundaries.len() + 1)
                         .sum::<usize>()
                 };
-                let follows = FOLLOWS_SECTIONS.map(|section| {
+                let follows = every_follows_section().into_iter().map(|section| {
                     let [_, _, width, room] = FollowsPlacement::new(0., section, layout).line;
                     (vec![section.line()], [0., 0., width, room])
                 });

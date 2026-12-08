@@ -466,6 +466,17 @@ impl GuideSurface {
         }));
     }
 
+    /// Takes the Follows the catalog now publishes, as a publication wakes
+    /// the surface. Follows that change while ready, with none of the
+    /// viewer's edits pending, changed at a moment the viewer did not
+    /// choose, as a Hub's round does: Home stages them for its next rebuild
+    /// (see [`HomeScreen::stage_follows`]) so no card moves under the
+    /// viewer. Leaving loading and the viewer's own press apply at once,
+    /// as [`Self::take_follows`] does.
+    pub(super) fn take_published_follows(&mut self, cx: &mut Context<Self>) {
+        self.take_follows_as(Taken::Published, cx);
+    }
+
     /// Takes the Follows the catalog now publishes. Home ranks from them
     /// at once, or holds them under an open sheet, and the Sources sheet's
     /// Follows section reads them. Follows that change nothing either
@@ -476,6 +487,10 @@ impl GuideSurface {
     /// list's close gives them to Home. Only the list redraws, and only
     /// when a row reads otherwise.
     pub(super) fn take_follows(&mut self, cx: &mut Context<Self>) {
+        self.take_follows_as(Taken::AtOnce, cx);
+    }
+
+    fn take_follows_as(&mut self, taken: Taken, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.follows, self.catalog.current_follows());
         if let Some(list) = self.follows_list() {
             match (&before, &self.follows) {
@@ -490,9 +505,21 @@ impl GuideSurface {
             return;
         }
         self.retire_closed_follows_focus();
-        let section = |follows| guide_view::FollowsSection::of(follows);
+        let section = |follows| guide_view::FollowsSection::of(follows, &self.hub);
         let sources = self.sources_sheet_open() && section(&before) != section(&self.follows);
-        if self.home.set_follows(home_follows(&self.follows)) {
+        let staged = taken == Taken::Published
+            && self.follow_edit.is_none()
+            && matches!(
+                (&before, &self.follows),
+                (FollowsState::Ready(_), FollowsState::Ready(_))
+            );
+        let follows = home_follows(&self.follows);
+        let changed = if staged {
+            self.home.stage_follows(follows)
+        } else {
+            self.home.set_follows(follows)
+        };
+        if changed {
             self.sync_view(cx);
             cx.notify();
         } else if sources {
@@ -697,6 +724,15 @@ impl GuideSurface {
         let layout = self.layout(window);
         layout.region(layout.m.guide)
     }
+}
+
+/// How Follows the surface takes reach Home.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// Woken by a publication: staged when it changes ready Follows that
+    /// no edit of the viewer's is pending for.
+    Published,
+    AtOnce,
 }
 
 #[cfg(test)]

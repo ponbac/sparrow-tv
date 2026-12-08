@@ -294,6 +294,9 @@ pub struct HomeScreen {
     affinity: Affinity,
     /// The Follows Home ranks from and marks cards by.
     follows: HomeFollows,
+    /// Follows waiting for the next rebuild Home makes anyway (see
+    /// [`Self::stage_follows`]).
+    staged_follows: Option<HomeFollows>,
     exclusions: HashSet<String>,
     sports: SportsState,
     /// The Quality Variant a Channel card tunes and shows the schedule of,
@@ -329,6 +332,7 @@ impl HomeScreen {
             staged: None,
             affinity: Affinity::default(),
             follows: HomeFollows::Loading,
+            staged_follows: None,
             exclusions: HashSet::new(),
             sports: SportsState::default(),
             preferences: Arc::default(),
@@ -410,7 +414,10 @@ impl HomeScreen {
     /// ranks and marks from, or what the open sheet's rows read. When
     /// nothing did, Home's revision stays and its host has nothing to
     /// redraw.
+    ///
+    /// They replace any staged before them (see [`Self::stage_follows`]).
     pub fn set_follows(&mut self, follows: HomeFollows) -> bool {
+        self.staged_follows = None;
         let Some(sheet) = &self.sheet else {
             let changed = self.adopt_follows(follows);
             if changed {
@@ -435,6 +442,25 @@ impl HomeScreen {
         true
     }
 
+    /// Follows that changed at a moment the viewer did not choose, such as
+    /// a Hub's: Home ranks and marks from them at the next rebuild it makes
+    /// anyway (the minute, an Events read, Watch History), and rebuilds
+    /// nothing now, so no card moves under the viewer. An Event sheet that
+    /// opens first reads them and takes them as it closes, as it would
+    /// Follows published while it is open; under an open sheet they are
+    /// held at once. A later staged set replaces it, and
+    /// [`Self::set_follows`] drops it.
+    ///
+    /// Returns what [`Self::set_follows`] does: with no sheet open, false,
+    /// as nothing drawn changed yet.
+    pub fn stage_follows(&mut self, follows: HomeFollows) -> bool {
+        if self.sheet.is_some() {
+            return self.set_follows(follows);
+        }
+        self.staged_follows = Some(follows);
+        false
+    }
+
     /// Makes `follows` Home's own. Returns whether Home ranks or marks
     /// otherwise by them, and so must rebuild.
     fn adopt_follows(&mut self, follows: HomeFollows) -> bool {
@@ -444,11 +470,14 @@ impl HomeScreen {
     }
 
     /// Opens the Event sheet with `chooser`'s focus.
+    /// Follows staged for the next rebuild are the sheet's to read and
+    /// take as it closes, so the star it shows is true and they are taken
+    /// once.
     fn open_sheet(&mut self, chooser: CarrierChooser) {
         debug_assert!(self.sheet.is_none(), "one sheet at a time");
         self.sheet = Some(OpenSheet {
             chooser,
-            held: None,
+            held: self.staged_follows.take(),
         });
     }
 
@@ -883,12 +912,16 @@ impl HomeScreen {
         (cards, chosen)
     }
 
-    /// Rebuilds the rows from the read Events, and a staged history, and
-    /// places focus again.
+    /// Rebuilds the rows from the read Events, and a staged history and
+    /// staged Follows, and places focus again. Nothing is staged while a
+    /// sheet is open: opening one takes the staged Follows.
     fn rebuild(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         if let Some(history) = self.staged.take() {
             self.take_history(history);
+        }
+        if let Some(follows) = self.staged_follows.take() {
+            self.follows = follows;
         }
         let watched = self.sync_watched();
         let (cards, chosen) = self.arrange();

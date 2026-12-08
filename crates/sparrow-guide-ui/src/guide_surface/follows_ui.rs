@@ -102,7 +102,7 @@ impl GuideSurface {
     /// read, and See Follows no longer opens anything.
     pub(super) fn retire_closed_follows_focus(&mut self) {
         if self.source_focus() == Some(SourceFocus::SeeFollows)
-            && !guide_view::FollowsSection::of(&self.follows).opens()
+            && !guide_view::FollowsSection::of(&self.follows, &self.hub).opens()
         {
             self.focus_source(SourceFocus::Ambient);
         }

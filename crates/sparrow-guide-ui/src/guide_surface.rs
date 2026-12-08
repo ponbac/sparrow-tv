@@ -668,7 +668,10 @@ impl GuideSurface {
         let follows_updates = cx.spawn(async move |view, cx| {
             while follows.changed().await.is_ok() {
                 follows.mark_unchanged();
-                if view.update(cx, |view, cx| view.take_follows(cx)).is_err() {
+                if view
+                    .update(cx, |view, cx| view.take_published_follows(cx))
+                    .is_err()
+                {
                     break;
                 }
             }

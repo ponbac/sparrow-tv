@@ -645,6 +645,69 @@ async fn the_rebuild_that_closes_a_sheet_whose_card_left_applies_held_follows() 
     applied(&home);
 }
 
+/// Follows staged as they arrive from a Hub move no card at once; the
+/// next rebuild Home makes anyway takes them.
+#[tokio::test]
+async fn staged_follows_wait_for_the_next_rebuild() {
+    let now = fixture_now();
+    let fixture = two_matches(now).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_follows(following(&[]));
+    let revision = home.revision();
+    assert!(!home.stage_follows(following(&[team("Gamma FC")])));
+    assert_eq!(home.revision(), revision, "nothing redrawn");
+    assert!(!marked(&home, "Gamma FC"));
+    assert!(titles(&home, HomeRow::ForYou).is_empty());
+
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
+    assert!(marked(&home, "Gamma FC"), "the minute takes them");
+    assert_eq!(titles(&home, HomeRow::ForYou), ["Gamma FC"]);
+}
+
+/// An Event sheet opened over staged Follows reads them, so its star is
+/// true; it holds them while open, and its close takes them, once.
+#[tokio::test]
+async fn a_sheet_opened_over_staged_follows_reads_them_and_takes_them_once() {
+    let now = fixture_now();
+    let fixture = two_matches(now).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_follows(following(&[]));
+    home.stage_follows(following(&[team("Alpha FC"), team("Gamma FC")]));
+    assert!(home.open_follow_sheet());
+    assert_eq!(rows(&home)[0], (side("Alpha FC"), "following"));
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
+    assert!(!marked(&home, "Alpha FC"), "never under the sheet");
+    assert!(!marked(&home, "Gamma FC"));
+
+    assert!(home.close_chooser());
+    applied(&home);
+    assert!(marked(&home, "Alpha FC"));
+    // Taken once: Follows set since are not undone by a later rebuild.
+    home.set_follows(following(&[]));
+    home.set_clock(now + TimeDelta::minutes(2), UTC);
+    assert!(!marked(&home, "Gamma FC"));
+}
+
+/// Staging under an open sheet holds the Follows as any publication then
+/// is; Follows set at once replace staged ones.
+#[tokio::test]
+async fn staging_under_a_sheet_holds_and_setting_drops_what_was_staged() {
+    let now = fixture_now();
+    let (_fixture, mut home) = held(now).await;
+    home.stage_follows(following(&[team("Gamma FC")]));
+    assert_eq!(rows(&home)[0], (side("Alpha FC"), "follow"), "held at once");
+    assert!(home.close_chooser());
+    applied(&home);
+    assert!(!marked(&home, "Alpha FC"), "the newest held set");
+
+    home.stage_follows(following(&[team("Delta FC")]));
+    assert!(home.set_follows(following(&[team("Alpha FC")])));
+    assert!(marked(&home, "Alpha FC") && !marked(&home, "Gamma FC"));
+    home.set_clock(now + TimeDelta::minutes(62), UTC);
+    assert!(marked(&home, "Alpha FC"), "the staged set was dropped");
+    assert!(!marked(&home, "Gamma FC"), "Delta FC's card");
+}
+
 #[tokio::test]
 async fn unfollowing_the_only_reason_a_card_is_on_home_keeps_its_sheet_until_it_closes() {
     let now = fixture_now();

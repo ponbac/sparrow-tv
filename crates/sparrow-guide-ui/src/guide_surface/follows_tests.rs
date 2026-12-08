@@ -175,6 +175,23 @@ fn marked_in(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, row: H
         .unwrap()
 }
 
+/// Moves the surface's clock a minute on, which rebuilds Home.
+fn next_minute(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+    window
+        .update(cx, |view, _, cx| {
+            view.minute_boundary(view.now + chrono::TimeDelta::seconds(60));
+            view.sync_view(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn home_revision(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> u64 {
+    window
+        .update(cx, |view, _, _| view.home.revision())
+        .unwrap()
+}
+
 fn reply(cx: &mut TestAppContext, reply: FollowReply, outcome: Result<Durability, FollowsError>) {
     reply.send(outcome).unwrap();
     cx.run_until_parked();
@@ -346,9 +363,73 @@ fn back_right_after_a_press_then_the_edit_landing_changes_home_at_once(cx: &mut 
     assert!(!marked_in(cx, window, HomeRow::NextUp));
 
     edits.publish(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    // The viewer's own press: at once, before its reply, not staged.
+    assert!(marked_in(cx, window, HomeRow::NextUp));
     reply(cx, answer, Ok(Durability::Durable));
     assert!(marked_in(cx, window, HomeRow::NextUp));
     assert!(marked_in(cx, window, HomeRow::ForYou));
+}
+
+/// A change no press of the viewer's made, such as a Hub's, arriving
+/// while Follows are ready and nothing is open, moves no card: Home takes
+/// it at its next rebuild.
+#[gpui::test]
+fn a_pulled_change_waits_for_homes_next_rebuild(cx: &mut TestAppContext) {
+    let (window, _directory, edits) = answering(cx, FormFactor::Desktop, (1280., 720.), &matches());
+    let revision = home_revision(cx, window);
+    edits.publish(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    assert!(!marked_in(cx, window, HomeRow::NextUp));
+    assert_eq!(home_revision(cx, window), revision, "nothing rebuilt");
+
+    next_minute(cx, window);
+    assert!(
+        marked_in(cx, window, HomeRow::NextUp),
+        "the minute takes it"
+    );
+    // Taken once: the next minute keeps what Home has.
+    next_minute(cx, window);
+    assert!(marked_in(cx, window, HomeRow::NextUp));
+}
+
+/// Follows that finish loading apply at once.
+#[gpui::test]
+fn follows_leaving_loading_apply_at_once(cx: &mut TestAppContext) {
+    let (catalog, edits) = Catalog::answering_follows();
+    let window = launch_on(
+        cx,
+        RecordingHost::new(FormFactor::Desktop),
+        (1280., 720.),
+        Arc::new(catalog),
+    );
+    let _directory = load_m3u(cx, window, &matches(), true);
+    edits.publish(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    assert!(marked_in(cx, window, HomeRow::NextUp));
+}
+
+/// An Event sheet opened over a staged change reads it, so its star is
+/// true, and its close gives it to Home.
+#[gpui::test]
+fn an_event_sheet_opened_over_a_pulled_change_reads_it(cx: &mut TestAppContext) {
+    let (window, _directory, edits) =
+        answering(cx, FormFactor::Television, (1920., 1080.), &matches());
+    edits.publish(ready(&["Alpha FC"]));
+    cx.run_until_parked();
+    open_sheet_of(cx, window, 0);
+    assert!(
+        following(cx, window, 0),
+        "the sheet reads the staged change"
+    );
+    next_minute(cx, window);
+    assert!(
+        !marked_in(cx, window, HomeRow::NextUp),
+        "never under the sheet"
+    );
+    host_event(cx, window, HostEvent::Back);
+    assert_eq!(layer(cx, window), Layer::Screen);
+    assert!(marked_in(cx, window, HomeRow::NextUp), "taken as it closes");
 }
 
 #[gpui::test]
@@ -1197,6 +1278,8 @@ fn diagnostics_count_follows_and_never_name_one(cx: &mut TestAppContext) {
     }
     edits.publish(FollowsState::Ready(Arc::new(kept)));
     cx.run_until_parked();
+    // Staged, as a Hub's change is: the minute takes it.
+    next_minute(cx, window);
     cx.refresh().unwrap();
     cx.run_until_parked();
 

@@ -164,11 +164,13 @@ impl Drop for Fake {
 }
 
 /// What a [`Fake`] answers: `every` request, or `checks` for a check's GET
-/// when set, and `reads` for a read of the Hub's Watch History.
+/// when set, `reads` for a read of the Hub's Watch History, and `follows`
+/// for a read of its Follows.
 struct Answers {
     every: String,
     checks: Option<String>,
     reads: String,
+    follows: String,
 }
 
 /// A page of the Hub's Watch History that holds nothing more to read.
@@ -187,6 +189,7 @@ impl Fake {
             every: response(status, headers, body),
             checks: None,
             reads: response("200 OK", "", NOTHING_TO_READ),
+            follows: response("200 OK", "", r#"{"follows":[]}"#),
         }));
         let answering = Arc::clone(&answers);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -222,6 +225,7 @@ impl Fake {
                     let answers = answering.lock().unwrap();
                     match &answers.checks {
                         _ if request.starts_with(b"GET /v1/history") => answers.reads.clone(),
+                        _ if request.starts_with(b"GET /v1/follows") => answers.follows.clone(),
                         Some(check) if request.starts_with(b"GET ") => check.clone(),
                         _ => answers.every.clone(),
                     }
@@ -1011,7 +1015,7 @@ fn a_save_refused_under_the_list_of_follows_returns_to_see_follows(cx: &mut Test
         save_follows(data, "Alpha FC");
     });
     world.wait_until(cx, |view| {
-        guide_view::FollowsSection::of(&view.follows).opens()
+        guide_view::FollowsSection::of(&view.follows, &view.hub).opens()
     });
     world.activate(cx, SourceFocus::HubSetUp);
     world.type_into(cx, DraftField::HubAddress);
@@ -4111,6 +4115,78 @@ mod share {
             }
         });
         assert_eq!(counted, 2, "this device's, and the other one");
+    }
+
+    /// The Follows line with no Hub saved says only what is followed, as
+    /// before Follows were synced. With one saved it adds how they stand:
+    /// waiting until a round went through, then synced.
+    #[gpui::test]
+    fn the_follows_line_says_how_follows_stand_with_the_saved_hub(cx: &mut TestAppContext) {
+        let line = |world: &World, cx: &mut TestAppContext| {
+            world.view(cx, |view| {
+                guide_view::FollowsSection::of(&view.follows, &view.hub).line()
+            })
+        };
+        let none = World::open_ready(cx, |data| super::save_follows(data, "Alpha FC"));
+        none.wait_until(cx, |view| {
+            matches!(
+                view.follows,
+                sparrow_installed_catalog::FollowsState::Ready(_)
+            )
+        });
+        assert_eq!(line(&none, cx), "1 team followed.");
+        drop(none);
+
+        let fake = Fake::start("200 OK", "", r#"{"follows":[]}"#);
+        fake.answer_checks(ACCEPTED.0, ACCEPTED.1, ACCEPTED.2);
+        let world = World::open_ready(cx, |data| save_hub(data, &fake.address));
+        world.wait_until(cx, |view| {
+            matches!(
+                view.follows,
+                sparrow_installed_catalog::FollowsState::Ready(_)
+            )
+        });
+        assert_eq!(
+            line(&world, cx),
+            "Nothing followed yet. Waiting to sync with your Hub."
+        );
+        // The first round goes 5 s after the first frame.
+        world.wait_until(cx, |view| {
+            view.hub.follows_sync().is_some_and(|sync| sync.synced())
+        });
+        assert_eq!(
+            line(&world, cx),
+            "Nothing followed yet. Synced with your Hub."
+        );
+        let requests = fake.requests();
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with("GET /v1/follows ")),
+            "{requests:?}"
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.starts_with("POST /v1/follows "))
+        );
+        // A press the Hub has yet to take waits, though the last round
+        // went through.
+        let alpha =
+            sparrow_core::FollowTarget::Team(sparrow_core::FollowText::stored("Alpha FC").unwrap());
+        let _written = world
+            .catalog
+            .set_follow(alpha, sparrow_core::FollowState::Active);
+        world.wait_until(cx, |view| {
+            matches!(
+                &view.follows,
+                sparrow_installed_catalog::FollowsState::Ready(follows) if follows.waiting() == 1
+            )
+        });
+        assert_eq!(
+            line(&world, cx),
+            "1 team followed. Waiting to sync with your Hub."
+        );
     }
 
     /// Every line that says what sharing does, or what Clear forgets while
