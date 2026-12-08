@@ -277,9 +277,9 @@ async fn one_contest_on_several_channels_is_one_event() {
     let core = events_core(EVENT_M3U, VALIDATED_AT).await;
     let events = all_events(&core);
 
-    // Services publish their own start; the earliest is the Event's.
+    // Services publish their own start; the latest is the Event's.
     let quarry = only(&events, "Quarry Rovers ‧ Fernhill");
-    assert_eq!(quarry.starts_at(), utc("2026-12-05T15:05:00Z"));
+    assert_eq!(quarry.starts_at(), utc("2026-12-05T15:10:00Z"));
     assert_eq!(
         carriers(quarry),
         [
@@ -333,7 +333,7 @@ async fn one_contest_on_several_channels_is_one_event() {
         group_names(hockey),
         ["XYZ Picks Play SE", "Hockey Live XYZ SE"]
     );
-    assert_eq!(hockey.starts_at(), utc("2026-12-05T13:30:00Z"));
+    assert_eq!(hockey.starts_at(), utc("2026-12-05T13:35:00Z"));
     assert_eq!(hockey.carriers()[0].service(), Some("Picks Play SE"));
 }
 
@@ -376,13 +376,13 @@ async fn a_channel_profile_answers_from_one_publication_with_this_carriers_label
             (
                 "Quarry Rovers ‧ Fernhill",
                 Some(("Quarry Rovers", "Fernhill")),
-                utc("2026-12-05T15:05:00Z"),
+                utc("2026-12-05T15:10:00Z"),
                 Some("Tidecast SE"),
             ),
             (
                 "Quarry Rovers ‧ Fernhill",
                 Some(("Quarry Rovers", "Fernhill")),
-                utc("2026-12-05T15:05:00Z"),
+                utc("2026-12-05T15:10:00Z"),
                 Some("Orbit 7 Play"),
             ),
         ]
@@ -462,7 +462,7 @@ async fn one_contest_in_three_shapes_is_one_event() {
     .await;
     let events = all_events(&core);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].starts_at(), utc("2026-12-05T17:00:00Z"));
+    assert_eq!(events[0].starts_at(), utc("2026-12-05T17:10:00Z"));
     assert_eq!(sides(&events[0]), Some(("Alder IK", "Birch HC")));
     assert_eq!(
         group_names(&events[0]),
@@ -572,20 +572,86 @@ async fn different_contests_stay_apart() {
 }
 
 #[tokio::test]
+async fn a_match_listed_from_its_pre_show_to_kickoff_is_one_event_starting_at_kickoff() {
+    // One service opens an hour early with a pre-show and lists that start;
+    // the others list a few minutes before kickoff. The next day's fixture
+    // of the same sides is another Event.
+    let listings = |day: &str| {
+        [
+            ("XYZ Arena NO", "20:00", "Arena NO", "XYZNO"),
+            ("XYZ Stream SE", "20:50", "Stream SE", "XYZSE"),
+            ("XYZ Orbit Play SE", "20:55", "Orbit Play", "XYZSE"),
+        ]
+        .map(|(group, start, service, tag)| {
+            (
+                group,
+                format!("{start} Alpha FC ‧ Beta United {service} {day}/12 {tag}"),
+            )
+        })
+    };
+    let rows: Vec<(&str, String)> = listings("5").into_iter().chain(listings("6")).collect();
+    let pre_show_alone =
+        all_events(&events_core(&playlist(&[(rows[0].0, &rows[0].1)]), VALIDATED_AT).await);
+    let mut published = None;
+    for order in [[0, 1, 2, 3, 4, 5], [5, 2, 4, 1, 3, 0], [1, 3, 5, 0, 2, 4]] {
+        let ordered: Vec<(&str, &str)> = order
+            .iter()
+            .map(|index| (rows[*index].0, rows[*index].1.as_str()))
+            .collect();
+        let core = events_core(&playlist(&ordered), VALIDATED_AT).await;
+        let events = all_events(&core);
+        let shape: Vec<(DateTime<Utc>, Vec<DateTime<Utc>>)> = events
+            .iter()
+            .map(|event| {
+                let mut starts: Vec<_> = event.carriers().iter().map(|c| c.starts_at()).collect();
+                starts.sort();
+                (event.starts_at(), starts)
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (
+                    utc("2026-12-05T19:55:00Z"),
+                    vec![
+                        utc("2026-12-05T19:00:00Z"),
+                        utc("2026-12-05T19:50:00Z"),
+                        utc("2026-12-05T19:55:00Z"),
+                    ],
+                ),
+                (
+                    utc("2026-12-06T19:55:00Z"),
+                    vec![
+                        utc("2026-12-06T19:00:00Z"),
+                        utc("2026-12-06T19:50:00Z"),
+                        utc("2026-12-06T19:55:00Z"),
+                    ],
+                ),
+            ],
+            "{order:?}"
+        );
+        // The key is the pre-show's alone: it keeps the earliest start.
+        assert_eq!(events[0].key(), pre_show_alone[0].key());
+        let contents = event_contents(&core);
+        assert_eq!(published.get_or_insert_with(|| contents.clone()), &contents);
+    }
+}
+
+#[tokio::test]
 async fn a_merged_event_never_spans_more_than_its_bound() {
-    // The bound is measured from an Event's earliest start. 12:08 is within
-    // ten minutes of both 12:00 and 12:16, which are not within ten minutes
-    // of each other: it joins 12:00, the earliest, and 12:16 opens a new
-    // Event, whatever order the playlist lists them in. 18:40 is within 45
-    // minutes of 18:00; 19:20 is not.
+    // The bound is measured from an Event's earliest listing. 12:08 is
+    // within ten minutes of both 12:00 and 12:16, which are not within ten
+    // minutes of each other: it joins 12:00, the earliest, and 12:16 opens a
+    // new Event, whatever order the playlist lists them in. 19:15 is within
+    // 75 minutes of 18:00; 19:16 is not.
     let title = |start: &str| format!("{start} Chain Cup Stream SE 5/12 XYZSE");
     let sided = |start: &str| format!("{start} Alpha ‧ Beta Stream SE 5/12 XYZSE");
     let rows = [
         title("12:16"),
         title("12:00"),
         title("12:08"),
-        sided("19:20"),
-        sided("18:40"),
+        sided("19:16"),
+        sided("19:15"),
         sided("18:00"),
     ];
     for order in [
@@ -610,8 +676,8 @@ async fn a_merged_event_never_spans_more_than_its_bound() {
             [
                 vec!["12:00", "12:08"],
                 vec!["12:16"],
-                vec!["18:00", "18:40"],
-                vec!["19:20"],
+                vec!["18:00", "19:15"],
+                vec!["19:16"],
             ],
             "{order:?}"
         );
@@ -1087,7 +1153,7 @@ async fn a_listing_with_another_match_text_never_changes_an_event() {
             "12:00 Home VS Ash",
             "12:00 Home VS Ash U17",
             "12:15 Home VS Ash U19",
-            "13:00 Home VS Ash U17",
+            "13:30 Home VS Ash U17",
         ]
         .iter()
         .chain(extra)
@@ -1097,7 +1163,7 @@ async fn a_listing_with_another_match_text_never_changes_an_event() {
         rows
     };
     let before = noon(&[]);
-    let after = noon(&["13:00 Home VS Ash"]);
+    let after = noon(&["13:30 Home VS Ash"]);
     let before = event_contents(
         &events_core(&core_of(&before.iter().collect::<Vec<_>>()), VALIDATED_AT).await,
     );
