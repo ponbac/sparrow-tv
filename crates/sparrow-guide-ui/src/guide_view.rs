@@ -45,8 +45,8 @@ pub(super) use carrier_sheet::{
 #[cfg(test)]
 pub(crate) use carrier_sheet::{
     DIM_LINE_SELECTOR as CARRIER_DIM_LINE, FEEDBACK_SELECTOR as CARRIER_FEEDBACK,
-    SHEET_SELECTOR as CARRIER_SHEET, entry_selector as carrier_entry_selector,
-    follow_selector as carrier_follow_selector,
+    SHEET_SELECTOR as CARRIER_SHEET, entry_detail as carrier_entry_detail,
+    entry_selector as carrier_entry_selector, follow_selector as carrier_follow_selector,
 };
 pub(super) use channel_icon::family_icon;
 #[cfg(all(test, target_os = "linux"))]

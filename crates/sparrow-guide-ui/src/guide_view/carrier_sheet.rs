@@ -251,6 +251,20 @@ fn reveal(
     );
 }
 
+/// The line under an entry's name: its Channel Group when a Service Label
+/// names the entry, and its own start when that is not the card's. A
+/// pre-show's entry starts before the card and reads "Started" once it has.
+pub(crate) fn entry_detail(entry: &Entry, card: &EventCard, now: DateTime<Utc>) -> String {
+    let mut detail = Vec::new();
+    if entry.label().is_some() && !entry.group().is_empty() {
+        detail.push(entry.group().to_owned());
+    }
+    if entry.starts_at() != card.starts_at() {
+        detail.push(start_line(entry.starts_at(), now).0);
+    }
+    detail.join(" · ")
+}
+
 /// An entry's first line: its Service Label, else its Channel Group, with a
 /// Channel Number when two entries would read the same.
 fn entry_name(entry: &Entry) -> String {
@@ -445,13 +459,6 @@ pub(in super::super) fn render(
                     } else {
                         rgba(DIM)
                     };
-                    let mut detail = Vec::new();
-                    if entry.label().is_some() && !entry.group().is_empty() {
-                        detail.push(entry.group().to_owned());
-                    }
-                    if entry.starts_at() != card.starts_at() {
-                        detail.push(format!("Starts {}", clock_time(entry.starts_at())));
-                    }
                     let chips = chip_rects(row_width, entry);
                     rect.debug_selector(move || entry_selector(index))
                         .rounded(layout.px(8.))
@@ -472,7 +479,7 @@ pub(in super::super) fn render(
                                     .text(SAIRA, 17., 24., 400.)
                                     .truncate()
                                     .text_color(secondary)
-                                    .child(detail.join(" · ")),
+                                    .child(entry_detail(entry, card, now)),
                             ),
                         )
                         .children(chips.into_iter().enumerate().map(

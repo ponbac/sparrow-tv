@@ -776,7 +776,7 @@ pub(super) mod tests {
             playback_ui::tests::{RecordingHost, playing_snapshot},
             pointer_ui::HitTarget,
         },
-        guide_view::{CarrierHit, PocketMode},
+        guide_view::{self, CarrierHit, PocketMode},
     };
 
     const ORBIT: &str = "Orbit Play XYZ SE";
@@ -1247,6 +1247,64 @@ pub(super) mod tests {
         host_event(cx, window, HostEvent::Back);
         assert_eq!(layer(cx, window), Layer::Screen);
         assert_eq!(shown(cx, window), Shown::Home);
+    }
+
+    /// A match whose first service opens with a pre-show: the card starts
+    /// at the latest Carrier, and the sheet names each earlier entry's own
+    /// start, "Started" once it has and "Starts" before, while the started
+    /// pre-show is the member the card tunes.
+    #[gpui::test]
+    fn a_carrier_sheet_entry_reads_started_or_starts_by_its_own_start(cx: &mut TestAppContext) {
+        const SOLO: &str = "Solo XYZ SE";
+        // One instant for the fixture and the surface's clock, so midnight
+        // passing while the test runs changes nothing.
+        let now = (chrono::Local::now().date_naive() + chrono::Days::new(1))
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap()
+            .fixed_offset();
+        let at = |minutes: i64| now.to_utc() + TimeDelta::minutes(minutes);
+        let window = docked(cx, FormFactor::Desktop);
+        window
+            .update(cx, |view, _, _| {
+                view.set_clock(now);
+            })
+            .unwrap();
+        let channels = [(ORBIT, -30), (TIDE, 15), (SOLO, 20)].map(|(group, minutes)| {
+            (
+                group.to_owned(),
+                event_at("Alpha FC", "Beta FC", at(minutes)),
+            )
+        });
+        let _catalog = load_m3u(cx, window, &channels, true);
+        window
+            .update(cx, |view, _, _| {
+                let card = view
+                    .home
+                    .card(HomeRow::NextUp, 0)
+                    .and_then(HomeCard::event)
+                    .expect("the card starts at its latest Carrier, in Next up");
+                assert_eq!(card.starts_at(), at(20));
+                assert_eq!(card.default_member().unwrap().channel().group(), ORBIT);
+                let lines: Vec<(&str, String)> = (card.entries().iter())
+                    .map(|entry| {
+                        let line = guide_view::carrier_entry_detail(entry, card, now.to_utc());
+                        (entry.group(), line)
+                    })
+                    .collect();
+                let clock = |minutes| guide_view::clock_time(at(minutes));
+                assert_eq!(
+                    lines,
+                    [
+                        (ORBIT, format!("Started {}", clock(-30))),
+                        (TIDE, format!("Starts {}", clock(15))),
+                        (SOLO, String::new()),
+                    ]
+                );
+            })
+            .unwrap();
     }
 
     #[gpui::test]
