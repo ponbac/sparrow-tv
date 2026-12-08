@@ -3,9 +3,17 @@ import { z } from 'zod'
 import type { CacheKey, CacheSnapshot, EnrichmentCache, FailureRecord, StoredAnswer } from './enrichment'
 import { SPORT_IDS } from './sport'
 
+/**
+ * The `sport` of a row whose answer names no Sport (`StoredAnswer.sport` is `undefined`).
+ * The column is `NOT NULL`, and the empty text is no Sport id. Such an answer is stored
+ * at confidence 0 and loses every tie in the merge, so any answer naming a Sport
+ * replaces it, even one at confidence 0, which is `ready` at a threshold of 0.
+ */
+const NO_SPORT = ''
+
 const answerRowSchema = z.object({
   cache_key: z.string(),
-  sport: z.enum(SPORT_IDS),
+  sport: z.union([z.enum(SPORT_IDS), z.literal(NO_SPORT).transform(() => undefined)]),
   confidence: z.number().min(0).max(1),
   last_classified_at: z.string(),
 })
@@ -78,8 +86,9 @@ export function createD1EnrichmentCache(db: D1Database): EnrichmentCache {
     },
     async record({ answers, failed, failedAt, attempted }) {
       // The rule: a key keeps the most confident answer ever stored for it (on equal
-      // confidence the lower Sport id), and the latest classification time. Both are
-      // maxima, so the result is the same in any write order and at any threshold.
+      // confidence one naming a Sport over NO_SPORT, then the lower Sport id), and the
+      // latest classification time. Both are maxima, so the result is the same in any
+      // write order and at any threshold.
       // SET expressions all read the row as it was before this update.
       const mergeAnswer = db.prepare(
         `INSERT INTO event_enrichment (cache_key, sport, confidence, last_classified_at)
@@ -87,13 +96,15 @@ export function createD1EnrichmentCache(db: D1Database): EnrichmentCache {
          ON CONFLICT (cache_key) DO UPDATE SET
            sport = CASE
              WHEN excluded.confidence > event_enrichment.confidence
-               OR (excluded.confidence = event_enrichment.confidence AND excluded.sport < event_enrichment.sport)
+               OR (excluded.confidence = event_enrichment.confidence AND (
+                 event_enrichment.sport = '' -- NO_SPORT
+                 OR (excluded.sport != '' AND excluded.sport < event_enrichment.sport)))
              THEN excluded.sport ELSE event_enrichment.sport END,
            confidence = max(excluded.confidence, event_enrichment.confidence),
            last_classified_at = max(excluded.last_classified_at, event_enrichment.last_classified_at)`,
       )
       const statements = answers.map((answer) =>
-        mergeAnswer.bind(answer.key, answer.sport, answer.confidence, answer.lastClassifiedAt),
+        mergeAnswer.bind(answer.key, answer.sport ?? NO_SPORT, answer.confidence, answer.lastClassifiedAt),
       )
       if (answers.length > 0) {
         statements.push(

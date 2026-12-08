@@ -46,7 +46,7 @@ Tests replace the decision model with a fake through its interface. One opt-in t
 | `AI_GATEWAY_API_KEY` | secret, optional | none | Vercel AI Gateway key. Without it no model call is made and every uncached item is `pending`. |
 | `DECISION_MODEL` | var | `openai/gpt-6-luna-decisions` | Decision model id sent to the gateway. |
 | `DECISION_ENDPOINT` | var | `https://ai-gateway.vercel.sh/v1/decisions` | HTTPS endpoint of the decisions API. |
-| `DECISION_CONFIDENCE_THRESHOLD` | var | `0.6` | Answers below this confidence are `unknown`. A decimal from 0 to 1. Applied when answering, so a change also applies to answers already cached. |
+| `DECISION_CONFIDENCE_THRESHOLD` | var | `0.6` | Answers below this confidence are `unknown`, and so is an answer that the listing does not say which sport, at any threshold. A decimal from 0 to 1. Applied when answering, so a change also applies to answers already cached. |
 | `ENRICH_MAX_CLASSIFICATIONS` | var | `10` | Gateway attempts one enrich request may make, 1 to 40. The cap keeps a request inside the Workers Free limit of 50 subrequests. |
 | `DB` | D1 binding | | The Hub database. Schema in `migrations/`. |
 
