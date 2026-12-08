@@ -364,7 +364,7 @@ pub(crate) fn rows(
     rows
 }
 
-/// The time row an Event belongs to, by its earliest visible start.
+/// The time row an Event belongs to, by its start.
 fn time_row(card: &EventCard, now: DateTime<Utc>) -> Option<HomeRow> {
     let start = card.starts_at();
     if start <= now {

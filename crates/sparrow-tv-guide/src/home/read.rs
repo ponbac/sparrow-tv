@@ -5,9 +5,7 @@ use sparrow_core::{
     CatalogAccess, CatalogGeneration, CoreError, EventQuery, EventSummary, PageLimit, PageRequest,
 };
 
-use super::policy::{
-    EVENT_HORIZON, EVENT_REREAD_AFTER, MAX_EVENTS_READ, SIDED_SHOWN_FOR, SIDED_START_SPREAD,
-};
+use super::policy::{EVENT_HORIZON, EVENT_REREAD_AFTER, MAX_EVENTS_READ, SIDED_SHOWN_FOR};
 
 /// One read of every Event Home could show from `anchor` until the next
 /// reread is due.
@@ -64,11 +62,13 @@ impl EventsRead {
     }
 
     fn pages(&self, catalog: &CatalogAccess) -> ReadOutcome {
-        // Core filters on an Event's earliest start across every Carrier,
-        // while Home shows its earliest visible one: reach back by the
-        // widest spread an Event can have.
-        let starts = self.anchor - SIDED_SHOWN_FOR - SIDED_START_SPREAD;
-        let ends = self.anchor + EVENT_HORIZON + EVENT_REREAD_AFTER;
+        // Core filters on an Event's start, the latest of every Carrier's,
+        // while a card starts at its latest visible Carrier, which is never
+        // later and at most the spread earlier: the window reaches forward
+        // by the spread, and not back.
+        let starts = self.anchor - SIDED_SHOWN_FOR;
+        let ends =
+            self.anchor + EVENT_HORIZON + EVENT_REREAD_AFTER + EventSummary::MAX_START_SPREAD;
         let limit = PageLimit::new(PageLimit::MAX).expect("the largest page is valid");
         let mut page = PageRequest::first(limit);
         let mut events = Vec::new();

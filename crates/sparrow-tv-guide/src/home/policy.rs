@@ -6,18 +6,14 @@ use chrono::TimeDelta;
 use sparrow_core::HubBackoff;
 
 /// How long after its start an Event with two sides stays on Home. A
-/// listing states a start and no end; three hours covers a match with extra
-/// time and the build-up before it.
+/// listing states a start and no end, and an Event's start is its kickoff
+/// as best its listings tell it; three hours covers a match with extra time
+/// and penalties.
 pub const SIDED_SHOWN_FOR: TimeDelta = TimeDelta::hours(3);
 /// How long after its start an Event with a title alone stays on Home. A
 /// titled listing, such as a race or a show, is usually shorter than a
 /// match, so it leaves sooner.
 pub const TITLED_SHOWN_FOR: TimeDelta = TimeDelta::hours(2);
-/// How far apart the Carriers of one sided Event may start, as the catalog
-/// matches them. The read reaches back by this much more, because the
-/// catalog filters on the Event's earliest start while Home shows its
-/// earliest visible one.
-pub const SIDED_START_SPREAD: TimeDelta = TimeDelta::minutes(45);
 /// Next up holds Events starting within this: what can be planned for the
 /// next sitting.
 pub const NEXT_UP_WITHIN: TimeDelta = TimeDelta::hours(2);

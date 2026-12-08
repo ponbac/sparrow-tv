@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{ChannelSummary, PageRequest, SharedText};
 
@@ -136,6 +136,10 @@ pub struct EventSummary {
 }
 
 impl EventSummary {
+    /// How much earlier than the Event a Carrier can start, at most. No
+    /// Carrier starts later than the Event.
+    pub const MAX_START_SPREAD: TimeDelta = crate::events::SIDED_START_SPREAD;
+
     pub(crate) fn new(
         key: EventKey,
         title: SharedText,

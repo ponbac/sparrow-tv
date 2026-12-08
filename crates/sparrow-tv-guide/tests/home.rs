@@ -310,8 +310,11 @@ async fn one_group_with_two_services_holds_two_entries() {
     assert_eq!(labels, [Some("Orbit Play"), Some("Tidecast")]);
 }
 
+/// A service that opens with a pre-show lists an earlier start than the
+/// others. The card starts at the latest, kickoff, and its started member
+/// can be tuned before then.
 #[tokio::test]
-async fn a_started_member_is_the_default_and_hiding_it_moves_the_card() {
+async fn a_started_member_tunes_before_the_card_starts_and_hiding_a_carrier_moves_the_card() {
     let now = fixture_now();
     let early = now - TimeDelta::minutes(10);
     let late = now + TimeDelta::minutes(35);
@@ -328,24 +331,31 @@ async fn a_started_member_is_the_default_and_hiding_it_moves_the_card() {
     home.set_history(history(vec![watched(
         now, "Other FC", "Else FC", TIDE, "Tidecast", 1,
     )]));
-    let row = HomeRow::StartedRecently;
+    let row = HomeRow::NextUp;
     let card = home
         .card(row, 0)
         .and_then(HomeCard::event)
-        .expect("the card starts with its earliest Carrier");
-    assert_eq!(card.starts_at(), early);
+        .expect("the card starts with its latest Carrier");
+    assert_eq!(card.starts_at(), late);
     assert_eq!(card.entries().len(), 2);
+    assert_eq!(card.default_member().unwrap().channel().group(), ORBIT);
     let orbit = channel(&home, row, 0, 0);
     assert_eq!(tuned(press(&mut home, ScreenKey::Activate)), orbit);
 
-    // Without the early Carrier the card starts later, in Next up, and has
-    // no member to tune yet.
-    home.set_exclusions(HashSet::from([ORBIT.to_owned()]));
-    assert_eq!(kinds(&home), [HomeRow::NextUp]);
+    // Without the later Carrier the card starts with the earlier one, and
+    // has started.
+    home.set_exclusions(HashSet::from([TIDE.to_owned()]));
+    assert_eq!(kinds(&home), [HomeRow::StartedRecently]);
     let card = home
-        .card(HomeRow::NextUp, 0)
+        .card(HomeRow::StartedRecently, 0)
         .and_then(HomeCard::event)
         .unwrap();
+    assert_eq!(card.starts_at(), early);
+
+    // Without the earlier one it stays, with no member to tune yet.
+    home.set_exclusions(HashSet::from([ORBIT.to_owned()]));
+    assert_eq!(kinds(&home), [HomeRow::NextUp]);
+    let card = home.card(row, 0).and_then(HomeCard::event).unwrap();
     assert_eq!(card.starts_at(), late);
     assert!(card.default_member().is_none());
     // Its footer still names the member the rules would pick.
@@ -355,6 +365,105 @@ async fn a_started_member_is_the_default_and_hiding_it_moves_the_card() {
         home.chooser().is_some(),
         "a card that has not started opens the sheet"
     );
+}
+
+/// One match on three services, one opening with an hour's pre-show: the
+/// card goes by kickoff, the latest start, from Next up through Started
+/// recently and off Home three hours after kickoff, while the pre-show can
+/// be tuned from its own start.
+#[tokio::test]
+async fn a_match_with_a_pre_show_is_placed_by_its_kickoff() {
+    let kickoff = fixture_now() + TimeDelta::hours(2);
+    let minutes = |minutes: i64| kickoff + TimeDelta::minutes(minutes);
+    let fixture = support::open(
+        m3u(&[
+            (
+                ORBIT,
+                listing(minutes(-60), "Alpha FC ‧ Beta FC Orbit Play"),
+            ),
+            (TIDE, listing(minutes(-10), "Alpha FC ‧ Beta FC Tidecast")),
+            (PLAIN, listing(kickoff, "Alpha FC ‧ Beta FC")),
+        ]),
+        None,
+    )
+    .await;
+    let core = fixture.core();
+    let mut home = open_home(core, minutes(-80));
+    let place = |home: &HomeScreen| {
+        let row = *kinds(home).first()?;
+        let card = home.card(row, 0).and_then(HomeCard::event).unwrap();
+        assert_eq!(card.carriers(), 3);
+        assert_eq!(card.starts_at(), kickoff);
+        let tunes = card.default_member().map(|member| member.channel().group());
+        Some((row, tunes.map(str::to_owned)))
+    };
+    // Before every start: nothing opens yet.
+    assert_eq!(place(&home), Some((HomeRow::NextUp, None)));
+    for (at, expected) in [
+        // The pre-show is on: the card still waits for kickoff.
+        (-50, Some((HomeRow::NextUp, Some(ORBIT)))),
+        (-5, Some((HomeRow::NextUp, Some(ORBIT)))),
+        (0, Some((HomeRow::StartedRecently, Some(ORBIT)))),
+        (179, Some((HomeRow::StartedRecently, Some(ORBIT)))),
+        (180, None),
+    ] {
+        home.set_clock(minutes(at), UTC);
+        settle(&mut home, core);
+        let expected = expected.map(|(row, group)| (row, group.map(str::to_owned)));
+        assert_eq!(place(&home), expected, "{at} minutes from kickoff");
+    }
+}
+
+/// A card starts at its latest visible Carrier, which can be earlier than
+/// the Event's own start in the catalog when a later Carrier is hidden.
+/// The read reaches far enough forward to find it by the time For you's
+/// horizon does, before the next read is due.
+#[tokio::test]
+async fn a_read_finds_an_event_whose_hidden_carrier_starts_past_the_window() {
+    const HIDDEN: &str = "Hidden XYZ SE";
+    let anchor = fixture_now();
+    let visible = anchor + TimeDelta::hours(72) + TimeDelta::minutes(55);
+    let fixture = support::open(
+        m3u(&[
+            (PLAIN, listing(visible, "Harbour Gala")),
+            (
+                HIDDEN,
+                listing(visible + TimeDelta::minutes(10), "Harbour Gala"),
+            ),
+        ]),
+        None,
+    )
+    .await;
+    let core = fixture.core();
+    let mut home = HomeScreen::new(anchor);
+    home.set_exclusions(HashSet::from([HIDDEN.to_owned()]));
+    home.catalog_status(&core.status());
+    assert_eq!(settle(&mut home, core), 1);
+    home.set_history(history(vec![Viewed {
+        ended_at: anchor - TimeDelta::days(1),
+        watched_seconds: 3_600,
+        group: PLAIN.into(),
+        name: "Harbour Gala".into(),
+        subject: Some(ViewedSubject {
+            title: "Harbour Gala".into(),
+            sides: None,
+            label: None,
+            starts_at: anchor - TimeDelta::days(1) - TimeDelta::hours(2),
+        }),
+    }]));
+    assert!(
+        titles(&home, HomeRow::ForYou).is_empty(),
+        "past the horizon"
+    );
+
+    home.set_clock(anchor + TimeDelta::minutes(59), UTC);
+    assert_eq!(settle(&mut home, core), 0, "no read is due yet");
+    assert_eq!(titles(&home, HomeRow::ForYou), ["Harbour Gala"]);
+    let card = home
+        .card(HomeRow::ForYou, 0)
+        .and_then(HomeCard::event)
+        .unwrap();
+    assert_eq!(card.starts_at(), visible);
 }
 
 #[tokio::test]
@@ -608,8 +717,11 @@ async fn reads_are_made_again_hourly_and_once_after_a_long_gap() {
     );
 }
 
+/// The read reaches back three hours from the Event's start, its latest
+/// Carrier's, so a pre-show that opened before that is no reason to miss
+/// it.
 #[tokio::test]
-async fn a_cold_read_finds_an_event_whose_hidden_carrier_started_before_the_window() {
+async fn a_cold_read_finds_an_event_whose_earliest_carrier_started_before_the_window() {
     let now = fixture_now();
     let fixture = support::open(
         m3u(&[
@@ -629,14 +741,14 @@ async fn a_cold_read_finds_an_event_whose_hidden_carrier_started_before_the_wind
     )
     .await;
     let mut home = HomeScreen::new(now);
-    home.set_exclusions(HashSet::from([ORBIT.to_owned()]));
     home.catalog_status(&fixture.core().status());
     settle(&mut home, fixture.core());
     let card = home
         .card(HomeRow::StartedRecently, 0)
         .and_then(HomeCard::event)
-        .expect("the visible Carrier");
+        .expect("the Event");
     assert_eq!(card.starts_at(), now - TimeDelta::minutes(170));
+    assert_eq!(card.carriers(), 2);
 }
 
 #[tokio::test]
@@ -1549,10 +1661,10 @@ async fn for_you_breaks_ties_by_start_then_event_keeps_twelve_and_looks_seventy_
     assert_eq!(rows[0], rows[1], "catalog order never decides");
 }
 
-/// Ties in For you go to the latest contributing viewing, then the earliest
-/// visible start, then the Event key. A Carrier in a hidden group starts
-/// before an Event's visible Carriers, so the catalog's own start order is
-/// not the visible one.
+/// Ties in For you go to the latest contributing viewing, then the visible
+/// start, then the Event key. A Carrier in a hidden group starts after an
+/// Event's visible Carriers, so the catalog's own start order is not the
+/// visible one.
 #[tokio::test]
 async fn for_you_ties_go_to_the_latest_viewing_then_the_visible_start_then_the_key() {
     const HIDDEN: &str = "Hidden XYZ SE";
@@ -1587,12 +1699,12 @@ async fn for_you_ties_go_to_the_latest_viewing_then_the_visible_start_then_the_k
     let channels = [
         (PLAIN, listing(minutes(0), "Older Cup")),
         (PLAIN, listing(minutes(60), "Recent Cup")),
-        (HIDDEN, listing(minutes(120), "Shown Late")),
         (PLAIN, listing(minutes(128), "Shown Late")),
         (PLAIN, listing(minutes(125), "Shown Early")),
+        (HIDDEN, listing(minutes(131), "Shown Early")),
         // The twins start together once Twin A's hidden Carrier is left
         // out, so only the key is left to order them.
-        (HIDDEN, listing(minutes(230), "Twin A")),
+        (HIDDEN, listing(minutes(250), "Twin A")),
         (PLAIN, listing(minutes(240), "Twin A")),
         (PLAIN, listing(minutes(240), "Twin B")),
     ];

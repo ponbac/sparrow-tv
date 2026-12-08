@@ -138,8 +138,8 @@ impl Debug for Entry {
 /// An entry and a member within it.
 type Place = (usize, usize);
 
-/// One Event on Home: its text, the earliest start among its visible
-/// Carriers, and those Carriers folded into entries.
+/// One Event on Home: its text, its start as its visible Carriers give it,
+/// and those Carriers folded into entries.
 #[derive(Clone)]
 pub struct EventCard {
     event: EventSummary,
@@ -201,7 +201,9 @@ impl EventCard {
                     && entry.label_key == entries[index].label_key
             });
         }
-        let starts_at = entries.iter().map(Entry::starts_at).min()?;
+        let starts_at = (entries.iter().flat_map(|entry| &entry.members))
+            .map(Member::starts_at)
+            .max()?;
         let default = choose(&entries, affinity, Some(now));
         let shown = default
             .or_else(|| choose(&entries, affinity, None))
@@ -256,7 +258,10 @@ impl EventCard {
         self.event.sides().map(|sides| (sides.home(), sides.away()))
     }
 
-    /// The earliest start among the visible Carriers.
+    /// The latest start among the visible Carriers, as the catalog takes an
+    /// Event's: the best estimate of kickoff, since a Carrier that starts
+    /// earlier opens with a pre-show. A hidden Carrier never moves it, and a
+    /// member that has started can be tuned before it.
     pub fn starts_at(&self) -> DateTime<Utc> {
         self.starts_at
     }

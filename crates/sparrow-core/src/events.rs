@@ -42,9 +42,13 @@ const EVENT_KEY_DOMAIN: &[u8] = b"sparrow-event-key-v4\0";
 /// Contests, such as a youth fixture of the same clubs or another leg, are
 /// hours or days apart. Seventy-five minutes takes an hour's pre-show with a
 /// quarter of an hour to spare and stays far below those gaps.
-const SIDED_START_SPREAD: Duration = Duration::minutes(75);
+pub(crate) const SIDED_START_SPREAD: Duration = Duration::minutes(75);
 /// A title alone is a weaker signal, so its starts must nearly agree.
 const TITLE_START_SPREAD: Duration = Duration::minutes(10);
+const _: () = assert!(
+    TITLE_START_SPREAD.num_seconds() <= SIDED_START_SPREAD.num_seconds(),
+    "EventSummary::MAX_START_SPREAD is the sided bound, so it must be the wider"
+);
 /// First words of a side, or every word of a title, that a provider lists
 /// before the contestants are known.
 const PLACEHOLDER_WORDS: [&str; 5] = ["unknown", "x", "tba", "tbd", "tbc"];
