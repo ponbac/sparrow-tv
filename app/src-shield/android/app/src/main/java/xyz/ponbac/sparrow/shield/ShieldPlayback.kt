@@ -38,13 +38,13 @@ internal const val PICTURE_REVEAL_MS = 240L
 class ShieldPlayback(
   private val activity: ShieldActivity,
   root: FrameLayout,
-  guide: SurfaceView,
+  private val guide: SurfaceView,
   private val hostId: Long,
   isTelevision: Boolean,
 ) {
   private val main = Handler(Looper.getMainLooper())
   private val lifecycle = NativePlaybackLifecycleFence()
-  private val placement = ShieldPlaybackPlacement(root, guide) { bottom -> nativePictureBottom(hostId, bottom) }
+  private val placement = ShieldPlaybackPlacement(root, guide, ::nativePictureAboveGuide) { nativePicturePlaced(hostId) }
   private val controller = NativePlaybackController(
     activity, placement, forceSilent = false,
     lifecycleFence = lifecycle,
@@ -99,7 +99,12 @@ class ShieldPlayback(
   }
 
   fun onPictureInPictureModeChanged(active: Boolean) {
+    // GPUI stops drawing while paused. Keep its last frame out of PiP.
+    guide.visibility = if (active) View.INVISIBLE else View.VISIBLE
     controller.setPictureInPicture(active, retainPicture = retained != null)
+    // PiP raised the player over its cover. Restore the Guide before an
+    // editor can be attached, even if playback ended while in PiP.
+    if (!active) guide.bringToFront()
   }
 
   fun startPlayback(
@@ -529,7 +534,8 @@ class ShieldPlayback(
     host: Long, generation: Long, request: Long, width: Int, height: Int, pixels: ByteArray?,
   )
 
-  private external fun nativePictureBottom(host: Long, bottom: Int)
+  private external fun nativePictureAboveGuide(): Boolean
+  private external fun nativePicturePlaced(host: Long)
   private external fun nativeFlightStill(
     host: Long, request: Long, width: Int, height: Int, pixels: ByteArray?,
   )
@@ -546,27 +552,26 @@ class ShieldPlayback(
   ): Int
 }
 
-/** The picture surface stays above GPUI's SurfaceView and below the Android editor. */
+/** Only an opaque GL Guide needs Media3 in front. */
 @OptIn(UnstableApi::class)
 private class ShieldPlaybackPlacement(
   private val root: FrameLayout,
   private val guide: SurfaceView,
-  private val pictureBottom: (Int) -> Unit,
+  private val pictureAboveGuide: () -> Boolean,
+  private val picturePlaced: () -> Unit,
 ) : NativePlaybackPlacement {
   private var mountedPlayer: PlayerView? = null
 
   private var waitingForFrame = false
   private var pendingReveal: (() -> Unit)? = null
-  private var lastBottom = 0
+  private var reported = false
 
-  private fun reportBottom() {
+  private fun reportPlacement() {
     val player = mountedPlayer
-    val bottom = if (player != null && player.visibility == View.VISIBLE &&
-        placed && !waitingForFrame && player.translationX == 0f) player.bottom - guide.top else 0
-    if (bottom != lastBottom) {
-      lastBottom = bottom
-      pictureBottom(bottom)
-    }
+    val visible = placed && !waitingForFrame && player != null && player.visibility == View.VISIBLE &&
+      player.translationX == 0f && player.height > 0
+    if (visible && !reported) picturePlaced()
+    reported = visible
   }
 
   private var placed = false
@@ -597,7 +602,7 @@ private class ShieldPlaybackPlacement(
     val player = mountedPlayer ?: return
     waitingForFrame = false
     val surface = player.videoSurfaceView as SurfaceView
-    if (Build.VERSION.SDK_INT >= 29 && surface.surfaceControl.isValid) {
+    if (pictureAboveGuide() && Build.VERSION.SDK_INT >= 29 && surface.surfaceControl.isValid) {
       // SurfaceView owns this independently composited platform layer. PlayerView alpha
       // does not reach it, and replacing the Surface invalidates this control.
       val control = surface.surfaceControl
@@ -618,7 +623,7 @@ private class ShieldPlaybackPlacement(
       }
     }
     player.translationX = 0f
-    reportBottom()
+    reportPlacement()
     report()
   }
 
@@ -627,21 +632,21 @@ private class ShieldPlaybackPlacement(
   override fun container(): ViewGroup = root
 
   override fun createPlayerView(activity: Activity): PlayerView = PlayerView(activity).apply {
-    (videoSurfaceView as SurfaceView).setZOrderMediaOverlay(true)
+    if (pictureAboveGuide()) (videoSurfaceView as SurfaceView).setZOrderOnTop(true)
     visibility = View.INVISIBLE
     addOnLayoutChangeListener { view, _, _, _, bottom, _, _, _, oldBottom ->
-      if (view === mountedPlayer && bottom != oldBottom) reportBottom()
+      if (view === mountedPlayer && bottom != oldBottom) reportPlacement()
     }
   }
 
   override fun mount(parent: ViewGroup, playerView: PlayerView) {
-    parent.addView(playerView, parent.indexOfChild(guide) + 1, FrameLayout.LayoutParams(1, 1))
+    parent.addView(playerView, parent.indexOfChild(guide), FrameLayout.LayoutParams(1, 1))
     mountedPlayer = playerView
   }
 
   fun hideUntilPlaced() {
     placed = false
-    reportBottom()
+    reportPlacement()
     moveOffscreen()
   }
 
@@ -671,7 +676,7 @@ private class ShieldPlaybackPlacement(
     pendingReveal?.also { pendingReveal = null }?.invoke()
     if (waitingForFrame) moveOffscreen() else playerView.translationX = 0f
     playerView.visibility = View.VISIBLE
-    reportBottom()
+    reportPlacement()
   }
 
   override fun fillWindow(parent: ViewGroup, playerView: PlayerView) {
@@ -695,13 +700,13 @@ private class ShieldPlaybackPlacement(
     fade?.cancel()
     if (mountedPlayer === playerView) {
       mountedPlayer = null
-      reportBottom()
+      reportPlacement()
     }
     parent.removeView(playerView)
   }
 
   override fun revealContent(parent: ViewGroup, playerView: PlayerView) {
     playerView.visibility = View.INVISIBLE
-    reportBottom()
+    reportPlacement()
   }
 }

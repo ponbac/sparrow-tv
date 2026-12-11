@@ -40,8 +40,7 @@ use crate::{
 };
 
 const CONTROLS_IDLE: Duration = Duration::from_secs(4);
-/// How long the flight still stays under the native picture after Android
-/// reports it placed, so the platform has shown it before GPUI stops covering.
+/// Keep the flight still until the newly placed native surface has presented.
 const FLIGHT_LANDING: Duration = Duration::from_millis(150);
 /// Releases the flight still if Android never reports the landing placement.
 const FLIGHT_LANDING_FALLBACK: Duration = Duration::from_secs(1);
@@ -51,13 +50,12 @@ mod tuning;
 
 #[derive(Default)]
 pub(super) struct PlaybackUi {
-    pub(super) picture_bottom: i32,
     motion: FullscreenMotion,
     pub(super) ambient: guide_view::ambient::Ambient,
     ambient_epoch: Option<u64>,
     still: Option<std::sync::Arc<gpui::RenderImage>>,
     hold_started: Option<Instant>,
-    release_still: Option<gpui::Task<()>>,
+    release_still: Option<(Instant, gpui::Task<()>)>,
     state: TvPlaybackSnapshot,
     start_origin: Option<PlaybackStage>,
     signal_landing: Option<(Instant, PlaybackStage)>,
@@ -292,6 +290,34 @@ impl PlaybackUi {
             &shown.channel,
             self.subject_for(shown).map(|subject| &subject.family),
         )
+    }
+
+    pub(super) fn has_live_picture(&self) -> bool {
+        self.state.pending_zap.is_none()
+            && match self.state.phase {
+                TvPlaybackPhase::Playing
+                | TvPlaybackPhase::Pausing
+                | TvPlaybackPhase::Paused(_) => true,
+                // A resume or audio rebind retains the previous presentation.
+                TvPlaybackPhase::Starting | TvPlaybackPhase::ReplacingAudio => {
+                    self.state.first_picture.is_some()
+                }
+                _ => false,
+            }
+    }
+
+    fn picture_frame(&self, frame: FullscreenFrame) -> FullscreenFrame {
+        // Keep the dock visible while PixelCopy captures it. The Guide can
+        // start fading immediately without exposing cards over moving video.
+        if self.fullscreen() && matches!(self.flight, FlightStill::Requested(_)) {
+            FullscreenFrame::default()
+        } else {
+            frame
+        }
+    }
+
+    pub(super) fn has_flight_still(&self) -> bool {
+        self.flight.image().is_some()
     }
 
     pub(super) fn stage(&self) -> PlaybackStage {
@@ -554,7 +580,15 @@ impl PlaybackUi {
             .filter(|_| focus_visible),
             volume: self.state.controls.volume,
             muted: self.state.controls.muted,
-            embedded: self.live_picture.is_some(),
+            reveal_start: if self.stage() == PlaybackStage::Playing {
+                self.release_still
+                    .as_ref()
+                    .filter(|_| self.still.is_some())
+                    .map(|(start, _)| *start)
+                    .or(self.state.first_picture)
+            } else {
+                None
+            },
         }))
     }
 
@@ -603,7 +637,9 @@ impl PlaybackUi {
                     .absolute()
                     .inset_0()
                     .when_some(
-                        guide_view::playback::dock_lock(layout, overlay, frame),
+                        self.live_picture
+                            .as_ref()
+                            .and_then(|_| guide_view::playback::dock_lock(layout, overlay, frame)),
                         |root, lock| root.child(lock),
                     )
                     // The tuning field fades off an embedded first picture, so the
@@ -611,20 +647,10 @@ impl PlaybackUi {
                     .when_some(
                         self.live_picture
                             .as_ref()
-                            .filter(|_| {
-                                show_live_picture
-                                    && self.state.pending_zap.is_none()
-                                    && matches!(
-                                        overlay.stage,
-                                        PlaybackStage::Playing | PlaybackStage::Paused
-                                    )
-                            })
+                            .filter(|_| show_live_picture)
                             .cloned(),
-                        |root, image| root.child(video_picture(layout, frame, image, true)),
+                        |root, image| root.child(video_picture(layout, frame, image)),
                     )
-                    .when(overlay.show_field(), |root| {
-                        root.child(tuning_field(layout, overlay, frame))
-                    })
                     .when(frame.caption > 0., |root| {
                         root.child(if layout.compact_pocket() {
                             let details = self.pocket_details(minute.now.to_utc());
@@ -641,27 +667,21 @@ impl PlaybackUi {
                             docked_playback(layout, overlay, frame)
                         })
                     })
+                    .when_some(self.flight.image().cloned(), |root, image| {
+                        root.child(video_picture(layout, frame, image))
+                    })
+                    .when(overlay.show_field(), |root| {
+                        root.child(tuning_field(layout, overlay, frame))
+                    })
                     .when(frame.band > 0., |root| {
                         root.child(fullscreen_band(
                             layout,
                             overlay,
                             &self.fullscreen_actions(),
                             frame.band,
-                            if reduce_motion
-                                || overlay.show_field()
-                                || self.viewports.is_none_or(|v| v[1].is_none())
-                            {
-                                0.
-                            } else {
-                                self.picture_bottom as f32 / window.scale_factor()
-                            },
                             minute,
                             pointer.as_ref(),
                         ))
-                    })
-                    // Above the band, where the native picture it stands in for would be.
-                    .when_some(self.flight.image().cloned(), |root, image| {
-                        root.child(video_picture(layout, frame, image, false))
                     })
                     .children(self.menu_panel(layout, pointer.as_ref()))
             },
@@ -817,15 +837,18 @@ impl GuideSurface {
                 && !cx.reduce_motion()
                 && snapshot.selected == self.playback.state.selected
             {
-                // Keep the GPUI underlay through the native first-frame reveal.
+                // Recovery retains the original first-picture timestamp. Start a fresh fade.
                 let overlap = self.picture_reveal_duration();
-                self.playback.release_still = Some(cx.spawn(async move |view, cx| {
-                    cx.background_executor().timer(overlap).await;
-                    let _ = view.update(cx, |view, cx| {
-                        view.playback.drop_still(cx);
-                        cx.notify();
-                    });
-                }));
+                self.playback.release_still = Some((
+                    Instant::now(),
+                    cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(overlap).await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.playback.drop_still(cx);
+                            cx.notify();
+                        });
+                    }),
+                ));
             } else if snapshot.phase != TvPlaybackPhase::Playing
                 || self.playback.release_still.is_none()
             {
@@ -1003,16 +1026,12 @@ impl GuideSurface {
             && !matches!(self.profile, guide_view::Profile::Pocket(..))
     }
 
-    pub(super) fn ambient_exposed(&self) -> bool {
-        !self.playback.fullscreen() || self.playback.controls_visible
-    }
-
     pub(super) fn sync_ambient(&mut self, reduced: bool) {
         let visible = self.activation.is_some()
             && self.setup.is_none()
             && self.ambient_light()
             && !self.dock_hidden();
-        let exposed = self.ambient_exposed();
+        let exposed = !self.playback.fullscreen();
         let player = &mut self.playback;
         let stage = (visible && player.shown().is_some()).then(|| player.stage());
         let sampling = exposed && stage == Some(PlaybackStage::Playing);
@@ -1130,7 +1149,7 @@ impl GuideSurface {
         }));
     }
 
-    /// Android placed the native picture again; it covers the landed still shortly.
+    /// Android has placed the native picture again.
     pub(super) fn flight_picture_placed(&mut self, cx: &mut Context<Self>) {
         if matches!(self.playback.flight, FlightStill::Landing(_)) {
             self.release_flight_still(FLIGHT_LANDING, cx);
@@ -1164,30 +1183,33 @@ impl GuideSurface {
         window: &mut Window,
         frame: FullscreenFrame,
         cx: &mut Context<Self>,
-    ) {
+    ) -> FullscreenFrame {
         let embedded = self
             .catalog
             .playback()
             .is_some_and(PlaybackHost::embedded_picture);
         let in_pip = self.playback.picture_in_picture;
         let parked = !in_pip && !embedded && self.update_flight_still(window, cx);
+        let picture = self.playback.picture_frame(frame);
         let Some(host) = self
             .catalog
             .playback()
             .filter(|_| self.activation.is_some() && self.catalog.runner().is_some())
         else {
             self.playback.viewports = None;
-            return;
+            return picture;
         };
         let rect = |frame| picture_rect(self.layout(window), window.scale_factor(), frame);
+        let fullscreen = || {
+            rect(FullscreenFrame {
+                fullscreen: 1.,
+                ..Default::default()
+            })
+        };
         let viewports = if in_pip {
             // Android fills the PiP window. Keep a viewport available to the
             // runner so Play can reopen the transport even with a hidden dock.
-            let viewport = rect(FullscreenFrame {
-                fullscreen: 1.,
-                ..Default::default()
-            });
-            [Some(viewport); 2]
+            [Some(fullscreen()); 2]
         } else if self.playback.state.pending_zap.is_some()
             || parked
             || (embedded && (self.setup.is_some() || !window.is_visible()))
@@ -1195,23 +1217,18 @@ impl GuideSurface {
             [None, None]
         } else if embedded {
             // GPUI moves the live image through the flight. Send only physical
-            // endpoints to libmpv, including the endpoint for the control band.
+            // endpoints to libmpv.
             let docked = (!self.dock_hidden()).then(|| rect(FullscreenFrame::default()));
-            let fullscreen = rect(FullscreenFrame {
-                fullscreen: 1.,
-                band: f32::from(self.playback.controls_visible),
-                caption: 0.,
-                stripe: 0.,
-            });
-            [docked, Some(fullscreen)]
+            [docked, Some(fullscreen())]
         } else {
-            let rect = rect(frame);
+            let rect = rect(picture);
             [(!self.dock_hidden()).then_some(rect), Some(rect)]
         };
         if self.playback.viewports != Some(viewports) {
             host.set_picture_bounds(self.host.id(), viewports[0], viewports[1]);
             self.playback.viewports = Some(viewports);
         }
+        picture
     }
 
     pub(super) fn picture_in_picture_changed(
@@ -2003,6 +2020,41 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn entering_fullscreen_holds_the_dock_only_while_capture_is_pending() {
+        let mut player = PlaybackUi {
+            state: playing_snapshot(true, TvPlaybackPhase::Playing),
+            flight: FlightStill::Requested(1),
+            ..Default::default()
+        };
+        let frame = FullscreenFrame {
+            fullscreen: 0.2,
+            ..Default::default()
+        };
+        assert_eq!(player.picture_frame(frame).fullscreen, 0.);
+        player.state.controls.fullscreen = false;
+        assert_eq!(player.picture_frame(frame).fullscreen, 0.2);
+        player.state.controls.fullscreen = true;
+        player.flight = FlightStill::Unavailable;
+        assert_eq!(player.picture_frame(frame).fullscreen, 0.2);
+    }
+
+    #[test]
+    fn retained_picture_stays_visible_until_resume_or_audio_replacement_finishes() {
+        let mut player = PlaybackUi {
+            state: playing_snapshot(true, TvPlaybackPhase::Paused(TvPauseCause::User)),
+            ..Default::default()
+        };
+        assert!(player.has_live_picture());
+        for phase in [TvPlaybackPhase::Starting, TvPlaybackPhase::ReplacingAudio] {
+            player.state.phase = phase;
+            assert!(player.has_live_picture());
+        }
+        player.state.phase = TvPlaybackPhase::Starting;
+        player.state.first_picture = None;
+        assert!(!player.has_live_picture());
+    }
+
+    #[test]
     fn playback_clipboard_diagnostics_are_allowlisted() {
         let channel = ChannelId::parse(format!("ch1_{}", "abc12345".repeat(8))).unwrap();
         let snapshot = TvPlaybackSnapshot {
@@ -2122,6 +2174,28 @@ pub(super) mod tests {
 
         cx.background_executor.advance_clock(CONTROLS_IDLE);
         assert_eq!(host.hides(), 2);
+    }
+
+    #[gpui::test]
+    fn tall_window_keeps_picture_input_above_the_compact_band(cx: &mut TestAppContext) {
+        let (_, window) = open_fullscreen_surface(cx);
+        cx.simulate_window_resize(window.into(), gpui::size(px(1778.), px(2000.)));
+        window
+            .update(cx, |view, window, cx| {
+                for (y, expected) in [(1600., HitTarget::Picture), (1950., HitTarget::Band)] {
+                    view.mouse_move(
+                        &MouseMoveEvent {
+                            position: point(px(800.), px(y)),
+                            pressed_button: None,
+                            modifiers: Modifiers::default(),
+                        },
+                        window,
+                        cx,
+                    );
+                    assert_eq!(view.pointer.hover, Some(expected));
+                }
+            })
+            .unwrap();
     }
 
     #[gpui::test]

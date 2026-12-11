@@ -35,6 +35,10 @@ impl PlaybackHost for ShieldPlayback {
         get().map(|playback| playback.runner.clone())
     }
 
+    fn picture_above_guide(&self) -> bool {
+        crate::picture_above_guide()
+    }
+
     fn host_active(&self, id: u64, active: bool) {
         if let Some(playback) = get() {
             playback.player.host_active(id, active);

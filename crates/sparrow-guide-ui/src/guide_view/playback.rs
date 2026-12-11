@@ -1,4 +1,4 @@
-//! Shield picture placement and the controls that fit around the native surface.
+//! Picture placement and playback controls.
 
 mod fullscreen;
 pub(super) mod signal_mark;
@@ -28,12 +28,6 @@ const AMBER: u32 = 0xffb45d;
 const TALLY: u32 = 0xff5d5d;
 const ERROR: u32 = 0xff8a75;
 const ERROR_FILL: u32 = 0xff8a7524;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PlaybackLayout {
-    Docked,
-    Fullscreen { controls_visible: bool },
-}
 
 /// An action also identifies its button in the D-pad focus path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -149,8 +143,7 @@ pub(crate) struct PlaybackOverlay<'a> {
     pub(crate) focus: Option<PlaybackControl>,
     pub(crate) volume: f32,
     pub(crate) muted: bool,
-    /// The picture is painted by GPUI rather than a native surface above it.
-    pub(crate) embedded: bool,
+    pub(crate) reveal_start: Option<Instant>,
 }
 
 pub(crate) struct PlaybackProgramme<'a> {
@@ -183,8 +176,7 @@ impl PlaybackOverlay<'_> {
 
 /// The tuning field, Guide and native surface share these sampled edges.
 pub(crate) fn picture_rect(layout: Layout, scale_factor: f32, frame: FullscreenFrame) -> [i32; 4] {
-    let dock = picture_reference(layout, PlaybackLayout::Docked);
-    let [x, y, w, h] = moving_picture(layout, frame, dock);
+    let [x, y, w, h] = moving_picture(layout, frame);
     let physical = |value| (f32::from(layout.px(value)) * scale_factor).round() as i32;
     [
         physical(x),
@@ -194,27 +186,6 @@ pub(crate) fn picture_rect(layout: Layout, scale_factor: f32, frame: FullscreenF
     ]
 }
 
-pub(super) fn picture_reference(layout: Layout, placement: PlaybackLayout) -> [f32; 4] {
-    match placement {
-        PlaybackLayout::Docked => layout.m.dock,
-        PlaybackLayout::Fullscreen {
-            controls_visible: false,
-        } => [0., 0., layout.width, layout.height],
-        PlaybackLayout::Fullscreen {
-            controls_visible: true,
-        } => {
-            let mut height = (layout.height - layout.m.fullscreen_band - layout.bottom_occlusion())
-                .clamp(0., layout.m.band_picture_height);
-            let mut width = height * 16. / 9.;
-            if width > layout.width {
-                width = layout.width;
-                height = width * 9. / 16.;
-            }
-            [(layout.width - width) / 2., 0., width, height]
-        }
-    }
-}
-
 pub(crate) fn picker(
     layout: Layout,
     focused: usize,
@@ -222,11 +193,12 @@ pub(crate) fn picker(
     pointer: Option<&PlayerPointer>,
 ) -> Div {
     let first = focused.saturating_sub(5);
+    let (left, width) = band_span(layout);
     div()
         .absolute()
-        .left(layout.px(42.))
-        .right(layout.px(42.))
-        .bottom(layout.px(8.))
+        .left(layout.px(left))
+        .w(layout.px(width))
+        .bottom(layout.px(8. + layout.bottom_occlusion()))
         .font_family(SAIRA)
         .text_color(rgb(TEXT))
         .h(layout.px(72.))
@@ -320,14 +292,14 @@ pub(crate) fn dock_lock(
             && !playback.reduce_motion
             && since.elapsed() < tune::LOCK
     })?;
-    let [x, y, w, h] = picture_reference(layout, PlaybackLayout::Docked);
+    let [x, y, w, h] = layout.m.dock;
     Some(tune::lock(layout, [x, y, w, h], since))
 }
 
 /// The docked picture with the stripe above it and the caption under it: what a
 /// press on the dock takes. Compact Pocket chrome takes its own presses.
 pub(crate) fn dock_bounds(layout: Layout) -> [f32; 4] {
-    let [x, y, width, height] = picture_reference(layout, PlaybackLayout::Docked);
+    let [x, y, width, height] = layout.m.dock;
     if layout.compact_pocket() {
         return [x, y, width, height];
     }
@@ -344,7 +316,7 @@ pub(crate) fn docked_playback(
     playback: &PlaybackOverlay<'_>,
     frame: FullscreenFrame,
 ) -> Div {
-    let [left, top, width, height] = picture_reference(layout, PlaybackLayout::Docked);
+    let [left, top, width, height] = layout.m.dock;
     let focused = playback.focus == Some(PlaybackControl::EnterFullscreen);
     let primary = if focused { ON_ICE } else { TEXT };
     let secondary = if focused { ON_ICE_DIM } else { DIM };
@@ -425,20 +397,17 @@ fn stripe_color(stage: PlaybackStage) -> u32 {
     }
 }
 
-/// A picture moving between the dock and fullscreen, letterboxed like the native
-/// surface. A live embedded picture keeps black bars, as the native surface does.
+/// Letterbox both live frames and flight stills over black, matching Media3.
 pub(crate) fn video_picture(
     layout: Layout,
     frame: FullscreenFrame,
     image: std::sync::Arc<gpui::RenderImage>,
-    live: bool,
 ) -> Div {
-    let dock = picture_reference(layout, PlaybackLayout::Docked);
-    let [x, y, w, h] = moving_picture(layout, frame, dock);
+    let [x, y, w, h] = moving_picture(layout, frame);
     layout
         .rect(x, y, w, h)
         .overflow_hidden()
-        .when(live, |picture| picture.bg(rgb(0x000000)))
+        .bg(rgb(0x000000))
         .child(
             canvas(
                 |_, _, _| (),
@@ -468,8 +437,7 @@ pub(crate) fn tuning_field(
     playback: &PlaybackOverlay<'_>,
     frame: FullscreenFrame,
 ) -> Div {
-    let dock = picture_reference(layout, PlaybackLayout::Docked);
-    let bounds = moving_picture(layout, frame, dock);
+    let bounds = moving_picture(layout, frame);
     let field = tune::field(
         layout,
         bounds,
@@ -480,9 +448,10 @@ pub(crate) fn tuning_field(
         },
         playback,
     );
-    // An embedded first picture is already painted underneath; the field
-    // fades off it over the reveal instead of waiting for a native surface.
-    match playback.first_picture.filter(|_| playback.embedded) {
+    match playback
+        .reveal_start
+        .filter(|_| !playback.reduce_motion && !layout.picture_above_guide)
+    {
         Some(first) if !playback.picture_reveal.is_zero() => field.opacity(
             1. - (first.elapsed().as_secs_f32() / playback.picture_reveal.as_secs_f32()).min(1.),
         ),
@@ -490,34 +459,20 @@ pub(crate) fn tuning_field(
     }
 }
 
-pub(super) fn moving_picture(layout: Layout, frame: FullscreenFrame, dock: [f32; 4]) -> [f32; 4] {
-    let full = picture_reference(
-        layout,
-        PlaybackLayout::Fullscreen {
-            controls_visible: false,
-        },
-    );
-    let band = picture_reference(
-        layout,
-        PlaybackLayout::Fullscreen {
-            controls_visible: true,
-        },
-    );
-    std::array::from_fn(|i| {
-        dock[i] * (1. - frame.fullscreen)
-            + full[i] * (frame.fullscreen - frame.band)
-            + band[i] * frame.band
-    })
+pub(crate) fn moving_picture(layout: Layout, frame: FullscreenFrame) -> [f32; 4] {
+    let full = [0., 0., layout.width, layout.height];
+    let mut bounds = std::array::from_fn(|i| {
+        layout.m.dock[i] * (1. - frame.fullscreen) + full[i] * frame.fullscreen
+    });
+    if layout.picture_above_guide {
+        bounds[3] = (bounds[3] - (layout.height - band_top(layout)) * frame.band).max(1.);
+    }
+    bounds
 }
 
 /// The fullscreen band's top edge when fully shown.
 pub(crate) fn band_top(layout: Layout) -> f32 {
-    picture_reference(
-        layout,
-        PlaybackLayout::Fullscreen {
-            controls_visible: true,
-        },
-    )[3]
+    (layout.height - layout.m.fullscreen_band - layout.bottom_occlusion()).max(0.)
 }
 
 pub(crate) fn fullscreen_band(
@@ -525,48 +480,21 @@ pub(crate) fn fullscreen_band(
     playback: &PlaybackOverlay<'_>,
     actions: &[PlaybackControl],
     visible: f32,
-    native_bottom: f32,
     minute: super::MinuteFrame,
     pointer: Option<&PlayerPointer>,
 ) -> Div {
-    let [left, _, width, picture_height] = picture_reference(
-        layout,
-        PlaybackLayout::Fullscreen {
-            controls_visible: true,
-        },
-    );
-    let planned_top = layout.height - (layout.height - picture_height) * visible;
-    let placed_bottom = (native_bottom / layout.unit).clamp(picture_height, layout.height);
-    let content_top = planned_top.max(placed_bottom);
+    let height = layout.height - band_top(layout);
     layout
-        .rect(
-            0.,
-            content_top,
-            layout.width,
-            layout.height - picture_height,
-        )
+        .rect(0., layout.height - height * visible, layout.width, height)
         .font_family(SAIRA)
         .text_color(rgb(TEXT))
-        .bg(rgb(PANEL))
-        .when(visible == 1. && content_top == planned_top, |band| {
-            band.border_t(layout.px(2.)).border_color(rgba(FAINT))
-        })
-        .when(content_top > picture_height, |band| {
-            // Paint through the complete range that the native edge can occupy.
-            // Keep the header below both its requested and laid-out positions.
-            let overlap = content_top - picture_height;
-            let top = planned_top.min(placed_bottom);
-            band.child(
-                layout
-                    .rect(0., top - content_top, layout.width, content_top - top)
-                    .bg(rgb(PANEL)),
-            )
-            .child(layout.rect(left, -overlap, width, overlap).bg(rgb(PANEL)))
-        })
+        .bg(rgba(PANEL << 8 | 210))
+        .border_t(layout.px(2.))
+        .border_color(rgba(FAINT))
         .child(fullscreen_head(layout, playback, minute))
         .child(fullscreen_controls(
             layout,
-            (layout.height - picture_height - layout.bottom_occlusion()).max(0.),
+            (height - layout.bottom_occlusion()).max(0.),
             playback,
             actions,
             pointer,
@@ -1021,3 +949,64 @@ const STOP: &[u8] = icon!(r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#
 const CHEVRON: &[u8] = include_bytes!("../../assets/icons/chevron-down.svg");
 
 pub(crate) mod pocket;
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use crate::{FormFactor, Insets};
+    use gpui::{px, size};
+
+    #[test]
+    fn opaque_guide_reserves_only_the_visible_controls() {
+        let mut layout = Layout::new(Profile::Tv, size(px(1920.), px(2160.)));
+        layout.picture_above_guide = true;
+        for band in [0., 0.5, 1.] {
+            let frame = FullscreenFrame {
+                fullscreen: 1.,
+                band,
+                ..Default::default()
+            };
+            assert_eq!(
+                picture_rect(layout, 1., frame),
+                [0, 0, 1920, (2160. - 204. * band) as i32]
+            );
+        }
+    }
+
+    #[test]
+    fn fullscreen_controls_leave_the_picture_in_place() {
+        for (form, width, height, bottom) in [
+            (FormFactor::Desktop, 1778., 2000., 0.),
+            (FormFactor::Television, 1920., 1080., 0.),
+            (FormFactor::Desktop, 3440., 1440., 0.),
+            (FormFactor::Handheld, 844., 390., 24.),
+        ] {
+            let layout = Layout::placed(
+                Profile::select(form, (width, height), None),
+                size(px(width), px(height)),
+                Insets {
+                    bottom,
+                    ..Default::default()
+                },
+                super::super::PocketMode::Guide,
+            );
+            for band in [0., 0.5, 1.] {
+                let frame = FullscreenFrame {
+                    fullscreen: 1.,
+                    band,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    picture_rect(layout, 2., frame),
+                    [0, 0, (width * 2.) as i32, (height * 2.) as i32]
+                );
+            }
+            assert!(
+                ((layout.height - band_top(layout) - layout.m.fullscreen_band) * layout.unit
+                    - bottom)
+                    .abs()
+                    < 0.01
+            );
+        }
+    }
+}

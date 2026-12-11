@@ -1,6 +1,6 @@
 //! The shared Guide, laid out in profile layout units (see `layout`).
 
-mod backdrop;
+pub(super) mod backdrop;
 pub(super) use backdrop::BackdropMotion;
 pub(crate) mod ambient;
 pub(super) mod arrival;

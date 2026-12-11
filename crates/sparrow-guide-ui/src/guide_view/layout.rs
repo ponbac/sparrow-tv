@@ -190,8 +190,6 @@ pub(crate) struct Metrics {
     /// The picture outside fullscreen: the dock, or the Pocket Watch stage.
     pub(crate) dock: [f32; 4],
     pub(crate) board: BoardMetrics,
-    /// The tallest fullscreen picture above the control band.
-    pub(crate) band_picture_height: f32,
     pub(crate) fullscreen_band: f32,
     /// Where the band, lane and board sections are laid out.
     pub(crate) guide: [f32; 4],
@@ -266,7 +264,6 @@ impl Metrics {
         Self {
             dock: [GUTTER, BAND_TOP, 640., 360.],
             board: BoardMetrics::tv(height),
-            band_picture_height: 876.,
             fullscreen_band: FULLSCREEN_BAND,
             guide: window,
             sheet: window,
@@ -299,7 +296,6 @@ impl Metrics {
                 },
                 surface_height: height,
             },
-            band_picture_height: f32::INFINITY,
             fullscreen_band: FULLSCREEN_BAND,
             guide: window,
             sheet: window,
@@ -416,7 +412,6 @@ impl Metrics {
                 },
                 surface_height: guide[3],
             },
-            band_picture_height: f32::INFINITY,
             fullscreen_band: POCKET_FULLSCREEN_BAND,
             guide,
             sheet: guide,
@@ -435,6 +430,7 @@ pub(crate) struct Layout {
     pub(crate) origin: [f32; 2],
     pub(crate) insets: Insets,
     pub(crate) translucent: bool,
+    pub(crate) picture_above_guide: bool,
     /// Whether keyboard and remote focus is drawn. Pointer input hides it
     /// without moving it.
     pub(crate) focus_visible: bool,
@@ -497,6 +493,7 @@ impl Layout {
             origin: [0., 0.],
             insets,
             translucent: false,
+            picture_above_guide: false,
             focus_visible: true,
             unit,
             width,

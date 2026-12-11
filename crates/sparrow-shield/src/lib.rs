@@ -119,8 +119,34 @@ fn init_logging() {
     });
 }
 
+// The GL backend can select an opaque RGB565 EGL window. Both Media3's
+// z-order and the Guide's layout must agree on which surface is in front.
+fn picture_above_guide() -> bool {
+    matches!(
+        DIAGNOSTICS.lock().unwrap().renderer,
+        Some(host::GpuOutcome::Gl | host::GpuOutcome::GlAfterVulkanFailed)
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativePictureAboveGuide(
+    _: EnvUnowned,
+    _: JObject,
+) -> jboolean {
+    picture_above_guide()
+}
+
 fn open_guide(id: u64, cx: &mut App) -> Option<AnyWindowHandle> {
     let activity = activity::registered(id)?;
+    // gpui-mobile queues this Activity's window immediately before on_open_window.
+    // Configure that exact surface, then leave it queued for cx.open_window.
+    if !picture_above_guide()
+        && let Some(platform) = mobile_jni::platform()
+        && let Some(window) = platform.take_pending_window()
+    {
+        window.set_transparent(true);
+        platform.set_pending_window(window);
+    }
     match cx.open_window(WindowOptions::default(), |window, cx| {
         DIAGNOSTICS.lock().unwrap().software =
             window.gpu_specs().map(|specs| specs.is_software_emulated);
@@ -164,6 +190,8 @@ fn start_renderer() {
         host::start(move |cx| {
             // Android can destroy the last Activity and relaunch in this process.
             cx.set_quit_mode(QuitMode::Explicit);
+            // Subpixel glyphs assume an opaque background and leave alpha untouched.
+            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
             sparrow_guide_ui::register_fonts(cx);
             cx.set_global(ActivityWindows::default());
             cx.spawn(async move |cx| {
@@ -486,13 +514,12 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeDestr
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativePictureBottom(
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativePicturePlaced(
     _: EnvUnowned,
     _: JObject,
     id: i64,
-    bottom: i32,
 ) {
-    enqueue_activity(id, HostEvent::PictureBottom(bottom));
+    enqueue_activity(id, HostEvent::PicturePlaced);
 }
 
 fn enqueue_activity(id: i64, event: HostEvent) {
@@ -503,11 +530,9 @@ fn enqueue_activity(id: i64, event: HostEvent) {
 
 static PICTURE_REVEAL_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(240);
 
-// Rust motions use their designed timing unless motion is disabled. A handoff
-// to the Android surface tracks its scaled reveal plus one placement allowance.
 fn picture_reveal_duration() -> std::time::Duration {
     let millis = PICTURE_REVEAL_MS.load(std::sync::atomic::Ordering::Relaxed);
-    std::time::Duration::from_millis(u64::from(millis) + 40)
+    std::time::Duration::from_millis(u64::from(millis))
 }
 
 #[unsafe(no_mangle)]

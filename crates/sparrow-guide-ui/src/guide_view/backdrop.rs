@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, Div, Hsla, Rgba, div, hsla, linear_color_stop, linear_gradient,
-    prelude::*, rgb,
+    prelude::*, px, rgb,
 };
 use sparrow_installed_catalog::GuideBackdrop;
 
@@ -164,7 +164,7 @@ impl BackdropMotion {
         defer_tint: bool,
         layout: Layout,
         reduced: bool,
-    ) -> Div {
+    ) -> impl Fn() -> Div + use<> {
         if reduced && choice == GuideBackdrop::AuroraDrift {
             choice = GuideBackdrop::NordicGradient;
         }
@@ -200,7 +200,6 @@ impl BackdropMotion {
         if reduced {
             fade.duration = Duration::ZERO;
         }
-        let layer = div().absolute().inset_0();
         let animation = if choice == GuideBackdrop::AuroraDrift {
             Some(
                 Animation::new(Duration::from_secs(38))
@@ -212,16 +211,79 @@ impl BackdropMotion {
         } else {
             None
         };
-        if let Some(animation) = animation {
-            let fade = *fade;
-            let sprites = self.sprites.clone();
-            div().absolute().inset_0().child(layer.with_animation(
-                ("guide-backdrop", self.revision),
-                animation,
-                move |layer, _| fade.sample(Instant::now()).paint(layout, layer, &sprites),
-            ))
-        } else {
-            fade.sample(now).paint(layout, layer, &self.sprites)
+        let fade = *fade;
+        let sprites = self.sprites.clone();
+        let revision = self.revision;
+        let wash = fade.sample(now);
+        move || {
+            let layer = div().absolute().inset_0();
+            if let Some(animation) = animation.clone() {
+                let sprites = sprites.clone();
+                div().absolute().inset_0().child(layer.with_animation(
+                    ("guide-backdrop", revision),
+                    animation,
+                    move |layer, _| fade.sample(Instant::now()).paint(layout, layer, &sprites),
+                ))
+            } else {
+                wash.paint(layout, layer, &sprites)
+            }
         }
     }
+}
+
+/// Clip the background to four disjoint strips around Media3. The edges
+/// are the same pixel-rounded bounds sent to the native player.
+pub(crate) fn around_picture(
+    layout: Layout,
+    hole: Option<[f32; 4]>,
+    paint: impl Fn() -> Div,
+) -> Div {
+    let Some([x, y, w, h]) = hole else {
+        return paint();
+    };
+    let strip = |id: usize, left: f32, top: f32| {
+        div()
+            .id(("picture-strip", id))
+            .absolute()
+            .overflow_hidden()
+            .left(px(left))
+            .top(px(top))
+    };
+    let layer = |left: f32, top: f32| {
+        paint()
+            .left(px(-left))
+            .top(px(-top))
+            .w(layout.px(layout.width))
+            .h(layout.px(layout.height))
+    };
+    div()
+        .absolute()
+        .inset_0()
+        .child(strip(0, 0., 0.).right_0().h(px(y)).child(layer(0., 0.)))
+        .child(
+            strip(1, 0., y + h)
+                .right_0()
+                .bottom_0()
+                .child(layer(0., y + h)),
+        )
+        .child(strip(2, 0., y).w(px(x)).h(px(h)).child(layer(0., y)))
+        .child(strip(3, x + w, y).right_0().h(px(h)).child(layer(x + w, y)))
+}
+
+/// gpui-mobile skips empty scenes. A transparent outline submits a clear
+/// even when the last fullscreen control disappears.
+pub(crate) fn clear_surface() -> Div {
+    div().absolute().child(
+        gpui::canvas(
+            |_, _, _| (),
+            |bounds, _, window, _| {
+                window.paint_quad(gpui::outline(
+                    bounds,
+                    gpui::transparent_black(),
+                    Default::default(),
+                ));
+            },
+        )
+        .size(px(1.)),
+    )
 }

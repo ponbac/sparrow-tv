@@ -59,6 +59,9 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         FrameLayout root = new FrameLayout(this);
         root.setFocusableInTouchMode(true);
         SurfaceView view = new SurfaceView(this);
+        // The Guide composites its controls over Media3, including in fullscreen.
+        view.setZOrderMediaOverlay(true);
+        view.getHolder().setFormat(android.graphics.PixelFormat.TRANSLUCENT);
         view.getHolder().addCallback(this);
         root.addView(view, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
