@@ -13,11 +13,11 @@
   <a href="#build-and-explore">Build and explore</a>
 </p>
 
-![Browsing the Guide, opening the fullscreen controls, switching from Wild North to football and back, then returning to the Guide](docs/images/guide-navigation.gif)
+![Browsing thousands of channels, searching for barc, opening Barcelona v Madrid in fullscreen and switching back to Wild North](docs/images/guide-navigation.gif)
 
-**10,000 channels. 40,000 programmes.** Watch the Guide jump from channel 1 to 3,001 to 9,001 and back while *Wild North* keeps playing. Then go fullscreen, open **More** and flip over to the match to check the score.
+**10,000 channels. 40,000 programmes.** Jump from channel 1 to 3,001 to 9,001 and back while *Wild North* keeps playing. Type `barc`, pick *Barcelona v Madrid* and take the match fullscreen.
 
-Recorded at **1× speed** on a 1080p Android TV emulator with scripted remote presses. The 17-second loop uses a preloaded guide, 10,000 cached channel icons and two original animations streamed locally.
+Recorded at **1× speed** on a 1080p Android TV emulator with scripted remote and keyboard input. The 18-second loop uses a preloaded guide, 10,000 cached channel icons and two original animations streamed locally.
 
 [View the Guide in high resolution](docs/images/guide.webp) · [See the fullscreen player](docs/images/fullscreen.webp)
 
