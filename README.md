@@ -13,11 +13,11 @@
   <a href="#build-and-explore">Build and explore</a>
 </p>
 
-![A fox bounds through snow as the viewer switches between channel groups in Sparrow’s live TV guide](docs/images/guide-navigation.gif)
+![Browsing the Guide, opening the fullscreen controls, switching from Wild North to football and back, then returning to the Guide](docs/images/guide-navigation.gif)
 
-**10,000 channels. 40,000 programmes.** Watch the Guide jump from channel 1 to 3,001 to 9,001 and back while *Wild North* keeps playing.
+**10,000 channels. 40,000 programmes.** Watch the Guide jump from channel 1 to 3,001 to 9,001 and back while *Wild North* keeps playing. Then go fullscreen, open **More** and flip over to the match to check the score.
 
-This ten-second demo was recorded at **1× speed** on a 1080p Android TV emulator with scripted D-pad presses. The guide was loaded and all 10,000 channel icons were cached before recording. The player is streaming an original Blender animation from a local server.
+Recorded at **1× speed** on a 1080p Android TV emulator with scripted remote presses. The 17-second loop uses a preloaded guide, 10,000 cached channel icons and two original animations streamed locally.
 
 [View the Guide in high resolution](docs/images/guide.webp) · [See the fullscreen player](docs/images/fullscreen.webp)
 
