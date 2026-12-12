@@ -30,17 +30,17 @@ pub use core::{
     CatalogAccess, CoreEventStream, CoreScheduleIntent, PlaybackActivityLease, SparrowCore,
 };
 pub use domain::{
-    CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
-    ChannelGroupFilter, ChannelGroupView, ChannelIcon, ChannelId, ChannelQuality, ChannelQuery,
-    ChannelSummary, ChannelVariant, CoreError, CoreEvent, EpgFailureKind, EventCarrier, EventKey,
-    EventQuery, EventSides, EventSummary, GuideProgramme, GuideWindowChannel, GuideWindowQuery,
-    InputField, InputReason, LifecycleSignal, M3uFailureKind, Page, PageCursor, PageLimit,
-    PageRequest, ProgrammeSearchHit, ProgrammeSummary, RedactedSourceConfiguration, RefreshOutcome,
-    RefreshReport, RefreshSkipReason, RefreshTrigger, ResolvedPlaybackSource, SafeFailure,
-    ScheduleQuery, SearchRequest, SearchResults, SearchTerm, SnapshotOperation,
-    SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError, SourceAccessFailure,
-    SourceConfiguration, SourceConfigurationInput, SourceKind, SourceReadError, SourceState,
-    StoreError,
+    CarriedEvent, CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection,
+    ChannelFamily, ChannelGroupFilter, ChannelGroupView, ChannelIcon, ChannelId, ChannelProfile,
+    ChannelQuality, ChannelQuery, ChannelSummary, ChannelVariant, CoreError, CoreEvent,
+    EpgFailureKind, EventCarrier, EventKey, EventQuery, EventSides, EventSummary, GuideProgramme,
+    GuideWindowChannel, GuideWindowQuery, InputField, InputReason, LifecycleSignal, M3uFailureKind,
+    Page, PageCursor, PageLimit, PageRequest, ProgrammeSearchHit, ProgrammeSummary,
+    RedactedSourceConfiguration, RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger,
+    ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
+    SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError,
+    SourceAccessFailure, SourceConfiguration, SourceConfigurationInput, SourceKind,
+    SourceReadError, SourceState, StoreError,
 };
 pub use ports::{
     CatalogCacheMapping, Clock, CoreAdapters, PrepareActivationOutcome, PrivateSourceValidators,

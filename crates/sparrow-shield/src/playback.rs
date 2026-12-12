@@ -11,6 +11,7 @@ use sparrow_installed_playback::{
     PlaybackManager,
     android::{AndroidMedia3Reader, AndroidPlaybackViewport},
     tv::{TvPlaybackCommand, TvPlaybackPhase, TvPlaybackRunner},
+    watch_history::ViewingSignals,
 };
 use sparrow_source_http::HttpPlaybackAccess;
 use tokio::runtime::Handle;
@@ -30,9 +31,12 @@ pub(super) struct Playback {
 pub(super) struct ShieldPlayback;
 
 impl PlaybackHost for ShieldPlayback {
-    fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner> {
-        start(catalog);
-        get().map(|playback| playback.runner.clone())
+    fn start(
+        &self,
+        catalog: &InstalledCatalog,
+    ) -> Option<(TvPlaybackRunner, Option<ViewingSignals>)> {
+        let signals = start(catalog);
+        get().map(|playback| (playback.runner.clone(), signals))
     }
 
     fn picture_above_guide(&self) -> bool {
@@ -85,11 +89,12 @@ impl PlaybackHost for ShieldPlayback {
     }
 }
 
-fn start(catalog: &InstalledCatalog) {
+/// Starts playback once per process; the signals of the runner it started.
+fn start(catalog: &InstalledCatalog) -> Option<ViewingSignals> {
     let core = catalog.core().clone();
     let Ok(access) = HttpPlaybackAccess::new() else {
         log::warn!("Shield playback transport was unavailable");
-        return;
+        return None;
     };
     let player = Arc::new(AndroidPlayer::default());
     let manager = Arc::new(PlaybackManager::new(
@@ -98,19 +103,24 @@ fn start(catalog: &InstalledCatalog) {
         catalog.private_root().to_path_buf(),
         player.clone(),
     ));
-    let Ok(runner) = TvPlaybackRunner::spawn(core, manager.clone(), player.clone()) else {
+    let Ok((runner, signals)) =
+        TvPlaybackRunner::spawn_recording(core, manager.clone(), player.clone())
+    else {
         log::warn!("Shield playback runner was unavailable");
-        return;
+        return None;
     };
     let runtime = Handle::current();
     let reader = AndroidMedia3Reader::new(runtime.clone(), Arc::downgrade(&manager));
-    let _ = PLAYBACK.set(Playback {
-        runner,
-        player,
-        reader,
-        runtime,
-        _manager: manager,
-    });
+    PLAYBACK
+        .set(Playback {
+            runner,
+            player,
+            reader,
+            runtime,
+            _manager: manager,
+        })
+        .ok()
+        .map(|()| signals)
 }
 
 pub(super) fn get() -> Option<&'static Playback> {

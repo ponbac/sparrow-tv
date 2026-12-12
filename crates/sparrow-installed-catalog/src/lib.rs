@@ -3,6 +3,7 @@
 mod config_store;
 mod guide_preferences;
 mod retry_store;
+mod watch_history;
 
 use std::{
     fs,
@@ -25,9 +26,15 @@ pub use guide_preferences::{
     GuidePreferences,
 };
 
+pub use watch_history::{
+    SubjectText, WatchHistory, WatchHistoryError, WatchRecord, WatchRecordId, WatchSubject,
+    WatchedChannel,
+};
+
 use config_store::{SourceConfigurationStore, StoredSourceConfiguration};
 use guide_preferences::GuidePreferenceStore;
 use retry_store::InstalledRetryPolicyStore;
+use watch_history::WatchHistoryStore;
 
 const PRIVATE_DIRECTORY: &str = "private-v1";
 const SNAPSHOT_DIRECTORY: &str = "snapshots-v1";
@@ -39,6 +46,7 @@ pub struct InstalledCatalog {
     configuration_store: SourceConfigurationStore,
     configuration_mutation: Arc<Mutex<()>>,
     guide_preferences: GuidePreferenceStore,
+    watch_history: WatchHistoryStore,
 }
 
 /// Holds the instance lock across synchronous preparation and async catalog bootstrap.
@@ -148,6 +156,56 @@ impl InstalledCatalog {
             .map_err(|_| GuidePreferenceError::Unavailable)?
     }
 
+    /// The closed Watch History records, empty until the history is loaded.
+    pub fn watch_history(&self) -> Arc<WatchHistory> {
+        self.watch_history.snapshot()
+    }
+
+    /// Reads Watch History once, on the catalog's blocking pool. A leftover
+    /// checkpoint becomes a record as it is. An error means recording is off
+    /// for the run; the files are left as they were whenever they cannot be
+    /// read as version 1.
+    pub async fn load_watch_history(
+        self: &Arc<Self>,
+    ) -> Result<Arc<WatchHistory>, WatchHistoryError> {
+        self.with_watch_history(WatchHistoryStore::load).await
+    }
+
+    /// Replaces the checkpoint of the open viewing.
+    pub async fn checkpoint_viewing(
+        self: &Arc<Self>,
+        viewing: WatchRecord,
+    ) -> Result<(), WatchHistoryError> {
+        self.with_watch_history(move |store, root| store.checkpoint(root, &viewing))
+            .await
+    }
+
+    /// Appends a closed viewing, then removes its checkpoint.
+    pub async fn close_viewing(
+        self: &Arc<Self>,
+        record: WatchRecord,
+    ) -> Result<(), WatchHistoryError> {
+        self.with_watch_history(move |store, root| store.close(root, record))
+            .await
+    }
+
+    async fn with_watch_history<T: Send + 'static>(
+        self: &Arc<Self>,
+        operation: impl FnOnce(&WatchHistoryStore, &Path) -> Result<T, WatchHistoryError>
+        + Send
+        + 'static,
+    ) -> Result<T, WatchHistoryError> {
+        let mutation = Arc::clone(&self.watch_history.mutation).lock_owned().await;
+        let catalog = Arc::clone(self);
+        self.runtime
+            .spawn_blocking(move || {
+                let _mutation = mutation;
+                operation(&catalog.watch_history, &catalog.private_root)
+            })
+            .await
+            .map_err(|_| WatchHistoryError::Unavailable)?
+    }
+
     /// Reads the saved locations on the catalog's blocking pool, so a native
     /// editor can start from them. Waits for any configuration change in flight.
     pub async fn saved_source_locations(
@@ -243,6 +301,7 @@ impl PreparedInstalledCatalog {
             configuration_store: self.configuration_store,
             configuration_mutation: Arc::new(Mutex::new(())),
             guide_preferences: GuidePreferenceStore::new(),
+            watch_history: WatchHistoryStore::new(),
         })))
     }
 }
