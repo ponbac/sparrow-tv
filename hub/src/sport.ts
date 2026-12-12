@@ -6,7 +6,8 @@
  * sport Follows and watch-record subjects, and the stored-row parsers in `d1-enrichment-cache.ts`
  * and `history.ts` all use {@link SPORT_IDS}. D1 has no constraint on Sport ids, so
  * adding a Sport means adding it here; the decision model's cache identity changes with
- * it, so no cached answer to the old question is reused.
+ * it, so no cached answer to the old question is reused. The model also gets one choice
+ * that is not a Sport, for a listing that does not say which sport (`decision-model.ts`).
  */
 
 /** Every Sport id with the description the decision model sees for it. */
