@@ -197,8 +197,8 @@ impl GuideSurface {
         }
         self.activation?;
         if self.playback.fullscreen() {
-            let band = self.playback.controls_visible()
-                && point[1] >= guide_view::playback::band_top(layout);
+            let band =
+                self.playback.controls_visible() && self.playback.corner(layout).contains(point);
             return Some(if band {
                 HitTarget::Band
             } else {
@@ -795,7 +795,10 @@ impl GuideSurface {
                 }
             }
             "space" if !event.is_held && !sheet => self.toggle_pause(),
-            "m" if !event.is_held && !sheet => self.toggle_mute(),
+            "m" if !event.is_held && !sheet => {
+                self.toggle_mute();
+                self.reveal_player_controls(cx);
+            }
             "-" | "=" | "+" if !sheet => {
                 self.set_volume_step(if key == "-" { -0.05 } else { 0.05 });
                 self.reveal_player_controls(cx);
