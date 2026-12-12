@@ -780,7 +780,7 @@ function readInstalledPackage(version: ProductVersion, role?: "predecessor") {
     run(
       "adb",
       ["shell", "dumpsys", "package", PACKAGE_NAME],
-      "read installed Sparrow identity",
+      "read installed Zippa identity",
     ).stdout,
     { versionName: version.text, versionCode: version.androidVersionCode, ...(role && { role }) },
   );

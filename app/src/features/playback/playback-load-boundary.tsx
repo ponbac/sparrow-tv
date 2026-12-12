@@ -38,12 +38,12 @@ export class PlaybackLoadBoundary extends Component<
       <section className="playback-load-notice" role="alert">
         <h2>The player could not load</h2>
         <p>
-          You can keep browsing. Check the connection, then reload Sparrow and
+          You can keep browsing. Check the connection, then reload Zippa and
           choose the channel again.
         </p>
         <div className="playback-load-notice__actions">
           <button type="button" onClick={this.props.onReload}>
-            Reload Sparrow
+            Reload Zippa
           </button>
           <button type="button" onClick={this.props.onStop}>
             Close player

@@ -242,7 +242,7 @@ export function PlaybackSurface({
         <Square aria-hidden="true" />
         <span>Stop stream</span>
       </button>
-      <p>Provider details remain behind the Sparrow relay.</p>
+      <p>Provider details remain behind the Zippa relay.</p>
     </div>
   );
 

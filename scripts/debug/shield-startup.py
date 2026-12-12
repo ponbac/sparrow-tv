@@ -67,7 +67,7 @@ def focus_mask(image):
 
 def analyze(frames, home, guide):
     # Compare edge/text positions against the actual terminal layout. A mostly
-    # blank dark image would otherwise look close to a dark Sparrow screen.
+    # blank dark image would otherwise look close to a dark Zippa screen.
     def region(image, box):
         return image.crop(box).convert('L')
 

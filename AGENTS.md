@@ -1,4 +1,4 @@
-# Sparrow TV: notes for agents
+# Zippa: notes for agents
 
 Checks: `just check-rust` and `just check-app`. While iterating on Rust, run `cargo nextest run -p <crate>`, not `cargo test`.
 

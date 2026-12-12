@@ -1,4 +1,4 @@
-//! Production HTTP adapter for Sparrow's private source-access seam.
+//! Production HTTP adapter for Zippa's private source-access seam.
 
 mod playback;
 

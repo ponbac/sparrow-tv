@@ -1,13 +1,13 @@
 <p align="center">
   <img src="release/icons/sparrow-desktop.png" width="92" alt="">
 </p>
-<h1 align="center">Sparrow TV</h1>
+<h1 align="center">Zippa</h1>
 <p align="center">
   <strong>A fast, native live TV guide for Android TV, Android phones and Linux.</strong><br>
   Browse your whole M3U playlist without missing a minute of the match.
 </p>
 <p align="center">
-  <a href="https://github.com/ponbac/sparrow-tv/releases/latest"><strong>Download Sparrow</strong></a> ·
+  <a href="https://github.com/ponbac/sparrow-tv/releases/latest"><strong>Download Zippa</strong></a> ·
   <a href="#get-started">Get started</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#build-and-explore">Build and explore</a>
@@ -38,7 +38,7 @@ Recorded at **1× speed** on a 1080p Android TV emulator with scripted remote pr
 
 ## Get started
 
-Download the [latest release](https://github.com/ponbac/sparrow-tv/releases/latest). Sparrow is a player. You supply the channels and any subscription they require.
+Download the [latest release](https://github.com/ponbac/sparrow-tv/releases/latest). Zippa is a player. You supply the channels and any subscription they require.
 
 | Device | What to install |
 | --- | --- |
@@ -65,7 +65,7 @@ When you resume a paused channel, you rejoin the live broadcast. **Restart strea
 
 The installed apps keep a local copy of the channel list and schedule. Search runs against that copy, and the Guide loads channels in pages. If a refresh fails, you can still browse the last saved listings. Live playback still needs a working stream.
 
-Moving the highlight leaves the current stream alone. When you change channels rapidly, Sparrow waits briefly for you to settle on one before opening it. That way, scrolling past ten stations doesn’t start ten streams.
+Moving the highlight leaves the current stream alone. When you change channels rapidly, Zippa waits briefly for you to settle on one before opening it. That way, scrolling past ten stations doesn’t start ten streams.
 
 ## Build and explore
 

@@ -509,7 +509,7 @@ export function parseInstalledReleasePackage(
   },
 ): ParseResult<InstalledReleasePackage> {
   if (typeof input !== "string" || input.length > 4 * 1024 * 1024) {
-    return reject("the installed Sparrow package metadata is invalid");
+    return reject("the installed Zippa package metadata is invalid");
   }
   const packageHeaders = input.match(
     /^\s*Package \[xyz\.ponbac\.sparrow\] \([^\r\n]+\):\s*$/gmu,
@@ -533,7 +533,7 @@ export function parseInstalledReleasePackage(
     userIds.length !== 1 ||
     installTimes.length !== 1
   ) {
-    return reject("the installed Sparrow package metadata is ambiguous");
+    return reject("the installed Zippa package metadata is ambiguous");
   }
   const versionCode = Number(versionLines[0]?.[1]);
   const minSdk = Number(versionLines[0]?.[2]);
@@ -553,7 +553,7 @@ export function parseInstalledReleasePackage(
     firstInstallTime.length > 64
   ) {
     return reject(
-      "the installed Sparrow package does not match the staged release APK",
+      "the installed Zippa package does not match the staged release APK",
     );
   }
   return accept({
@@ -590,7 +590,7 @@ export function verifyKeyContinuityEvidence(
     evidence.previous.versionCode >= manifest.android.versionCode
   ) {
     return reject(
-      "key continuity must start from an older stable Sparrow version",
+      "key continuity must start from an older stable Zippa version",
     );
   }
   if (

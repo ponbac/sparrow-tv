@@ -56,7 +56,7 @@ export interface HttpEventSource {
 export type HttpEventSourceFactory = (endpoint: string) => HttpEventSource;
 
 /**
- * Creates a same-origin HTTP adapter for the transport-neutral Sparrow client.
+ * Creates a same-origin HTTP adapter for the transport-neutral Zippa client.
  * Expected protocol, authentication, cancellation, and transport failures are
  * returned through `ClientResult` rather than rejected promises.
  */
@@ -310,7 +310,7 @@ class HttpSparrowClient implements SparrowClient {
     );
   }
 
-  /** Resolves an opaque Channel Identifier to Sparrow's fixed same-origin route. */
+  /** Resolves an opaque Channel Identifier to Zippa's fixed same-origin route. */
   startPlayback(
     input: StartPlaybackInput,
   ): Promise<ClientResult<PlaybackDescriptor>> {
@@ -438,7 +438,7 @@ function classifyThrownRequestFailure(
   return {
     _tag: "transport",
     retryable: true,
-    message: "The Sparrow server could not be reached.",
+    message: "The Zippa server could not be reached.",
   };
 }
 
@@ -452,7 +452,7 @@ function invalidProtocolResponse(status: number): ClientResult<never> {
     error: {
       _tag: "transport",
       retryable: isRetryableStatus(status),
-      message: "The Sparrow server returned an invalid response.",
+      message: "The Zippa server returned an invalid response.",
     },
   };
 }

@@ -57,7 +57,7 @@ if [[ "$mode" == native-release ]]; then
 elif [[ "$mode" == release && -n "$prebuilt_jni" ]]; then
     for abi in "${abis[@]}"; do
         if [[ ! -f "$prebuilt_jni/$abi/libsparrow_shield.so" ]]; then
-            echo "Missing prebuilt Sparrow native library for $abi in $prebuilt_jni" >&2
+            echo "Missing prebuilt Zippa native library for $abi in $prebuilt_jni" >&2
             exit 2
         fi
     done

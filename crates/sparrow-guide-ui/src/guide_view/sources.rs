@@ -324,7 +324,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
                         layout
                             .text(SAIRA, 19., 26., 500.)
                             .text_color(rgba(DIM))
-                            .child(format!("Sparrow {version}")),
+                            .child(format!("Zippa {version}")),
                     )
                 }),
         )
@@ -780,7 +780,7 @@ impl<'a> SourceDetails<'a> {
                     Self::label(
                         "Refreshing",
                         DIM,
-                        Some("Sparrow is loading this source for the first time."),
+                        Some("Zippa is loading this source for the first time."),
                     )
                 }
             },
@@ -795,7 +795,7 @@ impl<'a> SourceDetails<'a> {
                     Self::label(
                         "Waiting",
                         DIM,
-                        Some("Refresh starts when Sparrow is free to run it."),
+                        Some("Refresh starts when Zippa is free to run it."),
                     )
                 }
             },

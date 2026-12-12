@@ -151,7 +151,7 @@ describe("hosted mpegts.js adapter", () => {
     expect(fixture.calls).not.toContain("play");
   });
 
-  it("opens only the branded Sparrow route with a jitter-tolerant live buffer and releases the player idempotently", () => {
+  it("opens only the branded Zippa route with a jitter-tolerant live buffer and releases the player idempotently", () => {
     const fixture = runtimeFixture();
     const engine = createMpegtsPlaybackEngine(fixture.runtime);
     const failure = vi.fn();

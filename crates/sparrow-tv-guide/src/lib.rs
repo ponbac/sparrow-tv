@@ -1,4 +1,4 @@
-//! State and navigation for the Sparrow TV Programme Guide.
+//! State and navigation for the Zippa Programme Guide.
 
 mod board_focus;
 mod families;

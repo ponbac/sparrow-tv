@@ -294,7 +294,7 @@ pub(in super::super) fn render(layout: Layout, window: &Window, panel: SetupPane
                 step: 0,
                 headline: "Where do your channels come from?",
                 placeholder: "Enter the M3U address",
-                copy: "Your TV provider gives you this as an M3U link. Sparrow loads \
+                copy: "Your TV provider gives you this as an M3U link. Zippa loads \
                        your channels from it and keeps the address on this device.",
                 filled: panel.draft.has_m3u,
             },
@@ -594,7 +594,7 @@ fn loading(layout: Layout) -> Vec<gpui::AnyElement> {
         copy(
             layout,
             LOADING_COPY_Y,
-            "Sparrow is reading your channel source for the first time. \
+            "Zippa is reading your channel source for the first time. \
              Large lists can take a minute.",
         )
         .into_any_element(),
@@ -747,7 +747,7 @@ fn found_line(channel_count: u64, group_count: usize) -> SharedString {
 const fn failure_copy(reason: FailureReason) -> &'static str {
     match reason {
         FailureReason::Unreachable => {
-            "Sparrow couldn’t reach the channel source. Check the address and this TV’s network connection."
+            "Zippa couldn’t reach the channel source. Check the address and this TV’s network connection."
         }
         FailureReason::Interrupted => {
             "The download stopped before it finished. Try again in a moment."
@@ -761,10 +761,10 @@ const fn failure_copy(reason: FailureReason) -> &'static str {
         FailureReason::NotChannelList => {
             "The address didn’t return an M3U channel list. Check that it is the M3U link from your provider."
         }
-        FailureReason::NoChannels => "The channel list has no channels Sparrow can play.",
+        FailureReason::NoChannels => "The channel list has no channels Zippa can play.",
         FailureReason::TooLarge => "The channel list is too large for this TV.",
         FailureReason::Storage => {
-            "Sparrow couldn’t store the channels on this TV. Try again, or restart the TV if it keeps happening."
+            "Zippa couldn’t store the channels on this TV. Try again, or restart the TV if it keeps happening."
         }
     }
 }

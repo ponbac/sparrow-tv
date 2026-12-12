@@ -10,7 +10,7 @@ fixture = ["dep:reqwest"]
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gpui = { package = "gpui-pre", version = "=0.3.8", default-features = false }
-image = { version = "0.25.10", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 log = "0.4"
 reqwest = { version = "0.13.4", optional = true }
 sparrow-bounded-blocking = { path = "../sparrow-bounded-blocking" }

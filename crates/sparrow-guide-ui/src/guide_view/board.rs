@@ -854,7 +854,7 @@ pub(super) fn notice_panel(
         ),
         ReadFailed => (
             "The guide is unavailable",
-            "Sparrow could not reach the guide.",
+            "Zippa could not reach the guide.",
         ),
     };
     let retry = notice == ReadFailed;

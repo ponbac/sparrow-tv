@@ -12,7 +12,7 @@ const APPIMAGE_SUFFIX: &str = "_x86_64.AppImage";
 const APK_PREFIX: &str = "Sparrow_";
 const APK_SUFFIX: &str = "_universal.apk";
 
-/// Stable Sparrow product version matching `app/package.json` and the release contract.
+/// Stable Zippa product version matching `app/package.json` and the release contract.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ProductVersion {
     pub major: u16,
@@ -125,7 +125,7 @@ pub enum ChecksumError {
     VersionMismatch,
 }
 
-/// Parses a Sparrow `SHA256SUMS` manifest matching `app/scripts/release-contract-domain.ts`.
+/// Parses a Zippa `SHA256SUMS` manifest matching `app/scripts/release-contract-domain.ts`.
 ///
 /// Requires a trailing `\n`, strictly two entries (`AppImage` and `APK`) in either order,
 /// 64-character lowercase hexadecimal SHA-256 digests, and identical SemVer versions.

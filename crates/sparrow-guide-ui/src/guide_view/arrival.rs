@@ -1,5 +1,5 @@
 //! The first usable Guide claims the entrance for the lifetime of the process.
-use super::{DIM, ICE, INK, Layout, SAIRA, SAIRA_TITLE, TEXT, playback::signal_mark};
+use super::{DIM, INK, Layout, SAIRA};
 use gpui::{Animation, AnimationExt, Div, Window, div, prelude::*, rgb, rgba};
 use sparrow_tv_guide::{
     PageStatus,
@@ -155,14 +155,21 @@ fn loading_status(screen: &GuideScreen) -> String {
 }
 
 fn lockup(layout: Layout, status: &str, pulse_since: Option<Instant>) -> Div {
-    let mark = Layout {
-        unit: layout.unit * 6.,
-        ..layout
-    };
+    static LOGO: std::sync::LazyLock<std::sync::Arc<gpui::RenderImage>> =
+        std::sync::LazyLock::new(|| {
+            // Decode synchronously so Android's opening view and the first Guide frame match.
+            let mut pixels = image::load_from_memory(include_bytes!(
+                "../../assets/brand/drawable-nodpi/zippa.png"
+            ))
+            .expect("bundled Zippa logo")
+            .into_rgba8();
+            for pixel in pixels.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)]))
+        });
     let middle = layout.height / 2. - 165.;
-    // The lockup is drawn for the television canvas and centred on wider ones.
-    let left = (layout.width - super::layout::CANVAS_WIDTH) / 2.;
-    let frame = signal_mark::steady(mark, div().relative().size_full(), ICE);
+    let frame = gpui::img(LOGO.clone()).size_full();
     let frame = if let Some(start) = pulse_since {
         frame
             .with_animation(
@@ -181,16 +188,10 @@ fn lockup(layout: Layout, status: &str, pulse_since: Option<Instant>) -> Div {
     };
     layout
         .rect(0., 0., layout.width, layout.height)
-        .text_color(rgb(TEXT))
         .child(
             layout
-                .rect(left + 690., middle - 72., 252., 144.)
+                .rect((layout.width - 360.) / 2., middle - 60., 360., 120.)
                 .child(frame),
-        )
-        .child(
-            layout
-                .rect(left + 958., middle - 48., 400., 96.)
-                .child(layout.text(SAIRA_TITLE, 72., 96., 700.).child("Sparrow")),
         )
         .child(
             layout

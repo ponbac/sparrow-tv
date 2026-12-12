@@ -453,10 +453,10 @@ async function verifyComposeProjection(baselineBytes: Buffer, candidateBytes: Bu
   const environment = parseStrictDotenv(environmentBytes);
   const target = (service: typeof baselineService) => service?.ports?.some((port) => port.target === 33733) ?? false;
   if (baselineService === undefined || candidateService === undefined || !target(baselineService) || !target(candidateService) ||
-    baselineService.image !== ROLLBACK_REFERENCE || candidateService.image !== replacement) throw new HostedCutoverFailure("Compose does not project the fixed immutable Sparrow images and topology");
+    baselineService.image !== ROLLBACK_REFERENCE || candidateService.image !== replacement) throw new HostedCutoverFailure("Compose does not project the fixed immutable Zippa images and topology");
   const ordered = (record: Record<string, string>) => Object.fromEntries(Object.entries(record).sort(([left], [right]) => left.localeCompare(right)));
   if (JSON.stringify(ordered(environment)) !== JSON.stringify(ordered(baselineService.environment)) || JSON.stringify(ordered(environment)) !== JSON.stringify(ordered(candidateService.environment))) {
-    throw new HostedCutoverFailure("the environment backup does not reproduce rendered Sparrow environment");
+    throw new HostedCutoverFailure("the environment backup does not reproduce rendered Zippa environment");
   }
   const sanitize = (project: z.infer<typeof composeProjectionSchema>) => ({ ...project, services: { ...project.services,
     sparrow: project.services.sparrow === undefined ? undefined : { ...project.services.sparrow, image: "<immutable-image>" } } });
@@ -512,7 +512,7 @@ function inspectContainer(container: string, reference: string, expectedRevision
   const dockerContextClass = endpoint.Host.startsWith("unix://") ? "local-unix" as const
     : endpoint.Host.startsWith("ssh://") ? "remote-ssh" as const : undefined;
   if (dockerContextClass === undefined) throw new HostedCutoverFailure("the Docker context is not a supported authenticated transport");
-  const inspected = containerSchema.safeParse(parseJson(run("docker", ["container", "inspect", container], "inspect Sparrow container")));
+  const inspected = containerSchema.safeParse(parseJson(run("docker", ["container", "inspect", container], "inspect Zippa container")));
   const image = imageInspectSchema.safeParse(parseJson(run("docker", ["image", "inspect", reference], "inspect immutable image")));
   const value = inspected.success ? inspected.data[0] : undefined;
   const imageValue = image.success ? image.data[0] : undefined;

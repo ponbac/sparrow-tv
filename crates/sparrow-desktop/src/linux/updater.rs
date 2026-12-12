@@ -1020,7 +1020,7 @@ pub(super) fn exec_verified_relaunch(relaunch: VerifiedRelaunch) -> ! {
         );
     }
     let err = std::io::Error::last_os_error();
-    eprintln!("Couldn’t launch the updated Sparrow AppImage: {err}");
+    eprintln!("Couldn’t launch the updated Zippa AppImage: {err}");
     std::process::exit(1);
 }
 
@@ -1216,7 +1216,7 @@ mod tests {
         let target =
             resolve_appimage_target(&appdir, &appimage, &packaged_exe, baseline, false).unwrap();
 
-        // Owner tightens permissions from 0755 -> 0700 after Sparrow started.
+        // Owner tightens permissions from 0755 -> 0700 after Zippa started.
         fs::set_permissions(&appimage, Permissions::from_mode(0o700)).unwrap();
 
         // Replace destination with a different inode before rename commits -> rejected.

@@ -67,7 +67,7 @@ const channelGroupNameSchema = z
 /** An opaque, non-empty identifier assigned to a channel by the catalog. */
 export type ChannelId = z.output<typeof channelIdSchema>;
 
-/** A Sparrow-owned relative playback route that cannot name a provider. */
+/** A Zippa-owned relative playback route that cannot name a provider. */
 export type SameOriginPlaybackEndpoint = z.output<
   typeof sameOriginPlaybackEndpointSchema
 >;
@@ -88,7 +88,7 @@ export interface HostedCapabilities {
   readonly pictureOverlay: boolean;
 }
 
-/** Deployment capabilities exposed by the hosted Sparrow server. */
+/** Deployment capabilities exposed by the hosted Zippa server. */
 export type Capabilities = HostedCapabilities;
 
 /** A minimized, closed source failure safe to render or retain in browser state. */

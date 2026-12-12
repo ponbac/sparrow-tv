@@ -14,6 +14,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    eprintln!("Sparrow Desktop requires Linux.");
+    eprintln!("Zippa Desktop requires Linux.");
     std::process::exit(1);
 }

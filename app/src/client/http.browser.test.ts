@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { createHttpSparrowClient } from "./http";
 
-describe("browser HTTP Sparrow client", () => {
+describe("browser HTTP Zippa client", () => {
   it("uses the current window fetch implementation by default", async () => {
     const requests: string[] = [];
     const fetchImplementation: typeof fetch = async (input) => {

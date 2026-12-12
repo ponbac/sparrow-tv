@@ -42,7 +42,7 @@ run-desktop *args:
 build-desktop:
     cargo build --locked --release --package sparrow-desktop
 
-# Drive a running installed Sparrow. Requires SPARROW_AGENT_SOCKET and SPARROW_AGENT_TOKEN.
+# Drive a running installed Zippa. Requires SPARROW_AGENT_SOCKET and SPARROW_AGENT_TOKEN.
 # Pass CLI flags after `--`, e.g. `just -- agent --help` or `just agent ping`.
 [positional-arguments]
 agent *args:

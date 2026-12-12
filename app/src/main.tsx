@@ -22,7 +22,7 @@ createRoot(rootElement).render(
 function requireApplicationRoot(): HTMLElement {
   const element = document.getElementById("root");
   if (element === null) {
-    throw new Error("Sparrow application root is missing");
+    throw new Error("Zippa application root is missing");
   }
   return element;
 }

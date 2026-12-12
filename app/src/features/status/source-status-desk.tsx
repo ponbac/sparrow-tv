@@ -258,7 +258,7 @@ function sourcePresentation(
     return sourcePresentationValue(
       "checking",
       "Checking",
-      "Waiting for Sparrow to report this source.",
+      "Waiting for Zippa to report this source.",
     );
   }
 
@@ -276,7 +276,7 @@ function sourcePresentation(
       return sourcePresentationValue(
         "stale",
         "Stale, showing the saved copy",
-        "Sparrow keeps using the saved copy until a fresh one arrives.",
+        "Zippa keeps using the saved copy until a fresh one arrives.",
         {
           time: { label: "Last checked", value: state.validatedAt },
           nextAttemptAt: state.nextAttemptAt,
@@ -289,7 +289,7 @@ function sourcePresentation(
           ? "Refreshing"
           : "Refreshing, showing the saved copy",
         state.validatedAt === null
-          ? "Sparrow is loading this source for the first time."
+          ? "Zippa is loading this source for the first time."
           : "The saved copy stays in use while the refresh runs.",
         {
           time: { label: "Started", value: state.startedAt },
@@ -315,7 +315,7 @@ function sourcePresentation(
       return sourcePresentationValue(
         "unavailable",
         "Unavailable",
-        "This source has not loaded, so Sparrow has no copy of it.",
+        "This source has not loaded, so Zippa has no copy of it.",
         {
           failure:
             state.failure === null ? null : safeFailureSummary(state.failure),
@@ -326,7 +326,7 @@ function sourcePresentation(
         "deferred",
         state.validatedAt === null ? "Waiting" : "Waiting, showing the saved copy",
         state.validatedAt === null
-          ? "The refresh starts when Sparrow is free to run it."
+          ? "The refresh starts when Zippa is free to run it."
           : "The saved copy stays in use until the refresh can run.",
         {
           time: { label: "Waiting since", value: state.deferredAt },
@@ -445,7 +445,7 @@ function refreshErrorCopy(error: ClientError): {
     case "authentication-required":
       return {
         title: "Sign in to refresh",
-        detail: "Sign in to this Sparrow server, then refresh again.",
+        detail: "Sign in to this Zippa server, then refresh again.",
       };
     case "not-configured":
       return {
@@ -461,7 +461,7 @@ function refreshErrorCopy(error: ClientError): {
       return {
         title: "Refresh result was not received",
         detail:
-          "The refresh may still have completed. Sparrow is checking the sources; read their status above before trying again.",
+          "The refresh may still have completed. Zippa is checking the sources; read their status above before trying again.",
       };
     case "catalog-unavailable":
       return {
@@ -480,7 +480,7 @@ function refreshErrorCopy(error: ClientError): {
       return {
         title: "Refresh was cancelled",
         detail:
-          "The refresh may still have completed. Sparrow is checking the sources before another refresh.",
+          "The refresh may still have completed. Zippa is checking the sources before another refresh.",
       };
   }
 }

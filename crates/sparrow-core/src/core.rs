@@ -144,7 +144,7 @@ pub struct BootstrapDiagnostics {
     pub raw_epg_parses: u64,
 }
 
-/// Owns the Source Configuration of a Sparrow catalog.
+/// Owns the Source Configuration of a Zippa catalog.
 #[derive(Clone)]
 pub struct SparrowCore {
     catalog: CatalogAccess,

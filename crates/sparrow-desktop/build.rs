@@ -31,7 +31,7 @@ fn main() {
 
     assert!(
         is_valid_semver(&version),
-        "app/package.json must contain a valid Sparrow SemVer, found {version:?}"
+        "app/package.json must contain a valid Zippa SemVer, found {version:?}"
     );
     println!("cargo:rustc-env=SPARROW_PRODUCT_VERSION={version}");
 }

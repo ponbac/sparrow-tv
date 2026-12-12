@@ -1,4 +1,4 @@
-//! Android entry points for the Sparrow Shield development host.
+//! Android entry points for the Zippa Shield development host.
 #![cfg(target_os = "android")]
 
 mod activity;
@@ -155,7 +155,7 @@ fn open_guide(id: u64, cx: &mut App) -> Option<AnyWindowHandle> {
         Ok(window) => Some(window.into()),
         Err(_) => {
             DIAGNOSTICS.lock().unwrap().graphics_failed = true;
-            log::error!("Sparrow Shield could not open its window");
+            log::error!("Zippa Shield could not open its window");
             None
         }
     }
@@ -992,7 +992,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_FixtureReceiver_nativeComm
     }
 }
 
-// The upstream android-activity crate references this symbol. Sparrow launches
+// The upstream android-activity crate references this symbol. Zippa launches
 // through its plain Activity and provides a separate JNI entry point above.
 #[unsafe(no_mangle)]
 fn android_main(_: android_activity::AndroidApp) {

@@ -252,7 +252,7 @@ jobs:
           set -o pipefail
           "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" "ndk;29.0.14206865"
 
-      - name: Build Sparrow native library for ${{ matrix.abi }}
+      - name: Build Zippa native library for ${{ matrix.abi }}
         env:
           SPARROW_SHIELD_ABI: ${{ matrix.abi }}
           SPARROW_SHIELD_JNI_LIBS: ${{ runner.temp }}/jni

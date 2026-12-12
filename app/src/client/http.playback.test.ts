@@ -57,12 +57,12 @@ describe("hosted HTTP playback client", () => {
       error: {
         _tag: "transport",
         retryable: false,
-        message: "The Sparrow server returned an invalid response.",
+        message: "The Zippa server returned an invalid response.",
       },
     });
   });
 
-  it("accepts only closed playback failures and Sparrow-owned relative routes", () => {
+  it("accepts only closed playback failures and Zippa-owned relative routes", () => {
     for (const reason of [
       "rejected",
       "timed-out",

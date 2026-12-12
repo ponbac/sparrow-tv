@@ -307,7 +307,7 @@ function invalidResponse() {
     error: {
       _tag: "transport",
       retryable: false,
-      message: "The Sparrow server returned an invalid response.",
+      message: "The Zippa server returned an invalid response.",
     },
   };
 }

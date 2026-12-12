@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Local CLI for Sparrow Agent Control. Talks JSON over a Unix socket to a
- * running Sparrow desktop that was started with SPARROW_AGENT_SOCKET and
+ * Local CLI for Zippa Agent Control. Talks JSON over a Unix socket to a
+ * running Zippa desktop that was started with SPARROW_AGENT_SOCKET and
  * SPARROW_AGENT_TOKEN. `just -- agent --help` (help.ts) is the documentation.
  */
 import { connect } from "node:net";

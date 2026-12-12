@@ -594,7 +594,7 @@ describe("release contract", () => {
       "Publication does not wait for this checklist unless",
     );
     expect(checklist).toContain(
-      "Primary Linux mpv A/V, controls/fullscreen, Channel switching, any applicable direct mpv Audio Track choice (not Sparrow-persisted), one provider connection, and process/socket cleanup",
+      "Primary Linux mpv A/V, controls/fullscreen, Channel switching, any applicable direct mpv Audio Track choice (not Zippa-persisted), one provider connection, and process/socket cleanup",
     );
     expect(checklist).not.toContain(
       "Startup, version, catalog, and Audio Track behavior",
