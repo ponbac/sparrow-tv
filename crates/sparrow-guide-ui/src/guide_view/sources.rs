@@ -12,7 +12,9 @@ const CONTENT_Y: f32 = 116.;
 const BUTTON_HEIGHT: f32 = 48.;
 const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
-const UPDATE_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
+const HISTORY_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
+const HISTORY_ROW_Y: f32 = HISTORY_HEADING_Y + 38.;
+const UPDATE_HEADING_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + 18.;
 const UPDATE_ROW_Y: f32 = UPDATE_HEADING_Y + 38.;
 const UPDATE_DETAIL_Y: f32 = UPDATE_ROW_Y + BUTTON_HEIGHT + 6.;
 const UPDATE_DETAIL_HEIGHT: f32 = 46.;
@@ -46,7 +48,34 @@ pub(in super::super) enum SourceFocus {
     Epg,
     Save,
     Ambient,
+    ClearHistory,
     Update,
+}
+
+/// What the Watch history control shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) enum ClearHistoryControl {
+    /// Watch History has not been read yet.
+    Loading,
+    Ready,
+    /// The first press armed it; a second press clears.
+    Armed,
+    /// This build cannot read Watch History.
+    Off,
+}
+
+impl ClearHistoryControl {
+    pub(in super::super) const fn enabled(self) -> bool {
+        matches!(self, Self::Ready | Self::Armed)
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Loading | Self::Ready => "Clear watch history on this device",
+            Self::Armed => "Press again to clear",
+            Self::Off => "Watch history is off",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -83,9 +112,11 @@ impl SourcePositions {
         }
     }
 
-    fn scroll(self, content_height: f32, focus: SourceFocus, editing: bool) -> f32 {
-        let (top, height) = match focus {
-            SourceFocus::Close | SourceFocus::Backdrop => return 0.,
+    /// The top and height of a control that focus scrolls to. The close
+    /// button and the backdrop row sit at the top.
+    fn row(self, focus: SourceFocus) -> Option<(f32, f32)> {
+        Some(match focus {
+            SourceFocus::Close | SourceFocus::Backdrop => return None,
             SourceFocus::Refresh => (STATUS_Y, BUTTON_HEIGHT),
             SourceFocus::Diagnostics => (DIAGNOSTICS_Y, SUMMARY_HEIGHT),
             SourceFocus::DiagnosticText => (DIAGNOSTICS_TEXT_Y, self.diagnostics_height),
@@ -93,8 +124,15 @@ impl SourcePositions {
             SourceFocus::M3u => (self.m3u, FIELD_HEIGHT),
             SourceFocus::Epg => (self.epg, FIELD_HEIGHT),
             SourceFocus::Ambient => (AMBIENT_Y, BUTTON_HEIGHT),
+            SourceFocus::ClearHistory => (HISTORY_ROW_Y, BUTTON_HEIGHT),
             SourceFocus::Update => (UPDATE_ROW_Y, BUTTON_HEIGHT + UPDATE_DETAIL_HEIGHT + 6.),
             SourceFocus::Save => (self.save, BUTTON_HEIGHT),
+        })
+    }
+
+    fn scroll(self, content_height: f32, focus: SourceFocus, editing: bool) -> f32 {
+        let Some((top, height)) = self.row(focus) else {
+            return 0.;
         };
         // Keep the label and editor at the top of the content so the TV
         // keyboard can cover the rest of the drawer without covering the text.
@@ -138,9 +176,27 @@ pub(in super::super) fn scroll_source_sheet(
     positions.offset(content_height, focus, editing, Some(shown + travel))
 }
 
+/// Whether the focused control is wholly inside the visible content, at the
+/// offset the sheet is shown with.
+pub(in super::super) fn source_focus_shown(
+    layout: Layout,
+    diagnostics: Option<&str>,
+    (focus, editing): (SourceFocus, bool),
+    pointer: Option<f32>,
+) -> bool {
+    let positions = SourcePositions::new(diagnostics);
+    let Some((top, height)) = positions.row(focus) else {
+        return true;
+    };
+    let content_height = layout.height - CONTENT_Y;
+    let offset = positions.offset(content_height, focus, editing, pointer);
+    offset <= top && top + height <= offset + content_height
+}
+
 pub(in super::super) struct SourcePanel<'a> {
     pub(in super::super) backdrop: sparrow_installed_catalog::GuideBackdrop,
     pub(in super::super) ambient: bool,
+    pub(in super::super) clear_control: ClearHistoryControl,
     pub(in super::super) update: &'a crate::UpdateSnapshot,
     pub(in super::super) status: Option<&'a CatalogStatus>,
     pub(in super::super) focus: SourceFocus,
@@ -191,7 +247,7 @@ fn content_width(layout: Layout) -> f32 {
 pub(in super::super) fn source_sheet_hit(
     layout: Layout,
     diagnostics: Option<&str>,
-    update_enabled: bool,
+    (clear_history_enabled, update_enabled): (bool, bool),
     (focus, editing): (SourceFocus, bool),
     pointer: Option<f32>,
     [x, y]: [f32; 2],
@@ -203,16 +259,24 @@ pub(in super::super) fn source_sheet_hit(
     if (width(layout) - 78. ..width(layout) - 30.).contains(&x) && (30. ..78.).contains(&y) {
         return Some(SourceFocus::Close);
     }
+    // The header stays put; content scrolled under it or past the bottom
+    // edge is clipped.
+    if !(CONTENT_Y..layout.height).contains(&y)
+        || !(PADDING..PADDING + content_width(layout)).contains(&x)
+    {
+        return None;
+    }
     let positions = SourcePositions::new(diagnostics);
     let scroll = positions.offset(layout.height - CONTENT_Y, focus, editing, pointer);
     let (x, y) = (x - PADDING, y - CONTENT_Y + scroll);
-    if y < -scroll || !(0. ..content_width(layout)).contains(&x) {
-        return None;
-    }
     let row = |top: f32, height: f32| (top..top + height).contains(&y);
     [
         (row(BACKDROP_Y, BUTTON_HEIGHT), SourceFocus::Backdrop),
         (row(AMBIENT_Y, BUTTON_HEIGHT), SourceFocus::Ambient),
+        (
+            clear_history_enabled && row(HISTORY_ROW_Y, BUTTON_HEIGHT),
+            SourceFocus::ClearHistory,
+        ),
         (
             update_enabled && row(UPDATE_ROW_Y, BUTTON_HEIGHT),
             SourceFocus::Update,
@@ -307,6 +371,32 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
             } else {
                 "‹  Off  ›"
             })),
+        )
+        .child(
+            layout
+                .rect(0., HISTORY_HEADING_Y, content_width(layout), 34.)
+                .child(
+                    layout
+                        .text(SAIRA_NOTICE, 28., 34., 700.)
+                        .child("Watch history"),
+                ),
+        )
+        .child(
+            action_frame(
+                layout,
+                layout.rect(0., HISTORY_ROW_Y, content_width(layout), BUTTON_HEIGHT),
+                panel.focus == SourceFocus::ClearHistory,
+            )
+            .justify_start()
+            .when(panel.clear_control == ClearHistoryControl::Armed, |row| {
+                row.bg(rgb(ERROR)).text_color(rgb(ON_ICE))
+            })
+            .when(!panel.clear_control.enabled(), |row| row.opacity(0.55))
+            .child(
+                layout
+                    .text(SAIRA, 22., 30., 600.)
+                    .child(panel.clear_control.label()),
+            ),
         )
         .child(
             layout
@@ -833,5 +923,74 @@ impl<'a> SourceDetails<'a> {
             next: None,
             failure: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{px, size};
+
+    use super::*;
+    use crate::{
+        FormFactor, Insets,
+        guide_view::{PocketMode, Profile},
+    };
+
+    #[test]
+    fn a_press_on_the_fixed_header_hits_nothing_whatever_scrolled_under_it() {
+        let profile = Profile::select(FormFactor::Desktop, (960., 540.), None);
+        let window = Layout::placed(
+            profile,
+            size(px(960.), px(540.)),
+            Insets::default(),
+            PocketMode::Guide,
+        );
+        let sheet = window.region(window.m.sheet);
+        let x = left(sheet) + PADDING + 10.;
+        let hit = |y: f32, scroll: f32| {
+            source_sheet_hit(
+                sheet,
+                None,
+                (true, true),
+                (SourceFocus::Close, false),
+                Some(scroll),
+                [x, y],
+            )
+        };
+        assert_eq!(
+            hit(CONTENT_Y + HISTORY_ROW_Y + 10., 0.),
+            Some(SourceFocus::ClearHistory)
+        );
+        // Scrolled so the control lies under the header, above the clip.
+        let scroll = 250.;
+        assert!(CONTENT_Y + HISTORY_ROW_Y - scroll < 90.);
+        assert!((78..CONTENT_Y as u32).all(|y| hit(y as f32, scroll).is_none()));
+    }
+
+    #[test]
+    fn a_press_below_a_short_sheet_hits_nothing_scrolled_down_there() {
+        let insets = Insets {
+            top: 24.,
+            bottom: 20.,
+            ..Insets::default()
+        };
+        let profile = Profile::select(FormFactor::Handheld, (600., 240.), None);
+        let window = Layout::placed(profile, size(px(600.), px(240.)), insets, PocketMode::Guide);
+        let sheet = window.region(window.m.sheet);
+        let x = left(sheet) + PADDING + 10.;
+        // The control straddles the bottom edge: its upper half shows.
+        let scroll = CONTENT_Y + HISTORY_ROW_Y + BUTTON_HEIGHT / 2. - sheet.height;
+        let hit = |y: f32| {
+            source_sheet_hit(
+                sheet,
+                None,
+                (true, true),
+                (SourceFocus::Close, false),
+                Some(scroll),
+                [x, y],
+            )
+        };
+        assert_eq!(hit(sheet.height - 5.), Some(SourceFocus::ClearHistory));
+        assert_eq!(hit(sheet.height + 5.), None);
     }
 }

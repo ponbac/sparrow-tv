@@ -1,5 +1,7 @@
+use std::time::{Duration, Instant};
+
 use chrono::{DateTime, SecondsFormat, Utc};
-use gpui::{Context, Div, Window};
+use gpui::{Context, Div, Task, Window};
 use sparrow_core::{
     CatalogGeneration, CatalogStatus, EpgFailureKind, M3uFailureKind, SafeFailure,
     SnapshotOperation, SnapshotRecoveryReason, SourceAccessError, SourceKind, SourceReadError,
@@ -13,15 +15,18 @@ use sparrow_tv_guide::{
 };
 
 use super::GuideSurface;
-use sparrow_installed_catalog::SavedSourceLocations;
+use sparrow_installed_catalog::{SavedSourceLocations, WatchHistoryState};
 
 use crate::{
     ClipboardTarget, DraftStatus, FieldEdit, SourceEvent,
     catalog::{self, SourceSaveFailure},
-    guide_view::{self, SourceFocus, SourcePanel},
+    guide_view::{self, ClearHistoryControl, SourceFocus, SourcePanel},
 };
 
 const SOURCE_OPEN_FAILED: &str = "Couldn’t open Source Configuration.";
+const CLEAR_FAILED: &str = "Couldn’t clear watch history.";
+/// How long the first press keeps the Watch history control armed.
+pub(super) const CLEAR_CONFIRM: Duration = Duration::from_secs(4);
 /// Where the draft is shown. Both use one Activity draft session.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Presentation {
@@ -61,6 +66,11 @@ pub(super) struct SourceFlow {
     copy_attempt: u64,
     copy: DiagnosticCopy,
     feedback: Option<&'static str>,
+    /// When the first press of the Watch history control stops counting,
+    /// and the timer that then returns its label.
+    clear_armed: Option<(Instant, Task<()>)>,
+    /// Set while a pointer or touch press on a control is handled.
+    pointer_press: bool,
 }
 
 /// A field operation waiting for the Activity's field event.
@@ -101,6 +111,19 @@ impl DiagnosticCopy {
             Self::Pending(_) => "Copying…",
             Self::Copied => "Copied",
             Self::Failed => "Clipboard unavailable",
+        }
+    }
+}
+
+impl SourceFlow {
+    /// Enabled once Watch History loaded, whatever its record count: an open
+    /// viewing's checkpoint can exist before any record closes.
+    pub(super) fn clear_control(&self, history: &WatchHistoryState) -> ClearHistoryControl {
+        match history {
+            WatchHistoryState::Loading => ClearHistoryControl::Loading,
+            WatchHistoryState::Off => ClearHistoryControl::Off,
+            WatchHistoryState::Ready(_) if self.clear_armed.is_some() => ClearHistoryControl::Armed,
+            WatchHistoryState::Ready(_) => ClearHistoryControl::Ready,
         }
     }
 }
@@ -270,6 +293,8 @@ impl GuideSurface {
             } else {
                 Some(SOURCE_OPEN_FAILED)
             },
+            clear_armed: None,
+            pointer_press: false,
         });
         if !requested && let Some(setup) = self.setup.as_mut() {
             setup.show_message(SetupMessage::DraftUnavailable);
@@ -343,6 +368,7 @@ impl GuideSurface {
                 backdrop: self.backdrop(),
                 status: status.as_deref(),
                 ambient: self.ambient_light(),
+                clear_control: source.clear_control(&self.watch_history),
                 update: &self.update,
                 focus: source.focus,
                 editing: matches!(source.request, Some(FieldRequest::Edit(..))),
@@ -372,7 +398,10 @@ impl GuideSurface {
         guide_view::source_sheet_hit(
             layout,
             source.diagnostics.as_deref(),
-            self.update.enabled(),
+            (
+                source.clear_control(&self.watch_history).enabled(),
+                self.update.enabled(),
+            ),
             (
                 source.focus,
                 matches!(source.request, Some(FieldRequest::Edit(..))),
@@ -403,10 +432,86 @@ impl GuideSurface {
         scrolled != shown
     }
 
+    /// A pointer or touch press on a sheet control. It acts on the control
+    /// where it is drawn, so the sheet stays there instead of following the
+    /// new focus out from under the pointer.
+    pub(super) fn press_source(
+        &mut self,
+        focus: SourceFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sheet = self.sheet_layout(window);
+        if let Some(source) = &mut self.source {
+            let editing = matches!(source.request, Some(FieldRequest::Edit(..)));
+            source.scroll = Some(guide_view::scroll_source_sheet(
+                sheet,
+                source.diagnostics.as_deref(),
+                (source.focus, editing),
+                source.scroll,
+                0.,
+            ));
+            source.pointer_press = true;
+        }
+        self.focus_source(focus);
+        self.press(ScreenKey::Activate, false, window, cx);
+        if let Some(source) = &mut self.source {
+            source.pointer_press = false;
+        }
+    }
+
     pub(super) fn focus_source(&mut self, focus: SourceFocus) {
         if let Some(source) = &mut self.source {
+            if source.focus != focus {
+                source.clear_armed = None;
+            }
             source.focus = focus;
         }
+    }
+
+    /// Ends a first press, and redraws the label it changed.
+    pub(super) fn disarm_clear_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(source) = &mut self.source
+            && source.clear_armed.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    /// The first press arms the control for [`CLEAR_CONFIRM`]. The second
+    /// press checks the deadline; the timer only returns the label.
+    fn arm_clear_history(&mut self, cx: &Context<Self>) {
+        let Some(source) = self.source.as_mut() else {
+            return;
+        };
+        let deadline = cx.background_executor().now() + CLEAR_CONFIRM;
+        let label = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(CLEAR_CONFIRM).await;
+            let _ = view.update(cx, |view, cx| view.disarm_clear_history(cx));
+        });
+        source.clear_armed = Some((deadline, label));
+    }
+
+    fn clear_watch_history(&mut self, cx: &mut Context<Self>) {
+        let Some(cleared) = self.catalog.clear_watch_history() else {
+            self.show_feedback(Some(CLEAR_FAILED), cx);
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let cleared = cleared.await.unwrap_or(false);
+            let _ = view.update(cx, |view, cx| {
+                view.show_feedback(
+                    Some(if cleared {
+                        "Watch history cleared."
+                    } else {
+                        CLEAR_FAILED
+                    }),
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn retire_disabled_update_focus(&mut self) {
@@ -417,7 +522,13 @@ impl GuideSurface {
         }
     }
 
+    /// Moves the armed control's deadline, leaving its timer pending.
     #[cfg(test)]
+    pub(super) fn set_clear_deadline(&mut self, at: Instant) {
+        let armed = self.source.as_mut().and_then(|s| s.clear_armed.as_mut());
+        armed.expect("the control is armed").0 = at;
+    }
+
     pub(super) fn source_focus(&self) -> Option<SourceFocus> {
         self.source.as_ref().map(|source| source.focus)
     }
@@ -545,14 +656,39 @@ impl GuideSurface {
     }
 
     pub(super) fn source_key(&mut self, key: ScreenKey, window: &Window, cx: &mut Context<Self>) {
+        let sheet = self.sheet_layout(window);
         let Some(source) = self.source.as_mut() else {
             return;
         };
+        // A key acts on the focused control, so a control the viewer scrolled
+        // away comes back into view with it. A pointer press already acts on
+        // what is drawn.
+        let focus = (
+            source.focus,
+            matches!(source.request, Some(FieldRequest::Edit(..))),
+        );
+        let shown = |scroll| {
+            guide_view::source_focus_shown(sheet, source.diagnostics.as_deref(), focus, scroll)
+        };
+        if !source.pointer_press && !shown(source.scroll) {
+            source.scroll = None;
+        }
+        // A sheet too short for the whole control cannot show a key its
+        // confirmation.
+        let confirmable = source.pointer_press || shown(source.scroll);
         let status = self.catalog.status();
         let configured = status
             .as_ref()
             .is_some_and(|s| s.configuration().is_configured());
         let update_enabled = self.update.enabled();
+        let history_enabled = source.clear_control(&self.watch_history).enabled();
+        // Any press ends the first one; only a second press on the control
+        // in time clears.
+        let now = cx.background_executor().now();
+        let armed = source
+            .clear_armed
+            .take()
+            .is_some_and(|(deadline, _)| now < deadline);
         let key = match (source.focus, key) {
             (SourceFocus::Ambient, ScreenKey::Arrow(Direction::Left | Direction::Right)) => {
                 ScreenKey::Activate
@@ -572,19 +708,35 @@ impl GuideSurface {
                     (SourceFocus::Backdrop, Direction::Up) => SourceFocus::Close,
                     (SourceFocus::Backdrop, Direction::Down) => SourceFocus::Ambient,
                     (SourceFocus::Ambient, Direction::Up) => SourceFocus::Backdrop,
-                    (SourceFocus::Ambient, Direction::Down) if update_enabled => {
+                    (SourceFocus::Ambient, Direction::Down) if history_enabled => {
+                        SourceFocus::ClearHistory
+                    }
+                    (SourceFocus::ClearHistory, Direction::Up) => SourceFocus::Ambient,
+                    (SourceFocus::Ambient | SourceFocus::ClearHistory, Direction::Down)
+                        if update_enabled =>
+                    {
                         SourceFocus::Update
                     }
-                    (SourceFocus::Update, Direction::Up) => SourceFocus::Ambient,
-                    (SourceFocus::Ambient | SourceFocus::Update, Direction::Down) if configured => {
-                        SourceFocus::Refresh
+                    (SourceFocus::Update, Direction::Up) if history_enabled => {
+                        SourceFocus::ClearHistory
                     }
+                    (SourceFocus::Update, Direction::Up) => SourceFocus::Ambient,
                     (
-                        SourceFocus::Ambient | SourceFocus::Update | SourceFocus::Refresh,
+                        SourceFocus::Ambient | SourceFocus::ClearHistory | SourceFocus::Update,
+                        Direction::Down,
+                    ) if configured => SourceFocus::Refresh,
+                    (
+                        SourceFocus::Ambient
+                        | SourceFocus::ClearHistory
+                        | SourceFocus::Update
+                        | SourceFocus::Refresh,
                         Direction::Down,
                     ) if status.is_some() => SourceFocus::Diagnostics,
                     (
-                        SourceFocus::Ambient | SourceFocus::Update | SourceFocus::Refresh,
+                        SourceFocus::Ambient
+                        | SourceFocus::ClearHistory
+                        | SourceFocus::Update
+                        | SourceFocus::Refresh,
                         Direction::Down,
                     ) => SourceFocus::M3u,
                     (SourceFocus::Diagnostics, Direction::Down) if source.diagnostics.is_some() => {
@@ -616,6 +768,10 @@ impl GuideSurface {
                     (
                         SourceFocus::M3u | SourceFocus::Refresh | SourceFocus::Diagnostics,
                         Direction::Up,
+                    ) if history_enabled => SourceFocus::ClearHistory,
+                    (
+                        SourceFocus::M3u | SourceFocus::Refresh | SourceFocus::Diagnostics,
+                        Direction::Up,
                     ) => SourceFocus::Ambient,
                     (focus, _) => focus,
                 };
@@ -624,6 +780,9 @@ impl GuideSurface {
                 SourceFocus::Backdrop => self.step_backdrop(false, cx),
                 SourceFocus::Close => self.close_sources(cx),
                 SourceFocus::Ambient => self.step_ambient(cx),
+                SourceFocus::ClearHistory if !confirmable => {}
+                SourceFocus::ClearHistory if armed => self.clear_watch_history(cx),
+                SourceFocus::ClearHistory if history_enabled => self.arm_clear_history(cx),
                 SourceFocus::Update if update_enabled => self.activate_update(),
                 SourceFocus::Refresh if configured => self.request_source_refresh(cx),
 

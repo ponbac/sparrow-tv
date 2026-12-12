@@ -19,6 +19,7 @@ use sparrow_core::{
 };
 use sparrow_installed_catalog::{
     GuidePreferenceChange, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
+    WatchHistoryState,
 };
 use sparrow_installed_playback::{
     tv::{TvPlaybackCommand, TvPlaybackRunner},
@@ -130,6 +131,8 @@ struct State {
     next_group_write: AtomicU64,
     searches: BoundedBlocking,
     variant_preferences: watch::Sender<Arc<VariantPreferences>>,
+    /// Follows the installed catalog's Watch History on the foreground path.
+    watch_history: watch::Sender<WatchHistoryState>,
     playback_queries: BoundedBlocking,
     playback_subject_queries: BoundedBlocking,
     schedule_changed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
@@ -239,6 +242,7 @@ enum Command {
         finishing: bool,
     },
     ReconcileStatus,
+    ClearWatchHistory(oneshot::Sender<bool>),
     #[cfg(feature = "fixture")]
     Seed {
         m3u: String,
@@ -261,6 +265,7 @@ impl Catalog {
                 next_group_write: AtomicU64::new(0),
                 searches: BoundedBlocking::serial(),
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
+                watch_history: watch::channel(WatchHistoryState::Loading).0,
                 playback_queries: BoundedBlocking::serial(),
                 playback_subject_queries: BoundedBlocking::serial(),
                 publication: watch::channel(Publication {
@@ -500,6 +505,19 @@ impl Catalog {
 
     pub(super) fn subscribe(&self) -> watch::Receiver<Publication> {
         self.state.publication.subscribe()
+    }
+
+    /// Whether Watch History is loading, ready or off.
+    pub(super) fn watch_history(&self) -> watch::Receiver<WatchHistoryState> {
+        self.state.watch_history.subscribe()
+    }
+
+    /// Clears Watch History, through the recorder when one is running.
+    /// Resolves to whether it was cleared.
+    pub(super) fn clear_watch_history(&self) -> Option<oneshot::Receiver<bool>> {
+        let (completed, result) = oneshot::channel();
+        self.send(Command::ClearWatchHistory(completed))
+            .then_some(result)
     }
 
     pub(super) fn status(&self) -> Option<Arc<CatalogStatus>> {
@@ -997,6 +1015,17 @@ impl State {
                 let _ = done.send(outcome);
             }
         });
+        let mut history = catalog.subscribe_watch_history();
+        let forwarded = Arc::clone(&self);
+        tokio::spawn(async move {
+            loop {
+                let state = history.borrow_and_update().clone();
+                forwarded.watch_history.send_replace(state);
+                if history.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
 
         loop {
             tokio::select! {
@@ -1017,6 +1046,9 @@ impl State {
                         self.publish_host(core, id, false);
                     }
                     Some(Command::ReconcileStatus) => self.publish_status(core.status(), true),
+                    Some(Command::ClearWatchHistory(completed)) => {
+                        self.clear_watch_history(&catalog, completed);
+                    }
                     #[cfg(feature = "fixture")]
                     Some(Command::Seed { m3u, epg, completed }) => self.seed_fixture(&catalog, m3u, epg, completed),
                     #[cfg(feature = "fixture")]
@@ -1032,6 +1064,29 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Queues the clear behind the viewing signals already sent, and awaits
+    /// it off the foreground loop. Without a running recorder, the catalog
+    /// clears it directly.
+    fn clear_watch_history(
+        &self,
+        catalog: &Arc<InstalledCatalog>,
+        completed: oneshot::Sender<bool>,
+    ) {
+        let through_recorder = self.runner.get().map(TvPlaybackRunner::clear_watch_history);
+        let catalog = Arc::clone(catalog);
+        tokio::spawn(async move {
+            let handled = match through_recorder {
+                Some(cleared) => cleared.await,
+                None => None,
+            };
+            let cleared = match handled {
+                Some(cleared) => cleared,
+                None => catalog.clear_watch_history().await,
+            };
+            let _ = completed.send(cleared.is_ok());
+        });
     }
 
     fn publish_variant_preferences(&self, catalog: &InstalledCatalog) {
@@ -1309,6 +1364,84 @@ mod tests {
             promoted.records()[0].id().as_str(),
             "6f1c1a7e-3b2d-4c5e-9f8a-0b1c2d3e4f50"
         );
+    }
+
+    /// Through the recorder, the clear forgets the open viewing, so the stop
+    /// after it closes nothing. Through the store, the stop would record it.
+    #[test]
+    fn a_clear_goes_through_the_running_recorder() {
+        use std::io::{Read, Write};
+
+        use sparrow_core::{ChannelQuery, PageLimit, PageRequest};
+        use sparrow_installed_catalog::{
+            InstalledCatalog, SourceConfigurationUpdate, WatchHistoryState,
+        };
+        use sparrow_installed_playback::{tv::TvPlaybackRunner, watch_history::ViewingSignals};
+
+        use crate::PlaybackHost;
+
+        struct Recording(Mutex<Option<(TvPlaybackRunner, ViewingSignals)>>);
+        impl PlaybackHost for Recording {
+            fn start(
+                &self,
+                _: &InstalledCatalog,
+            ) -> Option<(TvPlaybackRunner, Option<ViewingSignals>)> {
+                let (runner, signals) = self.0.lock().unwrap().take()?;
+                Some((runner, Some(signals)))
+            }
+        }
+        const DEADLINE: Duration = Duration::from_secs(10);
+
+        let dir = TempDir::new().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let location = format!("http://{}/catalog.m3u", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let m3u = "#EXTM3U\n#EXTINF:-1 group-title=\"XYZ SE\",Alpha FC\nhttp://media.fixture.invalid/alpha\n";
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let length = m3u.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{m3u}"
+            );
+        });
+        // Its own runtime, dropped with every task holding the catalog.
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let seeded = InstalledCatalog::prepare(dir.path())
+                .unwrap()
+                .finish_open()
+                .await;
+            let update = SourceConfigurationUpdate::parse(location, None).unwrap();
+            seeded.unwrap().replace_configuration(update).await.unwrap();
+        });
+        server.join().unwrap();
+
+        let (runner, signals, feed) = TvPlaybackRunner::recording_without_owner();
+        let catalog = Catalog::new(Some(Arc::new(Recording(Mutex::new(Some((
+            runner, signals,
+        )))))));
+        let mut history = catalog.watch_history();
+        catalog.start(dir.path().to_path_buf());
+        let runtime = catalog.runtime().unwrap();
+        let ready = history.wait_for(|state| matches!(state, WatchHistoryState::Ready(_)));
+        let ready = runtime.block_on(async { tokio::time::timeout(DEADLINE, ready).await });
+        assert!(ready.unwrap().is_ok(), "Watch History loads");
+        let installed = catalog.state.catalog.get().unwrap();
+        let first = PageRequest::first(PageLimit::new(1).unwrap());
+        let channels = installed
+            .core()
+            .list_channels(ChannelQuery::all(first))
+            .unwrap();
+
+        feed.picture_confirmed(channels.items()[0].id().clone(), Duration::from_secs(120));
+        let cleared = catalog.clear_watch_history().unwrap();
+        let cleared = runtime.block_on(async { tokio::time::timeout(DEADLINE, cleared).await });
+        assert_eq!(cleared.unwrap(), Ok(true));
+        feed.session_ended();
+        let flushed = catalog.runner().unwrap().flush_watch_history();
+        let flushed = runtime.block_on(async { tokio::time::timeout(DEADLINE, flushed).await });
+        flushed.unwrap();
+        assert!(installed.watch_history().records().is_empty());
     }
 
     #[test]

@@ -326,3 +326,43 @@ fn watched_seconds_never_exceed_the_span() {
         assert!(i64::from(record.watched_seconds()) <= span.num_seconds());
     }
 }
+
+#[test]
+fn a_forgotten_viewing_records_nothing_more_and_the_next_picture_opens_a_new_one() {
+    let mut run = Harness::new(&[(1, "Orbit Play", &[1])]);
+    run.confirmed(1, 0);
+    run.tick(5 * MINUTE);
+    assert_eq!(checkpoint_seconds(&run.take()), [300]);
+
+    run.recorder.forget();
+    assert_eq!(run.recorder.next_checkpoint(), None);
+    run.lost(7 * MINUTE);
+    run.ended(7 * MINUTE);
+    assert_eq!(run.take(), [], "the rest of the stretch is not recorded");
+
+    run.confirmed(1, 8 * MINUTE);
+    run.ended(10 * MINUTE);
+    let records = run.closed();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id(), &run.opened[1], "a new viewing");
+    assert_eq!(records[0].watched_seconds(), 120);
+    assert_eq!(records[0].started_at(), run.wall_at(8 * MINUTE));
+}
+
+#[test]
+fn a_restored_checkpoint_is_the_last_one_written_and_the_viewing_stays_unsaved() {
+    let mut run = Harness::new(&[(1, "Orbit Play", &[1])]);
+    run.confirmed(1, 0);
+    assert_eq!(run.recorder.restore_checkpoint(), None, "none written yet");
+    run.tick(5 * MINUTE);
+    let written = run.take();
+    assert_eq!(checkpoint_seconds(&written), [300]);
+
+    // Two more minutes of playing change nothing that is restored.
+    let restored = run.recorder.restore_checkpoint();
+    assert_eq!(Vec::from_iter(restored), written);
+    // Unsaved: the interval counts from nothing again, and a loss writes.
+    assert_eq!(run.recorder.next_checkpoint(), Some(run.at(5 * MINUTE)));
+    run.lost(7 * MINUTE);
+    assert_eq!(checkpoint_seconds(&run.take()), [420]);
+}

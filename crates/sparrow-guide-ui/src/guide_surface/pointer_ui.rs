@@ -128,6 +128,7 @@ impl GuideSurface {
         self.pointer.window_active = active;
         if !active {
             self.pointer.lane_press = None;
+            self.disarm_clear_history(cx);
         }
         if self.playback.fullscreen() {
             self.arm_fullscreen_idle(cx, false);
@@ -443,6 +444,10 @@ impl GuideSurface {
         self.cancel_arrival(cx);
         self.pointer.lane_press = None;
         let target = self.hit_test(window, event.position);
+        // Only a press on a control can confirm a clear.
+        if !matches!(target, Some(HitTarget::Source(_))) {
+            self.disarm_clear_history(cx);
+        }
         let double = self.pointer.double_press(target, event.click_count);
         if target.is_none() && self.search.state().view() != SearchView::Closed {
             return;
@@ -492,10 +497,7 @@ impl GuideSurface {
                     self.press(ScreenKey::Activate, false, window, cx);
                 }
             }
-            HitTarget::Source(focus) => {
-                self.focus_source(focus);
-                self.press(ScreenKey::Activate, false, window, cx);
-            }
+            HitTarget::Source(focus) => self.press_source(focus, window, cx),
             HitTarget::Chooser(focus) => {
                 self.group_viewport.follow_focus();
                 let action = self
@@ -634,6 +636,8 @@ impl GuideSurface {
                 self.reveal_player_controls(cx);
             }
             Some(HitTarget::Source(_)) | None if self.sources_sheet_open() && in_sheet => {
+                // An armed control scrolled out of view must not stay confirmable.
+                self.disarm_clear_history(cx);
                 moved = self.scroll_sources(sheet, dy);
             }
             Some(HitTarget::Chooser(_)) | None

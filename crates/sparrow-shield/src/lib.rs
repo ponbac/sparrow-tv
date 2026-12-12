@@ -576,13 +576,11 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeHostK
     modifiers: i32,
     repeat: i32,
 ) {
-    const ALT_CTRL_META: i32 = 0x02 | 0x1000 | 0x10000;
-    let guide_shortcut = matches!(code, 19..=22) && modifiers & ALT_CTRL_META != 0;
-    if action == 0 && !guide_shortcut {
+    if action == 0 {
         enqueue_activity(
             id,
             HostEvent::Key {
-                key: activity::host_key(code),
+                key: activity::host_key(code, modifiers),
                 held: repeat > 0,
             },
         );

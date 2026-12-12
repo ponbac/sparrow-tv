@@ -167,6 +167,8 @@ pub struct GuideSurface {
     _startup_update_check: Option<Task<()>>,
     _playback_updates: Option<Task<()>>,
     _variant_updates: Task<()>,
+    watch_history: sparrow_installed_catalog::WatchHistoryState,
+    _watch_history_updates: Task<()>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -347,6 +349,22 @@ impl GuideSurface {
                 }
             }
         });
+        let mut history = catalog.watch_history();
+        let watch_history = history.borrow_and_update().clone();
+        let watch_history_updates = cx.spawn(async move |view, cx| {
+            while history.changed().await.is_ok() {
+                let state = history.borrow_and_update().clone();
+                if view
+                    .update(cx, |view, cx| {
+                        view.watch_history = state;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         Self {
             host,
             profile,
@@ -405,6 +423,8 @@ impl GuideSurface {
             _startup_update_check: None,
             _playback_updates: None,
             _variant_updates: variant_updates,
+            watch_history,
+            _watch_history_updates: watch_history_updates,
         }
     }
 
@@ -419,6 +439,7 @@ impl GuideSurface {
     ) {
         let resumed = activation.is_some() && self.activation != activation;
         if self.activation != activation {
+            self.disarm_clear_history(cx);
             self.activation = activation;
             self.clock = None;
             self.minute_tick = None;
@@ -605,6 +626,15 @@ impl GuideSurface {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modified_enter = event.keystroke.key == "enter" && event.keystroke.modifiers.modified();
+        if event.keystroke.key != "enter" || modified_enter {
+            self.disarm_clear_history(cx);
+        }
+        // Only an unmodified Enter may arm or confirm the clear.
+        if modified_enter && self.source_focus() == Some(guide_view::SourceFocus::ClearHistory) {
+            cx.stop_propagation();
+            return;
+        }
         let editor_key = self.host.editor_key(event, cx);
         if !matches!(editor_key, EditorKey::Ignored) {
             cx.stop_propagation();
@@ -659,6 +689,11 @@ impl GuideSurface {
     }
 
     pub fn host_event(&mut self, event: HostEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let HostEvent::Key { key, .. } = event
+            && !matches!(key, HostKey::Activate)
+        {
+            self.disarm_clear_history(cx);
+        }
         if matches!(event, HostEvent::Back | HostEvent::Key { .. }) {
             self.cancel_arrival(cx);
         }
@@ -1855,7 +1890,7 @@ mod update_tests {
     use super::*;
     use crate::{ClipboardTarget, TextEditorHost, UpdatePhase, UpdateSnapshot};
 
-    struct UpdateTestHost {
+    pub(super) struct UpdateTestHost {
         form_factor: FormFactor,
         initial: UpdateSnapshot,
         opened_rects: RefCell<Vec<(u64, [i32; 4])>>,
@@ -1865,7 +1900,7 @@ mod update_tests {
     }
 
     impl UpdateTestHost {
-        fn new(form_factor: FormFactor, initial: UpdateSnapshot) -> Rc<Self> {
+        pub(super) fn new(form_factor: FormFactor, initial: UpdateSnapshot) -> Rc<Self> {
             Rc::new(Self {
                 form_factor,
                 initial,
@@ -2134,5 +2169,612 @@ mod update_tests {
                 );
             })
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod watch_history_tests {
+    use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+
+    use gpui::{
+        Keystroke, MouseButton, MouseDownEvent, Pixels, PlatformInput, Point, ScrollDelta,
+        ScrollWheelEvent, TestAppContext, WindowHandle, point, px, size,
+    };
+    use sparrow_installed_catalog::{InstalledCatalog, WatchHistory, WatchHistoryState};
+    use tempfile::TempDir;
+
+    use super::{update_tests::UpdateTestHost, *};
+    use crate::{
+        UpdatePhase, UpdateSnapshot,
+        guide_view::{ClearHistoryControl, SourceFocus},
+    };
+
+    /// Real-time bound on work done by the catalog's own runtime.
+    const DEADLINE: Duration = Duration::from_secs(10);
+
+    fn surface(cx: &mut TestAppContext, catalog: Arc<Catalog>) -> WindowHandle<GuideSurface> {
+        let host: Rc<dyn GuideHost> = UpdateTestHost::new(
+            FormFactor::Desktop,
+            UpdateSnapshot {
+                revision: 0,
+                current_version: None,
+                phase: UpdatePhase::Idle,
+            },
+        );
+        let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.activation = Some(1);
+                view.open_sources(cx);
+            })
+            .unwrap();
+        window
+    }
+
+    /// A surface whose Watch History is ready, on a catalog with no worker:
+    /// every clear it asks for fails.
+    fn ready_surface(cx: &mut TestAppContext) -> WindowHandle<GuideSurface> {
+        let window = surface(cx, Arc::new(Catalog::new(None)));
+        window
+            .update(cx, |view, _, _| {
+                view.watch_history = WatchHistoryState::Ready(Arc::new(WatchHistory::default()));
+            })
+            .unwrap();
+        down_to_clear_history(cx, window);
+        window
+    }
+
+    fn control(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> ClearHistoryControl {
+        window
+            .update(cx, |view, _, _| {
+                view.source
+                    .as_ref()
+                    .expect("the Sources sheet is open")
+                    .clear_control(&view.watch_history)
+            })
+            .unwrap()
+    }
+
+    fn press(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, key: ScreenKey) {
+        window
+            .update(cx, |view, window, cx| view.press(key, false, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn down_to_clear_history(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+        for _ in 0..3 {
+            press(cx, window, ScreenKey::Arrow(Direction::Down));
+        }
+        let focus = window.update(cx, |view, _, _| view.source_focus()).unwrap();
+        assert_eq!(focus, Some(SourceFocus::ClearHistory));
+    }
+
+    fn feedback(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+    ) -> Option<&'static str> {
+        window.update(cx, |view, _, _| view.feedback).unwrap()
+    }
+
+    /// A window position in the Sources sheet, from a point in sheet units.
+    fn sheet_point(
+        cx: &mut TestAppContext,
+        window: WindowHandle<GuideSurface>,
+        find: impl Fn(&GuideSurface, guide_view::Layout) -> [f32; 2],
+    ) -> Point<Pixels> {
+        window
+            .update(cx, |view, window, _| {
+                let layout = view.layout(window);
+                let sheet = layout.region(layout.m.sheet);
+                let [x, y] = find(view, sheet);
+                point(
+                    px((sheet.origin[0] + x) * layout.unit),
+                    px((sheet.origin[1] + y) * layout.unit),
+                )
+            })
+            .unwrap()
+    }
+
+    fn click(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, position: Point<Pixels>) {
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn click_clear_history(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
+        let position = sheet_point(cx, window, |view, sheet| {
+            let x = sheet.width - sheet.sheet_width() / 2.;
+            let y = (0..sheet.height as u32)
+                .map(|y| y as f32)
+                .find(|&y| {
+                    view.source_sheet_target(sheet, [x, y]) == Some(SourceFocus::ClearHistory)
+                })
+                .expect("the control can be clicked");
+            [x, y]
+        });
+        click(cx, window, position);
+    }
+
+    /// A viewing checkpointed by the recorder, with no viewing closed yet.
+    const CHECKPOINT: &[u8] = br#"{"version":1,"viewing":{"id":"6f1c1a7e-3b2d-4c5e-9f8a-0b1c2d3e4f50","startedAt":"2026-12-05T19:40:00.000Z","endedAt":"2026-12-05T19:50:00.000Z","watchedSeconds":600,"channelName":"Alpha FC","group":"XYZ SE"}}"#;
+
+    /// Without a playback runner the catalog clears the store directly; the
+    /// recorder's route and its ordering are tested with the runner.
+    #[gpui::test]
+    fn clearing_a_checkpoint_from_sources_leaves_no_history_after_a_restart(
+        cx: &mut TestAppContext,
+    ) {
+        // The catalog worker runs on its own runtime and wakes the Guide's
+        // tasks from its threads.
+        cx.executor().allow_parking();
+        let data = TempDir::new().unwrap();
+        let catalog = Arc::new(Catalog::new(None));
+        let mut history = catalog.watch_history();
+        catalog.start(data.path().to_path_buf());
+        let blocking = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let loaded = blocking
+            .block_on(async {
+                let ready = history.wait_for(|state| matches!(state, WatchHistoryState::Ready(_)));
+                tokio::time::timeout(DEADLINE, ready)
+                    .await
+                    .map(|ready| ready.is_ok())
+            })
+            .expect("Watch History loads in time");
+        assert!(loaded);
+        let checkpoint = data.path().join("private-v1").join("watch-open-v1.json");
+        fs::write(&checkpoint, CHECKPOINT).unwrap();
+        fs::set_permissions(&checkpoint, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let window = surface(cx, Arc::clone(&catalog));
+        down_to_clear_history(cx, window);
+        assert_eq!(
+            control(cx, window),
+            ClearHistoryControl::Ready,
+            "enabled with zero records"
+        );
+        press(cx, window, ScreenKey::Activate);
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        assert!(checkpoint.exists(), "the first press only arms");
+
+        history.borrow_and_update();
+        press(cx, window, ScreenKey::Activate);
+        blocking
+            .block_on(async { tokio::time::timeout(DEADLINE, history.changed()).await })
+            .expect("the clear is published")
+            .unwrap();
+        assert!(!checkpoint.exists());
+
+        // The toast follows the acknowledgement, which crosses runtimes.
+        let deadline = Instant::now() + DEADLINE;
+        let toast = loop {
+            cx.run_until_parked();
+            if let Some(toast) = feedback(cx, window) {
+                break toast;
+            }
+            assert!(Instant::now() < deadline, "the clear is reported");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(toast, "Watch history cleared.");
+
+        // A restart reads an empty history and finds nothing to settle.
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        drop(catalog);
+        let records = blocking
+            .block_on(async {
+                tokio::time::timeout(DEADLINE, async {
+                    let catalog = InstalledCatalog::prepare(data.path())
+                        .unwrap()
+                        .finish_open()
+                        .await
+                        .unwrap();
+                    catalog.load_watch_history().await.unwrap().records().len()
+                })
+                .await
+            })
+            .expect("the catalog opens again in time");
+        assert_eq!(records, 0);
+        assert!(!checkpoint.exists());
+    }
+
+    #[gpui::test]
+    fn a_second_press_within_four_seconds_clears_and_the_first_then_lapses(
+        cx: &mut TestAppContext,
+    ) {
+        let window = ready_surface(cx);
+        press(cx, window, ScreenKey::Activate);
+        cx.executor().advance_clock(Duration::from_millis(3_900));
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        press(cx, window, ScreenKey::Activate);
+        assert_eq!(feedback(cx, window), Some("Couldn’t clear watch history."));
+        assert_eq!(
+            control(cx, window),
+            ClearHistoryControl::Ready,
+            "a clear disarms"
+        );
+
+        press(cx, window, ScreenKey::Activate);
+        cx.executor().advance_clock(source_flow::CLEAR_CONFIRM);
+        assert_eq!(
+            control(cx, window),
+            ClearHistoryControl::Ready,
+            "four seconds disarm it"
+        );
+
+        // A pointer or touch uses the same two presses.
+        cx.executor().advance_clock(FEEDBACK_DURATION);
+        assert_eq!(feedback(cx, window), None);
+        click_clear_history(cx, window);
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        assert_eq!(feedback(cx, window), None);
+        click_clear_history(cx, window);
+        assert_eq!(feedback(cx, window), Some("Couldn’t clear watch history."));
+    }
+
+    /// The expiry timer has not run yet when the second press arrives: the
+    /// deadline still decides.
+    #[gpui::test]
+    fn a_second_press_after_the_deadline_arms_again_before_the_timer_runs(cx: &mut TestAppContext) {
+        let window = ready_surface(cx);
+        press(cx, window, ScreenKey::Activate);
+        window
+            .update(cx, |view, _, cx| {
+                view.set_clear_deadline(cx.background_executor().now());
+            })
+            .unwrap();
+        window
+            .update(cx, |view, window, cx| {
+                view.press(ScreenKey::Activate, false, window, cx);
+            })
+            .unwrap();
+        assert_eq!(feedback(cx, window), None, "nothing was cleared");
+        assert_eq!(
+            control(cx, window),
+            ClearHistoryControl::Armed,
+            "armed anew"
+        );
+    }
+
+    #[gpui::test]
+    fn other_input_disarms_the_control(cx: &mut TestAppContext) {
+        let window = ready_surface(cx);
+        let arm = |cx: &mut TestAppContext| {
+            press(cx, window, ScreenKey::Activate);
+            assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        };
+        let keystroke = |key: &str| KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+
+        arm(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.key(&keystroke("tab"), window, cx)
+            })
+            .unwrap();
+        assert_eq!(control(cx, window), ClearHistoryControl::Ready, "Tab");
+
+        arm(cx);
+        window
+            .update(cx, |view, window, cx| {
+                // A held Enter is ignored and keeps the first press.
+                view.key(
+                    &KeyDownEvent {
+                        is_held: true,
+                        ..keystroke("enter")
+                    },
+                    window,
+                    cx,
+                );
+                assert!(view.feedback.is_none());
+                view.host_event(
+                    HostEvent::Key {
+                        key: HostKey::Activate,
+                        held: true,
+                    },
+                    window,
+                    cx,
+                );
+                assert!(view.feedback.is_none());
+            })
+            .unwrap();
+        assert_eq!(
+            control(cx, window),
+            ClearHistoryControl::Armed,
+            "held Enter"
+        );
+        window
+            .update(cx, |view, window, cx| {
+                view.host_event(
+                    HostEvent::Key {
+                        key: HostKey::TogglePause,
+                        held: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        assert_eq!(
+            control(cx, window),
+            ClearHistoryControl::Ready,
+            "a media key"
+        );
+
+        arm(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.set_window_active(true, cx);
+                view.set_window_active(false, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            control(cx, window),
+            ClearHistoryControl::Ready,
+            "deactivation"
+        );
+
+        arm(cx);
+        // The sheet's header holds no control.
+        let header = sheet_point(cx, window, |_, sheet| {
+            [sheet.width - sheet.sheet_width() / 2., 100.]
+        });
+        click(cx, window, header);
+        assert_eq!(
+            control(cx, window),
+            ClearHistoryControl::Ready,
+            "an empty-area click"
+        );
+        assert_eq!(feedback(cx, window), None);
+    }
+
+    fn key(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, key: &str) {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window
+            .update(cx, |view, window, cx| view.key(&event, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The armed control may scroll out of view, so a scroll disarms it.
+    #[gpui::test]
+    fn scrolling_the_sheet_disarms_the_control(cx: &mut TestAppContext) {
+        let window = ready_surface(cx);
+        press(cx, window, ScreenKey::Activate);
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        let position = sheet_point(cx, window, |_, sheet| {
+            [sheet.width - sheet.sheet_width() / 2., sheet.height / 2.]
+        });
+        window
+            .update(cx, |view, window, cx| {
+                let event = ScrollWheelEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0., -1.)),
+                    ..ScrollWheelEvent::default()
+                };
+                view.scroll_wheel(&event, window, cx);
+            })
+            .unwrap();
+        assert_eq!(control(cx, window), ClearHistoryControl::Ready);
+
+        press(cx, window, ScreenKey::Activate);
+        assert_eq!(feedback(cx, window), None, "nothing was cleared");
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+    }
+
+    /// Whether any point of the Sources sheet shows the control.
+    fn control_on_screen(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> bool {
+        !control_rows(cx, window).is_empty()
+    }
+
+    /// The wheel leaves focus on a control it scrolled away. A press must not
+    /// arm what the viewer cannot see, so the press brings it back first.
+    #[gpui::test]
+    fn a_press_brings_the_control_back_into_view_as_it_arms(cx: &mut TestAppContext) {
+        let window = ready_surface(cx);
+        cx.simulate_window_resize(window.into(), size(px(960.), px(480.)));
+        cx.run_until_parked();
+        let position = sheet_point(cx, window, |_, sheet| {
+            [sheet.width - sheet.sheet_width() / 2., sheet.height / 2.]
+        });
+        window
+            .update(cx, |view, window, cx| {
+                let event = ScrollWheelEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0., -100.)),
+                    ..ScrollWheelEvent::default()
+                };
+                view.scroll_wheel(&event, window, cx);
+            })
+            .unwrap();
+        assert!(!control_on_screen(cx, window), "the wheel scrolled it away");
+
+        press(cx, window, ScreenKey::Activate);
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        assert!(control_on_screen(cx, window));
+    }
+
+    /// The sheet rows, in layout units, at which a press hits the control.
+    fn control_rows(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) -> Vec<f32> {
+        window
+            .update(cx, |view, window, _| {
+                let sheet = view.sheet_layout(window);
+                let x = sheet.width - sheet.sheet_width() / 2.;
+                (0..sheet.height as u32)
+                    .map(|y| y as f32)
+                    .filter(|&y| {
+                        view.source_sheet_target(sheet, [x, y]) == Some(SourceFocus::ClearHistory)
+                    })
+                    .collect()
+            })
+            .unwrap()
+    }
+
+    /// A sheet too short for the whole row cannot show a key the confirmation,
+    /// so keys neither arm nor clear. A press on the part that shows still
+    /// counts: the pointer is on it.
+    #[gpui::test]
+    fn a_sheet_too_short_for_the_whole_control_takes_presses_but_not_keys(cx: &mut TestAppContext) {
+        let window = ready_surface(cx);
+        let whole = control_rows(cx, window).len();
+        cx.simulate_window_resize(window.into(), size(px(960.), px(92.)));
+        cx.run_until_parked();
+        let rows = control_rows(cx, window);
+        assert!(
+            !rows.is_empty() && rows.len() < whole,
+            "part of the row shows"
+        );
+
+        press(cx, window, ScreenKey::Activate);
+        assert_eq!(control(cx, window), ClearHistoryControl::Ready);
+        press(cx, window, ScreenKey::Activate);
+        assert_eq!(feedback(cx, window), None, "nothing was cleared");
+
+        let position = sheet_point(cx, window, |_, sheet| {
+            [sheet.width - sheet.sheet_width() / 2., rows[rows.len() / 2]]
+        });
+        click(cx, window, position);
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        click(cx, window, position);
+        assert_eq!(feedback(cx, window), Some("Couldn’t clear watch history."));
+    }
+
+    /// The sheet follows keyboard focus to a control further down. A press on
+    /// the Watch history control must not let it follow the new focus back,
+    /// or the second press at the same place would land on another control.
+    #[gpui::test]
+    fn a_press_after_keyboard_navigation_leaves_the_sheet_where_it_is(cx: &mut TestAppContext) {
+        let window = ready_surface(cx);
+        cx.simulate_window_resize(window.into(), size(px(960.), px(620.)));
+        cx.run_until_parked();
+        let before = control_rows(cx, window);
+        let mut rows = before.clone();
+        for _ in 0..6 {
+            if rows != before {
+                break;
+            }
+            press(cx, window, ScreenKey::Arrow(Direction::Down));
+            rows = control_rows(cx, window);
+        }
+        assert!(
+            rows != before && !rows.is_empty(),
+            "the sheet followed focus down"
+        );
+        let position = sheet_point(cx, window, |_, sheet| {
+            [sheet.width - sheet.sheet_width() / 2., rows[rows.len() / 2]]
+        });
+
+        click(cx, window, position);
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        assert_eq!(control_rows(cx, window), rows, "the sheet stayed put");
+        click(cx, window, position);
+        assert_eq!(feedback(cx, window), Some("Couldn’t clear watch history."));
+    }
+
+    /// A press on a control clipped by the header must not move the sheet, or
+    /// the second press at the same place would miss it.
+    #[gpui::test]
+    fn two_presses_at_one_place_confirm_a_partly_clipped_control(cx: &mut TestAppContext) {
+        let window = ready_surface(cx);
+        cx.simulate_window_resize(window.into(), size(px(960.), px(480.)));
+        cx.run_until_parked();
+        let whole = control_rows(cx, window).len();
+        while control_rows(cx, window).len() == whole {
+            let moved = window
+                .update(cx, |view, window, _| {
+                    let sheet = view.sheet_layout(window);
+                    view.scroll_sources(sheet, 4.)
+                })
+                .unwrap();
+            assert!(moved, "the sheet scrolls far enough to clip the control");
+        }
+        let rows = control_rows(cx, window);
+        assert!(
+            !rows.is_empty() && rows.len() < whole,
+            "the header clips it"
+        );
+        let position = sheet_point(cx, window, |_, sheet| {
+            [sheet.width - sheet.sheet_width() / 2., rows[0] + 1.]
+        });
+
+        click(cx, window, position);
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        assert_eq!(control_rows(cx, window), rows, "the sheet stayed put");
+        click(cx, window, position);
+        assert_eq!(
+            feedback(cx, window),
+            Some("Couldn’t clear watch history."),
+            "the clear was asked for"
+        );
+    }
+
+    #[gpui::test]
+    fn only_an_unmodified_enter_arms_or_confirms(cx: &mut TestAppContext) {
+        let window = ready_surface(cx);
+        key(cx, window, "enter");
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+        key(cx, window, "ctrl-enter");
+        assert_eq!(control(cx, window), ClearHistoryControl::Ready);
+        key(cx, window, "enter");
+        assert_eq!(feedback(cx, window), None, "nothing was cleared");
+        assert_eq!(control(cx, window), ClearHistoryControl::Armed);
+    }
+
+    #[gpui::test]
+    fn the_control_is_disabled_while_loading_and_says_when_history_is_off(cx: &mut TestAppContext) {
+        let window = surface(cx, Arc::new(Catalog::new(None)));
+        for (state, shown) in [
+            (WatchHistoryState::Loading, ClearHistoryControl::Loading),
+            (WatchHistoryState::Off, ClearHistoryControl::Off),
+        ] {
+            window
+                .update(cx, |view, _, _| view.watch_history = state)
+                .unwrap();
+            assert_eq!(control(cx, window), shown);
+            assert!(!shown.enabled());
+            window
+                .update(cx, |view, window, cx| {
+                    // Focus skips it, a press or a click does nothing.
+                    view.focus_source(SourceFocus::Ambient);
+                    view.press(ScreenKey::Arrow(Direction::Down), false, window, cx);
+                    assert_ne!(view.source_focus(), Some(SourceFocus::ClearHistory));
+                    view.focus_source(SourceFocus::ClearHistory);
+                    view.press(ScreenKey::Activate, false, window, cx);
+                    assert_eq!(view.feedback, None);
+                    let layout = view.layout(window);
+                    let sheet = layout.region(layout.m.sheet);
+                    let x = sheet.width - sheet.sheet_width() / 2.;
+                    assert!((0..sheet.height as u32).all(|y| {
+                        view.source_sheet_target(sheet, [x, y as f32])
+                            != Some(SourceFocus::ClearHistory)
+                    }));
+                })
+                .unwrap();
+            assert_eq!(control(cx, window), shown);
+        }
     }
 }
