@@ -11,7 +11,7 @@ final class OpeningGuideView extends View {
 
     OpeningGuideView(Context context) {
         super(context);
-        setBackgroundColor(0xff0a111e);
+        setBackgroundResource(R.color.guide_ink);
         setContentDescription("Zippa");
         mark = context.getDrawable(R.drawable.zippa);
         mark.setBounds(780, -60, 1140, 60);

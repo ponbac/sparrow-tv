@@ -16,7 +16,7 @@ use crate::channel_icons::{ChannelIcons, IconImage};
 
 use super::playing_marker::{PlayingMarker, Tint, mark_row};
 use super::{
-    DIM, FAINT, GUTTER, ICE, INK, Layout, MUTE, ON_ICE, Profile, SAIRA, TEXT, board,
+    ACCENT, DIM, FAINT, GUTTER, INK, Layout, MUTE, ON_ACCENT, Profile, SAIRA, TEXT, board,
     channel_icon::{Plate, family_icon, plate},
     clock_time,
 };
@@ -299,14 +299,14 @@ fn ruler(layout: Layout, frame: TimelineFrame, now: DateTime<FixedOffset>) -> Di
                                 .h(layout.px(30.))
                                 .px(layout.px(10.))
                                 .rounded(layout.px(4.))
-                                .bg(rgb(ICE))
+                                .bg(rgb(ACCENT))
                                 .flex()
                                 .items_center()
                                 .whitespace_nowrap()
                                 .child(
                                     layout
                                         .text(SAIRA, 15., 30., 700.)
-                                        .text_color(rgb(ON_ICE))
+                                        .text_color(rgb(ON_ACCENT))
                                         .child(format!("Now {}", clock_time(frame.now))),
                                 ),
                         )
@@ -327,8 +327,8 @@ fn playhead(layout: Layout, frame: TimelineFrame, x: f32, height: f32) -> Div {
         .child(
             layout
                 .rect(x, 0., 28., height)
-                .bg(rgba(0x9fe0ff1f))
-                .child(layout.rect(0., 0., 2., height).bg(rgba(0x9fe0ff99))),
+                .bg(rgba(ACCENT << 8 | 0x1f))
+                .child(layout.rect(0., 0., 2., height).bg(rgba(ACCENT << 8 | 0x99))),
         )
 }
 
@@ -449,7 +449,7 @@ fn channel(
                 .child(
                     layout
                         .text(SAIRA, 22., 24.2, 600.)
-                        .text_color(rgb(if focused { ON_ICE } else { TEXT }))
+                        .text_color(rgb(if focused { ON_ACCENT } else { TEXT }))
                         .truncate()
                         .child(family.title().to_owned()),
                 ),
@@ -480,7 +480,7 @@ fn channel(
                         layout.m.board.timeline.row_height,
                     )
                     .border(layout.px(2.))
-                    .border_color(rgb(ICE)),
+                    .border_color(rgb(ACCENT)),
             )
         })
 }

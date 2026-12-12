@@ -20,7 +20,7 @@ internal class HandheldWindow(
 
   init {
     configureWindow(activity)
-    root.setBackgroundColor(0xff0a111e.toInt())
+    root.setBackgroundResource(R.color.guide_ink)
     ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
       val safe = insets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),

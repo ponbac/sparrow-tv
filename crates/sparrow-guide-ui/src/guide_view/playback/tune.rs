@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::super::CELL_ELAPSED;
 use super::PlaybackStage;
-use super::{ICE, INK, Layout, SAIRA, signal_mark};
+use super::{ACCENT, FAINT, INK, Layout, SAIRA, signal_mark};
 use gpui::{
     Animation, AnimationExt, AnyElement, BoxShadow, Div, StyledImage, Transformation, div,
     linear_color_stop, linear_gradient, percentage, prelude::*, rgb, rgba, svg,
@@ -39,7 +39,7 @@ pub(super) fn field(
     let color = match stage {
         PlaybackStage::Failed => super::ERROR,
         _ if hold => super::AMBER,
-        _ => ICE,
+        _ => ACCENT,
     };
     let started = playback.hold_started;
     let attempt = playback.attempt;
@@ -98,7 +98,7 @@ pub(super) fn field(
                     .inset_0()
                     .rounded_full()
                     .border(layout.px(2.5))
-                    .border_color(rgba(0xeef3f81f)),
+                    .border_color(rgba(FAINT)),
             )
             .child(
                 svg()
@@ -153,14 +153,14 @@ pub(super) fn field(
                             .opacity(hud)
                             .child(layout.rect(0., 0., w, height - feather).bg(linear_gradient(
                                 180.,
-                                linear_color_stop(rgba(ICE << 8), 0.),
-                                linear_color_stop(rgba(ICE << 8 | 41), 1.),
+                                linear_color_stop(rgba(ACCENT << 8), 0.),
+                                linear_color_stop(rgba(ACCENT << 8 | 41), 1.),
                             )))
                             .child(layout.rect(0., height - feather, w, feather).bg(
                                 linear_gradient(
                                     180.,
-                                    linear_color_stop(rgba(ICE << 8 | 54), 0.),
-                                    linear_color_stop(rgba(ICE << 8), 1.),
+                                    linear_color_stop(rgba(ACCENT << 8 | 54), 0.),
+                                    linear_color_stop(rgba(ACCENT << 8), 1.),
                                 ),
                             )),
                     )
@@ -231,7 +231,7 @@ pub(super) fn lock(layout: Layout, bounds: [f32; 4], since: Instant) -> AnyEleme
                     ((1. - t).powi(2) * 110.) as u32
                 };
                 frame.shadow(vec![BoxShadow {
-                    color: rgba(ICE << 8 | alpha).into(),
+                    color: rgba(ACCENT << 8 | alpha).into(),
                     offset: Default::default(),
                     blur_radius: layout.px(36.),
                     spread_radius: layout.px(6.),

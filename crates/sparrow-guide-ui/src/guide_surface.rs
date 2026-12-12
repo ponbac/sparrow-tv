@@ -1830,8 +1830,8 @@ impl Render for GuideSurface {
                         surface.child(
                             toast
                                 .rounded(px(8.))
-                                .bg(rgb(0x22324f))
-                                .text_color(rgb(0xeef3f8))
+                                .bg(rgb(guide_view::PLATE))
+                                .text_color(rgb(guide_view::TEXT))
                                 .px(px(12.))
                                 .py(px(8.))
                                 .child(message),

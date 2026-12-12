@@ -9,8 +9,8 @@ use sparrow_tv_guide::{
 };
 
 use super::super::{
-    CELL, CELL_ELAPSED, DIM, HOVER_EDGE, ICE, ICE_ELAPSED, Layout, ON_ICE, ON_ICE_DIM, SAIRA, TEXT,
-    WASH, clock_time, programme_title,
+    ACCENT, ACCENT_ELAPSED, CELL, CELL_ELAPSED, DIM, HOVER_EDGE, Layout, ON_ACCENT, ON_ACCENT_DIM,
+    SAIRA, TEXT, WASH, clock_time, programme_title,
 };
 use super::{RIGHT_FADE_WIDTH, TimelineFrame};
 
@@ -49,7 +49,7 @@ pub(super) fn render(
     let cut = placement.cut_at_start;
     let live = programme.starts_at() <= frame.now && frame.now < programme.ends_at();
     let fill_color = match (focused, live) {
-        (true, _) => rgb(ICE),
+        (true, _) => rgb(ACCENT),
         (false, true) => layout.surface(CELL_ELAPSED),
         (false, false) => layout.surface(CELL),
     };
@@ -60,7 +60,7 @@ pub(super) fn render(
             (
                 (fraction as f32 * full_width).clamp(0., full_width),
                 if focused {
-                    rgb(ICE_ELAPSED)
+                    rgb(ACCENT_ELAPSED)
                 } else {
                     layout.surface(WASH)
                 },
@@ -79,7 +79,7 @@ pub(super) fn render(
             .child(cell_fill(layout, cut, fill_color, progress)),
     );
     if content == ProgrammeCellContent::Chevron {
-        let chevron_ink = if focused { rgb(ON_ICE) } else { rgba(DIM) };
+        let chevron_ink = if focused { rgb(ON_ACCENT) } else { rgba(DIM) };
         return Some(
             cell.child(
                 layout
@@ -111,14 +111,14 @@ pub(super) fn render(
                 .child(
                     layout
                         .text(SAIRA, 15., 15., 400.)
-                        .text_color(rgba(if focused { ON_ICE_DIM } else { DIM }))
+                        .text_color(rgba(if focused { ON_ACCENT_DIM } else { DIM }))
                         .truncate()
                         .child(clock_time(programme.starts_at())),
                 )
                 .child(
                     layout
                         .text(TITLE_FAMILY, 22., 25.3, 650.)
-                        .text_color(rgb(if focused { ON_ICE } else { TEXT }))
+                        .text_color(rgb(if focused { ON_ACCENT } else { TEXT }))
                         .truncate()
                         .child(programme_title(programme)),
                 ),

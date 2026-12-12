@@ -16,8 +16,8 @@ use crate::channel_icons::{ChannelIcons, IconImage};
 use super::playing_marker::PlayingMarker;
 
 use super::{
-    CARD_GAP, CELL, CELL_ELAPSED, DIM, ICE, ICE_ELAPSED, INK, Layout, ON_ICE, ON_ICE_DIM, PANEL,
-    SAIRA, SAIRA_NOTICE, SAIRA_TITLE, TEXT,
+    ACCENT, ACCENT_ELAPSED, CARD_GAP, CELL, CELL_ELAPSED, DIM, INK, Layout, ON_ACCENT,
+    ON_ACCENT_DIM, PANEL, SAIRA, SAIRA_NOTICE, SAIRA_TITLE, TEXT,
     channel_icon::{Plate, family_icon, plate},
     clock_time,
     layout::POCKET_ROW_INSET,
@@ -312,7 +312,7 @@ fn card(
     let tint = marker.and_then(|marker| marker.family_tint(family));
     let fill = match tint {
         Some(tint) => (tint.base, tint.elapsed),
-        None if hovered => (super::CELL_HOVER, CELL_ELAPSED),
+        None if hovered => (super::CARD_HOVER, CELL_ELAPSED),
         None => (CELL, CELL_ELAPSED),
     };
     let focused_chip = match focus {
@@ -325,7 +325,7 @@ fn card(
     let viewing = screen.viewing_instant();
     let instant = viewing.unwrap_or(minute.now.to_utc());
     let live = programme_at(programmes, instant);
-    let supporting = rgba(if focused { ON_ICE_DIM } else { DIM });
+    let supporting = rgba(if focused { ON_ACCENT_DIM } else { DIM });
     let rollover = minute.rollover(
         source,
         live.filter(|_| viewing.is_none()),
@@ -354,7 +354,7 @@ fn card(
         .rounded(layout.px(8.))
         .overflow_hidden()
         .bg(if focused {
-            rgb(ICE)
+            rgb(ACCENT)
         } else {
             layout.surface(fill.0)
         });
@@ -366,7 +366,7 @@ fn card(
                     .rect(0., 0., width, layout.m.board.now.row_height)
                     .rounded_l(layout.px(8.))
                     .bg(if focused {
-                        rgb(ICE_ELAPSED)
+                        rgb(ACCENT_ELAPSED)
                     } else {
                         layout.surface(fill.1)
                     }),
@@ -383,7 +383,7 @@ fn card(
                     .rect(0., 0., width, layout.m.board.now.row_height)
                     .rounded_l(layout.px(8.))
                     .bg(if focused {
-                        rgb(ICE_ELAPSED)
+                        rgb(ACCENT_ELAPSED)
                     } else {
                         layout.surface(fill.1)
                     })
@@ -392,7 +392,11 @@ fn card(
         }
         if roll.sweep > 0. && roll.sweep < 1. {
             let x = -180. + (layout.column_width() + 180.) * roll.sweep;
-            let peak = if focused { 0xffffff20 } else { 0x9fe0ff18 };
+            let peak = if focused {
+                0xffffff20
+            } else {
+                ACCENT << 8 | 0x18
+            };
             for (offset, from, to) in [(0., peak & !0xff, peak), (90., peak, peak & !0xff)] {
                 card = card.child(
                     layout
@@ -420,7 +424,7 @@ fn card(
                     div()
                         .flex_none()
                         .font_weight(gpui::FontWeight(600.))
-                        .text_color(if focused { rgb(ON_ICE) } else { rgba(DIM) })
+                        .text_color(if focused { rgb(ON_ACCENT) } else { rgba(DIM) })
                         .child(family.number().to_string()),
                 )
                 .when(live.is_some(), |line| {
@@ -443,9 +447,9 @@ fn card(
                 .child(caption.min_w_0())
                 .when_some(rollover.as_ref(), |line, roll| {
                     let ink = if focused {
-                        rgb(0x0b4a66)
+                        rgb(ON_ACCENT)
                     } else {
-                        rgba(0x9fe0ffdd)
+                        rgba(ACCENT << 8 | 0xdd)
                     };
                     line.child(
                         layout
@@ -514,7 +518,7 @@ fn card(
                 .size_full()
                 .rounded(layout.px(8.))
                 .border(layout.px(2.))
-                .border_color(rgb(ICE)),
+                .border_color(rgb(ACCENT)),
         )
     })
     .when(hovered, |card| card.child(super::hover_rim(layout, 8.)))
@@ -532,10 +536,10 @@ fn programme_lines(
     let subtitle = next_after(programmes, instant)
         .map(|next| format!("{} {}", clock_time(next.starts_at()), programme_title(next)))
         .or_else(|| programmes.is_empty().then(|| "No guide data.".into()));
-    let supporting = rgba(if focused { ON_ICE_DIM } else { DIM });
+    let supporting = rgba(if focused { ON_ACCENT_DIM } else { DIM });
     let title = live.map_or_else(|| family.title().into(), programme_title);
     let title_color = if focused {
-        rgb(ON_ICE)
+        rgb(ON_ACCENT)
     } else if live.is_some() {
         rgb(TEXT)
     } else {
@@ -663,7 +667,7 @@ fn pocket_row(
             layout
                 .rect(0., 0., text_width * elapsed, 3.)
                 .rounded_full()
-                .bg(rgb(tint.map_or(ICE_ELAPSED, |tint| tint.edge_color()))),
+                .bg(rgb(tint.map_or(super::PROGRESS, |tint| tint.edge_color()))),
         ),
         None => meter.bg(rgba(super::FAINT)),
     };
@@ -764,7 +768,7 @@ fn pocket_row(
                     .size_full()
                     .rounded(layout.px(8.))
                     .border(layout.px(3.))
-                    .border_color(rgb(ICE)),
+                    .border_color(rgb(ACCENT)),
             )
         })
 }
@@ -801,11 +805,15 @@ pub(super) fn quality_chip(
     lone: bool,
 ) -> Div {
     let (ink, fill, rim) = match (chip_focus, card_focus, selected) {
-        (true, _, _) => (rgb(ON_ICE), rgb(ICE), rgba(0)),
-        (false, true, true) => (rgb(ON_ICE), rgba(0x06121c1a), rgba(ON_ICE_DIM)),
-        (false, true, false) => (rgba(ON_ICE_DIM), rgba(0), rgba(0x06121c4d)),
-        (false, false, true) => (rgb(TEXT), rgba(0xeef3f824), rgba(0xeef3f899)),
-        (false, false, false) => (rgba(0xeef3f8bd), rgba(0), rgba(0xeef3f842)),
+        (true, _, _) => (rgb(ON_ACCENT), rgb(ACCENT), rgba(0)),
+        (false, true, true) => (
+            rgb(ON_ACCENT),
+            rgba(ON_ACCENT << 8 | 0x1a),
+            rgba(ON_ACCENT_DIM),
+        ),
+        (false, true, false) => (rgba(ON_ACCENT_DIM), rgba(0), rgba(ON_ACCENT << 8 | 0x4d)),
+        (false, false, true) => (rgb(TEXT), rgba(TEXT << 8 | 0x24), rgba(TEXT << 8 | 0x99)),
+        (false, false, false) => (rgba(TEXT << 8 | 0xbd), rgba(0), rgba(TEXT << 8 | 0x42)),
     };
     let label = match quality {
         ChannelQuality::Sd => "SD",
@@ -899,11 +907,11 @@ fn action(layout: Layout, rect: Div, label: &'static str, focused: bool) -> Div 
         .px(layout.px(24.))
         .rounded_full()
         .bg(if focused {
-            rgb(ICE)
+            rgb(ACCENT)
         } else {
             layout.surface(CELL_ELAPSED)
         })
-        .text_color(rgb(if focused { ON_ICE } else { TEXT }))
+        .text_color(rgb(if focused { ON_ACCENT } else { TEXT }))
         .flex()
         .items_center()
         .child(label)
@@ -915,6 +923,60 @@ mod tests {
 
     use super::{super::layout::DesktopClass, card_bounds, card_chip_bounds};
     use crate::guide_view::{Layout, PocketClass, Pointer, Profile};
+
+    #[test]
+    fn programme_text_stays_readable_across_elapsed_and_remaining_fills() {
+        use crate::guide_view::{
+            ACCENT, ACCENT_ELAPSED, CARD_HOVER, CELL, CELL_ELAPSED, DIM, ON_ACCENT, ON_ACCENT_DIM,
+            TEXT, WASH,
+        };
+        use gpui::{Rgba, rgb, rgba};
+
+        fn luminance(c: Rgba) -> f32 {
+            let linear = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        let check = |background: Rgba, ink: Rgba| {
+            let a = luminance(background);
+            let b = luminance(background.blend(ink));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(
+                ratio >= 4.5,
+                "Adjust programme text or fill for at least 4.5:1 contrast, got {ratio:.2}:1 for {ink:?} on {background:?}"
+            );
+        };
+        for fill in [ACCENT, ACCENT_ELAPSED] {
+            check(rgb(fill), rgb(ON_ACCENT));
+            check(rgb(fill), rgba(ON_ACCENT_DIM));
+        }
+        let mut layout = Layout::new(Profile::Tv, size(px(1920.), px(1080.)));
+        for translucent in [false, true] {
+            layout.translucent = translucent;
+            // Timeline paints the elapsed wash on top of the live cell.
+            let surface = |fill| rgb(0xffffff).blend(layout.surface(fill));
+            let live = surface(CELL_ELAPSED);
+            let hovered = surface(CARD_HOVER);
+            assert!(
+                luminance(hovered) < luminance(live),
+                "Keep the hovered card darker than its elapsed fill"
+            );
+            for bg in [
+                surface(CELL),
+                hovered,
+                live,
+                live.blend(layout.surface(WASH)),
+            ] {
+                check(bg, rgb(TEXT));
+                check(bg, rgba(DIM));
+            }
+        }
+    }
 
     #[test]
     fn now_cards_keep_the_television_grid_and_tile_desktop_columns() {

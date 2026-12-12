@@ -4,7 +4,7 @@ use sparrow_tv_guide::GuideFamily;
 
 use crate::channel_icons::IconImage;
 
-use super::{DIM, FOCUSED_PLATE, ICE, Layout, PLATE, SAIRA_NUMBER, TEXT};
+use super::{ACCENT, DIM, FOCUSED_PLATE, Layout, PLATE, SAIRA_NUMBER, TEXT};
 
 pub(in super::super) fn family_icon(family: &GuideFamily) -> Option<&ChannelIcon> {
     family.variants().first()?.channel().icon()
@@ -46,7 +46,7 @@ pub(super) fn plate(
     } else if kind == Plate::Now {
         rgb(FOCUSED_PLATE)
     } else {
-        rgba(0x06121c8c)
+        rgba(super::ON_ACCENT << 8 | 0x8c)
     };
     let plate = div()
         .w(layout.px(width))
@@ -56,7 +56,7 @@ pub(super) fn plate(
     let Some(icon) = icon else {
         let poster = kind == Plate::Poster;
         let number_ink = match (poster, focused) {
-            (true, _) => rgb(ICE),
+            (true, _) => rgb(ACCENT),
             (_, true) => rgb(TEXT),
             _ => rgba(DIM),
         };
@@ -112,8 +112,12 @@ pub(super) fn plate(
                 .rect(0., 0., width, height)
                 .rounded(layout.px(radius))
                 .border(layout.px(1.))
-                .border_color(rgba(if square { 0x0a111e24 } else { 0xeef3f81c }))
-                .when(square, |veil| veil.bg(rgba(0x28467821))),
+                .border_color(rgba(if square {
+                    super::INK << 8 | 0x24
+                } else {
+                    TEXT << 8 | 0x1c
+                }))
+                .when(square, |veil| veil.bg(rgba(super::PLATE << 8 | 0x21))),
         )
 }
 

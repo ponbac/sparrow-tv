@@ -3,8 +3,8 @@ use gpui::{Div, Styled, div, prelude::*, rgb, rgba};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
 
 use super::{
-    CELL, CELL_ELAPSED, DIM, FAINT, ICE, INK, Layout, MUTE, ON_ICE, PANEL, SAIRA, SAIRA_NOTICE,
-    SAIRA_TITLE, TEXT, close_button,
+    ACCENT, CELL, CELL_ELAPSED, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, PANEL, SAIRA,
+    SAIRA_NOTICE, SAIRA_TITLE, TEXT, close_button,
 };
 
 const PADDING: f32 = 30.;
@@ -283,7 +283,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
                     .child(match panel.backdrop {
                         sparrow_installed_catalog::GuideBackdrop::Flat => "‹  Flat  ›",
                         sparrow_installed_catalog::GuideBackdrop::NordicGradient => {
-                            "‹  Nordic gradient  ›"
+                            "‹  Soft Iris  ›"
                         }
                         sparrow_installed_catalog::GuideBackdrop::ChannelTint => {
                             "‹  Channel tint  ›"
@@ -360,7 +360,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
                         .text(SAIRA, 18., 22., 400.)
                         .text_color(match &panel.update.phase {
                             crate::UpdatePhase::Failed { .. } => rgb(ERROR),
-                            _ if panel.update.shows_indicator() => rgb(ICE),
+                            _ if panel.update.shows_indicator() => rgb(ACCENT),
                             _ => rgba(DIM),
                         })
                         .child(panel.update.status_summary()),
@@ -490,7 +490,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
                 layout
                     .text(SAIRA, 18., 25., 400.)
                     .text_color(if panel.feedback.is_some() {
-                        rgb(ICE)
+                        rgb(ACCENT)
                     } else {
                         rgba(DIM)
                     })
@@ -515,9 +515,9 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
         .inset_0()
         .bg(rgba(
             if matches!(panel.focus, SourceFocus::Backdrop | SourceFocus::Ambient) {
-                0x05091040
+                super::SCRIM << 8 | 0x40
             } else {
-                0x050910b3
+                super::SCRIM << 8 | 0xb3
             },
         ))
         .child(sheet)
@@ -525,7 +525,7 @@ pub(in super::super) fn sources_sheet(layout: Layout, panel: SourcePanel<'_>) ->
 
 fn source_diagnostics(layout: Layout, panel: &SourcePanel<'_>, positions: SourcePositions) -> Div {
     let focused = panel.focus == SourceFocus::Diagnostics;
-    let ink = rgb(if focused { ON_ICE } else { TEXT });
+    let ink = rgb(if focused { ON_ACCENT } else { TEXT });
     div()
         .absolute()
         .inset_0()
@@ -533,7 +533,7 @@ fn source_diagnostics(layout: Layout, panel: &SourcePanel<'_>, positions: Source
             layout
                 .rect(0., DIAGNOSTICS_Y, content_width(layout), SUMMARY_HEIGHT)
                 .rounded(layout.px(8.))
-                .bg(rgb(if focused { ICE } else { CELL }))
+                .bg(rgb(if focused { ACCENT } else { CELL }))
                 .text_color(ink)
                 .flex()
                 .items_center()
@@ -567,7 +567,7 @@ fn source_diagnostics(layout: Layout, panel: &SourcePanel<'_>, positions: Source
                 .rounded(layout.px(8.))
                 .bg(rgb(INK))
                 .border(layout.px(if text_focused { 4. } else { 0. }))
-                .border_color(rgb(ICE))
+                .border_color(rgb(ACCENT))
                 .py(layout.px(if text_focused { 12. } else { 16. }))
                 .px(layout.px(if text_focused { 17. } else { 21. }))
                 .overflow_hidden()
@@ -589,7 +589,7 @@ fn source_diagnostics(layout: Layout, panel: &SourcePanel<'_>, positions: Source
                                 if panel.copied { CHECK } else { CLIPBOARD },
                                 24.,
                                 rgb(if panel.focus == SourceFocus::CopyDiagnostics {
-                                    ON_ICE
+                                    ON_ACCENT
                                 } else {
                                     TEXT
                                 }),
@@ -612,8 +612,8 @@ fn action_frame(layout: Layout, bounds: Div, focused: bool) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgb(if focused { ICE } else { CELL_ELAPSED }))
-        .text_color(rgb(if focused { ON_ICE } else { TEXT }))
+        .bg(rgb(if focused { ACCENT } else { CELL_ELAPSED }))
+        .text_color(rgb(if focused { ON_ACCENT } else { TEXT }))
 }
 
 fn source_field(
@@ -639,7 +639,7 @@ fn source_field(
                 .rounded_full()
                 .bg(rgb(INK))
                 .border(layout.px(if focused { FOCUSED_FIELD_BORDER } else { 2. }))
-                .border_color(if focused { rgb(ICE) } else { rgba(FAINT) })
+                .border_color(if focused { rgb(ACCENT) } else { rgba(FAINT) })
                 .flex()
                 .items_center()
                 .px(layout.px(FIELD_PADDING))

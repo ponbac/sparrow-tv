@@ -5,7 +5,7 @@ use gpui::{Div, Rgba, prelude::*, rgb};
 use sparrow_core::{ChannelFamily, ChannelId, ChannelSummary};
 use sparrow_tv_guide::GuideFamily;
 
-use super::{ICE, Layout, playback::PlaybackStage};
+use super::{ACCENT, Layout, playback::PlaybackStage};
 
 // Narrow enough to clear the icon plate in Timeline pills and inline Search rows.
 const EDGE_WIDTH: f32 = 5.;
@@ -19,7 +19,7 @@ pub(crate) struct PlayingMarker {
 }
 
 /// Colours for a marked surface. Unfocused surfaces take the `base` wash;
-/// focused ones keep the ice fill with an `edge` bar. Text keeps its usual ink.
+/// focused ones keep the focus fill with an `edge` bar. Text keeps its usual ink.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Tint {
     pub(super) base: u32,
@@ -68,9 +68,9 @@ impl Tint {
                 edge: 0xff5d5d,
             },
             PlaybackStage::Tuning => Self {
-                base: 0x12283d,
-                elapsed: 0x1b3a55,
-                edge: 0x0b4a66,
+                base: 0x2e2250,
+                elapsed: 0x49346b,
+                edge: 0x513680,
             },
             PlaybackStage::Reconnecting => Self {
                 base: 0x2e2213,
@@ -78,9 +78,9 @@ impl Tint {
                 edge: 0xc06a00,
             },
             PlaybackStage::Paused => Self {
-                base: 0x242c3e,
-                elapsed: 0x343d53,
-                edge: 0x5b6b80,
+                base: 0x282639,
+                elapsed: 0x39374d,
+                edge: 0x625e79,
             },
             PlaybackStage::Stopping | PlaybackStage::Failed => return None,
         })
@@ -99,7 +99,7 @@ impl Tint {
     }
 }
 
-/// Fills a Channel row: ice when focused (with the stage edge when marked),
+/// Fills a Channel row: highlight when focused (with the stage edge when marked),
 /// else the stage wash through `wash` when marked. Unmarked rows keep their fill.
 pub(super) fn mark_row(
     row: Div,
@@ -111,7 +111,7 @@ pub(super) fn mark_row(
 ) -> Div {
     match (focused, tint) {
         (true, tint) => row
-            .bg(rgb(ICE))
+            .bg(rgb(ACCENT))
             .children(tint.map(|tint| tint.edge(layout, height))),
         (false, Some(tint)) => row.bg(wash(tint.base)),
         (false, None) => row,

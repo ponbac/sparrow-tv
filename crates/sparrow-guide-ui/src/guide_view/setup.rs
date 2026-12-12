@@ -12,8 +12,8 @@ use sparrow_tv_guide::setup::{
 };
 
 use super::{
-    CELL, DIM, FAINT, GUTTER, ICE, ICE_ELAPSED, INK, Layout, MUTE, ON_ICE, PLATE, POCKET_GUTTER,
-    SAIRA, SAIRA_CLOCK, SAIRA_NUMBER, SAIRA_PREVIEW, SAIRA_TITLE, TEXT,
+    ACCENT, ACCENT_ELAPSED, CELL, DIM, FAINT, GUTTER, INK, Layout, MUTE, ON_ACCENT, PLATE,
+    POCKET_GUTTER, SAIRA, SAIRA_CLOCK, SAIRA_NUMBER, SAIRA_PREVIEW, SAIRA_TITLE, TEXT,
     band::{BAND_TOP, TOOLBAR_HEIGHT},
     clock_time,
     lane::measure_in,
@@ -382,7 +382,11 @@ fn question(layout: Layout, panel: &SetupPanel<'_>, question: Question) -> Vec<D
             .rounded(layout.px(12.))
             .bg(rgb(CELL))
             .border(layout.px(if field_focus { FIELD_BORDER } else { 1.5 }))
-            .border_color(if field_focus { rgb(ICE) } else { rgba(FAINT) })
+            .border_color(if field_focus {
+                rgb(ACCENT)
+            } else {
+                rgba(FAINT)
+            })
             .flex()
             .items_center()
             .px(layout.px(FIELD_PADDING + if field_focus { 0. } else { 1.5 }))
@@ -415,8 +419,8 @@ fn question(layout: Layout, panel: &SetupPanel<'_>, question: Question) -> Vec<D
                     FIELD_HEIGHT,
                 )
                 .rounded(layout.px(12.))
-                .bg(rgb(if clear_focus { ICE } else { PLATE }))
-                .text_color(rgb(if clear_focus { ON_ICE } else { TEXT }))
+                .bg(rgb(if clear_focus { ACCENT } else { PLATE }))
+                .text_color(rgb(if clear_focus { ON_ACCENT } else { TEXT }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -437,8 +441,8 @@ fn question(layout: Layout, panel: &SetupPanel<'_>, question: Question) -> Vec<D
 fn progress(layout: Layout, step: usize) -> Div {
     let segment = |index: usize| {
         let fill = match index.cmp(&step) {
-            std::cmp::Ordering::Less => ICE_ELAPSED,
-            std::cmp::Ordering::Equal => ICE,
+            std::cmp::Ordering::Less => ACCENT_ELAPSED,
+            std::cmp::Ordering::Equal => ACCENT,
             std::cmp::Ordering::Greater => PLATE,
         };
         div()
@@ -549,8 +553,8 @@ fn button(layout: Layout, label: &'static str, focused: bool, enabled: bool) -> 
         .rounded_full()
         .flex()
         .items_center()
-        .bg(rgb(if focused { ICE } else { PLATE }))
-        .text_color(rgb(if focused { ON_ICE } else { TEXT }))
+        .bg(rgb(if focused { ACCENT } else { PLATE }))
+        .text_color(rgb(if focused { ON_ACCENT } else { TEXT }))
         .when(!enabled, |button| button.opacity(0.6))
         .child(label)
 }
@@ -558,9 +562,9 @@ fn button(layout: Layout, label: &'static str, focused: bool, enabled: bool) -> 
 fn sweep(layout: Layout) -> impl IntoElement {
     let half = |left: bool| {
         let (from, to) = if left {
-            (rgba(ICE << 8), rgb(ICE))
+            (rgba(ACCENT << 8), rgb(ACCENT))
         } else {
-            (rgb(ICE), rgba(ICE << 8))
+            (rgb(ACCENT), rgba(ACCENT << 8))
         };
         div()
             .w(layout.px(SWEEP_WIDTH / 2.))
@@ -617,8 +621,8 @@ fn found(
         .rect(0., SWEEP_Y, layout.width, 2.)
         .bg(linear_gradient(
             90.,
-            linear_color_stop(rgba(ICE << 8), 0.),
-            linear_color_stop(rgba(ICE << 8 | 0x99), 1.),
+            linear_color_stop(rgba(ACCENT << 8), 0.),
+            linear_color_stop(rgba(ACCENT << 8 | 0x99), 1.),
         ));
     let FoundSummary::Counted {
         channels,

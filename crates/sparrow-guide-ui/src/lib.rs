@@ -15,7 +15,7 @@ pub use catalog::{
 };
 pub use guide_fonts::register as register_fonts;
 pub use guide_surface::{GuideDiagnostics, GuideSurface, WorkflowDiagnostics};
-pub use guide_view::FormFactor;
+pub use guide_view::{ACCENT as GUIDE_ACCENT, FormFactor, TEXT as GUIDE_TEXT};
 pub use host::{
     ClipboardTarget, DraftStatus, Edit, EditorKey, FieldEdit, GuideHost, HostEvent, HostKey,
     Insets, PlaybackHost, SourceEvent, TextEditorHost, UpdatePhase, UpdateSnapshot,

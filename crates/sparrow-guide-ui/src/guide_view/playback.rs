@@ -13,8 +13,8 @@ use std::{rc::Rc, time::Instant};
 use gpui::{App, Div, MouseButton, ObjectFit, Window, canvas, div, prelude::*, rgb, rgba};
 
 use super::{
-    CELL_ELAPSED, DIM, FAINT, ICE, INK, Layout, ON_ICE, ON_ICE_DIM, PANEL, SAIRA, SAIRA_CLOCK,
-    SAIRA_TITLE, TEXT,
+    ACCENT, CELL_ELAPSED, DIM, FAINT, INK, Layout, ON_ACCENT, ON_ACCENT_DIM, PANEL, SAIRA,
+    SAIRA_CLOCK, SAIRA_TITLE, TEXT,
 };
 
 const DOCK_CAPTION: f32 = 44.;
@@ -28,7 +28,7 @@ const FULLSCREEN_CONTROL_HEIGHT: f32 = 76.;
 const AMBER: u32 = 0xffb45d;
 const TALLY: u32 = 0xff5d5d;
 const ERROR: u32 = 0xff8a75;
-const ERROR_FILL: u32 = 0xff8a7524;
+const ERROR_FILL: u32 = ERROR << 8 | 0x24;
 
 /// An action also identifies its button in the D-pad focus path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -225,7 +225,7 @@ pub(crate) fn picker(
                         .px(layout.px(12.))
                         .py(layout.px(12.))
                         .when(index == focused, |item| {
-                            item.bg(rgb(ICE)).text_color(rgb(ON_ICE))
+                            item.bg(rgb(ACCENT)).text_color(rgb(ON_ACCENT))
                         })
                         .child(name)
                 }),
@@ -269,8 +269,8 @@ pub(crate) fn docked_playback(
 ) -> Div {
     let [left, top, width, height] = layout.m.dock;
     let focused = playback.focus == Some(PlaybackControl::EnterFullscreen);
-    let primary = if focused { ON_ICE } else { TEXT };
-    let secondary = if focused { ON_ICE_DIM } else { DIM };
+    let primary = if focused { ON_ACCENT } else { TEXT };
+    let secondary = if focused { ON_ACCENT_DIM } else { DIM };
     let caption = layout
         .rect(left, top + height, width, DOCK_CAPTION)
         .rounded_b(layout.px(8.))
@@ -280,7 +280,7 @@ pub(crate) fn docked_playback(
         .items_center()
         .gap(layout.px(10.))
         .bg(rgb(PANEL))
-        .when(focused, |caption| caption.bg(rgb(ICE)))
+        .when(focused, |caption| caption.bg(rgb(ACCENT)))
         .when(
             !playback.show_field() || playback.stage == PlaybackStage::Playing,
             |caption| caption.child(signal_mark::render(layout, playback, focused)),
@@ -344,7 +344,7 @@ fn stripe_color(stage: PlaybackStage) -> u32 {
         PlaybackStage::Reconnecting => AMBER,
         PlaybackStage::Failed => ERROR,
         PlaybackStage::Paused => DIM >> 8,
-        _ => ICE,
+        _ => ACCENT,
     }
 }
 
@@ -450,7 +450,11 @@ fn volume_slider(
     // Include the thumb's overhang at both ends. A press here must never reach Mute.
     const PAD: f32 = 12.;
     let level = playback.volume.clamp(0., 1.);
-    let fill = if playback.muted { rgba(DIM) } else { rgb(ICE) };
+    let fill = if playback.muted {
+        rgba(DIM)
+    } else {
+        rgb(ACCENT)
+    };
     let step = VOLUME_WIDTH / VOLUME_STEPS as f32;
     div()
         .flex_none()
@@ -520,10 +524,10 @@ fn volume_slider(
 
 fn status_tag(layout: Layout, stage: PlaybackStage) -> Div {
     let (fill, ink) = match stage {
-        PlaybackStage::Playing => (0xff5d5dff, TEXT),
+        PlaybackStage::Playing => (TALLY << 8 | 0xff, TEXT),
         PlaybackStage::Reconnecting => (0x6b4817ff, 0xffe2bd),
         PlaybackStage::Failed => (ERROR_FILL, ERROR),
-        _ => (0x243858ff, TEXT),
+        _ => (super::WASH << 8 | 0xff, TEXT),
     };
     layout
         .text(SAIRA, 15., 15., 700.)

@@ -15,8 +15,8 @@ use crate::{channel_icons::ChannelIcons, search_flow::SearchFocus};
 
 use super::playing_marker::{PlayingMarker, mark_row};
 use super::{
-    CELL, CELL_ELAPSED, CLOSE, DIM, FAINT, ICE, INK, Layout, MUTE, ON_ICE, ON_ICE_DIM, PANEL,
-    SAIRA, TEXT,
+    ACCENT, CELL, CELL_ELAPSED, CLOSE, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM,
+    PANEL, SAIRA, TEXT,
     band::{BAND_TOP, TOOLBAR_HEIGHT, panel_bounds},
     board::quality_chip,
     channel_icon::{Plate, plate},
@@ -393,7 +393,7 @@ fn inline(
     let geometry = InlineGeometry::new(layout, panel.docked, panel.update_pill);
     if let Some(slice) = slice {
         overlay = overlay
-            .bg(rgba(0x060a12b8))
+            .bg(rgba(INK << 8 | 0xb8))
             .child(inline_popup(layout, &geometry, panel, rows, slice, icons));
     }
     let field_focus = panel.focus == SearchFocus::Field || panel.editing;
@@ -419,11 +419,15 @@ fn inline(
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(clear_focus, |clear| clear.bg(rgb(ICE)))
+                .when(clear_focus, |clear| clear.bg(rgb(ACCENT)))
                 .child(layout.icon(
                     CLOSE,
                     20.,
-                    if clear_focus { rgb(ON_ICE) } else { rgba(DIM) },
+                    if clear_focus {
+                        rgb(ON_ACCENT)
+                    } else {
+                        rgba(DIM)
+                    },
                 )),
         )
     });
@@ -584,8 +588,12 @@ fn inline_row(
         InlineRow::Channel(hit) => marker.and_then(|marker| marker.tint(hit.variants().iter())),
         _ => None,
     };
-    let ink = if focused { rgb(ON_ICE) } else { rgb(TEXT) };
-    let supporting = if focused { rgba(ON_ICE_DIM) } else { rgba(DIM) };
+    let ink = if focused { rgb(ON_ACCENT) } else { rgb(TEXT) };
+    let supporting = if focused {
+        rgba(ON_ACCENT_DIM)
+    } else {
+        rgba(DIM)
+    };
     let icon = item.icon().and_then(|location| icons.get(location));
     let (lead, name, detail) = match item {
         InlineRow::Desk => (
@@ -713,11 +721,11 @@ fn desk(
             layout
                 .rect(layout.sheet_width() - 78., 30., 48., 48.)
                 .rounded_full()
-                .bg(rgb(if close_focus { ICE } else { CELL }))
+                .bg(rgb(if close_focus { ACCENT } else { CELL }))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(layout.icon(CLOSE, 22., rgb(if close_focus { ON_ICE } else { TEXT }))),
+                .child(layout.icon(CLOSE, 22., rgb(if close_focus { ON_ACCENT } else { TEXT }))),
         )
         .child(toolbar)
         .child(field(
@@ -733,7 +741,11 @@ fn desk(
             true,
         ))
         .child(list);
-    div().absolute().inset_0().bg(rgba(0x050910b3)).child(sheet)
+    div()
+        .absolute()
+        .inset_0()
+        .bg(rgba(super::SCRIM << 8 | 0xb3))
+        .child(sheet)
 }
 
 fn desk_field_width(layout: Layout, state: &SearchState, has_exclusions: bool) -> f32 {
@@ -902,7 +914,11 @@ fn desk_row(
 ) -> Div {
     let number = hit.channel().number();
     let focused = panel.focus == SearchFocus::Channel(number);
-    let supporting = if focused { rgba(ON_ICE_DIM) } else { rgba(DIM) };
+    let supporting = if focused {
+        rgba(ON_ACCENT_DIM)
+    } else {
+        rgba(DIM)
+    };
     let icon = hit
         .channel()
         .icon()
@@ -915,7 +931,7 @@ fn desk_row(
     let tint = panel
         .marker
         .and_then(|marker| marker.tint(hit.variants().iter()));
-    let ink = if focused { rgb(ON_ICE) } else { rgb(TEXT) };
+    let ink = if focused { rgb(ON_ACCENT) } else { rgb(TEXT) };
     layout
         .rect(0., y, desk_content_width(layout), DESK_ROW_HEIGHT)
         .rounded(layout.px(8.))
@@ -1010,9 +1026,11 @@ fn field(layout: Layout, field: Div, panel: &SearchPanel<'_>, focused: bool, des
         .pr(layout.px(if desk { 21. - rim } else { 50. - rim }))
         .gap(layout.px(12.))
         .when(rim != 0., |field| {
-            field
-                .border(layout.px(rim))
-                .border_color(if focused { rgb(ICE) } else { rgba(FAINT) })
+            field.border(layout.px(rim)).border_color(if focused {
+                rgb(ACCENT)
+            } else {
+                rgba(FAINT)
+            })
         })
         .child(layout.icon(SEARCH, 22., rgba(DIM)))
         .when(!panel.editing, |field| {
@@ -1038,9 +1056,9 @@ fn desk_button(
         .px(layout.px(20.))
         .rounded_full()
         .bg(rgb(if focused {
-            ICE
+            ACCENT
         } else if pressed {
-            0x243858
+            super::WASH
         } else {
             CELL_ELAPSED
         }))
@@ -1051,7 +1069,7 @@ fn desk_button(
         .child(
             layout
                 .text(SAIRA, 16., 22., 600.)
-                .text_color(rgb(if focused { ON_ICE } else { TEXT }))
+                .text_color(rgb(if focused { ON_ACCENT } else { TEXT }))
                 .child(label),
         )
 }
@@ -1074,7 +1092,11 @@ fn channel_title(
                 layout
                     .text(SAIRA, 20., 24., 600.)
                     .flex_none()
-                    .text_color(if focused { rgba(ON_ICE_DIM) } else { rgba(DIM) })
+                    .text_color(if focused {
+                        rgba(ON_ACCENT_DIM)
+                    } else {
+                        rgba(DIM)
+                    })
                     .child(hit.channel().number().to_string()),
             )
         })

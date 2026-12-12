@@ -5,7 +5,8 @@ use sparrow_core::ChannelDirection;
 
 use super::*;
 use crate::guide_view::{
-    MUTE, MinuteFrame, POCKET_GUTTER, PocketClass, PocketMode, WatchGeometry, board::quality_chip,
+    MUTE, MinuteFrame, POCKET_GUTTER, PROGRESS, PocketClass, PocketMode, WatchGeometry,
+    board::quality_chip,
 };
 
 const BUTTON: f32 = 68.;
@@ -137,7 +138,7 @@ fn masthead(
             .flex_none()
             .w(layout.px(42.))
             .h(layout.px(24.)),
-        ICE,
+        ACCENT,
     );
     layout
         .rect(x, y, w, h)
@@ -310,7 +311,7 @@ fn meter(layout: Layout, programme: &PlaybackProgramme<'_>) -> Div {
                         .h_full()
                         .w(gpui::relative(programme.elapsed.clamp(0., 1.)))
                         .rounded_full()
-                        .bg(rgb(ICE)),
+                        .bg(rgb(PROGRESS)),
                 ),
         )
         .child(div().flex_none().child(programme.ends.to_owned()))
@@ -350,13 +351,13 @@ pub(super) fn icon_control(
     focused: bool,
     pointer: Option<&PlayerPointer>,
 ) -> Div {
-    let ink = rgb(if focused { ON_ICE } else { TEXT });
+    let ink = rgb(if focused { ON_ACCENT } else { TEXT });
     clickable(
         round_button(layout, size),
         pointer,
         PlayerClick::Control(action),
     )
-    .when(focused, |button| button.bg(rgb(ICE)))
+    .when(focused, |button| button.bg(rgb(ACCENT)))
     .child(layout.icon(control_icon(action), size * 0.42, ink))
 }
 
@@ -439,7 +440,7 @@ fn details_block(
                     .w(layout.px(80.))
                     .flex_none()
                     .font_weight(gpui::FontWeight(600.))
-                    .text_color(rgb(ICE))
+                    .text_color(rgb(ACCENT))
                     .child(next.starts.clone()),
             )
             .child(
@@ -551,7 +552,7 @@ fn channel_bar(
         let arrow = layout
             .text(SAIRA, 22., 28., 700.)
             .flex_none()
-            .text_color(rgb(ICE))
+            .text_color(rgb(ACCENT))
             .child(if previous { "◀" } else { "▶" });
         let button = div()
             .flex_1()
@@ -577,12 +578,12 @@ fn channel_bar(
             .px(layout.px(26.))
             .flex_none()
             .rounded_full()
-            .bg(rgb(ICE))
-            .text_color(rgb(ON_ICE))
+            .bg(rgb(ACCENT))
+            .text_color(rgb(ON_ACCENT))
             .flex()
             .items_center()
             .gap(layout.px(10.))
-            .child(layout.icon(GUIDE, 24., rgb(ON_ICE)))
+            .child(layout.icon(GUIDE, 24., rgb(ON_ACCENT)))
             .child("Guide"),
         pointer,
         PlayerClick::Guide,
@@ -672,7 +673,7 @@ fn band_info(
                             .h_full()
                             .w(gpui::relative(programme.elapsed.clamp(0., 1.)))
                             .rounded_full()
-                            .bg(rgb(ICE)),
+                            .bg(rgb(PROGRESS)),
                     ),
             )
             .child(

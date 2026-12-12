@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="guide_ink">#100F1E</color>
+    <color name="guide_accent">#D1C1FF</color>
+    <style name="Zippa" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/guide_ink</item>
+        <item name="android:colorAccent">@color/guide_accent</item>
+    </style>
+</resources>

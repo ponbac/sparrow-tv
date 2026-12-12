@@ -5,8 +5,8 @@ use gpui::{
     prelude::*, px, rgb, rgba,
 };
 use sparrow_guide_ui::{
-    ClipboardTarget, DraftStatus, Edit, EditorKey, FieldEdit, FormFactor, GuideHost, HostEvent,
-    SourceEvent, TextEditorHost, UpdateSnapshot,
+    ClipboardTarget, DraftStatus, Edit, EditorKey, FieldEdit, FormFactor, GUIDE_ACCENT, GUIDE_TEXT,
+    GuideHost, HostEvent, SourceEvent, TextEditorHost, UpdateSnapshot,
 };
 use sparrow_installed_catalog::SavedSourceLocations;
 use sparrow_tv_guide::{guide_screen::ScreenKey, now_focus::Direction, setup::SetupField};
@@ -38,9 +38,7 @@ impl Draft {
 }
 
 const SAIRA: &str = "Sparrow Guide 92";
-const ICE: u32 = 0x9fe0ff;
-const TEXT: u32 = 0xeef3f8;
-const SELECTION: u32 = 0x9fe0ff59;
+const SELECTION: u32 = GUIDE_ACCENT << 8 | 0x59;
 const MASK: char = '•';
 
 struct Editor {
@@ -477,7 +475,11 @@ impl TextEditorHost for DesktopHost {
         // Keep the caret inside the field by scrolling the text left.
         let shift = (measure(&before) + 2. - width).max(0.);
         let text = |part: String| div().flex_none().whitespace_nowrap().child(part);
-        let caret = div().flex_none().w(px(2.)).h(px(size * 1.3)).bg(rgb(ICE));
+        let caret = div()
+            .flex_none()
+            .w(px(2.))
+            .h(px(size * 1.3))
+            .bg(rgb(GUIDE_ACCENT));
         let content = div()
             .flex()
             .items_center()
@@ -504,7 +506,7 @@ impl TextEditorHost for DesktopHost {
                 .overflow_hidden()
                 .font_family(SAIRA)
                 .text_size(px(size))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(GUIDE_TEXT))
                 .child(content),
         )
     }
