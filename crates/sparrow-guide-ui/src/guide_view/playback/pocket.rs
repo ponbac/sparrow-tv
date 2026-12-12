@@ -210,7 +210,7 @@ fn lower_third(
                 .justify_center()
                 .rounded(layout.px(8.))
                 .bg(rgb(TALLY))
-                .child(zap::number(layout, playback, 60., 30., 18.)),
+                .child(zap::number(layout, playback, 60., 30., 18., 60.)),
         )
         .child(zap::identity(
             layout,
@@ -323,14 +323,14 @@ fn meter(layout: Layout, programme: &PlaybackProgramme<'_>) -> Div {
         )
 }
 
-fn control_icon(action: PlaybackControl) -> &'static [u8] {
+pub(super) fn control_icon(action: PlaybackControl) -> &'static [u8] {
     use PlaybackControl as Control;
     match action {
         Control::EnterFullscreen => EXPAND,
         Control::ExitFullscreen => SHRINK,
         Control::Pause => PAUSE,
         Control::Resume => PLAY,
-        Control::SetMuted(true) | Control::Volume => VOLUME,
+        Control::SetMuted(true) => VOLUME,
         Control::SetMuted(false) => MUTED,
         Control::Restart => RESTART,
         Control::CopyDiagnostics => CLIPBOARD,
@@ -638,7 +638,7 @@ fn band_info(
             div()
                 .flex_none()
                 .text_color(rgba(DIM))
-                .child(zap::number(layout, playback, 28., 22., 12.)),
+                .child(zap::number(layout, playback, 28., 22., 12., 60.)),
         )
         .child(
             div()
@@ -647,7 +647,7 @@ fn band_info(
                 .child(playback.channel_name.to_owned()),
         )
         .when(playback.stage != PlaybackStage::Playing, |line| {
-            line.child(status_tag(layout, playback.stage, false))
+            line.child(status_tag(layout, playback.stage))
         });
     let progress = playback.programme.as_ref().map(|programme| {
         layout

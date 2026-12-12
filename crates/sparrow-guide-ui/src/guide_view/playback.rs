@@ -1,5 +1,6 @@
 //! Picture placement and playback controls.
 
+pub(crate) mod corner;
 mod fullscreen;
 pub(super) mod signal_mark;
 pub(crate) use fullscreen::{FullscreenFrame, FullscreenMotion};
@@ -12,8 +13,8 @@ use std::{rc::Rc, time::Instant};
 use gpui::{App, Div, MouseButton, ObjectFit, Window, canvas, div, prelude::*, rgb, rgba};
 
 use super::{
-    CELL_ELAPSED, DIM, FAINT, ICE, INK, Layout, ON_ICE, ON_ICE_DIM, PANEL, Profile, SAIRA,
-    SAIRA_CLOCK, SAIRA_TITLE, TEXT,
+    CELL_ELAPSED, DIM, FAINT, ICE, INK, Layout, ON_ICE, ON_ICE_DIM, PANEL, SAIRA, SAIRA_CLOCK,
+    SAIRA_TITLE, TEXT,
 };
 
 const DOCK_CAPTION: f32 = 44.;
@@ -37,8 +38,6 @@ pub(crate) enum PlaybackControl {
     Pause,
     Resume,
     SetMuted(bool),
-    /// The Desktop volume slider.
-    Volume,
     Restart,
     CopyDiagnostics,
     AudioTrack,
@@ -75,6 +74,8 @@ pub(crate) enum PlaybackStage {
 pub(crate) enum PlayerClick {
     Control(PlaybackControl),
     Pick(usize),
+    Page(usize),
+    Dismiss,
     Volume(f32),
     /// Tunes one of the playing family's Quality Variants.
     Variant(usize),
@@ -231,56 +232,6 @@ pub(crate) fn picker(
         )
 }
 
-pub(crate) fn fullscreen_actions(
-    stage: PlaybackStage,
-    muted: bool,
-    show_audio_track: bool,
-    can_change_quality: bool,
-    can_restart: bool,
-    volume_slider: bool,
-    picture_in_picture: bool,
-) -> Vec<PlaybackControl> {
-    use PlaybackControl as Control;
-    let mut controls = match stage {
-        PlaybackStage::Playing | PlaybackStage::Paused => {
-            let first = if stage == PlaybackStage::Paused {
-                Control::Resume
-            } else {
-                Control::Pause
-            };
-            let mut controls = vec![first, Control::SetMuted(!muted)];
-            if volume_slider {
-                controls.push(Control::Volume);
-            }
-            controls.push(Control::Restart);
-            if show_audio_track {
-                controls.push(Control::AudioTrack);
-            }
-            if can_change_quality {
-                controls.push(Control::Quality);
-            }
-            if picture_in_picture {
-                controls.push(Control::PictureInPicture);
-            }
-            controls
-        }
-        PlaybackStage::Failed => {
-            let mut controls = Vec::new();
-            if can_restart {
-                controls.push(Control::Restart);
-            }
-            controls.push(Control::CopyDiagnostics);
-            controls
-        }
-        PlaybackStage::Tuning | PlaybackStage::Reconnecting | PlaybackStage::Stopping => Vec::new(),
-    };
-    controls.push(Control::ExitFullscreen);
-    if stage != PlaybackStage::Stopping {
-        controls.push(Control::Stop);
-    }
-    controls
-}
-
 pub(crate) fn dock_lock(
     layout: Layout,
     playback: &PlaybackOverlay<'_>,
@@ -339,7 +290,7 @@ pub(crate) fn docked_playback(
                 .text(SAIRA, 20., 20., 600.)
                 .flex_none()
                 .text_color(rgb(primary))
-                .child(zap::number(layout, playback, 22., 20., 11.5)),
+                .child(zap::number(layout, playback, 22., 20., 11.5, 60.)),
         )
         .child(
             layout
@@ -350,7 +301,7 @@ pub(crate) fn docked_playback(
                 .child(playback.channel_name.to_owned()),
         )
         .when(playback.stage != PlaybackStage::Playing, |caption| {
-            caption.child(status_tag(layout, playback.stage, false))
+            caption.child(status_tag(layout, playback.stage))
         })
         .child(
             layout
@@ -471,34 +422,8 @@ pub(crate) fn moving_picture(layout: Layout, frame: FullscreenFrame) -> [f32; 4]
 }
 
 /// The fullscreen band's top edge when fully shown.
-pub(crate) fn band_top(layout: Layout) -> f32 {
-    (layout.height - layout.m.fullscreen_band - layout.bottom_occlusion()).max(0.)
-}
-
-pub(crate) fn fullscreen_band(
-    layout: Layout,
-    playback: &PlaybackOverlay<'_>,
-    actions: &[PlaybackControl],
-    visible: f32,
-    minute: super::MinuteFrame,
-    pointer: Option<&PlayerPointer>,
-) -> Div {
-    let height = layout.height - band_top(layout);
-    layout
-        .rect(0., layout.height - height * visible, layout.width, height)
-        .font_family(SAIRA)
-        .text_color(rgb(TEXT))
-        .bg(rgba(PANEL << 8 | 210))
-        .border_t(layout.px(2.))
-        .border_color(rgba(FAINT))
-        .child(fullscreen_head(layout, playback, minute))
-        .child(fullscreen_controls(
-            layout,
-            (height - layout.bottom_occlusion()).max(0.),
-            playback,
-            actions,
-            pointer,
-        ))
+fn band_top(layout: Layout) -> f32 {
+    (layout.height - corner::HEIGHT - layout.bottom_occlusion()).max(0.)
 }
 
 /// The band's content columns: the TV gutter, or the Pocket safe area.
@@ -515,292 +440,6 @@ fn band_span(layout: Layout) -> (f32, f32) {
     }
 }
 
-/// A Pocket band narrower than this keeps only the Channel and the clock in its head.
-const POCKET_FULL_HEAD: f32 = 1000.;
-
-fn fullscreen_head(
-    layout: Layout,
-    playback: &PlaybackOverlay<'_>,
-    minute: super::MinuteFrame,
-) -> Div {
-    let pocket = layout.pocket().is_some();
-    let (left, width) = band_span(layout);
-    let reel = playback
-        .reel
-        .filter(|entries| !pocket && entries.iter().any(Option::is_some));
-    let programme = playback
-        .programme
-        .as_ref()
-        .filter(|_| !pocket || width >= POCKET_FULL_HEAD);
-    let progress_width = if pocket {
-        (width * 0.3).min(552.)
-    } else {
-        552.
-    };
-    layout
-        .rect(left, 16., width, 68.)
-        .flex()
-        .items_center()
-        .gap(layout.px(24.))
-        .child(
-            layout
-                .text(SAIRA_CLOCK, 34., 34., 700.)
-                .size(layout.px(68.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(layout.px(10.))
-                .bg(rgb(TALLY))
-                .child(zap::number(layout, playback, 68., 34., 21.)),
-        )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .items_center()
-                .when(
-                    !playback.show_field() || playback.stage == PlaybackStage::Playing,
-                    |tags| tags.child(signal_mark::render(layout, playback, false)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(layout.px(4.))
-                        .child(status_tag(layout, playback.stage, true))
-                        .when_some(playback.quality, |tags, q| {
-                            tags.child(quality_tag(layout, q))
-                        }),
-                ),
-        )
-        .child(zap::identity(layout, playback, [rgb(TEXT), rgb(TEXT)]))
-        .when_some(reel, |head, entries| {
-            head.child(zap::channel_reel(layout, entries, playback.roll))
-        })
-        .when(reel.is_some() && programme.is_some(), |head| {
-            head.child(
-                div()
-                    .flex_none()
-                    .w(layout.px(1.))
-                    .h(layout.px(44.))
-                    .bg(rgba(FAINT)),
-            )
-        })
-        .when_some(programme, |head, p| {
-            head.child(
-                div()
-                    .w(layout.px(progress_width))
-                    .flex_none()
-                    .child(progress(layout, p, playback.stage)),
-            )
-        })
-        .child(minute.clock(layout, 40.).pl(layout.px(8.)))
-}
-
-fn progress(layout: Layout, programme: &PlaybackProgramme<'_>, stage: PlaybackStage) -> Div {
-    let live_picture = matches!(stage, PlaybackStage::Playing | PlaybackStage::Paused);
-    let thickness = if live_picture { 8. } else { 4. };
-    let position = programme.elapsed.clamp(0., 1.);
-    let bar = div()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .h(layout.px(thickness))
-        .rounded_full()
-        .bg(if live_picture {
-            rgba(0xeef3f838)
-        } else {
-            rgba(FAINT)
-        })
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(gpui::relative(position))
-                .h_full()
-                .rounded_full()
-                .bg(if live_picture {
-                    rgba(0x9fe0ffff)
-                } else {
-                    rgba(DIM)
-                }),
-        )
-        .when(live_picture, |bar| {
-            bar.child(
-                div()
-                    .absolute()
-                    .left(gpui::relative(position))
-                    .mt(layout.px(-6.))
-                    .ml(layout.px(-10.))
-                    .size(layout.px(20.))
-                    .rounded_full()
-                    .bg(rgb(TEXT)),
-            )
-        });
-
-    div()
-        .child(
-            div()
-                .h(layout.px(26.))
-                .flex()
-                .items_center()
-                .gap(layout.px(10.))
-                .child(
-                    layout
-                        .text(SAIRA, 22., 26., 600.)
-                        .flex_none()
-                        .child(format!("{} min left", programme.minutes_left)),
-                )
-                .when_some(programme.next.as_ref(), |line, next| {
-                    line.child(
-                        layout
-                            .text(SAIRA, 22., 26., 400.)
-                            .min_w_0()
-                            .text_color(rgba(DIM))
-                            .truncate()
-                            .child(format!("· Next {} {}", next.starts, next.title)),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .h(layout.px(42.))
-                .flex()
-                .items_center()
-                .gap(layout.px(16.))
-                .text_color(rgba(DIM))
-                .child(
-                    layout
-                        .text(SAIRA, 22., 22., 400.)
-                        .flex_none()
-                        .child(programme.starts.to_owned()),
-                )
-                .child(bar)
-                .child(
-                    layout
-                        .text(SAIRA, 22., 22., 400.)
-                        .flex_none()
-                        .child(programme.ends.to_owned()),
-                ),
-        )
-}
-
-fn fullscreen_controls(
-    layout: Layout,
-    height: f32,
-    playback: &PlaybackOverlay<'_>,
-    controls: &[PlaybackControl],
-    pointer: Option<&PlayerPointer>,
-) -> Div {
-    let leading = controls
-        .iter()
-        .position(|action| *action == PlaybackControl::ExitFullscreen)
-        .unwrap_or(controls.len());
-    let (left, right) = controls.split_at(leading);
-    let feedback = playback.feedback.or(match playback.stage {
-        PlaybackStage::Playing | PlaybackStage::Paused | PlaybackStage::Tuning => None,
-        stage => Some(stage.label()),
-    });
-    let (x, width) = band_span(layout);
-    layout
-        .rect(
-            x,
-            (height - FULLSCREEN_CONTROL_HEIGHT - 20.).max(86.),
-            width,
-            FULLSCREEN_CONTROL_HEIGHT,
-        )
-        .flex()
-        .items_center()
-        .gap(layout.px(12.))
-        .children(
-            left.iter()
-                .map(|action| control(layout, *action, playback, pointer)),
-        )
-        .child(
-            layout
-                .text(SAIRA, 21., 26., 400.)
-                .flex_1()
-                .min_w_0()
-                .px(layout.px(12.))
-                .text_color(rgba(DIM))
-                .truncate()
-                .when_some(feedback, |line, feedback| line.child(feedback.to_owned())),
-        )
-        .children(
-            right
-                .iter()
-                .map(|action| control(layout, *action, playback, pointer)),
-        )
-}
-
-fn control(
-    layout: Layout,
-    action: PlaybackControl,
-    playback: &PlaybackOverlay<'_>,
-    pointer: Option<&PlayerPointer>,
-) -> Div {
-    use PlaybackControl as Control;
-    if action == Control::Volume {
-        return volume_slider(layout, playback, pointer);
-    }
-    let focused = playback.focus.is_some_and(|focus| focus.same_slot(action));
-    if layout.pocket().is_some() {
-        return pocket::icon_control(layout, action, FULLSCREEN_CONTROL_HEIGHT, focused, pointer);
-    }
-    let (label, icon, detail) = match action {
-        Control::EnterFullscreen => ("Full screen", EXPAND, None),
-        Control::ExitFullscreen
-            if playback.stage == PlaybackStage::Failed || layout.profile != Profile::Tv =>
-        {
-            ("Back to Guide", SHRINK, None)
-        }
-        Control::ExitFullscreen => ("Exit fullscreen", SHRINK, None),
-        Control::Pause => ("Pause", PAUSE, None),
-        Control::Resume => ("Resume", PLAY, None),
-        Control::SetMuted(true) => ("Mute", VOLUME, None),
-        Control::SetMuted(false) => ("Unmute", MUTED, None),
-        Control::Restart => ("Restart", RESTART, None),
-        Control::CopyDiagnostics => (playback.copy_label, CLIPBOARD, None),
-        Control::AudioTrack => ("Audio", AUDIO, playback.audio_track),
-        Control::Quality => ("Quality", QUALITY, playback.quality),
-        Control::PictureInPicture => ("Picture in picture", pocket::PICTURE_IN_PICTURE, None),
-        Control::More => ("More", pocket::MORE, None),
-        Control::Stop => ("Stop", STOP, None),
-        Control::Volume => unreachable!("drawn by volume_slider"),
-    };
-    let ink = if focused { ON_ICE } else { TEXT };
-    clickable(
-        layout.text(SAIRA, 27., 28., 650.),
-        pointer,
-        PlayerClick::Control(action),
-    )
-    .h(layout.px(FULLSCREEN_CONTROL_HEIGHT))
-    .flex_none()
-    .flex()
-    .items_center()
-    .gap(layout.px(10.))
-    .pl(layout.px(20.))
-    .pr(layout.px(24.))
-    .rounded_full()
-    .bg(rgb(if focused { ICE } else { CELL_ELAPSED }))
-    .text_color(rgb(ink))
-    .child(layout.icon(icon, 27.36, rgb(ink)))
-    .child(label)
-    .when_some(detail, |button, value| {
-        button
-            .child(
-                layout
-                    .text(SAIRA, 24., 28., 600.)
-                    .max_w(layout.px(152.))
-                    .truncate()
-                    .child(value.to_owned()),
-            )
-            .child(layout.icon(CHEVRON, 18., rgb(ink)))
-    })
-}
-
 /// A track of equal steps, each setting its own level, so a press or a drag
 /// needs no element bounds.
 fn volume_slider(
@@ -808,24 +447,28 @@ fn volume_slider(
     playback: &PlaybackOverlay<'_>,
     pointer: Option<&PlayerPointer>,
 ) -> Div {
-    let focused = playback.focus == Some(PlaybackControl::Volume);
+    // Include the thumb's overhang at both ends. A press here must never reach Mute.
+    const PAD: f32 = 12.;
     let level = playback.volume.clamp(0., 1.);
     let fill = if playback.muted { rgba(DIM) } else { rgb(ICE) };
     let step = VOLUME_WIDTH / VOLUME_STEPS as f32;
-    let track = div()
+    div()
+        .flex_none()
+        .rounded_full()
+        .bg(rgb(PANEL))
         .relative()
-        .w(layout.px(VOLUME_WIDTH))
+        .w(layout.px(VOLUME_WIDTH + PAD * 2.))
         .h(layout.px(FULLSCREEN_CONTROL_HEIGHT))
         .child(
             layout
-                .rect(0., FULLSCREEN_CONTROL_HEIGHT / 2. - 3., VOLUME_WIDTH, 6.)
+                .rect(PAD, FULLSCREEN_CONTROL_HEIGHT / 2. - 3., VOLUME_WIDTH, 6.)
                 .rounded_full()
                 .bg(rgba(FAINT)),
         )
         .child(
             layout
                 .rect(
-                    0.,
+                    PAD,
                     FULLSCREEN_CONTROL_HEIGHT / 2. - 3.,
                     VOLUME_WIDTH * level,
                     6.,
@@ -836,63 +479,55 @@ fn volume_slider(
         .child(
             layout
                 .rect(
-                    VOLUME_WIDTH * level - 10.,
+                    PAD + VOLUME_WIDTH * level - 10.,
                     FULLSCREEN_CONTROL_HEIGHT / 2. - 10.,
                     20.,
                     20.,
                 )
                 .rounded_full()
-                .bg(rgb(if focused { ICE } else { TEXT })),
+                .bg(rgb(TEXT)),
         )
-        .children(pointer.map(|pointer| {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .children((0..VOLUME_STEPS).map(|index| {
-                    let level = (index + 1) as f32 / VOLUME_STEPS as f32;
-                    let press = Rc::clone(pointer);
-                    let drag = Rc::clone(pointer);
-                    div()
-                        .w(layout.px(step))
-                        .h_full()
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            press(PlayerClick::Volume(level), window, cx);
-                        })
-                        .on_mouse_move(move |event, window, cx| {
-                            if event.pressed_button == Some(MouseButton::Left) {
-                                drag(PlayerClick::Volume(level), window, cx);
-                            }
-                        })
-                }))
-        }));
-    div()
-        .flex_none()
-        .px(layout.px(12.))
-        .rounded_full()
-        .when(focused, |slider| {
-            slider.border(layout.px(2.)).border_color(rgb(ICE))
-        })
-        .child(track)
+        .children(pointer.into_iter().flat_map(|pointer| {
+            (0..VOLUME_STEPS).map(move |index| {
+                let level = (index + 1) as f32 / VOLUME_STEPS as f32;
+                let edge = |i: usize| match i {
+                    0 => 0.,
+                    VOLUME_STEPS => VOLUME_WIDTH + PAD * 2.,
+                    _ => PAD + i as f32 * step,
+                };
+                let press = Rc::clone(pointer);
+                let drag = Rc::clone(pointer);
+                layout
+                    .rect(
+                        edge(index),
+                        0.,
+                        edge(index + 1) - edge(index),
+                        FULLSCREEN_CONTROL_HEIGHT,
+                    )
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        press(PlayerClick::Volume(level), window, cx);
+                    })
+                    .on_mouse_move(move |event, window, cx| {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            drag(PlayerClick::Volume(level), window, cx);
+                        }
+                    })
+            })
+        }))
 }
 
-fn status_tag(layout: Layout, stage: PlaybackStage, fullscreen: bool) -> Div {
-    if fullscreen && stage == PlaybackStage::Tuning {
-        return div();
-    }
-
+fn status_tag(layout: Layout, stage: PlaybackStage) -> Div {
     let (fill, ink) = match stage {
         PlaybackStage::Playing => (0xff5d5dff, TEXT),
         PlaybackStage::Reconnecting => (0x6b4817ff, 0xffe2bd),
         PlaybackStage::Failed => (ERROR_FILL, ERROR),
         _ => (0x243858ff, TEXT),
     };
-    let (height, font_size) = if fullscreen { (26., 16.) } else { (21., 15.) };
     layout
-        .text(SAIRA, font_size, font_size, 700.)
-        .h(layout.px(height))
+        .text(SAIRA, 15., 15., 700.)
+        .h(layout.px(21.))
         .px(layout.px(8.))
         .flex_none()
         .flex()
@@ -901,21 +536,6 @@ fn status_tag(layout: Layout, stage: PlaybackStage, fullscreen: bool) -> Div {
         .bg(rgba(fill))
         .text_color(rgb(ink))
         .child(stage.label().to_ascii_uppercase())
-}
-
-fn quality_tag(layout: Layout, value: &str) -> Div {
-    layout
-        .text(SAIRA, 16., 16., 700.)
-        .h(layout.px(26.))
-        .px(layout.px(8.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(layout.px(5.))
-        .bg(rgba(0xeef3f824))
-        .border(layout.px(1.5))
-        .border_color(rgba(0xeef3f899))
-        .child(value.to_owned())
 }
 
 macro_rules! icon {
@@ -929,6 +549,7 @@ macro_rules! icon {
     };
 }
 
+const NEXT_PAGE: &[u8] = icon!(r#"<path d="m9 18 6-6-6-6"/>"#);
 const EXPAND: &[u8] = icon!(r#"<path d="M15 3h6v6m0-6-7 7m-5 11H3v-6m0 6 7-7"/>"#);
 const SHRINK: &[u8] = icon!(r#"<path d="M21 3l-7 7m6 0h-6V4M3 21l7-7m-6 0h6v6"/>"#);
 const PAUSE: &[u8] = icon!(
@@ -946,13 +567,13 @@ const CLIPBOARD: &[u8] = icon!(
     r#"<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#
 );
 const STOP: &[u8] = icon!(r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#);
-const CHEVRON: &[u8] = include_bytes!("../../assets/icons/chevron-down.svg");
 
 pub(crate) mod pocket;
 
 #[cfg(test)]
 mod overlay_tests {
     use super::*;
+    use crate::guide_view::Profile;
     use crate::{FormFactor, Insets};
     use gpui::{px, size};
 
@@ -968,7 +589,7 @@ mod overlay_tests {
             };
             assert_eq!(
                 picture_rect(layout, 1., frame),
-                [0, 0, 1920, (2160. - 204. * band) as i32]
+                [0, 0, 1920, (2160. - 144. * band) as i32]
             );
         }
     }
@@ -1002,9 +623,7 @@ mod overlay_tests {
                 );
             }
             assert!(
-                ((layout.height - band_top(layout) - layout.m.fullscreen_band) * layout.unit
-                    - bottom)
-                    .abs()
+                ((layout.height - band_top(layout) - corner::HEIGHT) * layout.unit - bottom).abs()
                     < 0.01
             );
         }

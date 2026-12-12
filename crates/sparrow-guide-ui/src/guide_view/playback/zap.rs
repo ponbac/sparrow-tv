@@ -10,7 +10,6 @@ pub(crate) struct ZapRoll {
     number: u32,
     name: String,
     title: String,
-    reel: Reel,
     direction: ChannelDirection,
     digits: Option<Instant>,
     subject: Option<Instant>,
@@ -21,14 +20,12 @@ impl ZapRoll {
         number: u32,
         name: &str,
         title: Option<&str>,
-        reel: Reel,
         direction: ChannelDirection,
     ) -> Self {
         Self {
             number,
             name: name.to_owned(),
             title: headline(name, title).to_owned(),
-            reel,
             direction,
             digits: None,
             subject: None,
@@ -68,6 +65,7 @@ pub(super) fn number(
     height: f32,
     font: f32,
     slot: f32,
+    limit: f32,
 ) -> Div {
     let new = playback.channel_number.to_string();
     let roll = playback.roll.and_then(|r| Some((r, r.digits?)));
@@ -75,7 +73,7 @@ pub(super) fn number(
         .map(|(r, _)| r.number.to_string())
         .unwrap_or_else(|| new.clone());
     let (out_y, in_y, p) = roll.map_or((0., 0., 1.), |(r, start)| r.positions(start, height));
-    let width = |value: &str| (slot * value.len() as f32).min(60.);
+    let width = |value: &str| (slot * value.len() as f32).min(limit);
     let w = width(&old) + (width(&new) - width(&old)) * gpui::ease_out_quint()(p);
     let row = div()
         .relative()
@@ -102,13 +100,13 @@ pub(super) fn number(
                 y,
                 (w - width(s)) / 2.,
                 width(s),
-                font.min(100. / s.len() as f32),
+                font.min(limit * 1.65 / s.len() as f32),
             )
         };
         return row.child(layer(&old, out_y)).child(layer(&new, in_y));
     }
     let slot = w / new.len() as f32;
-    let size = font.min(100. / new.len() as f32);
+    let size = font.min(limit * 1.65 / new.len() as f32);
     old.chars()
         .zip(new.chars())
         .enumerate()
@@ -121,39 +119,6 @@ pub(super) fn number(
                     .child(label(b.to_string(), in_y, x, slot, size))
             }
         })
-}
-
-fn reel(layout: Layout, entries: &Reel) -> Div {
-    let mut rows = div().size_full().flex().flex_col().justify_center();
-    for (arrow, entry) in ["▲", "▼"].into_iter().zip(entries) {
-        let mut row = layout
-            .text(SAIRA, 20., 26., 500.)
-            .h(layout.px(26.))
-            .flex()
-            .gap(layout.px(6.))
-            .items_center()
-            .text_color(rgba(DIM));
-        if let Some((number, name)) = entry {
-            row = row
-                .child(
-                    div()
-                        .w(layout.px(16.))
-                        .flex_none()
-                        .text_color(rgb(ICE))
-                        .child(arrow),
-                )
-                .child(
-                    layout
-                        .text(SAIRA_CLOCK, 20., 26., 500.)
-                        .w(layout.px(40.))
-                        .flex_none()
-                        .child(number.to_string()),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(name.clone()));
-        }
-        rows = rows.child(row);
-    }
-    rows
 }
 
 fn roll_rows(
@@ -181,16 +146,6 @@ fn roll_rows(
     } else {
         container.child(current)
     }
-}
-
-pub(super) fn channel_reel(layout: Layout, entries: &Reel, roll: Option<&ZapRoll>) -> Div {
-    roll_rows(
-        layout,
-        div().w(layout.px(250.)).flex_none(),
-        reel(layout, entries),
-        |old| reel(layout, &old.reel),
-        roll,
-    )
 }
 
 /// The Channel name over the live Programme title, inked explicitly so

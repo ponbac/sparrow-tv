@@ -72,7 +72,6 @@ const HYSTERESIS: f32 = 24.;
 const MIN_CARD_WIDTH: f32 = 560.;
 const MAX_COLUMNS: usize = 6;
 const SHEET_MAX_WIDTH: f32 = 760.;
-const FULLSCREEN_BAND: f32 = 204.;
 
 /// Side padding inside the safe area on compact Pocket layouts.
 pub(super) const POCKET_GUTTER: f32 = 27.;
@@ -87,8 +86,6 @@ const POCKET_ROW_PITCH: f32 = 118.;
 /// Compact list rows reach this far into the gutter, so their content lines up
 /// with the toolbar while the playing wash and the focus ring get room around it.
 pub(super) const POCKET_ROW_INSET: f32 = 18.;
-const POCKET_FULLSCREEN_BAND: f32 = 200.;
-const TABLET_FULLSCREEN_BAND: f32 = 220.;
 const TABLET_SHEET_SHARE: f32 = 0.45;
 /// Short landscape gives the picture column this share of the safe width.
 const SPLIT_SHARE: f32 = 0.42;
@@ -190,7 +187,6 @@ pub(crate) struct Metrics {
     /// The picture outside fullscreen: the dock, or the Pocket Watch stage.
     pub(crate) dock: [f32; 4],
     pub(crate) board: BoardMetrics,
-    pub(crate) fullscreen_band: f32,
     /// Where the band, lane and board sections are laid out.
     pub(crate) guide: [f32; 4],
     /// Where the Search, Choose groups and Sources sheets are laid out.
@@ -264,7 +260,6 @@ impl Metrics {
         Self {
             dock: [GUTTER, BAND_TOP, 640., 360.],
             board: BoardMetrics::tv(height),
-            fullscreen_band: FULLSCREEN_BAND,
             guide: window,
             sheet: window,
             sheet_width: (width * 0.36).min(SHEET_MAX_WIDTH),
@@ -296,7 +291,6 @@ impl Metrics {
                 },
                 surface_height: height,
             },
-            fullscreen_band: FULLSCREEN_BAND,
             guide: window,
             sheet: window,
             sheet_width: (width * 0.36).min(SHEET_MAX_WIDTH),
@@ -322,7 +316,6 @@ impl Metrics {
                 metrics.dock[0] += left;
                 metrics.dock[1] += top;
                 Self {
-                    fullscreen_band: TABLET_FULLSCREEN_BAND,
                     guide: safe,
                     sheet: safe,
                     sheet_width: (width * TABLET_SHEET_SHARE).min(SHEET_MAX_WIDTH),
@@ -412,7 +405,6 @@ impl Metrics {
                 },
                 surface_height: guide[3],
             },
-            fullscreen_band: POCKET_FULLSCREEN_BAND,
             guide,
             sheet: guide,
             sheet_width: guide[2].min(SHEET_MAX_WIDTH),

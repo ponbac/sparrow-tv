@@ -32,13 +32,15 @@ use crate::{
         playback::{
             FullscreenFrame, FullscreenMotion, PlaybackControl as Control, PlaybackNext,
             PlaybackOverlay, PlaybackProgramme, PlaybackStage, PlayerClick, PlayerPointer, ZapRoll,
-            docked_playback, fullscreen_actions, fullscreen_band, picker, picture_rect,
+            corner::{self, MenuEntry},
+            docked_playback, picker, picture_rect,
             pocket::{self, PocketDetails, Upcoming},
             tuning_field, video_picture,
         },
     },
 };
 
+const DIAL_IDLE: Duration = Duration::from_secs(2);
 const CONTROLS_IDLE: Duration = Duration::from_secs(4);
 /// Keep the flight still until the newly placed native surface has presented.
 const FLIGHT_LANDING: Duration = Duration::from_millis(150);
@@ -69,6 +71,7 @@ pub(super) struct PlaybackUi {
     roll: Option<ZapRoll>,
     dock_focus: bool,
     controls_visible: bool,
+    dial: bool,
     control: Option<Control>,
     copy_sequence: u64,
     copy: DiagnosticCopy,
@@ -82,8 +85,6 @@ pub(super) struct PlaybackUi {
     flight_landing: Option<gpui::Task<()>>,
     /// The Channel the flight still was copied from.
     flight_channel: Option<TvTuneTarget>,
-    /// Desktop gets a draggable volume slider in the fullscreen band.
-    pub(super) volume_slider: bool,
     /// Handhelds that support it get a picture-in-picture control.
     pub(super) picture_in_picture_button: bool,
 }
@@ -156,7 +157,6 @@ impl PlaybackSubject {
             self.family.number(),
             &self.title,
             self.current(now).map(ProgrammeSummary::title),
-            self.reel.clone(),
             direction,
         )
     }
@@ -165,8 +165,8 @@ impl PlaybackSubject {
 enum PlayerMenu {
     Audio(usize),
     Quality(usize),
-    /// The Pocket overflow controls.
-    More(usize),
+    // Rows can appear and disappear as tracks load. Keep focus on the action.
+    More(Control),
 }
 
 impl PlayerMenu {
@@ -348,22 +348,22 @@ impl PlaybackUi {
     }
 
     fn fullscreen_actions(&self) -> Vec<Control> {
-        fullscreen_actions(
-            self.stage(),
-            self.state.controls.muted,
-            self.selected_audio_track().is_some(),
-            self.shown_subject()
-                .is_some_and(|subject| subject.family.variants().len() > 1),
-            matches!(
-                self.state.phase,
-                TvPlaybackPhase::Failed {
-                    can_restart: true,
-                    ..
-                }
-            ),
-            self.volume_slider,
-            self.picture_in_picture_button,
-        )
+        let mut actions = match self.stage() {
+            PlaybackStage::Playing => vec![Control::Pause],
+            PlaybackStage::Paused => vec![Control::Resume],
+            PlaybackStage::Failed if self.can_restart() => vec![Control::Restart],
+            _ => Vec::new(),
+        };
+        actions.push(Control::More);
+        actions
+    }
+
+    pub(super) fn corner(&self, layout: guide_view::Layout) -> corner::Corner {
+        let aspect = self.live_picture.as_ref().map(|image| {
+            let size = image.size(0);
+            size.width.0 as f32 / size.height.0 as f32
+        });
+        corner::Corner::new(layout, aspect, self.dial)
     }
 
     fn can_restart(&self) -> bool {
@@ -407,17 +407,38 @@ impl PlaybackUi {
     /// The overflow menu behind More.
     fn more_actions(&self) -> Vec<Control> {
         let mut actions = Vec::new();
-        if self.stage() != PlaybackStage::Failed && self.can_restart() {
+        let fullscreen = self.fullscreen();
+        let live = matches!(self.stage(), PlaybackStage::Playing | PlaybackStage::Paused);
+        if fullscreen {
+            actions.push(Control::ExitFullscreen);
+            if live {
+                actions.push(Control::SetMuted(!self.state.controls.muted));
+                if self.selected_audio_track().is_some() {
+                    actions.push(Control::AudioTrack);
+                }
+            }
+        }
+        if !fullscreen && live {
             actions.push(Control::Restart);
         }
-        if self
-            .shown_subject()
-            .is_some_and(|subject| subject.family.variants().len() > 1)
+        if (!fullscreen || live)
+            && self
+                .shown_subject()
+                .is_some_and(|subject| subject.family.variants().len() > 1)
         {
             actions.push(Control::Quality);
         }
+        if fullscreen && live && self.picture_in_picture_button {
+            actions.push(Control::PictureInPicture);
+        }
+        if fullscreen && live {
+            actions.push(Control::Restart);
+        }
         if self.stage() == PlaybackStage::Failed {
             actions.push(Control::CopyDiagnostics);
+        }
+        if fullscreen && self.stage() != PlaybackStage::Stopping {
+            actions.push(Control::Stop);
         }
         actions
     }
@@ -482,8 +503,16 @@ impl PlaybackUi {
         {
             self.control = actions.first().copied();
         }
-        if let Some(menu) = &self.menu
-            && (retire_menu || !actions.contains(&menu.control()))
+        let Some(menu) = &self.menu else { return false };
+        let required = match menu {
+            PlayerMenu::More(focus) => *focus,
+            picker => picker.control(),
+        };
+        if retire_menu
+            || !self
+                .more_actions()
+                .iter()
+                .any(|action| action.same_slot(required))
         {
             self.menu = None;
             return true;
@@ -633,6 +662,8 @@ impl PlaybackUi {
                 if overlay.roll.is_some() {
                     window.request_animation_frame();
                 }
+                let corner = self.corner(layout);
+                let replace_corner = self.menu.is_some() && corner.menu_rows(layout) < 2;
                 gpui::div()
                     .absolute()
                     .inset_0()
@@ -673,17 +704,21 @@ impl PlaybackUi {
                     .when(overlay.show_field(), |root| {
                         root.child(tuning_field(layout, overlay, frame))
                     })
-                    .when(frame.band > 0., |root| {
-                        root.child(fullscreen_band(
-                            layout,
-                            overlay,
-                            &self.fullscreen_actions(),
-                            frame.band,
-                            minute,
-                            pointer.as_ref(),
-                        ))
+                    .when(frame.band > 0. && !replace_corner, |root| {
+                        root.child(
+                            corner.render(
+                                layout,
+                                overlay,
+                                &self.fullscreen_actions(),
+                                frame.band,
+                                minute,
+                                pointer
+                                    .as_ref()
+                                    .filter(|_| self.controls_visible && self.menu.is_none()),
+                            ),
+                        )
                     })
-                    .children(self.menu_panel(layout, pointer.as_ref()))
+                    .children(self.menu_panel(layout, overlay, pointer.as_ref()))
             },
         )
     }
@@ -691,9 +726,10 @@ impl PlaybackUi {
     fn menu_panel(
         &self,
         layout: guide_view::Layout,
+        overlay: &PlaybackOverlay<'_>,
         pointer: Option<&PlayerPointer>,
     ) -> Option<Div> {
-        let (focused, options) = match self.menu.as_ref()? {
+        let (focused, options): (_, Vec<MenuEntry>) = match self.menu.as_ref()? {
             PlayerMenu::Audio(index) => (
                 *index,
                 self.state
@@ -701,8 +737,8 @@ impl PlaybackUi {
                     .as_ref()?
                     .tracks
                     .iter()
-                    .map(|track| track.display_name())
-                    .collect::<Vec<_>>(),
+                    .map(|track| MenuEntry::choice(track.display_name()))
+                    .collect(),
             ),
             PlayerMenu::Quality(index) => (
                 *index,
@@ -710,31 +746,45 @@ impl PlaybackUi {
                     .family
                     .variants()
                     .iter()
-                    .filter_map(|variant| {
-                        variant
-                            .variant()
-                            .map(|variant| quality_name(variant.quality()))
+                    .map(|channel| {
+                        MenuEntry::choice(
+                            channel
+                                .variant()
+                                .map_or(channel.name(), |variant| quality_name(variant.quality())),
+                        )
                     })
                     .collect(),
             ),
-            PlayerMenu::More(index) => (
-                *index,
-                self.more_actions()
-                    .into_iter()
-                    .map(|action| match action {
-                        Control::Restart => "Restart",
-                        Control::Quality => "Quality",
-                        _ => self.copy.label(),
-                    })
-                    .collect(),
-            ),
+            PlayerMenu::More(focus) => {
+                let more = self.more_actions();
+                let index = more
+                    .iter()
+                    .position(|action| action.same_slot(*focus))
+                    .unwrap_or(0);
+                (
+                    index,
+                    more.into_iter()
+                        .map(|action| match action {
+                            Control::Restart if !self.fullscreen() => MenuEntry::choice("Restart"),
+                            _ => MenuEntry::action(action, overlay, layout),
+                        })
+                        .collect(),
+                )
+            }
         };
-        Some(picker(
-            layout,
-            focused,
-            options.into_iter().map(str::to_owned),
-            pointer,
-        ))
+        if self.fullscreen() {
+            Some(
+                self.corner(layout)
+                    .menu(layout, overlay, focused, &options, pointer),
+            )
+        } else {
+            Some(picker(
+                layout,
+                focused,
+                options.into_iter().map(|entry| entry.label.to_owned()),
+                pointer,
+            ))
+        }
     }
 }
 
@@ -777,12 +827,16 @@ impl GuideSurface {
         let was_fullscreen = self.playback.fullscreen();
         let began_playing = self.playback.state.phase != TvPlaybackPhase::Playing
             && snapshot.phase == TvPlaybackPhase::Playing;
+        let new_zap = snapshot.pending_zap.is_some()
+            && snapshot.pending_zap != self.playback.state.pending_zap;
         let zap_settled =
             self.playback.state.pending_zap.is_some() && snapshot.pending_zap.is_none();
         let playback_changed = snapshot.phase != self.playback.state.phase
             || snapshot.selected != self.playback.state.selected;
         let audio_replaced = matches!(self.playback.menu, Some(PlayerMenu::Audio(_)))
-            && snapshot.transport_token != self.playback.state.transport_token;
+            && (snapshot.transport_token != self.playback.state.transport_token
+                || snapshot.audio.as_ref().map(|a| &a.tracks)
+                    != self.playback.state.audio.as_ref().map(|a| &a.tracks));
         if snapshot.zap_revision != self.playback.state.zap_revision {
             self.playback.reset_zap();
         }
@@ -884,6 +938,7 @@ impl GuideSurface {
             self.playback.idle = None;
             self.playback.control = None;
             self.playback.controls_visible = false;
+            self.playback.dial = false;
             if exiting
                 && self.search.state().view() == SearchView::Closed
                 && self.screen.group_chooser().is_none()
@@ -892,6 +947,17 @@ impl GuideSurface {
                 self.restore_guide_after_playback(true, cx);
             }
         } else if self.playback.stage() != PlaybackStage::Playing {
+            // Keep the outgoing dial painted through its fade, but never
+            // bring it back on an automatic retune.
+            if new_zap {
+                self.playback.dial = true;
+                self.playback.control = None;
+                self.playback.menu = None;
+            } else if !self.playback.controls_visible
+                || self.playback.stage() != PlaybackStage::Tuning
+            {
+                self.playback.dial = false;
+            }
             self.playback.controls_visible = true;
             self.playback.idle = None;
         }
@@ -903,17 +969,12 @@ impl GuideSurface {
             }
             self.refresh_playback_subject(cx);
         }
-        if fullscreen && let TvPlaybackPhase::Failed { can_restart, .. } = self.playback.state.phase
+        if fullscreen
+            && self.playback.stage() == PlaybackStage::Failed
+            && (entering || playback_changed)
         {
-            self.playback.controls_visible = true;
-            if entering || playback_changed {
-                self.playback.menu = None;
-                self.playback.control = Some(if can_restart {
-                    Control::Restart
-                } else {
-                    Control::ExitFullscreen
-                });
-            }
+            self.playback.menu = None;
+            self.playback.control = self.playback.fullscreen_actions().first().copied();
         }
         self.playback.retarget_motion(cx);
         let closed_menu = self
@@ -1246,7 +1307,10 @@ impl GuideSurface {
     }
 
     pub(super) fn playback_back(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.playback.menu.take().is_some() {
+        if let Some(menu) = self.playback.menu.take() {
+            if self.playback.fullscreen() && menu.control() != Control::More {
+                self.playback.menu = Some(PlayerMenu::More(menu.control()));
+            }
             self.arm_controls(cx);
             return true;
         }
@@ -1369,7 +1433,8 @@ impl GuideSurface {
             ScreenKey::Arrow(Direction::Down) if self.playback.control.is_some() => {}
             ScreenKey::Arrow(Direction::Up) => self.zap(ChannelDirection::Previous, repeat, cx),
             ScreenKey::Arrow(Direction::Down) => self.zap(ChannelDirection::Next, repeat, cx),
-            _ if !self.playback.controls_visible => {
+            _ if !self.playback.controls_visible || self.playback.control.is_none() => {
+                self.playback.dial = false;
                 self.playback.controls_visible = true;
                 self.playback.control = self.playback.fullscreen_actions().first().copied();
             }
@@ -1387,8 +1452,7 @@ impl GuideSurface {
                 let action = self
                     .playback
                     .control
-                    .and_then(|focus| actions.iter().copied().find(|item| item.same_slot(focus)))
-                    .or_else(|| actions.first().copied());
+                    .and_then(|focus| actions.iter().copied().find(|item| item.same_slot(focus)));
                 if let Some(action) = action {
                     self.activate_player(action, cx);
                 }
@@ -1412,14 +1476,18 @@ impl GuideSurface {
                 return;
             }
             Control::More => {
-                self.playback.menu = Some(PlayerMenu::More(0));
+                self.playback.menu = self
+                    .playback
+                    .more_actions()
+                    .first()
+                    .copied()
+                    .map(PlayerMenu::More);
                 return;
             }
             Control::ExitFullscreen => Command::ExitFullscreen,
             Control::Pause => Command::Pause,
             Control::Resume => Command::Resume,
             Control::SetMuted(_) => Command::ToggleMute,
-            Control::Volume => return,
             Control::Restart => Command::Restart,
             Control::CopyDiagnostics => {
                 self.copy_playback_diagnostics(cx);
@@ -1535,14 +1603,17 @@ impl GuideSurface {
                 }
                 self.playback.menu = None;
             }
-            (Some(PlayerMenu::More(index)), ScreenKey::Arrow(direction)) => {
-                if let Some(next) = step(Some(*index), more.len(), direction) {
-                    *index = next;
+            (Some(PlayerMenu::More(focus)), ScreenKey::Arrow(direction)) => {
+                let current = more.iter().position(|action| action.same_slot(*focus));
+                if let Some(next) = step(current, more.len(), direction) {
+                    *focus = more[next];
                 }
             }
-            (Some(PlayerMenu::More(index)), ScreenKey::Activate) => {
-                let action = more.get(*index).copied();
-                self.playback.menu = None;
+            (Some(PlayerMenu::More(focus)), ScreenKey::Activate) => {
+                let action = more.into_iter().find(|action| action.same_slot(*focus));
+                if action != Some(Control::CopyDiagnostics) {
+                    self.playback.menu = None;
+                }
                 if let Some(action) = action {
                     self.activate_player(action, cx);
                 }
@@ -1562,7 +1633,7 @@ impl GuideSurface {
         self.arm_controls(cx);
     }
 
-    /// Band controls take pointer presses directly; the band is never cached.
+    /// Playback controls take pointer presses directly.
     pub(super) fn player_pointer(&self, cx: &Context<Self>) -> Option<PlayerPointer> {
         if self.host.form_factor() == crate::FormFactor::Television {
             return None;
@@ -1604,18 +1675,26 @@ impl GuideSurface {
                 }
                 self.activate_player(action, cx);
             }
-            PlayerClick::Pick(index) => {
+            PlayerClick::Dismiss => {
+                self.playback.menu = None;
+            }
+            PlayerClick::Pick(index) | PlayerClick::Page(index) => {
+                let more = self.playback.more_actions();
                 match &mut self.playback.menu {
-                    Some(
-                        PlayerMenu::Audio(current)
-                        | PlayerMenu::Quality(current)
-                        | PlayerMenu::More(current),
-                    ) => {
-                        *current = index;
+                    Some(PlayerMenu::Audio(current) | PlayerMenu::Quality(current)) => {
+                        *current = index
+                    }
+                    Some(PlayerMenu::More(current)) => {
+                        let Some(action) = more.get(index) else {
+                            return;
+                        };
+                        *current = *action;
                     }
                     None => return,
                 }
-                self.menu_key(ScreenKey::Activate, cx);
+                if matches!(click, PlayerClick::Pick(_)) {
+                    self.menu_key(ScreenKey::Activate, cx);
+                }
             }
             PlayerClick::Volume(level) => {
                 self.send_playback(Command::SetVolume(level));
@@ -1625,11 +1704,12 @@ impl GuideSurface {
         self.arm_controls(cx);
     }
 
-    /// Pointer movement over fullscreen shows the band and restarts its idle timer.
+    /// Pointer movement over fullscreen shows the controls and restarts its idle timer.
     pub(super) fn reveal_player_controls(&mut self, cx: &mut Context<Self>) {
         if !self.playback.fullscreen() {
             return;
         }
+        self.playback.dial = false;
         if !self.playback.controls_visible {
             self.playback.controls_visible = true;
             self.playback.retarget_motion(cx);
@@ -1637,10 +1717,11 @@ impl GuideSurface {
         self.arm_controls(cx);
     }
 
-    /// A tap on a handheld's fullscreen picture shows the band, or hides it
+    /// A tap on a handheld's fullscreen picture shows the controls, or hides them
     /// while playback runs without a menu.
     pub(super) fn toggle_player_controls(&mut self, cx: &mut Context<Self>) {
-        let hides = self.playback.controls_visible
+        let hides = !self.playback.dial
+            && self.playback.controls_visible
             && self.playback.menu.is_none()
             && self.playback.stage() == PlaybackStage::Playing;
         if !self.playback.fullscreen() || !hides {
@@ -1713,7 +1794,7 @@ impl GuideSurface {
     fn fullscreen_idle_inputs(&self, cx: &gpui::App) -> FullscreenIdleInputs {
         let controls = if !self.playback.controls_visible {
             FullscreenControlsState::Hidden
-        } else if self.pointer_holds_band() {
+        } else if !self.playback.dial && self.pointer_holds_band() {
             FullscreenControlsState::HeldByPointer
         } else {
             FullscreenControlsState::Visible
@@ -1737,8 +1818,13 @@ impl GuideSurface {
     pub(super) fn arm_fullscreen_idle(&mut self, cx: &mut Context<Self>, notify: bool) {
         self.playback.idle = None;
         if fullscreen_idle_expiry(self.fullscreen_idle_inputs(cx)) != FullscreenIdleExpiry::None {
+            let delay = if self.playback.dial {
+                DIAL_IDLE
+            } else {
+                CONTROLS_IDLE
+            };
             self.playback.idle = Some(cx.spawn(async move |view, cx| {
-                cx.background_executor().timer(CONTROLS_IDLE).await;
+                cx.background_executor().timer(delay).await;
                 let _ = view.update(cx, |view, cx| {
                     match fullscreen_idle_expiry(view.fullscreen_idle_inputs(cx)) {
                         FullscreenIdleExpiry::None => {}
@@ -2114,6 +2200,172 @@ pub(super) mod tests {
         (host, window)
     }
 
+    #[test]
+    fn fullscreen_promotes_only_the_current_transport_action() {
+        let mut player = PlaybackUi {
+            state: playing_snapshot(true, TvPlaybackPhase::Playing),
+            controls_visible: true,
+            picture_in_picture_button: true,
+            ..Default::default()
+        };
+        assert_eq!(player.fullscreen_actions(), [Control::Pause, Control::More]);
+        assert_eq!(
+            player.more_actions(),
+            [
+                Control::ExitFullscreen,
+                Control::SetMuted(true),
+                Control::PictureInPicture,
+                Control::Restart,
+                Control::Stop,
+            ]
+        );
+        player.state.phase = TvPlaybackPhase::Paused(TvPauseCause::User);
+        assert_eq!(
+            player.fullscreen_actions(),
+            [Control::Resume, Control::More]
+        );
+        player.menu = Some(PlayerMenu::More(Control::Restart));
+        player.picture_in_picture_button = false;
+        player.reconcile_fullscreen_controls(false);
+        assert!(matches!(
+            player.menu,
+            Some(PlayerMenu::More(Control::Restart))
+        ));
+        player.state.phase = TvPlaybackPhase::Starting;
+        player.reconcile_fullscreen_controls(false);
+        assert_eq!(player.fullscreen_actions(), [Control::More]);
+        assert!(player.menu.is_none());
+        assert_eq!(
+            player.more_actions(),
+            [Control::ExitFullscreen, Control::Stop]
+        );
+        for can_restart in [false, true] {
+            player.state.phase = TvPlaybackPhase::Failed {
+                failure: TvPlaybackFailure::StreamInterrupted,
+                can_restart,
+            };
+            assert_eq!(
+                player.fullscreen_actions().contains(&Control::Restart),
+                can_restart
+            );
+            assert_eq!(
+                player.more_actions(),
+                [
+                    Control::ExitFullscreen,
+                    Control::CopyDiagnostics,
+                    Control::Stop
+                ]
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn an_accepted_zap_shows_the_dial_until_idle_or_explicit_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, window) = open_fullscreen_surface(cx);
+        window
+            .update(cx, |view, _, cx| {
+                let mut paused =
+                    playing_snapshot(true, TvPlaybackPhase::Paused(TvPauseCause::User));
+                view.playback_update(paused.clone(), cx);
+                view.player_key(ScreenKey::Activate, false, cx);
+                assert_eq!(view.playback.control, Some(Control::Resume));
+                paused.pending_zap = paused.selected.clone();
+                view.playback_update(paused, cx);
+                assert_eq!(view.playback.control, None);
+                view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+                assert!(view.playback.controls_visible && view.playback.dial);
+                assert!(view.playback.roll.is_none());
+            })
+            .unwrap();
+        cx.background_executor.advance_clock(DIAL_IDLE);
+        window
+            .update(cx, |view, _, cx| {
+                assert!(!view.playback.controls_visible);
+                view.playback_update(playing_snapshot(true, TvPlaybackPhase::Starting), cx);
+                assert!(view.playback.controls_visible && !view.playback.dial);
+                let mut tuning = playing_snapshot(
+                    true,
+                    TvPlaybackPhase::Failed {
+                        failure: TvPlaybackFailure::StreamInterrupted,
+                        can_restart: true,
+                    },
+                );
+                view.playback_update(tuning.clone(), cx);
+                assert_eq!(view.playback.control, Some(Control::Restart));
+                tuning.pending_zap = tuning.selected.clone();
+                view.playback_update(tuning, cx);
+                assert!(view.playback.dial && view.playback.control.is_none());
+                view.player_key(ScreenKey::Activate, false, cx);
+                assert!(!view.playback.dial && view.playback.menu.is_none());
+                assert_eq!(view.playback.control, Some(Control::More));
+                view.playback_update(playing_snapshot(true, TvPlaybackPhase::Playing), cx);
+                view.player_key(ScreenKey::Activate, false, cx);
+                view.player_key(ScreenKey::Arrow(Direction::Down), false, cx);
+                assert!(matches!(
+                    view.playback.menu,
+                    Some(PlayerMenu::More(Control::SetMuted(true)))
+                ));
+            })
+            .unwrap();
+        cx.background_executor.advance_clock(CONTROLS_IDLE);
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.playback.controls_visible);
+                assert!(view.playback_back(cx));
+                assert!(view.playback.menu.is_none());
+                assert_eq!(view.playback.control, Some(Control::More));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn desktop_volume_presses_stay_on_the_slider(cx: &mut TestAppContext) {
+        struct PlayerMenuView(PlayerPointer);
+        impl gpui::Render for PlayerMenuView {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let player = PlaybackUi {
+                    state: playing_snapshot(true, TvPlaybackPhase::Playing),
+                    menu: Some(PlayerMenu::More(Control::ExitFullscreen)),
+                    ..Default::default()
+                };
+                let layout = guide_view::Layout::new(
+                    guide_view::Profile::select(FormFactor::Desktop, (1920., 1080.), None),
+                    gpui::size(px(1920.), px(1080.)),
+                );
+                let minute =
+                    guide_view::MinuteFrame::new(Utc::now().fixed_offset(), None, false, window);
+                player
+                    .overlay(minute, true, Duration::ZERO, false, |overlay| {
+                        player.menu_panel(layout, overlay, Some(&self.0)).unwrap()
+                    })
+                    .unwrap()
+            }
+        }
+        let clicks = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let received = clicks.clone();
+        let (_, events) = cx.add_window_view(|_, _| {
+            PlayerMenuView(Rc::new(move |click, _, _| {
+                received.borrow_mut().push(click)
+            }))
+        });
+        // The wide desktop uses 0.75 pixels per unit. Test the track, the outer half
+        // of the full volume thumb and finally the separate Mute label.
+        for x in [725., 800., 480.] {
+            let at = point(px(x), px(249.));
+            events.simulate_mouse_move(at, None, Modifiers::default());
+            events.simulate_click(at, Modifiers::default());
+        }
+        assert_eq!(
+            *clicks.borrow(),
+            [
+                PlayerClick::Volume(0.5),
+                PlayerClick::Volume(1.),
+                PlayerClick::Pick(1)
+            ]
+        );
+    }
+
     #[gpui::test]
     fn entering_fullscreen_hides_idle_cursor_at_timeout(cx: &mut TestAppContext) {
         let (host, window) = open_fullscreen_surface(cx);
@@ -2177,15 +2429,20 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn tall_window_keeps_picture_input_above_the_compact_band(cx: &mut TestAppContext) {
+    fn tall_window_places_controls_just_below_the_picture(cx: &mut TestAppContext) {
         let (_, window) = open_fullscreen_surface(cx);
         cx.simulate_window_resize(window.into(), gpui::size(px(1778.), px(2000.)));
         window
             .update(cx, |view, window, cx| {
-                for (y, expected) in [(1600., HitTarget::Picture), (1950., HitTarget::Band)] {
+                for (x, y, expected) in [
+                    (800., 1450., HitTarget::Picture),
+                    (800., 1600., HitTarget::Band),
+                    (1200., 1600., HitTarget::Picture),
+                    (800., 1950., HitTarget::Picture),
+                ] {
                     view.mouse_move(
                         &MouseMoveEvent {
-                            position: point(px(800.), px(y)),
+                            position: point(px(x), px(y)),
                             pressed_button: None,
                             modifiers: Modifiers::default(),
                         },
@@ -2203,13 +2460,12 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
     ) {
         let (host, window) = open_fullscreen_surface(cx);
-
+        cx.simulate_window_resize(window.into(), gpui::size(px(1920.), px(1080.)));
         window
             .update(cx, |view, window, cx| {
-                let size = window.viewport_size();
                 view.mouse_move(
                     &MouseMoveEvent {
-                        position: point(size.width * 0.5, size.height - px(12.)),
+                        position: point(px(200.), px(90.)),
                         pressed_button: None,
                         modifiers: Modifiers::default(),
                     },

@@ -251,7 +251,6 @@ impl GuideSurface {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut playback = PlaybackUi::default();
-        playback.volume_slider = host.form_factor() == FormFactor::Desktop;
         playback.picture_in_picture_button =
             host.form_factor() == FormFactor::Handheld && host.supports_picture_in_picture();
 
