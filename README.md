@@ -13,17 +13,19 @@
   <a href="#build-and-explore">Build and explore</a>
 </p>
 
-![Sparrow browsing a live TV guide with Wild North playing in the corner, jumping between channel groups and returning to the first channel](docs/images/guide-navigation.gif)
+![A fox bounds through snow as the viewer switches between channel groups in Sparrow’s live TV guide](docs/images/guide-navigation.gif)
 
-**10,000 channels. 40,000 programmes.** In nine seconds, the Guide jumps from channel 1 to 3,001 to 9,001 and back while *Wild North* keeps playing.
+**10,000 channels. 40,000 programmes.** Watch the Guide jump from channel 1 to 3,001 to 9,001 and back while *Wild North* keeps playing.
 
-Recorded at **1× speed** on a 1080p Android TV emulator using scripted D-pad presses. The guide was already loaded. Each fictional channel has its own icon. The local test stream plays an AI-generated still of a fox. [Open a high-resolution screenshot](docs/images/guide.webp).
+This ten-second demo was recorded at **1× speed** on a 1080p Android TV emulator with scripted D-pad presses. The guide was loaded and all 10,000 channel icons were cached before recording. The player is streaming an original Blender animation from a local server.
+
+[View the Guide in high resolution](docs/images/guide.webp) · [See the fullscreen player](docs/images/fullscreen.webp)
 
 ## Find something worth watching
 
 **Catch the start.** The **Now** grid shows what’s on, how far along it is and what comes next. Switch to **Timeline** to see whether the film ends before kick-off. Search by programme or channel name, or hide whole groups you never watch.
 
-**Keep your place.** Bring the match back into the Guide while you look around. In fullscreen, [Pause and More sit in the corner](docs/images/fullscreen.webp), leaving the bottom-right scoreboard clear. Older Android devices using OpenGL get a slim control strip. Change channels and a dial briefly shows the neighbouring stations.
+**Keep your place.** Bring the match back into the Guide while you look around. In fullscreen, **Pause** and **More** sit in the corner, leaving the bottom-right scoreboard clear. Older Android devices using OpenGL get a slim control strip. Change channels and a dial briefly shows the neighbouring stations.
 
 **Take it with you.** On a phone, watch in portrait with the schedule underneath the picture, rotate for fullscreen or use picture in picture on supported devices. Switch audio tracks or choose a different quality when your source offers them.
 
@@ -31,6 +33,8 @@ Recorded at **1× speed** on a 1080p Android TV emulator using scripted D-pad pr
   <img src="docs/images/timeline.webp" width="76%" alt="TV timeline comparing the current and upcoming programmes across seven channels while Wild North plays">
   <img src="docs/images/phone.webp" width="19.25%" alt="Android phone in portrait showing Wild North, playback controls and the next three programmes">
 </p>
+
+*The screenshots use fictional channels and an AI-generated wildlife still.*
 
 ## Get started
 
