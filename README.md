@@ -1,0 +1,80 @@
+<p align="center">
+  <img src="release/icons/sparrow-desktop.png" width="92" alt="">
+</p>
+<h1 align="center">Sparrow TV</h1>
+<p align="center">
+  <strong>A fast, native live TV guide for Android TV, Android phones and Linux.</strong><br>
+  Browse your whole M3U playlist without missing a minute of the match.
+</p>
+<p align="center">
+  <a href="https://github.com/ponbac/sparrow-tv/releases/latest"><strong>Download Sparrow</strong></a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="#build-and-explore">Build and explore</a>
+</p>
+
+![Sparrow browsing a live TV guide with Wild North playing in the corner, jumping between channel groups and returning to the first channel](docs/images/guide-navigation.gif)
+
+**10,000 channels. 40,000 programmes.** In nine seconds, the Guide jumps from channel 1 to 3,001 to 9,001 and back while *Wild North* keeps playing.
+
+Recorded at **1× speed** on a 1080p Android TV emulator using scripted D-pad presses. The guide was already loaded. Each fictional channel has its own icon. The local test stream plays an AI-generated still of a fox. [Open a high-resolution screenshot](docs/images/guide.webp).
+
+## Find something worth watching
+
+**Catch the start.** The **Now** grid shows what’s on, how far along it is and what comes next. Switch to **Timeline** to see whether the film ends before kick-off. Search by programme or channel name, or hide whole groups you never watch.
+
+**Keep your place.** Bring the match back into the Guide while you look around. In fullscreen, [Pause and More sit in the corner](docs/images/fullscreen.webp), leaving the bottom-right scoreboard clear. Older Android devices using OpenGL get a slim control strip. Change channels and a dial briefly shows the neighbouring stations.
+
+**Take it with you.** On a phone, watch in portrait with the schedule underneath the picture, rotate for fullscreen or use picture in picture on supported devices. Switch audio tracks or choose a different quality when your source offers them.
+
+<p align="center">
+  <img src="docs/images/timeline.webp" width="76%" alt="TV timeline comparing the current and upcoming programmes across seven channels while Wild North plays">
+  <img src="docs/images/phone.webp" width="19.25%" alt="Android phone in portrait showing Wild North, playback controls and the next three programmes">
+</p>
+
+## Get started
+
+Download the [latest release](https://github.com/ponbac/sparrow-tv/releases/latest). Sparrow is a player. You supply the channels and any subscription they require.
+
+| Device | What to install |
+| --- | --- |
+| Android TV, NVIDIA Shield or Android phone | Install the universal APK on Android 8.0 or later. |
+| Linux on x86-64 | Download the AppImage, make it executable in the file’s properties and open it. |
+
+1. Paste your provider’s **M3U** address and choose **Next**.
+2. Enter an **XMLTV** address for programme times and descriptions and select **Load channels**. Alternatively, choose **Skip for now** and add it later under **Sources**.
+3. Choose **Open the guide** and select a channel to start watching.
+
+Keep your playlist link private. It can contain your account credentials.
+
+## Controls
+
+| Input | Browse | Watch |
+| --- | --- | --- |
+| **TV remote** | Move with the D-pad. Press OK to tune, then OK again on the same channel for fullscreen. | Press OK to show controls. With no button focused, Up and Down change channels. Back closes a menu or returns to the Guide. |
+| **Keyboard** | Use arrows and Enter. Press `/` to search or Page Up and Page Down to move a screen at a time. | `F` fullscreen · `Space` pause or resume · `M` mute · `G` Guide |
+| **Touch** | Tap a channel. Switch between Watch and Guide to browse during playback. | Tap the picture for controls. Open **More** for stream options. |
+
+When you resume a paused channel, you rejoin the live broadcast. **Restart stream** reconnects to the channel.
+
+## Why the guide feels fast
+
+The installed apps keep a local copy of the channel list and schedule. Search runs against that copy, and the Guide loads channels in pages. If a refresh fails, you can still browse the last saved listings. Live playback still needs a working stream.
+
+Moving the highlight leaves the current stream alone. When you change channels rapidly, Sparrow waits briefly for you to settle on one before opening it. That way, scrolling past ten stations doesn’t start ten streams.
+
+## Build and explore
+
+The installed apps share a [Rust catalogue](crates/sparrow-core) and a [GPUI guide](crates/sparrow-guide-ui). Linux uses [libmpv](crates/sparrow-mpv-player) for playback. Android uses [Media3](app/android-playback). The repository also contains a [web client](app) and [server](crates/sparrow-server).
+
+For a local demo on Linux, use the [pinned tools](mise.toml), the [Rust toolchain](rust-toolchain.toml) and the [Linux build dependencies](.github/workflows/ci.yml). With Python 3 and FFmpeg installed, run these in separate terminals from the repository root.
+
+```sh
+python3 scripts/debug/shield-fixture.py
+```
+
+```sh
+just run-desktop --fixture
+```
+
+The bundled demo uses a small generated lineup and a temporary data directory. For Android, follow the [TV emulator setup](app/src-shield/android/README.md) or the [phone setup](docs/debug/android-mobile-review.md). Run `just check` for the Rust and app checks.
