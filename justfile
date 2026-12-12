@@ -1,6 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-check: check-rust check-app
+# Everything, for local use. `ci` leaves out the Hub: it has its own CI job and is not
+# part of the release artifacts.
+check: check-rust check-app check-hub
 
 check-rust: check-rust-lint check-rust-test
 
@@ -35,6 +37,16 @@ check-app:
     bun scripts/check-doc-references.ts
     cd app && bun run build
 
+# Sparrow Hub Worker: generated runtime types, typecheck, lint, and tests against a local D1.
+# `mise exec` in hub/ puts hub/mise.toml's Node first on PATH, with or without mise shims.
+# It installs only that Node; auto-install is off so it never fetches the other root tools.
+check-hub:
+    cd hub && mise install node
+    cd hub && MISE_EXEC_AUTO_INSTALL=false mise exec -- bun install --frozen-lockfile
+    cd hub && MISE_EXEC_AUTO_INSTALL=false WRANGLER_SEND_METRICS=false mise exec -- bun run typecheck
+    cd hub && MISE_EXEC_AUTO_INSTALL=false mise exec -- bun run lint
+    cd hub && MISE_EXEC_AUTO_INSTALL=false mise exec -- bun run test
+
 [positional-arguments]
 run-desktop *args:
     cargo run --locked --package sparrow-desktop -- "$@"
@@ -48,7 +60,7 @@ build-desktop:
 agent *args:
     bun scripts/agent-control/cli.ts "$@"
 
-ci: check release-contract-check hosted-shell-check
+ci: check-rust check-app release-contract-check hosted-shell-check
 
 release-contract-check:
     cd app && bun run release:contract static-check

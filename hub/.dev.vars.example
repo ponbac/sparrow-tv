@@ -1,0 +1,7 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit .dev.vars.
+# Comma-separated lowercase SHA-256 hex digests of the accepted device tokens.
+# Create one with: printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1
+HUB_TOKEN_DIGESTS=replace-with-sha256-hex-of-a-device-token
+# Optional. Left out, no model call is made and every uncached Event comes back
+# "pending". Uncomment only with a real key: listing text is then sent to the gateway.
+# AI_GATEWAY_API_KEY=

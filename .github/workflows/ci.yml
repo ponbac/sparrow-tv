@@ -105,3 +105,25 @@ jobs:
           just check-app
           just release-contract-check
           just hosted-shell-check
+
+  hub:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned repository tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          version: 2026.8.12
+          sha256: f2092b1e67f0abc8803d3be120dd2bc5b656dd99680ba3159f710e149da10d05
+          cache: false
+          # hub/mise.toml adds the Node pin on top of the root tools.
+          working_directory: hub
+          install_args: bun just node
+
+      - name: Run Hub checks
+        run: just check-hub

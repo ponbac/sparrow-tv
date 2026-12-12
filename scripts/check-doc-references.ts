@@ -2,7 +2,8 @@
 /**
  * Fails when a tracked Markdown file points at something that does not exist:
  * a relative link target, a backticked repo path, a `just <recipe>`, or a
- * `bun run <script>` from app/package.json. Run from anywhere inside the repo.
+ * `bun run <script>` from the package.json in the doc's own directory, or
+ * app/package.json when there is none. Run from anywhere inside the repo.
  *
  * Every rule prefers skipping a token over reporting a false positive.
  */
@@ -27,12 +28,19 @@ export type Repo = {
   /** Every directory that contains a tracked file, repo-relative, without a trailing slash. */
   directories: ReadonlySet<string>;
   recipes: ReadonlySet<string>;
-  bunScripts: ReadonlySet<string>;
+  /** Script names of each tracked package.json, keyed by its repo-relative path. */
+  packageScripts: ReadonlyMap<string, ReadonlySet<string>>;
   /** True when git ignores the path, so it names build output rather than a source file. */
   isIgnored: (path: string) => boolean;
 };
 
-export type Failure = { file: string; line: number; reference: Reference };
+export type Failure = {
+  file: string;
+  line: number;
+  reference: Reference;
+  /** The package.json the doc's `bun run` scripts resolve against. */
+  packageJson: string;
+};
 
 export const FIX_INSTRUCTION =
   "fix the reference, or delete the sentence if the thing it described is gone";
@@ -40,7 +48,7 @@ export const FIX_INSTRUCTION =
 export function createRepo(
   trackedFiles: readonly string[],
   recipes: Iterable<string>,
-  bunScripts: Iterable<string>,
+  packageScripts: Readonly<Record<string, Iterable<string>>>,
   isIgnored: (path: string) => boolean = () => false,
 ): Repo {
   const directories = new Set<string>();
@@ -55,7 +63,9 @@ export function createRepo(
     files: new Set(trackedFiles),
     directories,
     recipes: new Set(recipes),
-    bunScripts: new Set(bunScripts),
+    packageScripts: new Map(
+      Object.entries(packageScripts).map(([path, scripts]) => [path, new Set(scripts)]),
+    ),
     isIgnored,
   };
 }
@@ -207,16 +217,25 @@ export function resolveLink(repo: Repo, docFile: string, target: string): boolea
   return pathExists(repo, posix.join(posix.dirname(docFile), path));
 }
 
+const DEFAULT_PACKAGE_JSON = "app/package.json";
+
+/** The package.json in the doc's own directory when there is one, else app/package.json. */
+export function packageJsonFor(repo: Repo, docFile: string): string {
+  const own = posix.join(posix.dirname(docFile), "package.json");
+  return repo.packageScripts.has(own) ? own : DEFAULT_PACKAGE_JSON;
+}
+
 export function checkDocument(repo: Repo, docFile: string, markdown: string): Failure[] {
+  const packageJson = packageJsonFor(repo, docFile);
   const failures: Failure[] = [];
   for (const reference of extractReferences(markdown)) {
-    if (!isBroken(repo, docFile, reference)) continue;
-    failures.push({ file: docFile, line: reference.line, reference });
+    if (!isBroken(repo, docFile, packageJson, reference)) continue;
+    failures.push({ file: docFile, line: reference.line, reference, packageJson });
   }
   return failures;
 }
 
-function isBroken(repo: Repo, docFile: string, reference: Reference): boolean {
+function isBroken(repo: Repo, docFile: string, packageJson: string, reference: Reference): boolean {
   switch (reference.kind) {
     case "link":
       return !resolveLink(repo, docFile, reference.target);
@@ -227,7 +246,7 @@ function isBroken(repo: Repo, docFile: string, reference: Reference): boolean {
     case "just":
       return !repo.recipes.has(reference.target);
     case "bun-run":
-      return !repo.bunScripts.has(reference.target);
+      return !repo.packageScripts.get(packageJson)?.has(reference.target);
   }
 }
 
@@ -237,7 +256,7 @@ export function formatFailure(failure: Failure): string {
     link: "link target does not exist",
     path: "path does not exist",
     just: `\`just ${reference.target}\` is not a recipe in justfile`,
-    "bun-run": `\`bun run ${reference.target}\` is not a script in app/package.json`,
+    "bun-run": `\`bun run ${reference.target}\` is not a script in ${failure.packageJson}`,
   }[reference.kind];
   return `${failure.file}:${failure.line}: ${what}: ${reference.text}\n  -> ${FIX_INSTRUCTION}`;
 }
@@ -253,12 +272,19 @@ function run(command: string, args: string[], cwd: string): string {
 function loadRepo(root: string): Repo {
   const tracked = run("git", ["ls-files", "-z"], root).split("\0").filter(Boolean);
   const recipes = run("just", ["--summary"], root).trim().split(/\s+/).filter(Boolean);
-  const packageJson = JSON.parse(readFileSync(`${root}/app/package.json`, "utf8")) as {
-    scripts?: Record<string, string>;
-  };
+  const packageScripts = Object.fromEntries(
+    tracked
+      .filter((file) => posix.basename(file) === "package.json")
+      .map((file) => {
+        const packageJson = JSON.parse(readFileSync(`${root}/${file}`, "utf8")) as {
+          scripts?: Record<string, string>;
+        };
+        return [file, Object.keys(packageJson.scripts ?? {})];
+      }),
+  );
   const isIgnored = (path: string) =>
     spawnSync("git", ["check-ignore", "--quiet", "--no-index", "--", path], { cwd: root }).status === 0;
-  return createRepo(tracked, recipes, Object.keys(packageJson.scripts ?? {}), isIgnored);
+  return createRepo(tracked, recipes, packageScripts, isIgnored);
 }
 
 function main(): number {
