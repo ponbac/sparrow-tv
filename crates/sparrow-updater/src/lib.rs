@@ -1,4 +1,4 @@
-//! GitHub Releases update discovery and SHA-256 verified downloads for installed Sparrow apps.
+//! GitHub Releases update discovery and SHA-256 verified downloads for installed Zippa apps.
 //!
 //! Trust rests on HTTPS to GitHub plus the release's `SHA256SUMS`; Android
 //! adds the platform's signing-key and `versionCode` checks. There is no

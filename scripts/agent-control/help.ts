@@ -88,7 +88,7 @@ function table(rows: Record<string, string>): string {
     .join("\n");
 }
 
-export const USAGE = `Drive a running Sparrow desktop on Linux over Agent Control, a local Unix
+export const USAGE = `Drive a running Zippa desktop on Linux over Agent Control, a local Unix
 socket. Search the Channel Catalog, tune a Channel and read playback
 diagnostics instead of clicking the window.
 
@@ -180,5 +180,5 @@ Triage:
   Restart loop: phase keeps returning to recovering and recoveryCount rises.
   Frozen picture: phase stays playing while presentedFrames stays flat.
   Sound: moving video does not prove audio. Check muted and volumePercent in
-  controls, then listen to or record Sparrow's own audio output. A recording
+  controls, then listen to or record Zippa's own audio output. A recording
   of the whole desktop can capture another application's sound.`;

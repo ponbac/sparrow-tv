@@ -215,7 +215,7 @@ pub(crate) fn idle_band(layout: Layout) -> Option<Div> {
                         layout
                             .text(SAIRA_TITLE, 30., 36., 700.)
                             .text_color(rgb(TEXT))
-                            .child("Sparrow"),
+                            .child("Zippa"),
                     ),
             )
             .child(

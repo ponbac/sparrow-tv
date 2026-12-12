@@ -9,7 +9,7 @@ export class ClientQueryError extends Error {
   readonly clientError: ClientError;
 
   constructor(clientError: ClientError) {
-    super("The Sparrow query did not return usable data.");
+    super("The Zippa query did not return usable data.");
     this.name = "ClientQueryError";
     this.clientError = clientError;
   }

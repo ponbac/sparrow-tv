@@ -43,7 +43,7 @@ pub(super) fn run() -> Result<(), &'static str> {
             return Ok(());
         }
         Some("--version" | "-V") => {
-            println!("Sparrow {}", updater::product_version());
+            println!("Zippa {}", updater::product_version());
             return Ok(());
         }
         Some("--data-dir") => args.next().map(PathBuf::from).ok_or(USAGE)?,
@@ -98,7 +98,7 @@ pub(super) fn run() -> Result<(), &'static str> {
         let id = host.id();
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("Sparrow TV".into()),
+                title: Some("Zippa".into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -229,7 +229,7 @@ pub(super) fn run() -> Result<(), &'static str> {
         });
         if shutdown.is_err() {
             // Dropping the runtime can wait for the same stalled teardown.
-            eprintln!("Sparrow TV shutdown timed out.");
+            eprintln!("Zippa shutdown timed out.");
             std::process::exit(1);
         }
     }
@@ -240,7 +240,7 @@ pub(super) fn run() -> Result<(), &'static str> {
     opened
         .get()
         .then_some(())
-        .ok_or("Couldn’t open the Sparrow TV window.")
+        .ok_or("Couldn’t open the Zippa window.")
 }
 
 fn default_data_dir() -> Result<PathBuf, &'static str> {

@@ -324,7 +324,7 @@ describe("personal release acceptance", () => {
       ),
     ).toEqual({
       ok: false,
-      reason: "key continuity must start from an older stable Sparrow version",
+      reason: "key continuity must start from an older stable Zippa version",
     });
     expect(
       verifyKeyContinuityEvidence(
@@ -400,7 +400,7 @@ describe("personal release acceptance", () => {
       }),
     ).toEqual({
       ok: false,
-      reason: "the installed Sparrow package metadata is ambiguous",
+      reason: "the installed Zippa package metadata is ambiguous",
     });
   });
 

@@ -31,7 +31,7 @@ export function playerPresentation(state: PlayerState): {
       return {
         status: "Tuning",
         title: "Opening the live signal",
-        detail: "Sparrow is connecting this channel.",
+        detail: "Zippa is connecting this channel.",
       };
     case "playing":
       return {
@@ -49,13 +49,13 @@ export function playerPresentation(state: PlayerState): {
       return {
         status: "Reconnecting",
         title: `Recovery attempt ${state.attempt}`,
-        detail: "The prior request is released before Sparrow reconnects.",
+        detail: "The prior request is released before Zippa reconnects.",
       };
     case "stopping":
       return {
         status: "Stopping",
         title: "Closing the player",
-        detail: "Sparrow is confirming final resource cleanup.",
+        detail: "Zippa is confirming final resource cleanup.",
       };
     case "failed":
       return failurePresentation(state.failure, state.retryable);
@@ -111,7 +111,7 @@ function failurePresentation(
       return {
         status: "Access needed",
         title: "Playback needs authentication",
-        detail: "Authenticate with this Sparrow deployment, then try the signal again.",
+        detail: "Authenticate with this Zippa deployment, then try the signal again.",
       };
     case "channel-not-found":
       return {
@@ -161,7 +161,7 @@ function failurePresentation(
       return {
         status: "Player missing",
         title: "This browser cannot play MPEG-TS",
-        detail: "Open Sparrow in a browser with Media Source live playback support.",
+        detail: "Open Zippa in a browser with Media Source live playback support.",
       };
   }
 }

@@ -26,7 +26,7 @@ export const ANDROID_MIN_SDK = 26;
 export const PRE_CUTOVER_ANDROID_MIN_SDK = 24;
 /** The Android API targeted by the release contract. */
 export const ANDROID_TARGET_SDK = 36;
-/** The complete ABI set required in Sparrow's one universal APK. */
+/** The complete ABI set required in Zippa's one universal APK. */
 export const ANDROID_ABIS = [
   "arm64-v8a",
   "armeabi-v7a",
@@ -425,7 +425,7 @@ export function parseApkBadging(
     targetSdkLine === undefined ||
     nativeCodeLine === undefined
   ) {
-    return reject("aapt2 did not report the complete Sparrow package identity");
+    return reject("aapt2 did not report the complete Zippa package identity");
   }
   const applicationId = quotedAttribute(packageLine, "name");
   const versionCodeText = quotedAttribute(packageLine, "versionCode");
@@ -812,7 +812,7 @@ export function formatWorkflowRunArtifactsEndpoint(
 /** Renders the candidate's hashes and device checklist shown in the candidate job summary. */
 export function formatAcceptanceManifest(manifest: CandidateManifest): string {
   return (
-    `# Sparrow ${manifest.version} candidate acceptance\n\n` +
+    `# Zippa ${manifest.version} candidate acceptance\n\n` +
     `Tag: \`${manifest.tag}\`  \nCommit: \`${manifest.commit}\`  \n` +
     `Workflow run: \`${manifest.workflowRunId}\` (attempt ${manifest.workflowRunAttempt})\n\n` +
     `- AppImage: \`${manifest.artifacts.appImage.name}\` — \`${manifest.artifacts.appImage.sha256}\`\n` +
@@ -830,7 +830,7 @@ export function formatAcceptanceManifest(manifest: CandidateManifest): string {
     `- [ ] Restore the downloaded AppImage executable bit without changing its bytes\n` +
     `- [ ] Startup, version, and catalog behavior\n` +
     `- [ ] Pause/resume, stop/restart, fullscreen, volume/mute, recovery and resource release\n` +
-    `- [ ] Primary Linux mpv A/V, controls/fullscreen, Channel switching, any applicable direct mpv Audio Track choice (not Sparrow-persisted), one provider connection, and process/socket cleanup\n\n` +
+    `- [ ] Primary Linux mpv A/V, controls/fullscreen, Channel switching, any applicable direct mpv Audio Track choice (not Zippa-persisted), one provider connection, and process/socket cleanup\n\n` +
     `## Physical Android\n\n` +
     `- [ ] Signature/package values above match the installed universal APK\n` +
     `- [ ] Clean install or upgrade, startup/catalog, primary A/V and Audio Track behavior\n` +

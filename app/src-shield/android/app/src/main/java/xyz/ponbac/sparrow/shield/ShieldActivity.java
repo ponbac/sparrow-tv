@@ -342,7 +342,7 @@ public final class ShieldActivity extends Activity implements SurfaceHolder.Call
         try {
             ClipboardManager clipboard = getSystemService(ClipboardManager.class);
             if (clipboard != null) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("Sparrow diagnostics", text));
+                clipboard.setPrimaryClip(ClipData.newPlainText("Zippa diagnostics", text));
                 return true;
             }
         } catch (RuntimeException unavailable) {

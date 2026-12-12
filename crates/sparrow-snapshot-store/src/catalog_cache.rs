@@ -260,8 +260,8 @@ impl CatalogCache {
 ///
 /// Safety boundary:
 /// - `catalog-cache-v1` resides inside app-private `0700` storage owned by one
-///   installed Sparrow instance via `InstanceLock`.
-/// - Sparrow never opens `catalog-cache-v1` for writing or truncates it in
+///   installed Zippa instance via `InstanceLock`.
+/// - Zippa never opens `catalog-cache-v1` for writing or truncates it in
 ///   place; replacements always write to a unique exclusively created temporary
 ///   file, `sync_all()`, and atomically `rename()` over the destination, keeping
 ///   any previously mapped inode immutable until every `Mmap` is dropped.
@@ -273,7 +273,7 @@ fn map_readonly_file(file: &File, len: usize) -> Option<Mmap> {
         return None;
     }
     // SAFETY: `file` is a verified regular file inside private storage that
-    // Sparrow never modifies or truncates in place after atomic publication,
+    // Zippa never modifies or truncates in place after atomic publication,
     // and `len` matches its verified byte length.
     let mmap = unsafe { MmapOptions::new().len(len).map(file).ok()? };
     (mmap.len() == len).then_some(mmap)

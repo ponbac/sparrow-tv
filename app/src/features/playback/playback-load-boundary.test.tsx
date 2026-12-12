@@ -43,7 +43,7 @@ describe("PlaybackLoadBoundary", () => {
 
     await user.click(screen.getByRole("button", { name: "Close player" }));
     expect(stop).toHaveBeenCalledOnce();
-    await user.click(screen.getByRole("button", { name: "Reload Sparrow" }));
+    await user.click(screen.getByRole("button", { name: "Reload Zippa" }));
     expect(reload).toHaveBeenCalledOnce();
     expect(document.body.textContent).not.toContain("private chunk diagnostic");
   });

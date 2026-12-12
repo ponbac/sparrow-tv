@@ -180,7 +180,7 @@ fn is_loopback_host(url: &Url) -> bool {
     }
 }
 
-/// Anonymous HTTPS client for checking and downloading official Sparrow releases.
+/// Anonymous HTTPS client for checking and downloading official Zippa releases.
 #[derive(Clone)]
 pub struct UpdateClient {
     client: Client,

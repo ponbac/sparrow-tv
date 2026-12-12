@@ -579,6 +579,6 @@ function guideErrorCopy(error: ClientError): string {
     case "playback-failed":
     case "service-unavailable":
     case "transport":
-      return "Sparrow could not reach the guide.";
+      return "Zippa could not reach the guide.";
   }
 }

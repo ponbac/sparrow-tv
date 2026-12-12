@@ -37,10 +37,10 @@ repositories {
 val product = JsonSlurper().parse(rootProject.file("../../package.json")) as Map<*, *>
 val productVersion = product["version"] as String
 require(Regex("(0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})").matches(productVersion)) {
-    "app/package.json must contain a stable Sparrow version"
+    "app/package.json must contain a stable Zippa version"
 }
 val (major, minor, patch) = productVersion.split('.').map(String::toInt)
-require(major + minor + patch > 0) { "Sparrow version must be greater than 0.0.0" }
+require(major + minor + patch > 0) { "Zippa version must be greater than 0.0.0" }
 
 val toolchain = JsonSlurper().parse(rootProject.file("../../../release/toolchain.json")) as Map<*, *>
 val androidToolchain = toolchain["android"] as Map<*, *>
@@ -60,7 +60,6 @@ val hasCompleteReleaseSigning = releaseSigningValues.values.all { !it.isNullOrBl
 val guideAssetsDir = layout.buildDirectory.dir("generated/guide-assets")
 val stageGuideAssets = tasks.register<Sync>("stageGuideAssets") {
     val guideAssets = rootProject.file("../../../crates/sparrow-shield/assets")
-    from(guideAssets.resolve("fonts/sparrow-guide-80-700.ttf"))
     from(guideAssets.resolve("fonts/OFL-Saira.txt")) { into("licenses") }
     from(guideAssets.resolve("icons/LICENSE-Lucide.txt")) { into("licenses") }
     into(guideAssetsDir)
@@ -78,7 +77,7 @@ android {
         targetSdk = androidToolchain["targetSdk"] as Int
         versionCode = major * 1_000_000 + minor * 1_000 + patch
         versionName = productVersion
-        manifestPlaceholders["appLabel"] = "Sparrow"
+        manifestPlaceholders["appLabel"] = "Zippa"
         manifestPlaceholders["fixtureCommandsEnabled"] = false
     }
 
@@ -96,7 +95,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".shield"
-            manifestPlaceholders["appLabel"] = "Sparrow Shield (Dev)"
+            manifestPlaceholders["appLabel"] = "Zippa Shield (Dev)"
             manifestPlaceholders["fixtureCommandsEnabled"] =
                 providers.environmentVariable("SPARROW_SHIELD_FIXTURE").orNull == "1"
             ndk { abiFilters += debugAbi }
@@ -114,6 +113,7 @@ android {
     sourceSets.named("main") {
         java.srcDir(rootProject.file("../../android-playback/src/main/java"))
         assets.srcDir(guideAssetsDir)
+        res.srcDir(rootProject.file("../../../crates/sparrow-shield/assets/brand"))
         jniLibs.setSrcDirs(nativeLibraries.orNull?.let(::listOf).orEmpty())
     }
     sourceSets.named("test") {
@@ -126,7 +126,7 @@ androidComponents {
         val versionOverride = providers.environmentVariable("SPARROW_SHIELD_VERSION_OVERRIDE").orNull
         if (!versionOverride.isNullOrBlank()) {
             require(Regex("(0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})").matches(versionOverride)) {
-                "SPARROW_SHIELD_VERSION_OVERRIDE must be a valid Sparrow SemVer"
+                "SPARROW_SHIELD_VERSION_OVERRIDE must be a valid Zippa SemVer"
             }
             val (oMajor, oMinor, oPatch) = versionOverride.split('.').map(String::toInt)
             require(oMajor + oMinor + oPatch > 0) { "Override version must be greater than 0.0.0" }

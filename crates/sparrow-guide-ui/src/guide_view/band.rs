@@ -308,7 +308,7 @@ fn poster(
                 .flex_col()
                 .justify_end()
                 .gap(layout.px(4.))
-                .child(layout.text(SAIRA_TITLE, 36., 52., 700.).child("Sparrow")),
+                .child(layout.text(SAIRA_TITLE, 36., 52., 700.).child("Zippa")),
         );
     };
     poster

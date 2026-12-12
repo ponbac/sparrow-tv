@@ -847,7 +847,7 @@ async function verifyAppImageFile(
     }
     const desktop = await readFile(desktopFiles[0] ?? "", "utf8");
     if (
-      !/^Name=Sparrow$/mu.test(desktop) ||
+      !/^Name=Zippa$/mu.test(desktop) ||
       !desktop.split("\n").includes(`X-Sparrow-Version=${version.text}`) ||
       !desktop.split("\n").includes(`Icon=${LINUX_EXECUTABLE_NAME}`) ||
       !new RegExp(`^Exec=${LINUX_EXECUTABLE_NAME}(?:\\s.*)?$`, "mu").test(
@@ -855,7 +855,7 @@ async function verifyAppImageFile(
       )
     ) {
       throw new ContractFailure(
-        "the AppImage desktop identity does not match Sparrow",
+        "the AppImage desktop identity does not match Zippa",
       );
     }
     const contract = await readAppImageReleaseContract();
@@ -890,7 +890,7 @@ async function smokeAppImage(
       cwd: privateRoot,
       timeout: 60_000,
     });
-    // AppRun execs Sparrow directly, so the smoke check can stop and reap it.
+    // AppRun execs Zippa directly, so the smoke check can stop and reap it.
     const child = spawn(join(privateRoot, "squashfs-root/AppRun"), [], {
       env: {
         ...process.env,
@@ -973,7 +973,7 @@ async function verifyApkFile(
     for (const abi of ANDROID_ABIS) {
       const library = `lib/${abi}/libsparrow_shield.so`;
       if (entries.filter((entry) => entry === library).length !== 1) {
-        throw new ContractFailure(`the APK must contain one Sparrow native library for ${abi}`);
+        throw new ContractFailure(`the APK must contain one Zippa native library for ${abi}`);
       }
     }
   }
@@ -1345,7 +1345,7 @@ async function publish(values: ReadonlyMap<string, string>): Promise<void> {
         repository,
         "--verify-tag",
         "--title",
-        `Sparrow ${version.text}`,
+        `Zippa ${version.text}`,
         "--generate-notes",
         "--fail-on-no-commits",
       ],

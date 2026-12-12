@@ -49,9 +49,9 @@ impl std::fmt::Debug for InstanceLock {
 /// A safe lock failure that never contains the app-data path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InstanceLockError {
-    #[error("another Sparrow instance is already using this app data")]
+    #[error("another Zippa instance is already using this app data")]
     AlreadyRunning,
-    #[error("the Sparrow instance lock is unavailable")]
+    #[error("the Zippa instance lock is unavailable")]
     Unavailable,
 }
 

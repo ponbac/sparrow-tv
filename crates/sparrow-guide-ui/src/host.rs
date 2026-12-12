@@ -201,11 +201,11 @@ impl UpdateSnapshot {
             UpdatePhase::PermissionRequired {
                 can_open_settings: true,
                 ..
-            } => "Allow Sparrow to install apps, then return here.".to_owned(),
+            } => "Allow Zippa to install apps, then return here.".to_owned(),
             UpdatePhase::PermissionRequired {
                 can_open_settings: false,
                 ..
-            } => "Enable Unknown sources for Sparrow in Settings → Apps → Security & restrictions."
+            } => "Enable Unknown sources for Zippa in Settings → Apps → Security & restrictions."
                 .to_owned(),
             UpdatePhase::Installing { version } => {
                 format!("Installing {version}…")

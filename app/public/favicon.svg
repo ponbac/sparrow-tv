@@ -1,5 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" fill="#000000"/>
-  <circle cx="32" cy="32" r="16" fill="#2c313b"/>
-  <circle cx="32" cy="32" r="9" fill="#ffb627"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <rect width="100" height="100" rx="22" fill="#36207c" />
+  <g id="zigzag">
+    <g fill="#ae94ff">
+      <rect x="14" y="19" width="17" height="15" rx="5" />
+      <path d="M19 42H38L22 58H19Q14 58 14 53V47Q14 42 19 42M81 42Q86 42 86 47V53Q86 58 81 58H62L78 42Z" />
+    </g>
+    <path fill="#fffaff" d="M37 19H79Q86 19 86 26Q86 29 82 33L48 66H63V81H21Q14 81 14 74Q14 71 18 67L52 34H37Z" />
+    <rect fill="#ff986a" x="69" y="66" width="17" height="15" rx="5" />
+  </g>
 </svg>

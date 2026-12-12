@@ -6,7 +6,7 @@ export interface AppProps {
   readonly client: SparrowClient;
 }
 
-/** Renders the hosted Sparrow catalog application. */
+/** Renders the hosted Zippa catalog application. */
 export default function App({ client }: AppProps) {
   return <CatalogBrowser client={client} />;
 }

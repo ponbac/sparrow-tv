@@ -487,7 +487,7 @@ export function CatalogBrowser({ client, playbackEngine }: CatalogBrowserProps) 
       data-acceptance-catalog-shell
     >
       <ShellMasthead
-        wordmark={<strong className="shell__wordmark">Sparrow</strong>}
+        wordmark={<strong className="shell__wordmark">Zippa</strong>}
         clock={
           <time className="shell__clock" dateTime={now.toISOString()}>
             {clockLabel(now)}

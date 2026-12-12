@@ -151,7 +151,7 @@ fn masthead(
                 .text(SAIRA_TITLE, 32., 36., 700.)
                 .flex_1()
                 .text_color(rgb(TEXT))
-                .child("Sparrow"),
+                .child("Zippa"),
         )
         .child(
             clickable(round_button(layout, 64.), pointer, PlayerClick::Search).child(layout.icon(

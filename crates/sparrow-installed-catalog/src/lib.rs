@@ -1,4 +1,4 @@
-//! Shared composition for Sparrow's on-device catalog and private storage.
+//! Shared composition for Zippa's on-device catalog and private storage.
 
 mod config_store;
 mod guide_preferences;
@@ -281,7 +281,7 @@ fn prepare_app_data(path: &Path) -> Result<(), CatalogStartupError> {
 pub enum CatalogStartupError {
     #[error("the private app-data directory is unavailable")]
     AppData,
-    #[error("another Sparrow instance is already running")]
+    #[error("another Zippa instance is already running")]
     AlreadyRunning,
     #[error("the source configuration is unavailable")]
     Configuration,

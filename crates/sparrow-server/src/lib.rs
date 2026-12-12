@@ -1,4 +1,4 @@
-//! Hosted, same-origin HTTP composition for Sparrow.
+//! Hosted, same-origin HTTP composition for Zippa.
 
 mod api;
 mod auth;

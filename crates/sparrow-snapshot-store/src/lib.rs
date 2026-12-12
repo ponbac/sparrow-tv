@@ -1,4 +1,4 @@
-//! Crash-safe filesystem persistence for Sparrow Source Snapshots.
+//! Crash-safe filesystem persistence for Zippa Source Snapshots.
 //!
 //! The core owns snapshot policy and validation. This crate owns only the
 //! bounded two-slot filesystem protocol behind that seam.

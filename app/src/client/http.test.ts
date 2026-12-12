@@ -58,7 +58,7 @@ const channelsPage = {
   next: "channels-next",
 };
 
-describe("hosted HTTP Sparrow client", () => {
+describe("hosted HTTP Zippa client", () => {
   it("posts an empty authenticated refresh marker and strictly parses its report", async () => {
     const report = {
       trigger: "manual",
@@ -719,7 +719,7 @@ describe("hosted HTTP Sparrow client", () => {
       error: {
         _tag: "transport",
         retryable: true,
-        message: "The Sparrow server could not be reached.",
+        message: "The Zippa server could not be reached.",
       },
     });
     expect(JSON.stringify(networkResult)).not.toContain(privateFailure);
@@ -920,7 +920,7 @@ function invalidResponse(retryable: boolean) {
     error: {
       _tag: "transport",
       retryable,
-      message: "The Sparrow server returned an invalid response.",
+      message: "The Zippa server returned an invalid response.",
     },
   };
 }
