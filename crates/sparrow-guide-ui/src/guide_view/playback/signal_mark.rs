@@ -5,7 +5,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, Div, Transformation, div, prelude::*, rgb, size, svg,
 };
 
-use super::{AMBER, ERROR, ICE, Layout, PANEL, PlaybackOverlay, PlaybackStage, TALLY, TEXT};
+use super::{ACCENT, AMBER, ERROR, Layout, PANEL, PlaybackOverlay, PlaybackStage, TALLY, TEXT};
 
 const LAND: Duration = Duration::from_millis(550);
 /// One searching cycle while a Channel tunes.
@@ -114,7 +114,7 @@ fn signal_color(stage: PlaybackStage) -> u32 {
     if stage == PlaybackStage::Reconnecting {
         AMBER
     } else {
-        ICE
+        ACCENT
     }
 }
 

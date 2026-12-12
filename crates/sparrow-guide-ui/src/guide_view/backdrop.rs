@@ -39,8 +39,8 @@ impl Wash {
             )
         } else {
             (
-                mix(rgb(0x2a6f99), rgb(0x59408b), drift[0]).into(),
-                rgb(0x123d4f).into(),
+                mix(rgb(0x59487d), rgb(0x764f8e), drift[0]).into(),
+                rgb(0x392c58).into(),
             )
         };
         Self {
@@ -77,8 +77,8 @@ impl Wash {
         layer
             .bg(linear_gradient(
                 165.,
-                linear_color_stop(mix(rgb(INK), rgb(0x13233d), self.strength), 0.),
-                linear_color_stop(mix(rgb(INK), rgb(0x070c17), self.strength), 1.),
+                linear_color_stop(mix(rgb(INK), rgb(0x221e38), self.strength), 0.),
+                linear_color_stop(mix(rgb(INK), rgb(0x0d0b19), self.strength), 1.),
             ))
             .child(glow(
                 0,
@@ -105,7 +105,7 @@ impl Wash {
                     layout.height - 180.,
                     820.,
                     440.,
-                    rgb(0x514568),
+                    rgb(0x554569),
                     0.24 * self.drift[2],
                 ))
             })

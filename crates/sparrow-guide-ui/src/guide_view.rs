@@ -54,24 +54,27 @@ use sparrow_tv_guide::{
     preview::select_programme,
 };
 
-pub(super) const INK: u32 = 0x0a111e;
-const PANEL: u32 = 0x0f1828;
-const CELL: u32 = 0x131d30;
-const WASH: u32 = 0x243858;
-const CELL_ELAPSED: u32 = 0x1a2842;
-const PLATE: u32 = 0x22324f;
-const FOCUSED_PLATE: u32 = 0x39637a;
-const TEXT: u32 = 0xeef3f8;
-const DIM: u32 = 0xeef3f8b8;
-const MUTE: u32 = 0xeef3f894;
-const FAINT: u32 = 0xeef3f81f;
-const ICE: u32 = 0x9fe0ff;
-const ICE_ELAPSED: u32 = 0x78c8ee;
-const ON_ICE: u32 = 0x06121c;
-const ON_ICE_DIM: u32 = 0x06121cb8;
+pub(super) const INK: u32 = 0x100f1e;
+const SCRIM: u32 = 0x090812;
+const PANEL: u32 = 0x171527;
+const CELL: u32 = 0x1c1b31;
+const WASH: u32 = 0x514380;
+const CARD_HOVER: u32 = 0x24223c;
+const CELL_ELAPSED: u32 = 0x2b2947;
+pub(super) const PLATE: u32 = 0x383353;
+const FOCUSED_PLATE: u32 = 0x584c7a;
+pub const TEXT: u32 = 0xeef3f8;
+const DIM: u32 = TEXT << 8 | 0xb8;
+const MUTE: u32 = TEXT << 8 | 0x94;
+const FAINT: u32 = TEXT << 8 | 0x1f;
+pub const ACCENT: u32 = 0xd1c1ff;
+const PROGRESS: u32 = 0xff986a;
+const ACCENT_ELAPSED: u32 = 0xb29af4;
+const ON_ACCENT: u32 = 0x191332;
+const ON_ACCENT_DIM: u32 = ON_ACCENT << 8 | 0xcc;
 /// A control under the pointer on Desktop.
-const CELL_HOVER: u32 = 0x17233a;
-pub(super) const HOVER_EDGE: u32 = 0x9fe0ff47;
+const CELL_HOVER: u32 = 0x3c345d;
+pub(super) const HOVER_EDGE: u32 = ACCENT << 8 | 0x47;
 
 pub(super) const SAIRA: &str = "Sparrow Guide 92";
 const SAIRA_PREVIEW: &str = "Sparrow Guide 72";
@@ -106,8 +109,8 @@ fn close_button(layout: Layout, bounds: gpui::Div, focused: bool, idle: u32) -> 
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgb(if focused { ICE } else { idle }))
-        .child(layout.icon(CLOSE, 28., rgb(if focused { ON_ICE } else { TEXT })))
+        .bg(rgb(if focused { ACCENT } else { idle }))
+        .child(layout.icon(CLOSE, 28., rgb(if focused { ON_ACCENT } else { TEXT })))
 }
 
 pub(super) struct GuideBand<'a> {

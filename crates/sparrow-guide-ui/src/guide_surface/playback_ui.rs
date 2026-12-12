@@ -1106,7 +1106,7 @@ impl GuideSurface {
         }
         match stage {
             Some(PlaybackStage::Playing | PlaybackStage::Paused) => {}
-            Some(PlaybackStage::Tuning) => player.ambient.field(Some(0x438eb6), reduced),
+            Some(PlaybackStage::Tuning) => player.ambient.field(Some(0x9075cc), reduced),
             Some(PlaybackStage::Reconnecting) => player.ambient.field(Some(0x636974), reduced),
             _ => player.ambient.field(None, reduced),
         }

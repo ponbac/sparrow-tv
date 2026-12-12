@@ -7,7 +7,7 @@ use sparrow_tv_guide::{
 use crate::channel_icons::ChannelIcons;
 
 use super::{
-    CELL, CELL_ELAPSED, DIM, FAINT, GUTTER, GuideBand, ICE, Layout, ON_ICE, PreviewSelection,
+    ACCENT, CELL, CELL_ELAPSED, DIM, FAINT, GUTTER, GuideBand, Layout, ON_ACCENT, PreviewSelection,
     SAIRA, SAIRA_PREVIEW, SAIRA_TITLE,
     board::quality_tags,
     channel_icon::{Plate, family_icon, plate},
@@ -170,7 +170,7 @@ fn toolbar(
                     .rounded_full()
                     .bg(layout.surface(CELL))
                     .when(search_focus, |search| {
-                        search.border(layout.px(3.)).border_color(rgb(ICE))
+                        search.border(layout.px(3.)).border_color(rgb(ACCENT))
                     })
                     .when(
                         !search_focus && hover == Some(ToolbarFocus::Search),
@@ -195,7 +195,11 @@ fn toolbar(
                     )
             });
     let update = update_pill.map(|label| {
-        let ink = if update_focus { rgb(ON_ICE) } else { rgb(ICE) };
+        let ink = if update_focus {
+            rgb(ON_ACCENT)
+        } else {
+            rgb(ACCENT)
+        };
         layout
             .text(SAIRA, 19., 26., 600.)
             .text_color(ink)
@@ -209,7 +213,7 @@ fn toolbar(
             .justify_center()
             .gap(layout.px(8.))
             .bg(if update_focus {
-                rgb(ICE)
+                rgb(ACCENT)
             } else if hover == Some(ToolbarFocus::Update) {
                 super::layout_hover_fill()
             } else {
@@ -223,9 +227,9 @@ fn toolbar(
             .child(div().min_w_0().truncate().child(label.to_owned()))
     });
     let sources_ink = if sources_focus {
-        rgb(ON_ICE)
+        rgb(ON_ACCENT)
     } else if refresh.active() {
-        rgb(ICE)
+        rgb(ACCENT)
     } else {
         layout.guide_text()
     };
@@ -240,7 +244,7 @@ fn toolbar(
         .flex()
         .items_center()
         .gap(layout.px(9.))
-        .when(sources_focus, |sources| sources.bg(rgb(ICE)))
+        .when(sources_focus, |sources| sources.bg(rgb(ACCENT)))
         .when(
             !sources_focus && hover == Some(ToolbarFocus::Sources),
             |sources| sources.bg(super::layout_hover_fill()),
@@ -256,7 +260,11 @@ fn toolbar(
                     .w(layout.px(9.))
                     .h(layout.px(9.))
                     .rounded_full()
-                    .bg(if sources_focus { rgb(ON_ICE) } else { rgb(ICE) }),
+                    .bg(if sources_focus {
+                        rgb(ON_ACCENT)
+                    } else {
+                        rgb(ACCENT)
+                    }),
             )
         });
     layout
@@ -290,7 +298,7 @@ fn poster(
                 .data(include_bytes!("../../assets/poster-flare.svg"))
                 .absolute()
                 .size_full()
-                .text_color(rgb(ICE)),
+                .text_color(rgb(ACCENT)),
         )
         .child(
             div()
@@ -461,7 +469,7 @@ fn preview(
                                 6.,
                             )
                             .rounded_l(layout.px(3.))
-                            .bg(rgb(ICE)),
+                            .bg(rgb(super::PROGRESS)),
                     ),
             )
             .child(clock_time(ends))
@@ -522,7 +530,7 @@ fn preview(
                     .w(layout.px(72.))
                     .flex_none()
                     .font_weight(gpui::FontWeight(600.))
-                    .text_color(rgb(ICE))
+                    .text_color(rgb(ACCENT))
                     .child(clock_time(later.starts_at())),
             )
             .child(

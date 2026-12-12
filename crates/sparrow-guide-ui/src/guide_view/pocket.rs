@@ -4,7 +4,7 @@ use gpui::{Div, div, linear_color_stop, linear_gradient, prelude::*, rgb, rgba};
 use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
 
 use super::{
-    BAND_TOP, CELL, CELL_ELAPSED, DIM, FAINT, ICE, Layout, ON_ICE, SAIRA, SAIRA_TITLE, TEXT,
+    ACCENT, BAND_TOP, CELL, CELL_ELAPSED, DIM, FAINT, Layout, ON_ACCENT, SAIRA, SAIRA_TITLE, TEXT,
     band::TOOLBAR_HEIGHT,
     layout::POCKET_GUTTER,
     playback::signal_mark,
@@ -81,7 +81,7 @@ pub(crate) fn toolbar(
                 .rounded_full()
                 .bg(layout.surface(CELL))
                 .when(search_focus, |search| {
-                    search.border(layout.px(3.)).border_color(rgb(ICE))
+                    search.border(layout.px(3.)).border_color(rgb(ACCENT))
                 })
                 .when(
                     !search_focus && hover == Some(ToolbarFocus::Search),
@@ -108,9 +108,9 @@ pub(crate) fn toolbar(
     let button = |tool: PocketTool| {
         let focused = tool == PocketTool::Sources && sources_focus;
         let ink = if focused {
-            rgb(ON_ICE)
+            rgb(ON_ACCENT)
         } else if tool == PocketTool::Sources && refresh.active() {
-            rgb(ICE)
+            rgb(ACCENT)
         } else {
             layout.guide_text()
         };
@@ -136,7 +136,7 @@ pub(crate) fn toolbar(
             .items_center()
             .justify_center()
             .bg(if focused {
-                rgb(ICE)
+                rgb(ACCENT)
             } else {
                 layout.surface(CELL_ELAPSED)
             })
@@ -153,7 +153,7 @@ pub(crate) fn toolbar(
                         .right(layout.px(6.))
                         .size(layout.px(10.))
                         .rounded_full()
-                        .bg(if focused { rgb(ON_ICE) } else { rgb(ICE) }),
+                        .bg(if focused { rgb(ON_ACCENT) } else { rgb(ACCENT) }),
                 )
             })
     };
@@ -188,7 +188,7 @@ pub(crate) fn idle_band(layout: Layout) -> Option<Div> {
             .flex_none()
             .w(layout.px(42.))
             .h(layout.px(24.)),
-        ICE,
+        ACCENT,
     );
     Some(
         div()

@@ -3,7 +3,9 @@ use gpui::{Div, FontWeight, Rgba, SharedString, TextRun, Window, font, prelude::
 use sparrow_core::{CatalogGeneration, ChannelGroupView};
 use sparrow_tv_guide::guide_screen::{GuideMode, GuideScreen, LaneFocus, ScreenFocus};
 
-use super::{CELL_ELAPSED, DIM, FAINT, ICE, Layout, MUTE, ON_ICE, ON_ICE_DIM, SAIRA, TEXT};
+use super::{
+    ACCENT, CELL_ELAPSED, DIM, FAINT, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM, SAIRA, TEXT,
+};
 
 const CONTROL_HEIGHT: f32 = 50.;
 const GROUP_GAP: f32 = 4.;
@@ -246,7 +248,9 @@ fn hours_row(layout: Layout, chips: TimeChips<'_>) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(active, |chip| chip.bg(rgb(ICE)).text_color(rgb(ON_ICE)))
+                .when(active, |chip| {
+                    chip.bg(rgb(ACCENT)).text_color(rgb(ON_ACCENT))
+                })
                 .when(!active, |chip| {
                     chip.border(layout.px(1.5))
                         .border_color(rgba(FAINT))
@@ -265,7 +269,7 @@ fn time_chip(
     hovered: bool,
 ) -> Div {
     let ink = if focused {
-        rgb(ON_ICE)
+        rgb(ON_ACCENT)
     } else if active {
         rgb(TEXT)
     } else {
@@ -280,7 +284,7 @@ fn time_chip(
         .items_center()
         .justify_center()
         .gap(layout.px(8.))
-        .when(focused, |chip| chip.bg(rgb(ICE)))
+        .when(focused, |chip| chip.bg(rgb(ACCENT)))
         .when(!focused && active, |chip| {
             chip.bg(layout.surface(CELL_ELAPSED))
         })
@@ -529,7 +533,7 @@ pub(super) fn view_switch(
         .rounded_full()
         .px(layout.px(if focused { 4. } else { 2.5 }))
         .py(layout.px(if focused { 4. } else { 2.5 }))
-        .when(focused, |control| control.bg(rgb(ICE)))
+        .when(focused, |control| control.bg(rgb(ACCENT)))
         .when(!focused, |control| {
             control
                 .border(layout.px(1.5))
@@ -546,9 +550,9 @@ pub(super) fn view_switch(
         ),
     ] {
         let (ink, fill) = match (active, focused) {
-            (true, true) => (rgb(ICE), rgb(ON_ICE)),
+            (true, true) => (rgb(ACCENT), rgb(ON_ACCENT)),
             (true, false) => (rgb(TEXT), layout.surface(CELL_ELAPSED)),
-            (false, true) => (rgb(ON_ICE), rgba(0)),
+            (false, true) => (rgb(ON_ACCENT), rgba(0)),
             (false, false) => (layout.secondary(DIM), rgba(0)),
         };
         switch = switch.child(
@@ -577,13 +581,13 @@ fn segment(layout: Layout, label: &'static str, icon: &'static [u8], ink: Rgba, 
 }
 
 pub(super) fn choose_groups(layout: Layout, rect: Div, focused: bool) -> Div {
-    let ink = rgb(if focused { ON_ICE } else { TEXT });
+    let ink = rgb(if focused { ON_ACCENT } else { TEXT });
     rect.font_weight(FontWeight(600.))
         .text_size(layout.px(20.))
         .line_height(layout.px(28.))
         .text_color(ink)
         .rounded_full()
-        .when(focused, |control| control.bg(rgb(ICE)))
+        .when(focused, |control| control.bg(rgb(ACCENT)))
         .flex()
         .items_center()
         .px(layout.px(16.))
@@ -709,7 +713,7 @@ impl GroupPill {
         hovered: bool,
     ) -> Div {
         let (text, count, fill) = if focused {
-            (rgb(ON_ICE), rgba(ON_ICE_DIM), rgb(ICE))
+            (rgb(ON_ACCENT), rgba(ON_ACCENT_DIM), rgb(ACCENT))
         } else if selected {
             (rgb(TEXT), layout.secondary(DIM), rgba(0))
         } else if hovered {
@@ -737,10 +741,7 @@ impl GroupPill {
                     layout
                         .text(SAIRA, 15., 22., 500.)
                         .flex_none()
-                        .text_color(gpui::Rgba {
-                            a: count.a * 0.82,
-                            ..count
-                        })
+                        .text_color(if selected { count } else { count.opacity(0.82) })
                         .child(value),
                 )
             })

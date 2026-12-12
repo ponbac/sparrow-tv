@@ -91,7 +91,7 @@ impl Corner {
             .child(
                 layout
                     .text(SAIRA_CLOCK, 48., 52., 600.)
-                    .when(self.dial, |n| n.text_color(rgb(ICE)))
+                    .when(self.dial, |n| n.text_color(rgb(ACCENT)))
                     .child(zap::number(
                         layout,
                         playback,
@@ -122,9 +122,9 @@ impl Corner {
             .px(layout.px(if small { 12. } else { 24. }))
             .gap(layout.px(if small { 10. } else { 20. }))
             .when(self.dial, |row| {
-                row.bg(rgba(0x9fe0ff18))
+                row.bg(rgba(ACCENT << 8 | 0x18))
                     .border_l(layout.px(7.))
-                    .border_color(rgb(ICE))
+                    .border_color(rgb(ACCENT))
             })
             .child(badge)
             .child(
@@ -139,7 +139,7 @@ impl Corner {
                 row.children(actions.iter().map(|action| {
                     let focused = playback.focus.is_some_and(|focus| focus.same_slot(*action));
                     if *action == Control::Restart && !small {
-                        let ink = rgb(if focused { ON_ICE } else { TEXT });
+                        let ink = rgb(if focused { ON_ACCENT } else { TEXT });
                         return clickable(
                             layout.text(SAIRA, 30., 34., 600.),
                             pointer,
@@ -153,7 +153,7 @@ impl Corner {
                         .items_center()
                         .rounded(layout.px(16.))
                         .text_color(ink)
-                        .bg(rgb(if focused { ICE } else { CELL_ELAPSED }))
+                        .bg(rgb(if focused { ACCENT } else { CELL_ELAPSED }))
                         .child(layout.icon(RESTART, 32., ink))
                         .child("Retry");
                     }
@@ -251,7 +251,7 @@ impl Corner {
                                 super::NEXT_PAGE
                             },
                             32.,
-                            rgb(ICE),
+                            rgb(ACCENT),
                         ))
                 }))
         };
@@ -320,7 +320,7 @@ fn identity(
         .text_color(rgba(DIM))
         .child(div().min_w_0().flex_1().truncate().child(detail.to_owned()))
         .when(playback.muted, |row| {
-            row.child(layout.icon(MUTED, 26., rgb(ICE)))
+            row.child(layout.icon(MUTED, 26., rgb(ACCENT)))
         })
         .when(
             !small
@@ -381,7 +381,7 @@ fn neighbour_text(layout: Layout, entry: Option<&(u32, String)>, previous: bool)
         .when_some(entry, |row, (number, name)| {
             row.child(
                 div()
-                    .text_color(rgb(ICE))
+                    .text_color(rgb(ACCENT))
                     .child(if previous { "▲" } else { "▼" }),
             )
             .child(
@@ -440,7 +440,7 @@ impl<'a> MenuEntry<'a> {
         focused: bool,
         strip: bool,
     ) -> Div {
-        let ink = if focused { ON_ICE } else { TEXT };
+        let ink = if focused { ON_ACCENT } else { TEXT };
         let slider = matches!(self.action, Some(Control::SetMuted(_)))
             && layout.profile.pointer() == Some(Pointer::Fine);
         clickable(
@@ -457,7 +457,7 @@ impl<'a> MenuEntry<'a> {
         .px(layout.px(16.))
         .gap(layout.px(14.))
         .text_color(rgb(ink))
-        .when(focused, |item| item.bg(rgb(ICE)))
+        .when(focused, |item| item.bg(rgb(ACCENT)))
         .when(!focused, |item| item.hover(|h| h.bg(rgb(CELL_ELAPSED))))
         .when_some(self.action, |item, action| {
             item.child(layout.icon(pocket::control_icon(action), 32., rgb(ink)))

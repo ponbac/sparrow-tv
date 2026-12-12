@@ -6,7 +6,7 @@ use sparrow_tv_guide::{
 };
 
 use super::{
-    CELL, DIM, FAINT, ICE, INK, Layout, MUTE, ON_ICE, PANEL, PLATE, SAIRA, SAIRA_TITLE, TEXT,
+    ACCENT, CELL, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, PANEL, PLATE, SAIRA, SAIRA_TITLE, TEXT,
     close_button,
 };
 
@@ -198,7 +198,7 @@ pub(in super::super) fn group_sheet(
                 .bg(rgb(CELL))
                 .overflow_hidden()
                 .when(selected && !picked, |tile| {
-                    tile.child(layout.rect(0., 0., 4., ROW_HEIGHT).bg(rgb(ICE)))
+                    tile.child(layout.rect(0., 0., 4., ROW_HEIGHT).bg(rgb(ACCENT)))
                 })
                 .child(
                     layout
@@ -207,7 +207,7 @@ pub(in super::super) fn group_sheet(
                         .items_center()
                         .px(layout.px(16.))
                         .gap(layout.px(16.))
-                        .when(picked, |pick| pick.bg(rgb(ICE)))
+                        .when(picked, |pick| pick.bg(rgb(ACCENT)))
                         .child(
                             layout
                                 .text(SAIRA, 20., 24., 700.)
@@ -215,7 +215,7 @@ pub(in super::super) fn group_sheet(
                                 .min_w_0()
                                 .truncate()
                                 .text_color(if picked {
-                                    rgb(ON_ICE)
+                                    rgb(ON_ACCENT)
                                 } else if hidden {
                                     rgba(MUTE)
                                 } else {
@@ -228,7 +228,7 @@ pub(in super::super) fn group_sheet(
                                 layout
                                     .text(SAIRA, 16., 22., 500.)
                                     .flex_none()
-                                    .text_color(if picked { rgb(ON_ICE) } else { rgba(DIM) })
+                                    .text_color(if picked { rgb(ON_ACCENT) } else { rgba(DIM) })
                                     .child(count.to_string()),
                             )
                         }),
@@ -310,7 +310,7 @@ pub(in super::super) fn group_sheet(
                 .bg(rgb(INK))
                 .border(layout.px(filter_border))
                 .border_color(if filter_focused {
-                    rgb(ICE)
+                    rgb(ACCENT)
                 } else {
                     rgba(FAINT)
                 })
@@ -362,7 +362,13 @@ pub(in super::super) fn group_sheet(
             ))
         })
         .child(list);
-    Some(div().absolute().inset_0().bg(rgba(0x050910b3)).child(sheet))
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .bg(rgba(super::SCRIM << 8 | 0xb3))
+            .child(sheet),
+    )
 }
 
 fn pill(layout: Layout, bounds: Div, label: &'static str, focused: bool) -> Div {
@@ -371,7 +377,7 @@ fn pill(layout: Layout, bounds: Div, label: &'static str, focused: bool) -> Div 
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgb(if focused { ICE } else { PLATE }))
-        .text_color(rgb(if focused { ON_ICE } else { TEXT }))
+        .bg(rgb(if focused { ACCENT } else { PLATE }))
+        .text_color(rgb(if focused { ON_ACCENT } else { TEXT }))
         .child(layout.text(SAIRA, 18., 24., 600.).child(label))
 }
