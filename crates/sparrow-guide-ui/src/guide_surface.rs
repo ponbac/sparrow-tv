@@ -673,15 +673,7 @@ impl GuideSurface {
             HostEvent::PictureInPicture(active) => {
                 self.picture_in_picture_changed(active, window, cx)
             }
-            HostEvent::PictureBottom(bottom) => {
-                if self.playback.picture_bottom == 0 && bottom != 0 {
-                    self.flight_picture_placed(cx);
-                }
-                self.playback.picture_bottom = bottom;
-                if self.playback.fullscreen() {
-                    cx.notify();
-                }
-            }
+            HostEvent::PicturePlaced => self.flight_picture_placed(cx),
             HostEvent::Presented => {
                 self.arrival.presented = true;
                 cx.notify();
@@ -1388,6 +1380,10 @@ impl GuideSurface {
     /// The window's layout. Guide sections add the backdrop's translucency.
     pub(super) fn layout(&self, window: &Window) -> guide_view::Layout {
         guide_view::Layout {
+            picture_above_guide: self
+                .catalog
+                .playback()
+                .is_some_and(PlaybackHost::picture_above_guide),
             focus_visible: self.host.form_factor() == FormFactor::Television
                 || window.last_input_was_keyboard(),
             ..guide_view::Layout::placed(
@@ -1555,7 +1551,7 @@ impl Render for GuideSurface {
             self.dispatch_reads(cx);
         }
         let (frame, picture) = self.playback.fullscreen_frame(window, cx.reduce_motion());
-        self.update_playback_viewports(window, picture, cx);
+        let picture = self.update_playback_viewports(window, picture, cx);
         self.sync_ambient(cx.reduce_motion());
         self.schedule_preview_frame(window, cx);
         *self.catalog.guide.lock().unwrap() =
@@ -1630,6 +1626,7 @@ impl Render for GuideSurface {
             self.arrival.leave();
             self.icons.hide();
             return root
+                .bg(rgb(guide_view::INK))
                 .child(in_area(layout.region(layout.m.safe), setup))
                 .children(editor);
         }
@@ -1644,6 +1641,9 @@ impl Render for GuideSurface {
             !cx.reduce_motion(),
             window,
         );
+        let show_picture = self.activation.is_some()
+            && (self.playback.fullscreen() || !self.dock_hidden())
+            && self.playback.has_live_picture();
         let player = self.playback.render(
             window,
             layout,
@@ -1652,30 +1652,50 @@ impl Render for GuideSurface {
             cx.reduce_motion(),
             frame,
             self.picture_reveal_duration(),
-            self.activation.is_some() && (self.playback.fullscreen() || !self.dock_hidden()),
+            show_picture,
         );
-        let root = root.relative().overflow_hidden().bg(rgb(guide_view::INK));
+        let root = root.relative().overflow_hidden();
+        let native = !layout.picture_above_guide
+            && show_picture
+            && self
+                .catalog
+                .playback()
+                .is_some_and(|host| !host.embedded_picture());
+        let hole = native.then(|| {
+            guide_view::playback::picture_rect(layout, window.scale_factor(), picture)
+                .map(|px| px as f32 / window.scale_factor())
+        });
         let glow = self
             .playback
             .ambient
             .layer(window, layout, picture, cx.reduce_motion());
         let opacity = (1. - frame.fullscreen * 1.45).max(0.);
-        if opacity == 0. {
+        // While PixelCopy is pending or unavailable, the moving SurfaceView
+        // cannot cover Guide cards painted above it.
+        let moving_native = native && picture.fullscreen > 0. && !self.playback.has_flight_still();
+        if opacity == 0. || moving_native {
             if frame.fullscreen >= 1. {
                 self.arrival.leave();
                 self.icons.hide();
             }
-            return root
-                .when(frame.fullscreen < 1. || frame.band > 0., |root| {
-                    root.child(glow())
+            let background = if native && picture.fullscreen == 1. {
+                guide_view::backdrop::clear_surface()
+            } else {
+                guide_view::backdrop::around_picture(layout, hole, || {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(rgb(guide_view::INK))
+                        .child(glow())
                 })
-                .children(player);
+            };
+            return root.child(background).children(player);
         }
         if let Some(loading) = self
             .arrival
             .loading(&self.screen, layout, cx.reduce_motion())
         {
-            return root.child(loading);
+            return root.bg(rgb(guide_view::INK)).child(loading);
         }
         let wave = self.arrival.frame(window, cx.reduce_motion());
         let selected = self.playback.docked() || self.playback.fullscreen();
@@ -1751,21 +1771,31 @@ impl Render for GuideSurface {
             )
         });
 
-        root.child(backdrop.opacity(wave.backdrop_opacity()))
-            .child(glow())
+        let background = guide_view::backdrop::around_picture(layout, hole, || {
+            div()
+                .absolute()
+                .inset_0()
+                .bg(rgb(guide_view::INK))
+                .child(backdrop().opacity(wave.backdrop_opacity()))
+                .child(glow())
+        });
+        root.child(background)
             .children(guide.map(|guide| in_area(guide_area, guide)))
             .when(!watch && !selected, |root| {
                 root.children(guide_view::idle_band(layout))
             })
             .when(frame.fullscreen > 0., |root| {
                 root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgb(guide_view::INK))
-                        .opacity(1. - opacity),
+                    guide_view::backdrop::around_picture(layout, hole, || {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(rgb(guide_view::INK))
+                            .opacity(1. - opacity)
+                            .child(glow())
+                    })
+                    .id("flight-scrim"),
                 )
-                .child(glow().opacity(1. - opacity))
             })
             .children(self.arrival.landing(layout, wave))
             .children(player)

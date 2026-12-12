@@ -6,7 +6,7 @@ use gpui::{Div, Hsla, Rgba, div, prelude::*, rgb};
 use super::{
     Layout,
     backdrop::mix_hue,
-    playback::{FullscreenFrame, PlaybackLayout, moving_picture, picture_reference},
+    playback::{FullscreenFrame, moving_picture},
 };
 
 type Palette = [Rgba; 3];
@@ -15,7 +15,6 @@ const FADE: Duration = Duration::from_millis(450);
 #[derive(Default)]
 pub(crate) struct Ambient {
     dock_sprites: [super::glow::Glow; 3],
-    full_sprites: [super::glow::Glow; 2],
     from: Palette,
     to: Palette,
     changed: Option<Instant>,
@@ -91,18 +90,14 @@ impl Ambient {
     ) -> impl Fn() -> Div + use<> {
         let fade = if reduced { 1. } else { progress(self.changed) };
         let colors = if fade < 1. {
-            if frame.fullscreen < 1. || frame.band > 0. {
+            if frame.fullscreen < 1. {
                 window.request_animation_frame();
             }
             mix(self.from, self.to, fade)
         } else {
             self.to
         };
-        let [x, y, w, h] = moving_picture(
-            layout,
-            frame,
-            picture_reference(layout, PlaybackLayout::Docked),
-        );
+        let [x, y, w, h] = moving_picture(layout, frame);
         let t = frame.fullscreen;
         let (dock, dock_alpha) = match layout.pocket() {
             // The Watch stage spans the phone, so its light pools below the
@@ -136,12 +131,7 @@ impl Ambient {
                 1.,
             ),
         };
-        let full = [
-            [x - 40., y - 130., 300., layout.height + 260.],
-            [x + w - 260., y - 130., 300., layout.height + 260.],
-        ];
         let dock_sprites = self.dock_sprites.clone();
-        let full_sprites = self.full_sprites.clone();
         move || {
             let mut layer = div().absolute().inset_0().overflow_hidden();
             for (i, color) in colors.into_iter().enumerate() {
@@ -153,17 +143,6 @@ impl Ambient {
                         210.,
                         Rgba {
                             a: alpha * dock_alpha * (1. - t),
-                            ..color
-                        },
-                    ));
-                }
-                if alpha > 0. && t > 0. && i < full.len() {
-                    layer = layer.child(full_sprites[i].paint(
-                        layout,
-                        full[i],
-                        190.,
-                        Rgba {
-                            a: alpha * t,
                             ..color
                         },
                     ));

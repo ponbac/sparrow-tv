@@ -88,8 +88,7 @@ impl FullscreenMotion {
 
     /// Whether the picture is on its way between the dock and fullscreen.
     /// Moving the native surface every frame stalls the Shield's compositor, so
-    /// GPUI flies a still instead. Band motion outside that leg, including the
-    /// rest of a band change begun during it, still moves the native surface.
+    /// GPUI flies a still instead. The controls animate independently.
     pub(crate) fn flying(&self) -> bool {
         self.flight.is_some() && self.leg_ends.is_some_and(|ends| Instant::now() < ends)
     }

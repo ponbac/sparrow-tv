@@ -235,6 +235,10 @@ pub trait PlaybackHost: Send + Sync {
     fn embedded_picture(&self) -> bool {
         false
     }
+    /// Opaque renderers must leave the controls clear of the native picture.
+    fn picture_above_guide(&self) -> bool {
+        false
+    }
     fn host_active(&self, _id: u64, _active: bool) {}
     fn host_destroyed(&self, _id: u64) {}
     fn set_picture_bounds(
@@ -277,7 +281,7 @@ pub enum HostEvent {
         attempt: u64,
         copied: bool,
     },
-    PictureBottom(i32),
+    PicturePlaced,
     Ambient {
         epoch: u64,
         colors: [u32; 3],
