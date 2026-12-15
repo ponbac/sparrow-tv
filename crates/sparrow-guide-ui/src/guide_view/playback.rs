@@ -368,14 +368,16 @@ pub(crate) fn video_picture(
                     // Crop one source texel at each edge to keep linear sampling
                     // inside the atlas tile, even when the picture is upscaled.
                     let texel = fitted.size.width / image_size.width.0 as f32;
-                    let _ = window.paint_image(
-                        fitted.inset(texel),
-                        fitted,
-                        Default::default(),
-                        image,
-                        0,
-                        false,
-                    );
+                    window
+                        .paint_image(
+                            fitted.inset(texel),
+                            fitted,
+                            Default::default(),
+                            image,
+                            0,
+                            false,
+                        )
+                        .ok();
                 },
             )
             .absolute()

@@ -182,31 +182,31 @@ proptest! {
             ChannelCatalog::from_cache_mapping(crate::ports::CatalogCacheMapping::new(bytes), generation(1))
         {
             let limit = PageLimit::new(10).unwrap();
-            let _ = reopened.groups_page(&PageRequest::first(limit));
+            reopened.groups_page(&PageRequest::first(limit)).ok();
             if let Ok(page) = reopened.channels_page(&ChannelQuery::all(PageRequest::first(limit))) {
                 for ch in page.items() {
-                    let _ = reopened.channel(ch.id());
-                    let _ = reopened.resolve_playback(ch.id());
-                    let _ = reopened.schedule(&ScheduleQuery::new(
+                    reopened.channel(ch.id()).ok();
+                    reopened.resolve_playback(ch.id()).ok();
+                    reopened.schedule(&ScheduleQuery::new(
                         ch.id().clone(),
                         PageRequest::first(limit),
-                    ));
+                    )).ok();
                 }
             }
             let term = SearchTerm::parse("news").unwrap();
-            let _ = reopened.search(&SearchRequest::new(
+            reopened.search(&SearchRequest::new(
                 term.clone(),
                 PageRequest::first(limit),
                 PageRequest::first(limit),
-            ));
-            let _ = reopened.search_programmes(&term, &PageRequest::first(limit));
+            )).ok();
+            reopened.search_programmes(&term, &PageRequest::first(limit)).ok();
             let window = GuideWindowQuery::new(
                 instant(0),
                 instant(7200),
                 ChannelQuery::all(PageRequest::first(limit)),
             )
             .unwrap();
-            let _ = reopened.guide_window(&window);
+            reopened.guide_window(&window).ok();
         }
     }
 }

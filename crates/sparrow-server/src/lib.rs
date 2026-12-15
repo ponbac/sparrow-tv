@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Hosted, same-origin HTTP composition for Zippa.
 
 mod api;

@@ -277,7 +277,8 @@ impl GuideSurface {
         };
         cx.spawn(async move |view, cx| {
             let saved = read.await.unwrap_or(Err(()));
-            let _ = view.update(cx, |view, cx| view.source_seed_read(session, saved, cx));
+            view.update(cx, |view, cx| view.source_seed_read(session, saved, cx))
+                .ok();
         })
         .detach();
         true
@@ -494,7 +495,7 @@ impl GuideSurface {
         let session = source.session;
         let task = cx.spawn(async move |view, cx| {
             let success = saved.await.unwrap_or(false);
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 view.pending_ambient = None;
                 if !success
                     && let Some(source) = view.source.as_mut().filter(|s| s.session == session)
@@ -502,7 +503,8 @@ impl GuideSurface {
                     source.feedback = Some("Couldn’t save ambient light.");
                 }
                 cx.notify();
-            });
+            })
+            .ok();
         });
         self.pending_ambient = Some((enabled, task));
     }
@@ -526,7 +528,7 @@ impl GuideSurface {
         };
         let task = cx.spawn(async move |view, cx| {
             let success = saved.await.unwrap_or(false);
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 view.pending_backdrop = None;
                 if !success
                     && let Some(source) = view.source.as_mut().filter(|s| s.session == session)
@@ -534,7 +536,8 @@ impl GuideSurface {
                     source.feedback = Some("Couldn’t save backdrop.");
                 }
                 cx.notify();
-            });
+            })
+            .ok();
         });
         self.pending_backdrop = Some((choice, task));
     }
@@ -705,7 +708,7 @@ impl GuideSurface {
             let feedback = refresh.await.map_or("Couldn’t refresh sources.", |report| {
                 catalog::refresh_summary(&report)
             });
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if let Some(source) = view
                     .source
                     .as_mut()
@@ -715,7 +718,8 @@ impl GuideSurface {
                     source.feedback = Some(feedback);
                     cx.notify();
                 }
-            });
+            })
+            .ok();
         })
         .detach();
     }
@@ -843,9 +847,10 @@ impl GuideSurface {
                 if let Some(save) = self.catalog.save_sources(m3u, epg) {
                     cx.spawn(async move |view, cx| {
                         let result = save.await.unwrap_or(Err(SourceSaveFailure::Unavailable));
-                        let _ = view.update(cx, |view, cx| {
+                        view.update(cx, |view, cx| {
                             view.source_saved(session, attempt, result, cx)
-                        });
+                        })
+                        .ok();
                     })
                     .detach();
                 } else {

@@ -162,6 +162,7 @@ mod linux {
         (count("/proc/self/fd"), count("/proc/self/task"))
     }
 
+    #[allow(unsafe_code, reason = "Read process CPU time through clock_gettime")]
     fn cpu_seconds() -> f64 {
         let mut time = libc::timespec {
             tv_sec: 0,

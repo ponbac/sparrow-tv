@@ -264,15 +264,15 @@ async fn returns_from_error_headers_without_waiting_for_the_private_body() {
             )
             .await
             .expect("write gated error headers");
-        let _ = release_rx.await;
-        let _ = connection.write_all(b"private-provider-body").await;
+        release_rx.await.ok();
+        connection.write_all(b"private-provider-body").await.ok();
     });
 
     let failure = timeout(Duration::from_millis(200), test_adapter().fetch(&location))
         .await
         .expect("adapter returns from provider headers");
     assert_eq!(expect_failure(failure), PlaybackAccessError::Unavailable);
-    let _ = release_tx.send(());
+    release_tx.send(()).ok();
     provider.await.expect("gated provider exits");
 }
 
@@ -423,9 +423,9 @@ impl TestServer {
                     .write_all(&response)
                     .await
                     .expect("write playback response");
-                let _ = connection.shutdown().await;
+                connection.shutdown().await.ok();
             }
-            let _ = requests_tx.send(received);
+            requests_tx.send(received).ok();
         });
         Self {
             authority,

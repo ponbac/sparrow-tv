@@ -1,3 +1,8 @@
+#![allow(
+    unsafe_code,
+    reason = "Linux AppImage replacement and relaunch use descriptor-relative libc calls"
+)]
+
 //! Self-updating Linux x86_64 AppImage support for `sparrow-desktop`.
 
 use std::{
@@ -191,7 +196,7 @@ impl DesktopUpdater {
                 if manual && !was_manual {
                     guard.in_flight_check = Some((check_op, true));
                     let snapshot = set_phase(&mut guard, UpdatePhase::Checking);
-                    let _ = self.events.send(snapshot);
+                    self.events.send(snapshot).ok();
                 }
                 return;
             }
@@ -206,7 +211,7 @@ impl DesktopUpdater {
             guard.in_flight_check = Some((op_id, manual));
             if manual {
                 let snapshot = set_phase(&mut guard, UpdatePhase::Checking);
-                let _ = self.events.send(snapshot);
+                self.events.send(snapshot).ok();
             }
             (client, guard.current, op_id)
         };
@@ -260,7 +265,7 @@ impl DesktopUpdater {
                 };
                 set_phase(&mut guard, next_phase)
             };
-            let _ = events.send(snapshot);
+            events.send(snapshot).ok();
         });
         let mut guard = self.inner.lock().unwrap();
         if guard.op_id != my_op_id {
@@ -314,7 +319,7 @@ impl DesktopUpdater {
                     percent: Some(0),
                 },
             );
-            let _ = self.events.send(snapshot);
+            self.events.send(snapshot).ok();
             (client, target, release, op_id)
         };
 
@@ -358,7 +363,7 @@ impl DesktopUpdater {
                                 percent: progress.percent(),
                             },
                         );
-                        let _ = events.send(snapshot);
+                        events.send(snapshot).ok();
                     }
                 })
                 .await
@@ -393,7 +398,7 @@ impl DesktopUpdater {
                         version: version_text.clone(),
                     },
                 );
-                let _ = events.send(snapshot);
+                events.send(snapshot).ok();
             }
 
             let expected_sha256 = release.sha256;
@@ -423,7 +428,7 @@ impl DesktopUpdater {
                 };
                 set_phase(&mut guard, next_phase)
             };
-            let _ = events.send(snapshot);
+            events.send(snapshot).ok();
         });
 
         let mut guard = self.inner.lock().unwrap();
@@ -452,7 +457,7 @@ impl DesktopUpdater {
             };
             set_phase(&mut guard, next_phase)
         };
-        let _ = self.events.send(snapshot);
+        self.events.send(snapshot).ok();
     }
 
     /// Validates the replaced AppImage (parent dir, identity, header, and full SHA-256) on a
@@ -489,7 +494,7 @@ impl DesktopUpdater {
                         extract_and_run: target.extract_and_run,
                         user_args,
                     });
-                    let _ = quit_signal.send(());
+                    quit_signal.send(()).ok();
                 }
                 Err(message) => {
                     let snapshot = {
@@ -498,7 +503,7 @@ impl DesktopUpdater {
                         let version = guard.available.as_ref().map(|r| r.version.to_string());
                         set_phase(&mut guard, UpdatePhase::Failed { version, message })
                     };
-                    let _ = events.send(snapshot);
+                    events.send(snapshot).ok();
                 }
             },
         );
@@ -538,7 +543,7 @@ fn finish_download_error(
             },
         )
     };
-    let _ = events.send(snapshot);
+    events.send(snapshot).ok();
 }
 
 fn snapshot_from(inner: &UpdaterInner) -> UpdateSnapshot {
@@ -590,6 +595,7 @@ fn detect_appimage_target() -> Option<AppImageTarget> {
 }
 
 fn parent_exe_identity() -> Option<FileIdentity> {
+    // SAFETY: getppid takes no arguments and has no caller preconditions.
     let ppid = unsafe { libc::getppid() };
     if ppid <= 0 {
         return None;
@@ -608,6 +614,7 @@ fn fuse_daemon_matches_appimage(expected: FileIdentity) -> bool {
     use std::collections::HashMap;
 
     let self_pid = std::process::id();
+    // SAFETY: geteuid has no caller preconditions.
     let self_uid = unsafe { libc::geteuid() };
     let mut pipe_counts: HashMap<String, usize> = HashMap::new();
     let Ok(self_fds) = fs::read_dir("/proc/self/fd") else {
@@ -684,7 +691,9 @@ fn is_fuse_mount(path: &Path) -> bool {
     let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
+    // SAFETY: All fields of Linux statfs admit zero initialization.
     let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: The CString and writable statfs buffer live through the call.
     let rc = unsafe { libc::statfs(c_path.as_ptr(), &mut stat) };
     rc == 0 && stat.f_type == FUSE_SUPER_MAGIC
 }
@@ -704,6 +713,7 @@ fn open_verified_parent_dir(
 ) -> Result<(OwnedFd, FileIdentity), &'static str> {
     let c_parent = CString::new(parent.as_os_str().as_bytes())
         .map_err(|_| "AppImage folder path is invalid.")?;
+    // SAFETY: The path is NUL-terminated and the flags require no mode argument.
     let raw_fd = unsafe {
         libc::open(
             c_parent.as_ptr(),
@@ -713,14 +723,18 @@ fn open_verified_parent_dir(
     if raw_fd < 0 {
         return Err("Couldn’t open the AppImage folder.");
     }
+    // SAFETY: The successful open returned a new descriptor with no other owner.
     let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    // SAFETY: All fields of Linux stat admit zero initialization.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: The descriptor is owned here and st is writable for the call.
     if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
         return Err("Couldn’t inspect the AppImage folder.");
     }
     if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
         return Err("AppImage parent path is not a directory.");
     }
+    // SAFETY: geteuid has no caller preconditions.
     let euid = unsafe { libc::geteuid() };
     if !parent_meta_is_safe_for_uid(st.st_uid, st.st_mode, euid) {
         return Err("AppImage folder is writable by other users.");
@@ -738,7 +752,9 @@ fn open_verified_parent_dir(
 }
 
 fn fstatat_nofollow(dir_fd: &OwnedFd, name: &CString) -> Result<libc::stat, &'static str> {
+    // SAFETY: All fields of Linux stat admit zero initialization.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: The directory, NUL-terminated name and writable stat buffer remain live.
     let rc = unsafe {
         libc::fstatat(
             dir_fd.as_raw_fd(),
@@ -774,6 +790,7 @@ fn resolve_appimage_target(
     let c_name = CString::new(file_name.as_bytes()).ok()?;
     let (parent_fd, parent_identity) = open_verified_parent_dir(&parent, None).ok()?;
 
+    // SAFETY: The directory and CString stay live and the flags require no mode argument.
     let raw_fd = unsafe {
         libc::openat(
             parent_fd.as_raw_fd(),
@@ -784,7 +801,9 @@ fn resolve_appimage_target(
     if raw_fd < 0 {
         return None;
     }
+    // SAFETY: The successful open returned a new descriptor with no other owner.
     let mut file = unsafe { File::from_raw_fd(raw_fd) };
+    // SAFETY: geteuid has no caller preconditions.
     let euid = unsafe { libc::geteuid() };
     let meta = file.metadata().ok()?;
     if !meta.file_type().is_file()
@@ -834,9 +853,11 @@ struct ExclusiveLock {
 impl ExclusiveLock {
     fn try_acquire(parent: &Path, expected_parent: FileIdentity) -> Result<Self, &'static str> {
         let (parent_fd, _) = open_verified_parent_dir(parent, Some(expected_parent))?;
+        // SAFETY: geteuid has no caller preconditions.
         let euid = unsafe { libc::geteuid() };
         let lock_name = CString::new(format!(".sparrow-update-{euid}.lock"))
             .map_err(|_| "Couldn’t construct update lock name.")?;
+        // SAFETY: The directory and CString stay live and O_CREAT is supplied a mode.
         let raw_fd = unsafe {
             libc::openat(
                 parent_fd.as_raw_fd(),
@@ -848,7 +869,9 @@ impl ExclusiveLock {
         if raw_fd < 0 {
             return Err("Couldn’t write to the AppImage folder.");
         }
+        // SAFETY: The successful open returned a new descriptor with no other owner.
         let file = unsafe { File::from_raw_fd(raw_fd) };
+        // SAFETY: The file owns the descriptor for the duration of flock.
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
             return Err("Another update is already in progress.");
@@ -871,6 +894,7 @@ fn replace_verified_appimage(
     let c_dest = CString::new(target.file_name.as_bytes())
         .map_err(|_| "The AppImage filename is invalid.")?;
     let dest_st = fstatat_nofollow(&parent_fd, &c_dest)?;
+    // SAFETY: geteuid has no caller preconditions.
     let euid = unsafe { libc::geteuid() };
     if (dest_st.st_mode & libc::S_IFMT) != libc::S_IFREG
         || dest_st.st_uid != euid
@@ -907,6 +931,7 @@ fn replace_verified_appimage(
         return Err("Staged update changed before replacement.");
     }
 
+    // SAFETY: The directory and both NUL-terminated names remain live through renameat.
     let rc = unsafe {
         libc::renameat(
             parent_fd.as_raw_fd(),
@@ -920,7 +945,7 @@ fn replace_verified_appimage(
     }
 
     // Disarm NamedTempFile cleanup now that the entry has been atomically renamed.
-    let _ = temp.keep();
+    temp.keep().ok();
 
     Ok(InstalledReplacement {
         identity: FileIdentity {
@@ -938,6 +963,7 @@ fn open_verified_replacement(
     let (parent_fd, _) = open_verified_parent_dir(&target.parent, Some(target.parent_identity))?;
     let c_dest = CString::new(target.file_name.as_bytes())
         .map_err(|_| "The updated AppImage filename is invalid.")?;
+    // SAFETY: The directory and CString stay live and the flags require no mode argument.
     let raw_fd = unsafe {
         libc::openat(
             parent_fd.as_raw_fd(),
@@ -948,7 +974,9 @@ fn open_verified_replacement(
     if raw_fd < 0 {
         return Err("The updated AppImage is no longer at its install path.");
     }
+    // SAFETY: The successful open returned a new descriptor with no other owner.
     let mut file = unsafe { File::from_raw_fd(raw_fd) };
+    // SAFETY: geteuid has no caller preconditions.
     let euid = unsafe { libc::geteuid() };
     let meta = file
         .metadata()
@@ -993,6 +1021,7 @@ pub fn exec_verified_relaunch(relaunch: VerifiedRelaunch) -> ! {
     envp_ptrs.push(std::ptr::null());
 
     let empty = c"";
+    // SAFETY: The fd and CStrings stay live and both pointer arrays are null-terminated.
     unsafe {
         libc::syscall(
             libc::SYS_execveat,
@@ -1022,6 +1051,7 @@ fn mark_extra_fds_cloexec() {
         if fd < 3 {
             continue;
         }
+        // SAFETY: F_GETFD takes no third argument and F_SETFD takes the integer flags below.
         unsafe {
             let flags = libc::fcntl(fd, libc::F_GETFD);
             if flags >= 0 {
@@ -1304,12 +1334,12 @@ mod tests {
                     let reqs = Arc::clone(&req_srv);
                     tokio::spawn(async move {
                         let mut buf = [0u8; 512];
-                        let _ = stream.read(&mut buf).await;
+                        if !matches!(stream.read(&mut buf).await, Ok(1..)) { return; }
                         reqs.fetch_add(1, Ordering::SeqCst);
-                        let _ = arrived.send(());
+                        arrived.send(()).ok();
                         let rx = release_rx.lock().unwrap().take();
                         if let Some(rx) = rx {
-                            let _ = rx.await;
+                            rx.await.ok();
                         }
                         let body = format!(
                             "{}  Sparrow_0.11.4_x86_64.AppImage\n{}  Sparrow_0.11.4_universal.apk\n",
@@ -1320,7 +1350,7 @@ mod tests {
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
-                        let _ = stream.write_all(resp.as_bytes()).await;
+                        stream.write_all(resp.as_bytes()).await.ok();
                     });
                 }
             });
@@ -1370,7 +1400,7 @@ mod tests {
             ));
             assert_eq!(requests.load(Ordering::SeqCst), 1);
 
-            let _ = release_tx.send(());
+            release_tx.send(()).ok();
             let done = tokio::time::timeout(Duration::from_secs(5), events_rx.recv())
                 .await
                 .expect("joined check should complete")

@@ -123,7 +123,7 @@ impl MpvPresentation {
 
     /// Routes exact-key presentation events to the owner without retaining the runner.
     pub fn connect(&self, runner: &TvPlaybackRunner) {
-        let _ = self.events.set(runner.commands().downgrade());
+        self.events.set(runner.commands().downgrade()).ok();
     }
 
     /// Loads the latest visible picture without waiting on the render worker.
@@ -158,7 +158,7 @@ impl MpvPresentation {
             operations
                 .send(Box::new(move |worker| {
                     if !reply.is_closed() {
-                        let _ = reply.send(operation(worker));
+                        reply.send(operation(worker)).ok();
                     }
                 }))
                 .await
@@ -174,7 +174,7 @@ impl Drop for MpvPresentation {
         self.shutdown.cancel();
         self.worker.unpark();
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            join.join().ok();
         }
     }
 }
@@ -475,7 +475,7 @@ impl Worker {
         };
         if let Err(mpsc::error::TrySendError::Full(command)) = sender.try_send(command) {
             self.runtime.spawn(async move {
-                let _ = sender.send(command).await;
+                sender.send(command).await.ok();
             });
         }
     }

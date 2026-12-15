@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::fmt::{self, Debug, Formatter};
 
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};

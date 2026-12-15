@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! GitHub Releases update discovery and SHA-256 verified downloads for installed Zippa apps.
 //!
 //! Trust rests on HTTPS to GitHub plus the release's `SHA256SUMS`; Android

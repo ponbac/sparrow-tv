@@ -223,7 +223,7 @@ impl ChannelIcons {
                     let load = spawn_blocking(move || IconImage::from_disk(&disk, &location));
                     let _cancel = AbortOnDrop(load.abort_handle());
                     let hit = load.await.ok().flatten();
-                    let _ = sender.send(Completion::Disk { request, hit }).await;
+                    sender.send(Completion::Disk { request, hit }).await.ok();
                 });
                 self.requests
                     .insert(request, AbortOnDrop(task.abort_handle()));
@@ -288,9 +288,10 @@ impl ChannelIcons {
             let disk = self.disk.clone();
             let task = worker.runtime.spawn(async move {
                 let image = channel_icons::load(IconImage::new, disk, request.location()).await;
-                let _ = sender
+                sender
                     .send(Completion::Network { request: id, image })
-                    .await;
+                    .await
+                    .ok();
             });
             self.requests.insert(id, AbortOnDrop(task.abort_handle()));
         }

@@ -122,13 +122,13 @@ async fn aborted_stop_still_finishes_presentation_cleanup_before_the_gate_reopen
         cleanup_gate
             .stop_after_transport(
                 || async move {
-                    let _ = transport_entered.send(());
-                    let _ = release_transport_rx.await;
+                    transport_entered.send(()).ok();
+                    release_transport_rx.await.ok();
                     Ok(())
                 },
                 || async move {
                     presentation_flag.store(true, Ordering::SeqCst);
-                    let _ = presentation_done.send(());
+                    presentation_done.send(()).ok();
                     Ok(())
                 },
             )
@@ -148,7 +148,7 @@ async fn aborted_stop_still_finishes_presentation_cleanup_before_the_gate_reopen
     let following_gate = Arc::clone(&gate);
     let following_flag = Arc::clone(&following_call_started);
     let following = tokio::spawn(async move {
-        let _ = following_requested.send(());
+        following_requested.send(()).ok();
         following_gate
             .presentation_call(|| async move {
                 following_flag.store(true, Ordering::SeqCst);
@@ -162,7 +162,7 @@ async fn aborted_stop_still_finishes_presentation_cleanup_before_the_gate_reopen
     tokio::task::yield_now().await;
     assert!(!following_call_started.load(Ordering::SeqCst));
 
-    let _ = release_transport.send(());
+    release_transport.send(()).ok();
     presentation_done_rx
         .await
         .expect("presentation cleanup survives requester cancellation");
@@ -189,8 +189,8 @@ async fn cleanup_first_makes_a_delayed_android_start_fail_before_presentation() 
             .stop_after_transport(
                 || async move {
                     cleanup_active.store(false, Ordering::SeqCst);
-                    let _ = cleanup_entered.send(());
-                    let _ = release_cleanup_rx.await;
+                    cleanup_entered.send(()).ok();
+                    release_cleanup_rx.await.ok();
                     Ok(())
                 },
                 || async { Ok(()) },
@@ -222,7 +222,7 @@ async fn cleanup_first_makes_a_delayed_android_start_fail_before_presentation() 
             )
             .await
     });
-    let _ = release_cleanup.send(());
+    release_cleanup.send(()).ok();
 
     cleanup
         .await

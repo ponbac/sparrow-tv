@@ -70,7 +70,7 @@ impl Transport for Fixture {
             });
             let response: Opening = if let Some(blocked) = engine.blocked_open.take() {
                 Box::pin(async move {
-                    let _ = blocked.await;
+                    blocked.await.ok();
                     Err(PlaybackManagerError::Cancelled)
                 })
             } else if let Some(error) = engine.fail_open.pop_front() {
@@ -101,7 +101,7 @@ impl Transport for Fixture {
             engine.calls.push(Call::Suspend);
             engine.transport_open = false;
             if let Some(cancel) = engine.cancel_open.take() {
-                let _ = cancel.send(());
+                cancel.send(()).ok();
             }
             Ok(())
         })

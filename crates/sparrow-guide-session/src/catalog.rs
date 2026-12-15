@@ -422,7 +422,7 @@ impl Catalog {
     /// Registers a process-wide callback invoked on a blocking thread whenever
     /// an admitted Source Configuration save finishes updating the catalog.
     pub fn set_schedule_changed_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) {
-        let _ = self.state.schedule_changed.set(listener);
+        self.state.schedule_changed.set(listener).ok();
     }
 
     /// Cold-bootstrap cache hit signal and cumulative raw parse counts.
@@ -561,7 +561,7 @@ impl Catalog {
                 .await
                 .map_err(|_| SourceSaveFailure::Unavailable)?;
             state.notify_schedule_changed().await;
-            let _ = commands.send(Command::ReconcileStatus);
+            commands.send(Command::ReconcileStatus).ok();
             Ok(status)
         }))
     }
@@ -587,7 +587,7 @@ impl Catalog {
         let commands = worker.commands.clone();
         Some(worker.runtime.spawn(async move {
             let report = core.refresh(RefreshTrigger::Manual).await;
-            let _ = commands.send(Command::ReconcileStatus);
+            commands.send(Command::ReconcileStatus).ok();
             report
         }))
     }
@@ -713,7 +713,7 @@ impl Catalog {
 
     pub fn reconcile_status(&self) {
         if let Some(Some(worker)) = self.worker.get() {
-            let _ = worker.commands.send(Command::ReconcileStatus);
+            worker.commands.send(Command::ReconcileStatus).ok();
         }
     }
 
@@ -762,7 +762,7 @@ pub fn refresh_summary(report: &RefreshReport) -> &'static str {
 impl State {
     async fn notify_schedule_changed(&self) {
         if let Some(listener) = self.schedule_changed.get().cloned() {
-            let _ = tokio::task::spawn_blocking(move || listener()).await;
+            tokio::task::spawn_blocking(move || listener()).await.ok();
         }
     }
 
@@ -909,7 +909,7 @@ impl State {
             {
                 let hook = state.headless_open_hook.lock().unwrap().take();
                 if let Some(hook) = hook {
-                    let _ = tokio::task::spawn_blocking(move || hook()).await;
+                    tokio::task::spawn_blocking(move || hook()).await.ok();
                 }
             }
             if open_cancel.is_cancelled() {
@@ -932,7 +932,7 @@ impl State {
             };
             match prepared.finish_open_cancellable(&open_cancel).await {
                 Ok(Some(catalog)) => {
-                    let _ = state.catalog.set(catalog);
+                    state.catalog.set(catalog).ok();
                     let mut guard = state.open_state.lock().unwrap();
                     *guard = OpenState::Ready;
                     drop(guard);
@@ -968,12 +968,12 @@ impl State {
         };
         #[cfg(test)]
         self.foreground_attach_count.fetch_add(1, Ordering::SeqCst);
-        let _ = catalog.load_guide_preferences().await;
+        catalog.load_guide_preferences().await.ok();
         self.publish_variant_preferences(&catalog);
         if let Some(host) = self.playback.as_deref()
             && let Some(runner) = host.start(&catalog)
         {
-            let _ = self.runner.set(runner);
+            self.runner.set(runner).ok();
         }
         tokio::spawn(Arc::clone(&self).write_preferences(Arc::clone(&catalog), preference_updates));
         let core = catalog.core();
@@ -988,13 +988,13 @@ impl State {
                             if let Some(playback) = self.playback.as_deref() {
                                 playback.host_active(id, active);
                             }
-                            let _ = runner.host_visibility(id, active).await;
+                            runner.host_visibility(id, active).await.ok();
                         }
                         self.publish_host(core, id, active);
                     }
                     Some(Command::HostDestroyed { id, finishing }) => {
                         if let Some(runner) = self.runner.get() {
-                            let _ = runner.commands().send(TvPlaybackCommand::HostDestroyed { host: id, finishing }).await;
+                            runner.commands().send(TvPlaybackCommand::HostDestroyed { host: id, finishing }).await.ok();
                         }
                         self.publish_host(core, id, false);
                     }
@@ -1038,7 +1038,7 @@ impl State {
                         )
                         .await
                         .is_ok();
-                    let _ = completed.send(saved);
+                    completed.send(saved).ok();
                 }
                 PreferenceWrite::SetAmbientLight { enabled, completed } => {
                     let saved = catalog
@@ -1049,7 +1049,7 @@ impl State {
                         )
                         .await
                         .is_ok();
-                    let _ = completed.send(saved);
+                    completed.send(saved).ok();
                 }
                 PreferenceWrite::Group {
                     sequence,
@@ -1058,12 +1058,12 @@ impl State {
                 } => {
                     let saved = catalog.update_guide_preferences(vec![change]).await.is_ok();
                     self.group_revision.send_replace(sequence);
-                    let _ = completed.send(saved);
+                    completed.send(saved).ok();
                 }
                 PreferenceWrite::Variant { change, completed } => {
                     let saved = catalog.update_guide_preferences(vec![change]).await.is_ok();
                     self.publish_variant_preferences(&catalog);
-                    let _ = completed.send(saved);
+                    completed.send(saved).ok();
                 }
             }
         }
@@ -1149,7 +1149,7 @@ impl State {
                     FixtureSeed::Failed
                 };
             });
-            let _ = completed.send(ready);
+            completed.send(ready).ok();
         });
     }
 
@@ -1380,7 +1380,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 512];
-            let _ = stream.read(&mut buf);
+            assert!(stream.read(&mut buf).unwrap() > 0);
             let (lock, cvar) = &*server_gate;
             let mut guard = lock.lock().unwrap();
             guard.0 = true;
@@ -1394,8 +1394,8 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.write_all(body);
+            stream.write_all(response.as_bytes()).ok();
+            stream.write_all(body).ok();
         });
 
         let save_handle = catalog

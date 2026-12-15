@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Production HTTP adapter for Zippa's private source-access seam.
 
 mod playback;

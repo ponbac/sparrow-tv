@@ -131,7 +131,7 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         server.await.unwrap().unwrap();
         assert!(!socket.exists());
         fixture.abort();
-        let _ = fixture.await;
+        fixture.await.ok();
     });
 }
 

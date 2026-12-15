@@ -320,7 +320,7 @@ async fn dropping_downstream_body_promptly_cancels_upstream_connection() {
             .await
             .expect("write first TS packet");
         connection.flush().await.expect("flush first TS packet");
-        let _ = request_tx.send(request);
+        request_tx.send(request).ok();
 
         let mut byte = [0_u8; 1];
         let closed = connection
@@ -328,7 +328,7 @@ async fn dropping_downstream_body_promptly_cancels_upstream_connection() {
             .await
             .expect("observe client close")
             == 0;
-        let _ = closed_tx.send(closed);
+        closed_tx.send(closed).ok();
     });
     let (app, channel_id) = playback_app(&location).await;
     let response = app
@@ -377,14 +377,14 @@ async fn real_downstream_disconnect_before_headers_cancels_the_pending_upstream_
     let provider_task = tokio::spawn(async move {
         let (mut connection, _) = listener.accept().await.expect("accept pending request");
         let request = read_request(&mut connection).await;
-        let _ = accepted_tx.send(request);
+        accepted_tx.send(request).ok();
         let mut byte = [0_u8; 1];
         let closed = connection
             .read(&mut byte)
             .await
             .expect("observe client close")
             == 0;
-        let _ = closed_tx.send(closed);
+        closed_tx.send(closed).ok();
     });
     let (app, channel_id) = playback_app(&location).await;
     let server_listener = TcpListener::bind("127.0.0.1:0")
@@ -537,8 +537,8 @@ impl TestProvider {
                 .write_all(&response)
                 .await
                 .expect("write provider response");
-            let _ = connection.shutdown().await;
-            let _ = requests_tx.send(vec![request]);
+            connection.shutdown().await.ok();
+            requests_tx.send(vec![request]).ok();
         });
         Self {
             authority,

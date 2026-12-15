@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -246,7 +248,7 @@ mod tests {
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("fixture connection arrives");
             let request = read_health_request(&mut stream);
-            let _ = stream.write_all(&response);
+            stream.write_all(&response).ok();
             request
         });
         (

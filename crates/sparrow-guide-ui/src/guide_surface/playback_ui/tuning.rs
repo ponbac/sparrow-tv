@@ -90,7 +90,7 @@ impl GuideSurface {
         };
         cx.spawn(async move |view, cx| {
             let target = query.await.ok().flatten().flatten();
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if revision != view.playback.tune_revision
                     || view.screen.generation() != Some(generation)
                     || view.activation.is_none()
@@ -109,7 +109,8 @@ impl GuideSurface {
                 }
                 view.show_feedback(Some("Playback is unavailable."), cx);
                 cx.notify();
-            });
+            })
+            .ok();
         })
         .detach();
     }
@@ -129,10 +130,11 @@ impl GuideSurface {
         };
         cx.spawn(async move |view, cx| {
             if !write.await.unwrap_or(false) {
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     view.show_feedback(Some(message), cx);
                     cx.notify();
-                });
+                })
+                .ok();
             }
         })
         .detach();
@@ -200,7 +202,7 @@ impl GuideSurface {
         let activation = self.activation;
         cx.spawn(async move |view, cx| {
             let target = query.await.ok().flatten().flatten();
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if revision != view.playback.tune_revision
                     || zap_revision != view.playback.state.zap_revision
                 {
@@ -223,7 +225,8 @@ impl GuideSurface {
                     view.playback.zap_target = Some(target);
                 }
                 view.advance_zap(cx);
-            });
+            })
+            .ok();
         })
         .detach();
     }

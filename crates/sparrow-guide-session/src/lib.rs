@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Renderer-independent state shared by installed Guide clients.
 pub mod catalog;
 pub mod channel_icons;

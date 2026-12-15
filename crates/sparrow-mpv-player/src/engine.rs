@@ -1,3 +1,5 @@
+#![allow(unsafe_code, reason = "Bind the native mpv playback and rendering API")]
+
 use std::{
     ffi::{CStr, c_char, c_double, c_int, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -88,7 +90,7 @@ extern "C" fn read(opaque: *mut c_void, output: *mut c_char, requested: u64) -> 
     if requested == 0 {
         return 0;
     }
-    // libmpv keeps this pointer live through termination, and exclusively
+    // SAFETY: libmpv keeps this pointer live through termination, and exclusively
     // owns the writable output for the duration of its read callback.
     let stream = unsafe { &*opaque.cast::<Stream>() };
     catch_unwind(AssertUnwindSafe(|| {
@@ -111,6 +113,7 @@ extern "C" fn read(opaque: *mut c_void, output: *mut c_char, requested: u64) -> 
         match result {
             Some(Ok(filled)) => {
                 // The mpv buffer may be uninitialized. Only publish the bytes read.
+                // SAFETY: filled is bounded by both requested and the disjoint stack buffer.
                 unsafe { copy_nonoverlapping(buffer.as_ptr(), output.cast::<u8>(), filled) };
                 filled as i64
             }
@@ -125,12 +128,12 @@ extern "C" fn read(opaque: *mut c_void, output: *mut c_char, requested: u64) -> 
 }
 
 extern "C" fn cancel(opaque: *mut c_void) {
-    // libmpv may cancel concurrently with a read. Only the token is mutated.
+    // SAFETY: libmpv may cancel concurrently with a read. Only the token is mutated.
     unsafe { &*opaque.cast::<Stream>() }.cancelled.cancel();
 }
 
 extern "C" fn wake(opaque: *mut c_void) {
-    // Both callbacks keep their registration alive until destroy returns.
+    // SAFETY: Both callbacks keep their registration alive until destroy returns.
     unsafe { &*opaque.cast::<Thread>() }.unpark();
 }
 
@@ -164,7 +167,7 @@ impl Engine {
         });
         let context = std::ptr::from_ref(&*stream).cast_mut().cast();
         let wake_context = std::ptr::from_ref(&stream.worker).cast_mut().cast();
-        // The callback context is pinned by its Box until after destroy.
+        // SAFETY: The callback context is pinned by its Box until after destroy.
         let handle = unsafe {
             sparrow_mpv_create(context, read, cancel, wake_context, wake, backend as c_int)
         };
@@ -175,6 +178,7 @@ impl Engine {
     }
 
     pub(crate) fn load(&self) -> Result<(), AndroidPlaybackError> {
+        // SAFETY: The engine owns this handle until Drop.
         check(unsafe { sparrow_mpv_load(self.handle.as_ptr()) })
     }
 
@@ -190,6 +194,7 @@ impl Engine {
         &self,
         controls: AndroidPlaybackControls,
     ) -> Result<(), AndroidPlaybackError> {
+        // SAFETY: The handle is live and controls are passed by value.
         check(unsafe {
             sparrow_mpv_controls(
                 self.handle.as_ptr(),
@@ -201,6 +206,7 @@ impl Engine {
     }
 
     pub(crate) fn event(&self) -> Event {
+        // SAFETY: The engine owns the event queue and its live handle.
         match unsafe { sparrow_mpv_event(self.handle.as_ptr()) } {
             0 => Event::Pending,
             2 if !self.stream.failed.load(Ordering::Acquire) => Event::Ended,
@@ -210,27 +216,33 @@ impl Engine {
     }
 
     pub(crate) fn integer(&self, name: &CStr) -> Option<u64> {
+        // SAFETY: The engine and NUL-terminated property name live through the call.
         u64::try_from(unsafe { sparrow_mpv_integer(self.handle.as_ptr(), name.as_ptr()) }).ok()
     }
 
     pub(crate) fn number(&self, name: &CStr) -> f64 {
+        // SAFETY: The engine and NUL-terminated property name live through the call.
         unsafe { sparrow_mpv_number(self.handle.as_ptr(), name.as_ptr()) }
     }
 
     pub(crate) fn flag(&self, name: &CStr) -> bool {
+        // SAFETY: The engine and NUL-terminated property name live through the call.
         unsafe { sparrow_mpv_flag(self.handle.as_ptr(), name.as_ptr()) != 0 }
     }
 
     pub(crate) fn has_string(&self, name: &CStr) -> bool {
+        // SAFETY: The engine and NUL-terminated property name live through the call.
         unsafe { sparrow_mpv_has_string(self.handle.as_ptr(), name.as_ptr()) != 0 }
     }
 
     #[cfg(feature = "benchmark")]
     pub(crate) fn string_is(&self, name: &CStr, value: &CStr) -> bool {
+        // SAFETY: The engine and both C strings live through the call.
         unsafe { sparrow_mpv_string_is(self.handle.as_ptr(), name.as_ptr(), value.as_ptr()) != 0 }
     }
 
     pub(crate) fn private_path(&self) -> bool {
+        // SAFETY: The engine owns this handle until Drop.
         unsafe { sparrow_mpv_private_path(self.handle.as_ptr()) != 0 }
     }
 }
@@ -239,6 +251,7 @@ impl Drop for Engine {
     fn drop(&mut self) {
         // Interrupt a provider read before libmpv waits for its demux thread.
         self.stream.cancelled.cancel();
+        // SAFETY: This is the sole owner and the callback context is still alive.
         unsafe { sparrow_mpv_destroy(self.handle.as_ptr()) };
     }
 }
@@ -256,6 +269,7 @@ impl RenderHandle {
     pub(crate) fn create(self, backend: Backend) -> Result<Renderer, AndroidPlaybackError> {
         let worker = Box::new(std::thread::current());
         let wake_context = std::ptr::from_ref(&*worker).cast_mut().cast();
+        // SAFETY: The core outlives the renderer and the boxed worker keeps its address.
         let handle = unsafe {
             sparrow_mpv_create_render(self.0.as_ptr(), wake_context, wake, backend as c_int)
         };
@@ -283,6 +297,7 @@ pub(crate) struct Renderer {
 impl Renderer {
     pub(crate) fn updated(&self) -> Update {
         let mut delay_ns = 0;
+        // SAFETY: The renderer is live and delay_ns is writable for the call.
         match unsafe { sparrow_mpv_update(self.handle.as_ptr(), &mut delay_ns) } {
             0 => Update::None,
             2 => Update::Frame(Duration::from_nanos(delay_ns.max(0) as u64)),
@@ -302,6 +317,7 @@ impl Renderer {
         let offset = self.scratch.as_ptr().align_offset(64);
         let target = &mut self.scratch[offset..offset + stride * height];
         let started = Instant::now();
+        // SAFETY: The exclusive target is 64-byte aligned with stride bytes for each row.
         check(unsafe {
             sparrow_mpv_render(
                 self.handle.as_ptr(),
@@ -330,6 +346,7 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        // SAFETY: This is the sole renderer owner and its wake context is still alive.
         unsafe { sparrow_mpv_free_render(self.handle.as_ptr()) };
     }
 }

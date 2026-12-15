@@ -1864,10 +1864,10 @@ async fn small_network_chunks_are_batched_before_snapshot_store_append() {
     let mut raw = String::from("#EXTM3U\n");
     for i in 0..7_000 {
         use std::fmt::Write;
-        let _ = writeln!(
+        writeln!(
             raw,
             "#EXTINF:-1 group-title=\"Live\",Channel {i:05}\nhttps://media.fixture.invalid/live/{i}.ts"
-        );
+        ).ok();
     }
     let bytes = raw.into_bytes();
     assert!(bytes.len() > 550 * 1024);

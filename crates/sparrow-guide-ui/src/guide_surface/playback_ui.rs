@@ -195,7 +195,7 @@ impl PlaybackUi {
             return;
         }
         if let Some(old) = std::mem::replace(&mut self.live_picture, picture) {
-            let _ = window.drop_image(old);
+            window.drop_image(old).ok();
         }
         cx.notify();
     }
@@ -846,7 +846,7 @@ impl GuideSurface {
             let overlap = self.picture_reveal_duration();
             cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(overlap).await;
-                let _ = view.update(cx, |_, cx| cx.notify());
+                view.update(cx, |_, cx| cx.notify()).ok();
             })
             .detach();
         }
@@ -896,10 +896,11 @@ impl GuideSurface {
                     Instant::now(),
                     cx.spawn(async move |view, cx| {
                         cx.background_executor().timer(overlap).await;
-                        let _ = view.update(cx, |view, cx| {
+                        view.update(cx, |view, cx| {
                             view.playback.drop_still(cx);
                             cx.notify();
-                        });
+                        })
+                        .ok();
                     }),
                 ));
             } else if snapshot.phase != TvPlaybackPhase::Playing
@@ -1068,7 +1069,7 @@ impl GuideSurface {
             let Ok(Some(subject)) = query.await else {
                 return;
             };
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if view.activation == Some(activation)
                     && view.screen.generation() == Some(generation)
                     && view.playback.shown().map(|target| &target.channel)
@@ -1076,7 +1077,8 @@ impl GuideSurface {
                 {
                     view.set_playback_subject(subject, cx);
                 }
-            });
+            })
+            .ok();
         }));
     }
 
@@ -1167,12 +1169,13 @@ impl GuideSurface {
         if let FlightStill::Flying { painted: false, .. } = self.playback.flight {
             let view = cx.entity().downgrade();
             window.on_next_frame(move |_, cx| {
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     if let FlightStill::Flying { painted, .. } = &mut view.playback.flight {
                         *painted = true;
                         cx.notify();
                     }
-                });
+                })
+                .ok();
             });
         }
         matches!(
@@ -1198,14 +1201,15 @@ impl GuideSurface {
     fn release_flight_still(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.playback.flight_landing = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if matches!(view.playback.flight, FlightStill::Landing(_))
                     && let FlightStill::Landing(image) = std::mem::take(&mut view.playback.flight)
                 {
                     cx.drop_image(image, None);
                     cx.notify();
                 }
-            });
+            })
+            .ok();
         }));
     }
 
@@ -1639,7 +1643,8 @@ impl GuideSurface {
         }
         let view = cx.weak_entity();
         Some(std::rc::Rc::new(move |click, window, cx| {
-            let _ = view.update(cx, |view, cx| view.player_click(click, window, cx));
+            view.update(cx, |view, cx| view.player_click(click, window, cx))
+                .ok();
         }))
     }
 
@@ -1824,7 +1829,7 @@ impl GuideSurface {
             };
             self.playback.idle = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(delay).await;
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     match fullscreen_idle_expiry(view.fullscreen_idle_inputs(cx)) {
                         FullscreenIdleExpiry::None => {}
                         FullscreenIdleExpiry::Rearm => view.arm_fullscreen_idle(cx, false),
@@ -1843,7 +1848,8 @@ impl GuideSurface {
                             }
                         }
                     }
-                });
+                })
+                .ok();
             }));
         }
         if notify {

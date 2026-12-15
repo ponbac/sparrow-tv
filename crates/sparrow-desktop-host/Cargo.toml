@@ -29,3 +29,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 
 [dev-dependencies]
 sparrow-updater = { path = "../sparrow-updater", features = ["loopback-update"] }
+
+[lints]
+workspace = true

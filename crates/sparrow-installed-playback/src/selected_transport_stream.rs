@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use sparrow_source_http::{PlaybackByteStream, PlaybackReadError};
 
@@ -356,10 +356,10 @@ impl PacketFramer {
                 let Some(offset) = sync_offset(&self.bytes) else {
                     let retain = self.bytes.len().min(TS_PACKET_BYTES * 2);
                     let discard = self.bytes.len() - retain;
-                    let _ = self.bytes.split_to(discard);
+                    self.bytes.advance(discard);
                     break;
                 };
-                let _ = self.bytes.split_to(offset);
+                self.bytes.advance(offset);
                 self.synchronized = true;
             }
             if self.bytes.len() < TS_PACKET_BYTES {
@@ -368,7 +368,7 @@ impl PacketFramer {
             if self.bytes[0] != SYNC_BYTE
                 || (self.bytes.len() > TS_PACKET_BYTES && self.bytes[TS_PACKET_BYTES] != SYNC_BYTE)
             {
-                let _ = self.bytes.split_to(1);
+                self.bytes.advance(1);
                 self.synchronized = false;
                 continue;
             }

@@ -1419,7 +1419,7 @@ fn deferred_epg_recovery_and_concurrent_m3u_refresh_do_not_deadlock_one_blocking
         .await
         .unwrap();
         drop(seeded);
-        let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1"));
+        std::fs::remove_file(directory.path().join("catalog-cache-v1")).ok();
 
         // Progressive installed restart defers EPG recovery until activate_automation().
         // Network EPG is disabled so restored programmes can come ONLY from the
@@ -1511,7 +1511,7 @@ impl SourceAccess for OrderedConcurrentSource {
             SourceKind::M3u => {
                 self.m3u_entered.notify_one();
                 if let Some(gate) = &self.m3u_gate {
-                    let _ = gate.acquire().await;
+                    gate.acquire().await.ok();
                 }
                 let name = *self.m3u_name.lock().unwrap();
                 let payload = Bytes::from(String::from_utf8_lossy(M3U).replace("Alpha", name));
@@ -1525,7 +1525,7 @@ impl SourceAccess for OrderedConcurrentSource {
             SourceKind::Epg => {
                 self.epg_entered.notify_one();
                 if let Some(gate) = &self.epg_gate {
-                    let _ = gate.acquire().await;
+                    gate.acquire().await.ok();
                 }
                 if self.epg_returns_not_modified.load(Ordering::SeqCst) {
                     return Ok(SourceResponse::not_modified(
@@ -1694,7 +1694,7 @@ async fn configuration_replacement_queues_recovered_catalog_cache_even_when_refr
         )
         .await,
     );
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1"));
+    std::fs::remove_file(directory.path().join("catalog-cache-v1")).ok();
 
     let core = SparrowCore::bootstrap(
         None,
@@ -1830,8 +1830,8 @@ async fn delayed_cache_write_does_not_certify_corrupted_raw_snapshot() {
     ))
     .unwrap();
     drop(bootstrap(m3u_only, FixtureSource::online(), Arc::clone(&disk)).await);
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1"));
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1.stamp"));
+    std::fs::remove_file(directory.path().join("catalog-cache-v1")).ok();
+    std::fs::remove_file(directory.path().join("catalog-cache-v1.stamp")).ok();
     // Advance past the payload's filesystem tick before reopening so the
     // subsequent check cannot rely on tied timestamps to catch the corruption.
     let active_payload = directory.path().join("m3u/slot-a.payload");
@@ -1955,8 +1955,8 @@ async fn configured_unavailable_epg_still_persists_and_promotes_m3u_cache() {
         .await
         .unwrap(),
     );
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1"));
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1.stamp"));
+    std::fs::remove_file(directory.path().join("catalog-cache-v1")).ok();
+    std::fs::remove_file(directory.path().join("catalog-cache-v1.stamp")).ok();
 
     // Progressive installed restart defers cache persistence until deferred EPG
     // recovery finishes. When no saved EPG exists, the owned M3U catalog must
@@ -2058,8 +2058,8 @@ async fn transient_cache_write_failure_retries_promotion_on_subsequent_not_modif
         .await
         .unwrap(),
     );
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1"));
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1.stamp"));
+    std::fs::remove_file(directory.path().join("catalog-cache-v1")).ok();
+    std::fs::remove_file(directory.path().join("catalog-cache-v1.stamp")).ok();
 
     // Fail the initial background cache write transiently (e.g., disk full),
     // leaving the published catalog Owned.
@@ -2253,8 +2253,8 @@ async fn deferred_epg_adoption_does_not_roll_back_concurrent_epg_refresh_on_disk
     );
     // Remove cache and active EPG pointer so deferred EPG recovery must adopt
     // the fallback slot-a candidate.
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1"));
-    let _ = std::fs::remove_file(directory.path().join("catalog-cache-v1.stamp"));
+    std::fs::remove_file(directory.path().join("catalog-cache-v1")).ok();
+    std::fs::remove_file(directory.path().join("catalog-cache-v1.stamp")).ok();
     std::fs::remove_file(directory.path().join("epg/active.json")).unwrap();
 
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -2344,7 +2344,7 @@ fn wait_for_fs_tick_after(root: &std::path::Path, paths: &[&std::path::Path]) {
     loop {
         std::fs::write(&probe, b"").expect("probe writes");
         let meta = std::fs::symlink_metadata(&probe).expect("probe stats");
-        let _ = std::fs::remove_file(&probe);
+        std::fs::remove_file(&probe).ok();
         #[cfg(unix)]
         let probe_mtime = (meta.mtime(), meta.mtime_nsec());
         #[cfg(not(unix))]

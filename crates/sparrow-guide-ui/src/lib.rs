@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The installed Guide for Desktop, Android TV and Android handhelds, drawn
 //! with GPUI. GPUI has no Android accessibility tree, so the Android packages
 //! ship without TalkBack support; that is accepted.

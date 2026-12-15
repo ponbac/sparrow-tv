@@ -395,12 +395,13 @@ impl GuideSurface {
                     cx.background_executor()
                         .timer(STARTUP_UPDATE_CHECK_DELAY)
                         .await;
-                    let _ = view.update(cx, |view, _| {
+                    view.update(cx, |view, _| {
                         if view.activation == Some(activation) && view.update.enabled() {
                             view.startup_update_checked = true;
                             view.host.check_for_update(false);
                         }
-                    });
+                    })
+                    .ok();
                 }));
             }
             let mut clock = self.now;
@@ -460,12 +461,13 @@ impl GuideSurface {
                     {
                         cx.background_executor().timer(delay).await;
                     }
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         if deadline == end {
                             view.minute_tick = None;
                         }
                         cx.notify();
-                    });
+                    })
+                    .ok();
                 }
             }));
         }
@@ -899,10 +901,11 @@ impl GuideSurface {
             self.pending_exclusions = Some(sequence);
             cx.spawn(async move |view, cx| {
                 if !saved.await.unwrap_or(false) {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.show_feedback(Some("Couldn’t save channel groups."), cx);
                         cx.notify();
-                    });
+                    })
+                    .ok();
                 }
             })
             .detach();
@@ -920,10 +923,11 @@ impl GuideSurface {
         self.feedback_timeout = self.feedback.map(|_| {
             cx.spawn(async |view, cx| {
                 cx.background_executor().timer(FEEDBACK_DURATION).await;
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     view.feedback = None;
                     cx.notify();
-                });
+                })
+                .ok();
             })
         });
     }
@@ -942,12 +946,13 @@ impl GuideSurface {
             self.group_dwell = next_ticket.map(|ticket| {
                 cx.spawn(async move |view, cx| {
                     cx.background_executor().timer(GROUP_PREFETCH_DELAY).await;
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         if view.activation == Some(activation) {
                             view.screen.prefetch(ticket);
                             view.dispatch_reads(cx);
                         }
-                    });
+                    })
+                    .ok();
                 })
             });
         }
@@ -976,7 +981,7 @@ impl GuideSurface {
             };
             cx.spawn(async move |view, cx| {
                 if let Ok(result) = task.await {
-                    let _ = view.update(cx, |view, cx| view.apply_read(result, cx));
+                    view.update(cx, |view, cx| view.apply_read(result, cx)).ok();
                 }
             })
             .detach();
@@ -1041,7 +1046,7 @@ impl GuideSurface {
         // GPUI runs the callback before drawing its next frame. Registering
         // during render lets the current focus update paint first.
         window.on_next_frame(move |_, cx| {
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if view.activation == activation
                     && view.preview_revision == revision
                     && view.preview_frame == PreviewFrame::Scheduled
@@ -1051,7 +1056,8 @@ impl GuideSurface {
                     view.publish_preview(selection, cx);
                     cx.notify();
                 }
-            });
+            })
+            .ok();
         });
     }
 
@@ -1086,12 +1092,13 @@ impl GuideSurface {
                     view.read_with(cx, |view, _| current(view)).unwrap_or(false)
                 })
                 .await;
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     if current(view) {
                         view.description = description;
                         cx.notify();
                     }
-                });
+                })
+                .ok();
             })
         });
     }
@@ -1285,10 +1292,11 @@ impl GuideSurface {
                 cx.background_executor()
                     .timer(Duration::from_millis(380))
                     .await;
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     view.tint_dwell = None;
                     cx.notify();
-                });
+                })
+                .ok();
             }));
         }
     }
@@ -1460,9 +1468,11 @@ impl Render for GuideSurface {
                                 window.on_mouse_event(
                                     move |event: &gpui::MouseExitEvent, phase, window, cx| {
                                         if phase == gpui::DispatchPhase::Bubble {
-                                            let _ = exit_view.update(cx, |view, cx| {
-                                                view.mouse_exit(event, window, cx);
-                                            });
+                                            exit_view
+                                                .update(cx, |view, cx| {
+                                                    view.mouse_exit(event, window, cx);
+                                                })
+                                                .ok();
                                         }
                                     },
                                 );
@@ -1470,9 +1480,10 @@ impl Render for GuideSurface {
                                 window.on_mouse_event(
                                     move |event: &gpui::MouseUpEvent, phase, window, cx| {
                                         if phase == gpui::DispatchPhase::Bubble {
-                                            let _ = view.update(cx, |view, cx| {
+                                            view.update(cx, |view, cx| {
                                                 view.mouse_up(event, window, cx);
-                                            });
+                                            })
+                                            .ok();
                                         }
                                     },
                                 );

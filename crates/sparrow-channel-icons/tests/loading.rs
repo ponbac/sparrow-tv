@@ -304,7 +304,7 @@ impl Fixture {
                 }
                 send.send(String::from_utf8(request).unwrap()).unwrap();
                 // The bounded reader can close the connection before receiving an oversized body.
-                let _ = socket.write_all(&reply).await;
+                socket.write_all(&reply).await.ok();
             }
         });
         Self {

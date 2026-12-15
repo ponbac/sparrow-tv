@@ -234,7 +234,7 @@ impl GuidePreferenceStore {
         if recovered != GuidePreferences::default() {
             self.active.send_replace(Arc::new(recovered));
         }
-        let _ = self.loaded.set(());
+        self.loaded.set(()).ok();
         Ok(self.snapshot())
     }
 

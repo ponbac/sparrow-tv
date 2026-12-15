@@ -1014,12 +1014,13 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 1024]);
-            let _ = write!(
+            assert!(stream.read(&mut [0; 1024]).unwrap() > 0);
+            write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m3u}",
                 m3u.len()
-            );
+            )
+            .ok();
         });
         let directory = tempfile::TempDir::new().unwrap();
         let catalog = Arc::new(Catalog::new(None));

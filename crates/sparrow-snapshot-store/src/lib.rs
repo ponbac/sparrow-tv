@@ -627,7 +627,7 @@ mod tests {
         loop {
             fs::write(&probe, b"").expect("probe writes");
             let meta = fs::symlink_metadata(&probe).expect("probe stats");
-            let _ = fs::remove_file(&probe);
+            fs::remove_file(&probe).ok();
             #[cfg(unix)]
             let probe_mtime = (meta.mtime(), meta.mtime_nsec());
             #[cfg(not(unix))]

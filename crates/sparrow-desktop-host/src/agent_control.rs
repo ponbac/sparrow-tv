@@ -136,8 +136,8 @@ impl Server {
     }
 
     pub async fn shutdown(self) {
-        let _ = self.shutdown.send(());
-        let _ = self.task.await;
+        self.shutdown.send(()).ok();
+        self.task.await.ok();
     }
 }
 
@@ -152,7 +152,7 @@ impl Drop for SocketFile {
         if std::fs::symlink_metadata(&self.path)
             .is_ok_and(|file| file.file_type().is_socket() && file.ino() == self.inode)
         {
-            let _ = std::fs::remove_file(&self.path);
+            std::fs::remove_file(&self.path).ok();
         }
     }
 }
@@ -249,7 +249,9 @@ async fn handle(stream: UnixStream, token: &str, dispatcher: &Dispatcher) {
         payload = br#"{"ok":false,"error":{"_tag":"unavailable"}}"#.to_vec();
     }
     payload.push(b'\n');
-    let _ = timeout(WRITE_TIMEOUT, stream.write_all(&payload)).await;
+    timeout(WRITE_TIMEOUT, stream.write_all(&payload))
+        .await
+        .ok();
 }
 
 async fn read_request(stream: &mut BufReader<UnixStream>, token: &str) -> Result<Request, Failure> {
@@ -296,7 +298,7 @@ impl Intent {
             && Instant::now() < self.deadline
             && self.cancellation.has_changed().is_ok()
         {
-            let _ = self.committed.send(apply(self.command));
+            self.committed.send(apply(self.command)).ok();
         }
     }
 }

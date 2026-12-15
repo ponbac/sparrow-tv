@@ -34,6 +34,10 @@ static ALLOCATION_OPERATIONS: AtomicUsize = AtomicUsize::new(0);
 
 struct CountingAllocator;
 
+#[allow(
+    unsafe_code,
+    reason = "Count allocations by forwarding the GlobalAlloc contract to System"
+)]
 // SAFETY: Every operation delegates to `System` with the caller-provided layout and
 // changes only an independent atomic counter after a successful allocation.
 unsafe impl GlobalAlloc for CountingAllocator {
