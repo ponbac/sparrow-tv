@@ -5,8 +5,10 @@ use std::cell::RefCell;
 
 use gpui::Window;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-use sparrow_installed_playback::{ScreenWake, ScreenWakeError};
-use tokio::sync::watch;
+#[cfg(test)]
+use sparrow_desktop_host::DesktopScreenWake;
+#[cfg(test)]
+use sparrow_installed_playback::ScreenWake;
 use wayland_backend::client::ObjectId;
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -17,40 +19,6 @@ use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
 use x11rb::connection::Connection as _;
-
-/// Playback-side screen-wake sink shared with `PlaybackManager`.
-///
-/// Updates are non-blocking, idempotent, and infallible so missing desktop
-/// idle-inhibit services never fail live playback.
-pub(super) struct DesktopScreenWake {
-    active: watch::Sender<bool>,
-}
-
-impl Default for DesktopScreenWake {
-    fn default() -> Self {
-        let (active, _) = watch::channel(false);
-        Self { active }
-    }
-}
-
-impl DesktopScreenWake {
-    pub(super) fn subscribe(&self) -> watch::Receiver<bool> {
-        self.active.subscribe()
-    }
-}
-
-impl ScreenWake for DesktopScreenWake {
-    fn set_active(&self, active: bool) -> Result<(), ScreenWakeError> {
-        self.active.send_if_modified(|current| {
-            if *current == active {
-                return false;
-            }
-            *current = active;
-            true
-        });
-        Ok(())
-    }
-}
 
 /// Main-thread owner of the window's idle inhibitor.
 ///

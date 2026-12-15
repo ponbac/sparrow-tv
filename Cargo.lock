@@ -6009,12 +6009,29 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
- "libc",
  "raw-window-handle",
+ "sparrow-desktop-host",
+ "sparrow-guide-ui",
+ "sparrow-installed-catalog",
+ "sparrow-installed-playback",
+ "sparrow-tv-guide",
+ "tempfile",
+ "tokio",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
+]
+
+[[package]]
+name = "sparrow-desktop-host"
+version = "0.0.0"
+dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "sparrow-core",
- "sparrow-guide-ui",
+ "sparrow-guide-session",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
  "sparrow-mpv-player",
@@ -6023,10 +6040,6 @@ dependencies = [
  "sparrow-updater",
  "tempfile",
  "tokio",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "x11rb",
 ]
 
 [[package]]

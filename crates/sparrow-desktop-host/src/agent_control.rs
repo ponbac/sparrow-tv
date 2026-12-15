@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sparrow_core::{CatalogAccess, ChannelSummary, PageLimit, PageRequest, SearchTerm};
-use sparrow_guide_ui::{Catalog, Phase};
+use sparrow_guide_session::catalog::{Catalog, Phase};
 use sparrow_installed_playback::tv::{
     TvPlaybackCommand, TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget,
 };
@@ -110,13 +110,13 @@ enum Failure {
 
 type Response = Result<Value, Failure>;
 
-pub(super) struct Server {
+pub struct Server {
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
 
 impl Server {
-    pub(super) fn start(
+    pub fn start(
         catalog: Arc<Catalog>,
         playback: Arc<DesktopPlayback>,
         ui: mpsc::Sender<Intent>,
@@ -135,7 +135,7 @@ impl Server {
         Some(Self { shutdown, task })
     }
 
-    pub(super) async fn shutdown(self) {
+    pub async fn shutdown(self) {
         let _ = self.shutdown.send(());
         let _ = self.task.await;
     }
@@ -283,7 +283,7 @@ async fn read_request(stream: &mut BufReader<UnixStream>, token: &str) -> Result
 /// Only the catalog read runs off the main thread. An abandoned request cannot
 /// commit a queued UI intent, and the Guide supersedes its pending tune reads
 /// when it accepts an external action.
-pub(super) struct Intent {
+pub struct Intent {
     command: TvPlaybackCommand,
     committed: oneshot::Sender<bool>,
     deadline: Instant,
@@ -291,7 +291,7 @@ pub(super) struct Intent {
 }
 
 impl Intent {
-    pub(super) fn commit(self, apply: impl FnOnce(TvPlaybackCommand) -> bool) {
+    pub fn commit(self, apply: impl FnOnce(TvPlaybackCommand) -> bool) {
         if !self.committed.is_closed()
             && Instant::now() < self.deadline
             && self.cancellation.has_changed().is_ok()

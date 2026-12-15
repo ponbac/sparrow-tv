@@ -3264,13 +3264,28 @@ name = "sparrow-desktop"
 version = "0.0.0"
 dependencies = [
  "rune",
- "serde_json",
+ "sparrow-desktop-host",
  "sparrow-guide-rune",
+ "sparrow-guide-session",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "sparrow-desktop-host"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sparrow-core",
  "sparrow-guide-session",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
  "sparrow-mpv-player",
  "sparrow-source-http",
+ "sparrow-tv-guide",
+ "sparrow-updater",
  "tempfile",
  "tokio",
 ]
@@ -3283,6 +3298,7 @@ dependencies = [
  "rune",
  "sparrow-channel-icons",
  "sparrow-core",
+ "sparrow-desktop-host",
  "sparrow-guide-session",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
@@ -3390,6 +3406,20 @@ dependencies = [
  "sparrow-bounded-blocking",
  "sparrow-core",
  "unicode-normalization",
+]
+
+[[package]]
+name = "sparrow-updater"
+version = "0.0.0"
+dependencies = [
+ "reqwest",
+ "rustls",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "webpki-roots",
 ]
 
 [[package]]
