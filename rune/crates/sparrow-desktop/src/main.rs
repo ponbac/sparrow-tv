@@ -125,7 +125,10 @@ fn run() -> Result<(), &'static str> {
         .try_run();
     catalog.host_destroyed(HOST, true);
     sparrow_desktop_host::shutdown(catalog, agent, relaunch);
-    result.map_err(|_| "Couldn’t run Zippa.")
+    result.map_err(|error| {
+        eprintln!("{error}");
+        "Couldn’t run Zippa."
+    })
 }
 
 fn default_data_dir() -> Result<PathBuf, &'static str> {

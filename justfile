@@ -30,6 +30,7 @@ check-rust-test:
 check-rune:
     env -u RUSTUP_TOOLCHAIN cargo fmt --all --check
     env -u RUSTUP_TOOLCHAIN cargo clippy --workspace --all-targets --locked -- -D warnings
+    env -u RUSTUP_TOOLCHAIN cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     env -u RUSTUP_TOOLCHAIN cargo nextest run --workspace --all-targets --locked
 
 check-app:
