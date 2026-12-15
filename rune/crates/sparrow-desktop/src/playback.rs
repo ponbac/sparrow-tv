@@ -24,7 +24,8 @@ impl PlaybackHost for DesktopPlayback {
             noop_screen_wake(),
         ));
         let player = Arc::new(MpvPresentation::new(&manager, Backend::Software).ok()?);
-        let runner = TvPlaybackRunner::spawn(core, manager, player.clone()).ok()?;
+        let runner =
+            TvPlaybackRunner::spawn(core, manager, Arc::<MpvPresentation>::clone(&player)).ok()?;
         player.connect(&runner);
         self.runner.set(runner.clone()).ok()?;
         let mut frames = player.subscribe_frames();

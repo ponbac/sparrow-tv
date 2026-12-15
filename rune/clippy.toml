@@ -1,0 +1,10 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-methods = [
+  { path = "std::env::var", reason = "read the environment once at startup and pass configuration explicitly" },
+  { path = "std::time::SystemTime::now", reason = "use tx.wall_time() so tests control the clock" },
+  { path = "std::time::Instant::now", reason = "use tx.clock() in UI code, or rune::time::now elsewhere" },
+]

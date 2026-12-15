@@ -53,7 +53,7 @@ fn run() -> Result<(), &'static str> {
         return Err(USAGE);
     }
     let playback = Arc::new(DesktopPlayback::default());
-    let catalog = Arc::new(Catalog::new(Some(playback.clone())));
+    let catalog = Arc::new(Catalog::new(Some(Arc::<DesktopPlayback>::clone(&playback))));
     catalog.start(root);
     if fixture.is_some() {
         let ready = catalog.seed_fixture(
@@ -66,7 +66,7 @@ fn run() -> Result<(), &'static str> {
     }
     catalog.set_active(HOST, true);
     let mut guide = Guide::new(
-        catalog.clone(),
+        Arc::clone(&catalog),
         playback.picture.clone(),
         options.size.unwrap_or((1280., 720.)),
     );

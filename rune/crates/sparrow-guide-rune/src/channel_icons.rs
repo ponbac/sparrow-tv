@@ -2,7 +2,7 @@ use crate::{
     guide_surface::{Message, Sender},
     guide_view::channel_icon::family_icon,
 };
-use rune::Pixels;
+use rune::{Pixels, time::now};
 use sparrow_channel_icons::{
     DecodedChannelIcon,
     cache::{IconCache, RequestId},
@@ -14,10 +14,7 @@ use sparrow_guide_session::{
     channel_icons::{self, AbortOnDrop},
 };
 use sparrow_tv_guide::guide_screen::GuideScreen;
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 pub(crate) struct IconImage {
     pub pixels: Pixels,
@@ -83,7 +80,7 @@ impl ChannelIcons {
     }
 
     pub fn navigate(&mut self) {
-        self.cache.note_navigation(Instant::now());
+        self.cache.note_navigation(now());
     }
 
     pub fn reconcile(&mut self, screen: &GuideScreen, catalog: &Catalog, sender: &Sender) {
@@ -91,14 +88,14 @@ impl ChannelIcons {
             .iter()
             .filter_map(family_icon)
             .map(ChannelIcon::as_str);
-        for id in self.cache.reconcile(locations, Instant::now()) {
+        for id in self.cache.reconcile(locations, now()) {
             self.requests.remove(&id);
         }
         if let (Some(disk), Some(rt)) = (catalog.icon_cache(), catalog.runtime()) {
             for location in self.cache.disk_candidates().collect::<Vec<_>>() {
-                let disk = disk.clone();
+                let disk = Arc::clone(&disk);
                 let sender = sender.clone();
-                let id = self.cache.begin_disk_read(location.clone());
+                let id = self.cache.begin_disk_read(Arc::clone(&location));
                 let task = rt.spawn_blocking(move || {
                     let hit = disk
                         .load(&location)
@@ -113,8 +110,8 @@ impl ChannelIcons {
 
     pub fn admit(&mut self, catalog: &Catalog, sender: &Sender) -> Option<Duration> {
         let rt = catalog.runtime()?;
-        let now = Instant::now();
-        for request in self.cache.admit(now) {
+        let at = now();
+        for request in self.cache.admit(at) {
             let id = request.id();
             let sender = sender.clone();
             let disk = catalog.icon_cache();
@@ -125,23 +122,21 @@ impl ChannelIcons {
             self.requests.insert(id, AbortOnDrop(task.abort_handle()));
         }
         self.cache
-            .deferred_admission(now)
-            .map(|due| due.saturating_duration_since(now))
+            .deferred_admission(at)
+            .map(|due| due.saturating_duration_since(at))
     }
 
     pub fn apply(&mut self, result: Completion) -> bool {
-        let now = Instant::now();
+        let at = now();
         match result {
             Completion::Network(id, image) => {
                 self.requests.remove(&id);
-                self.cache
-                    .complete(id, image.map(IconImage::charged), now)
-                    .0
+                self.cache.complete(id, image.map(IconImage::charged), at).0
             }
             Completion::Disk(id, hit) => {
                 self.requests.remove(&id);
                 self.cache
-                    .complete_disk_read(id, hit.map(|(i, stale)| (i.charged(), stale)), now)
+                    .complete_disk_read(id, hit.map(|(i, stale)| (i.charged(), stale)), at)
                     .0
             }
         }

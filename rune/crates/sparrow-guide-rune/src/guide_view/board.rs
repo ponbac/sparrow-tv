@@ -361,7 +361,7 @@ fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -
                         chip,
                     },
                     tx,
-                )
+                );
             });
         }
         card = card.child(tag);

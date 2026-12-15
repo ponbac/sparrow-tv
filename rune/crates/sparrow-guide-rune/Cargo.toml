@@ -19,3 +19,6 @@ tokio = { version = "1", features = ["sync", "rt"] }
 tempfile = "3"
 sparrow-guide-session = { path = "../../../crates/sparrow-guide-session", features = ["fixture"] }
 tokio = { version = "1", features = ["net","io-util"] }
+
+[lints]
+workspace = true

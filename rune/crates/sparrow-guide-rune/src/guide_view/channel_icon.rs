@@ -6,7 +6,7 @@ use sparrow_tv_guide::GuideFamily;
 pub(crate) fn family_icon(family: &GuideFamily) -> Option<&ChannelIcon> {
     family.variants().first()?.channel().icon()
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Plate {
     Now,
     Timeline,

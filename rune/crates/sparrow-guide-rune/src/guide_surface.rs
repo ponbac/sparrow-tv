@@ -22,7 +22,7 @@ use sparrow_tv_guide::{
 };
 use std::{
     sync::{Arc, OnceLock, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 mod input;
 mod playback_ui;
@@ -96,6 +96,12 @@ impl Sender {
     }
 }
 
+impl std::fmt::Debug for Guide {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Guide").finish_non_exhaustive()
+    }
+}
+
 impl Guide {
     pub fn new(catalog: Arc<Catalog>, picture: Pixels, size: (f32, f32)) -> Self {
         let now = Local::now().fixed_offset();
@@ -135,7 +141,7 @@ impl Guide {
             families: (guide_view::SAIRA, "ui-monospace"),
             min_size: Some((480., 360.)),
             setup: Some(|s: &mut Guide, wake| {
-                let _ = s.sender.1.set(wake);
+                s.sender.1.get_or_init(|| wake);
             }),
             poll: Some(Self::poll),
             on_key: Some(Self::key),
@@ -189,14 +195,15 @@ impl Guide {
     /// Headless frames advance virtual time without waiting for real I/O.
     pub fn prepare_snapshot(&mut self) -> Result<(), &'static str> {
         // XMLTV fixtures are generated relative to the current whole minute.
-        self.now = self.now.with_second(0).unwrap().with_nanosecond(0).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        self.now -= chrono::TimeDelta::seconds(self.now.second().into())
+            + chrono::TimeDelta::nanoseconds(self.now.nanosecond().into());
+        let deadline = rune::time::now() + Duration::from_secs(30);
         while self.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
             || self.icons.pending()
         {
             let msg = self
                 .inbox
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .recv_timeout(deadline.saturating_duration_since(rune::time::now()))
                 .map_err(|_| "Timed out preparing the guide snapshot.")?;
             self.apply(msg, 0.);
             self.icons.admit(&self.catalog, &self.sender);
@@ -342,6 +349,18 @@ impl Guide {
             .reconcile(&self.screen, &self.catalog, &self.sender);
     }
 
+    /// Run `work` off the UI thread and put its message in the inbox.
+    fn deliver(&self, work: impl Future<Output = Option<Message>> + Send + 'static) {
+        if let Some(rt) = self.catalog.runtime() {
+            let sender = self.sender.clone();
+            rt.spawn(async move {
+                if let Some(message) = work.await {
+                    sender.send(message);
+                }
+            });
+        }
+    }
+
     fn dispatch_reads(&mut self) {
         for read in self.screen.take_reads() {
             let task = match read {
@@ -359,12 +378,7 @@ impl Guide {
                 }),
             };
             if let Some(task) = task {
-                let sender = self.sender.clone();
-                self.catalog.runtime().unwrap().spawn(async move {
-                    if let Ok(result) = task.await {
-                        sender.send(result);
-                    }
-                });
+                self.deliver(async { task.await.ok() });
             }
         }
     }

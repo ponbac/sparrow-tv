@@ -407,7 +407,7 @@ impl Metrics {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Layout {
     pub profile: Profile,
     /// Where this layout's origin sits in the window, in units. Regions
@@ -649,7 +649,7 @@ pub fn contains([x, y, width, height]: [f32; 4], [px, py]: [f32; 2]) -> bool {
 }
 
 /// A virtualized row list's position, including a partially visible first row.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RowScroll(f32);
 
 impl RowScroll {

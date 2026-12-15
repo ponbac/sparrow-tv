@@ -89,12 +89,7 @@ impl Guide {
         }) else {
             return;
         };
-        let sender = self.sender.clone();
-        self.catalog.runtime().unwrap().spawn(async move {
-            if let Ok(Some(Some(tune))) = query.await {
-                sender.send(Message::Tune(tune));
-            }
-        });
+        self.deliver(async { query.await.ok()??.map(Message::Tune) });
     }
 
     pub(super) fn finish_tune(&self, tune: Tune) {
