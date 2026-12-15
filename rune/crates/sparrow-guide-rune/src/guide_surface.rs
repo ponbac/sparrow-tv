@@ -26,12 +26,14 @@ use std::{
 };
 mod input;
 mod playback_ui;
+mod search_ui;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
 const SIZE: (f32, f32) = (1280., 720.);
 
 pub struct Guide {
+    pub(crate) search: search_ui::Search,
     pub(crate) screen: GuideScreen,
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
@@ -80,6 +82,7 @@ pub(crate) enum Message {
         Result<Page<GuideWindowChannel>, CoreError>,
     ),
     Icon(Completion),
+    Search(sparrow_tv_guide::search::SearchCompletion),
     Tune(Tune),
     Playback(Option<PlayingMarker>),
 }
@@ -106,6 +109,7 @@ impl Guide {
         screen.set_board_metrics(layout.m.board);
         let (send, inbox) = mpsc::channel();
         let mut state = Self {
+            search: search_ui::Search::new(),
             screen,
             layout,
             now,
@@ -246,6 +250,11 @@ impl Guide {
             self.screen.prefetch(ticket);
             self.dispatch_reads();
         }
+        if let Some(ticket) = due(&mut self.search.dwell, clock, tx)
+            && let Some(read) = self.search.flow.finish_debounce(ticket)
+        {
+            self.query_search(read);
+        }
         if let Some(wait) = self.icons.admit(&self.catalog, &self.sender) {
             tx.wake_at(clock + wait.as_secs_f64());
         }
@@ -284,6 +293,7 @@ impl Guide {
                 self.status_revision = Some(revision);
                 let previous = self.screen.generation();
                 self.screen.catalog_status(&status);
+                self.sync_search(clock);
                 if previous != self.screen.generation() {
                     self.icons.reset();
                 }
@@ -299,9 +309,11 @@ impl Guide {
                     return false;
                 }
                 self.screen.set_variant_preferences(preferences);
+                self.sync_search(clock);
                 PageUpdate::Applied
             }
             Message::Icon(completion) => return self.icons.apply(completion),
+            Message::Search(result) => self.finish_search(result, clock),
             Message::Tune(tune) => {
                 self.finish_tune(tune);
                 return false;
@@ -329,6 +341,9 @@ impl Guide {
             &self.screen,
             None,
             sparrow_guide_session::WorkflowDiagnostics {
+                search: self.search.flow.state().view(),
+                channel_results: self.search.flow.state().channels().len(),
+                programme_results: self.search.flow.state().programmes().len(),
                 hidden_groups: self.screen.exclusions().len(),
                 ..Default::default()
             },
@@ -338,8 +353,12 @@ impl Guide {
         if self.group_dwell.map(|(t, _)| t) != ticket {
             self.group_dwell = ticket.map(|t| (t, clock + GROUP_PREFETCH_DELAY.as_secs_f64()));
         }
+        let search_icons = self
+            .search
+            .viewport
+            .sync(self.layout.region(self.layout.m.sheet), &self.search.flow);
         self.icons
-            .reconcile(&self.screen, &self.catalog, &self.sender);
+            .reconcile(&self.screen, search_icons, &self.catalog, &self.sender);
     }
 
     fn dispatch_reads(&mut self) {

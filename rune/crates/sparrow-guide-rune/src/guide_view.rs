@@ -9,7 +9,7 @@ pub mod minute;
 mod playback;
 pub mod playing_marker;
 mod pocket;
-mod search_panel;
+pub(crate) mod search_panel;
 mod setup;
 mod sources;
 mod text_field;
@@ -76,4 +76,5 @@ pub(crate) fn view(s: &Guide, _cx: &mut Cx<Guide>) -> El {
         root = root.child(playback::picture(l, &s.picture));
     }
     root.child(l.region(l.m.guide).place(board::render(s)))
+        .child(search_panel::render(s))
 }
