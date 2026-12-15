@@ -77,6 +77,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
+    if let Some(setup)=&s.setup {return root.child(setup::render(s,setup,still));}
     if !s.band.presented
         && s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
     {
@@ -121,5 +122,5 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
             ),
         );
     }
-    root.child(search_panel::render(s))
+    if let Some(sheet)=&s.source.sheet {root.child(sources::render(s,sheet))}else{root.child(search_panel::render(s))}
 }

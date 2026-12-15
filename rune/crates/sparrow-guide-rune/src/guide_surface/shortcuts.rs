@@ -13,6 +13,7 @@ use sparrow_tv_guide::{
 
 impl Guide {
     pub(super) fn shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.setup.is_some() || self.source.sheet.is_some(){return false;}
         if self.activation.is_none() || tx.text_focused() || event.mods.logo || event.mods.alt {
             return false;
         }

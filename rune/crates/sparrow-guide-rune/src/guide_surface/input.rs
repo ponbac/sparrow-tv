@@ -15,6 +15,19 @@ impl Guide {
         if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {
             return false;
         }
+        if self.source.editor.is_some() {
+            if event.key == Key::Escape && !tx.key_repeat() {
+                self.finish_edit(false, tx);
+                return true;
+            }
+            return false;
+        }
+        if self.setup.is_some() {
+            return self.setup_key(&event.key, tx);
+        }
+        if self.source.sheet.is_some() {
+            return self.sheet_key(&event.key, tx);
+        }
         let key = match event.key {
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
             Key::Escape if !tx.key_repeat() => {
@@ -64,7 +77,7 @@ impl Guide {
                 ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => self.tune(),
                 ScreenFocus::Toolbar(ToolbarFocus::Search)=>self.open_search(tx),
                 ScreenFocus::Toolbar(target) => {
-                    tx.dispatch_action(crate::guide_view::band::toolbar_action(target))
+                    self.open_sources(); if target==ToolbarFocus::Update && let Some(sheet)=&mut self.source.sheet {sheet.focus=super::source_flow::SourceFocus::Update;}
                 }
                 _ => {}
             }

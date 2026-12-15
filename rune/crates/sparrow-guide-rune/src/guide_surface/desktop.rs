@@ -8,7 +8,6 @@ use tokio::sync::{mpsc, watch};
 #[derive(Default)]
 pub(super) struct Desktop {
     updater: Option<DesktopUpdater>,
-    update: UpdateSnapshot,
     startup: Deadline<()>,
     pub(super) fullscreen: bool,
 }
@@ -21,9 +20,9 @@ pub(crate) enum Event {
 }
 
 impl Desktop {
-    pub(super) fn activation(&mut self, activation: Option<u64>, clock: f64) {
+    pub(super) fn activation(&mut self, activation: Option<u64>, clock: f64, enabled: bool) {
         self.startup = activation
-            .filter(|_| self.update.enabled())
+            .filter(|_| enabled)
             .map(|_| ((), clock + 2.5));
     }
 }
@@ -40,7 +39,7 @@ impl Guide {
         let Some(rt) = self.catalog.runtime() else {
             return;
         };
-        self.desktop.update = updater.snapshot();
+        self.update = updater.snapshot();
         self.desktop.updater = Some(updater);
         let sender = self.sender.clone();
         self.observers.push(AbortOnDrop(
@@ -76,7 +75,7 @@ impl Guide {
         self.desktop.updater.as_ref()
     }
     pub fn update(&self) -> &UpdateSnapshot {
-        &self.desktop.update
+        &self.update
     }
 
     pub(super) fn poll_desktop(&mut self, clock: f64, was_fullscreen: bool, tx: &mut Tx) {
@@ -98,10 +97,7 @@ impl Guide {
             Event::Quit => tx.quit(),
             Event::Wake(active) => tx.set_keep_awake(active),
             Event::Update(update) => {
-                if update.revision > self.desktop.update.revision {
-                    self.desktop.update = update;
-                    return true;
-                }
+                return self.set_update_snapshot(update);
             }
             Event::Intent(intent) => intent.commit(|command| self.external_playback(command)),
         }

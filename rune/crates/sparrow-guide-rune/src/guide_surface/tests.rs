@@ -673,3 +673,194 @@ fn wheel_over_group_controls_does_not_scroll_the_board() {
     assert!(rt.scroll_offset_f64("group-list").unwrap().1 > 0.);
     assert_eq!(rt.state.screen.scroll_offset(), 0.);
 }
+
+fn fresh() -> (Runtime<Guide>, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let catalog = Arc::new(Catalog::new(None));
+    catalog.start(directory.path().to_owned());
+    catalog.set_active(HOST, true);
+    let mut guide = Guide::new(catalog, Pixels::new(), SIZE);
+    guide.prepare_snapshot().unwrap();
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.frame(0.);
+    (rt, directory)
+}
+
+fn click_target(rt: &mut Runtime<Guide>, name: &str) {
+    let (x, y) = rt.find(name).expect("visible control");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+}
+
+#[test]
+fn setup_keeps_input_out_of_element_and_accessibility_trees_and_cancels_edits() {
+    use sparrow_tv_guide::setup::{SetupControl, SetupStep};
+    let (mut rt, _dir) = fresh();
+    click_target(&mut rt, "setup-Field");
+    let private = "http://127.0.0.1:18108/Ångström";
+    key(&mut rt, Key::Text(private.into()));
+    let (_, edit) = rt.state.source.editor.as_ref().unwrap();
+    assert!(edit.is_secure() && edit.text == private);
+    let check = |rt: &Runtime<Guide>| {
+        for tree in [
+            format!("{:?}", rt.elements()),
+            rt.accessibility_json().to_string(),
+        ] {
+            assert!(!tree.contains("127.0.0.1") && !tree.contains("Ångström"));
+        }
+    };
+    check(&rt);
+    key(&mut rt, Key::Enter);
+    check(&rt);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Address entered")
+    );
+    assert_eq!(rt.state.setup.as_ref().unwrap().focus(), SetupControl::Next);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.setup.as_ref().unwrap().step(), SetupStep::Guide);
+    click_target(&mut rt, "setup-Field");
+    key(&mut rt, Key::Text(private.into()));
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.source.draft().has_epg);
+    key(&mut rt, Key::Escape);
+    click_target(&mut rt, "setup-Clear");
+    assert!(!rt.state.source.draft().has_m3u);
+}
+
+#[test]
+fn skip_validates_the_channel_address_and_returns_to_the_field() {
+    use sparrow_tv_guide::setup::{SetupControl, SetupMessage};
+    let (mut rt, _dir) = fresh();
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Text("invalid".into()));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Enter);
+    click_target(&mut rt, "setup-Skip");
+    while rt.state.source.saving {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+    let setup = rt.state.setup.as_ref().unwrap();
+    assert_eq!(setup.message(), Some(SetupMessage::InvalidM3u));
+    assert_eq!(setup.focus(), SetupControl::Field);
+    assert!(rt.state.source.draft().has_m3u);
+}
+
+#[test]
+fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
+    use super::source_flow::SourceFocus::*;
+    let (mut rt, _dir) = open();
+    for k in [Key::Up, Key::Up, Key::Right, Key::Enter] {
+        key(&mut rt, k);
+    }
+    assert!(rt.find("sources").is_some());
+    let down = |rt: &mut Runtime<Guide>, expected| {
+        key(rt, Key::Down);
+        assert_eq!(rt.state.source.sheet.as_ref().unwrap().focus, expected);
+    };
+    for focus in [Backdrop, Ambient, Refresh, Diagnostics] {
+        down(&mut rt, focus);
+    }
+    key(&mut rt, Key::Enter);
+    assert!(
+        rt.state
+            .source
+            .sheet
+            .as_ref()
+            .unwrap()
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .starts_with("sparrow-safe-diagnostics/v1")
+    );
+    down(&mut rt, DiagnosticText);
+    down(&mut rt, CopyDiagnostics);
+    key(&mut rt, Key::Enter);
+    let write = rt.take_copy_request().unwrap();
+    let sheet = rt.state.source.sheet.as_ref().unwrap();
+    assert!(Some(write.content().text()) == sheet.diagnostics.as_deref());
+    assert!(rt.complete_copy(write.id().unwrap(), Ok(())));
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().copy.label(),
+        "Copied"
+    );
+    down(&mut rt, M3u);
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Text("invalid".into()));
+    assert!(rt.state.source.editor.is_some());
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.source.draft().has_m3u);
+    assert!(rt.state.source.sheet.is_some());
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.source.sheet.is_none());
+}
+
+#[test]
+fn sources_scroll_and_outside_click_do_not_reach_the_board() {
+    let (mut rt, _dir) = open();
+    rt.update(|s, _| s.open_sources());
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("sources-viewport").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -180.).at(x, y));
+    rt.frame(0.);
+    assert!(
+        rt.state
+            .source
+            .sheet
+            .as_ref()
+            .unwrap()
+            .scroll
+            .is_some_and(|offset| offset > 0.)
+    );
+    rt.pointer_down(90., 405.);
+    rt.pointer_up(90., 405.);
+    rt.frame(0.);
+    assert!(rt.state.source.sheet.is_none());
+    assert_eq!(rt.state.tune_revision, 0);
+}
+
+#[test]
+fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
+    use super::source_flow::SourceFocus;
+    use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
+    let (mut rt, _dir) = open();
+    rt.update(|s, _| {
+        s.open_sources();
+        assert!(s.set_update_snapshot(UpdateSnapshot {
+            revision: 3,
+            current_version: Some("1".into()),
+            phase: UpdatePhase::Downloading {
+                version: "2".into(),
+                percent: Some(41)
+            }
+        }));
+        assert!(!s.set_update_snapshot(UpdateSnapshot {
+            revision: 2,
+            ..Default::default()
+        }));
+    });
+    rt.frame(0.);
+    for _ in 0..3 {
+        key(&mut rt, Key::Down);
+    }
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().focus,
+        SourceFocus::Update
+    );
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Cancel download") && tree.contains("41%"));
+    rt.update(|s, _| {
+        s.set_update_snapshot(UpdateSnapshot::default());
+    });
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().focus,
+        SourceFocus::Ambient
+    );
+}

@@ -36,9 +36,6 @@ impl Guide {
         )
     }
 
-    pub(crate) fn backdrop(&self) -> GuideBackdrop {
-        self.catalog.backdrop()
-    }
 
     pub(super) fn sync_band(&mut self, clock: f64) {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;

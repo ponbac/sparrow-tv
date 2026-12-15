@@ -19,6 +19,7 @@ use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
     now_focus::NowFocus,
+    setup::{Setup, SetupGate},
 };
 use std::{
     sync::{Arc, OnceLock, mpsc},
@@ -30,6 +31,8 @@ mod input;
 mod playback_ui;
 mod shortcuts;
 mod search_ui;
+mod setup_ui;
+pub(crate) mod source_flow;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
@@ -38,6 +41,13 @@ const SIZE: (f32, f32) = (1280., 720.);
 pub struct Guide {
     pub(crate) search: search_ui::Search,
     pub(crate) band: band::Band,
+    setup_gate: SetupGate,
+    pub(crate) count_text: rune::LiveText,
+    count: Deadline<(u64, f64)>,
+    pub(crate) setup: Option<Setup>,
+    pub(crate) source: source_flow::SourceFlow,
+    pub(crate) update: sparrow_guide_session::UpdateSnapshot,
+    pub(crate) status: Option<Arc<CatalogStatus>>,
     pub(crate) screen: GuideScreen,
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
@@ -94,6 +104,7 @@ pub(crate) enum Message {
     ),
     Icon(Completion),
     Search(sparrow_tv_guide::search::SearchCompletion),
+    Source(u64, source_flow::SourceResult),
     Tune(Tune),
     Channel(shortcuts::ChannelChange),
     Playback(Option<PlayingMarker>, bool),
@@ -130,6 +141,13 @@ impl Guide {
         let mut state = Self {
             search: search_ui::Search::new(),
             band: Default::default(),
+            setup_gate: Default::default(),
+            setup: None,
+            source: Default::default(),
+            update: Default::default(),
+            status: None,
+            count_text: rune::LiveText::new("0"),
+            count: None,
             screen,
             layout,
             now,
@@ -225,6 +243,7 @@ impl Guide {
         let deadline = rune::time::now() + Duration::from_secs(30);
         while self.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
             || self.icons.pending()
+            || self.source.draft().busy
         {
             let msg = self
                 .inbox
@@ -288,6 +307,7 @@ impl Guide {
             }
         }
         changed |= self.poll_band(clock, tx);
+        self.tick_count(clock, tx);
         changed |= due(&mut self.rollover, clock, tx).is_some();
         if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
             self.screen.prefetch(ticket);
@@ -317,7 +337,7 @@ impl Guide {
                 let resumed = self.activation != activation;
                 if resumed {
                     self.activation = activation;
-                    self.desktop.activation(activation, clock);
+                    self.desktop.activation(activation, clock,self.update.enabled());
                     self.minute = activation.map(|_| ((), clock));
                     self.rollover = None;
                     self.group_dwell = None;
@@ -341,6 +361,8 @@ impl Guide {
                 let previous = self.screen.generation();
                 self.screen.catalog_status(&status);
                 self.sync_search(clock);
+                self.setup_catalog(&status);
+                self.status = Some(status);
                 if previous != self.screen.generation() {
                     self.icons.reset();
                 }
@@ -371,6 +393,12 @@ impl Guide {
                 return false;
             }
             Message::Search(result) => self.finish_search(result, clock),
+            Message::Source(session, result) => {
+                if !self.source_result(session, result) {
+                    return false;
+                }
+                PageUpdate::Applied
+            }
             Message::Tune(tune) => {
                 self.finish_tune(tune);
                 return false;
@@ -404,6 +432,13 @@ impl Guide {
             self.wheel_pan = 0.;
         }
         self.sync_band(clock);
+        if let Some(setup) = &mut self.setup {
+            setup.roster(
+                self.screen.generation(),
+                self.screen.group_roster_status(),
+                self.screen.group_roster(),
+            );
+        }
         self.catalog.publish_guide(
             &self.screen,
             None,
@@ -413,6 +448,16 @@ impl Guide {
                 programme_results: self.search.flow.state().programmes().len(),
                 hidden_groups: self.screen.exclusions().len(),
                 groups_open: self.screen.group_chooser().is_some(),
+                sources_open: self.source.sheet.is_some(),
+                editor_open: self.source.editor.is_some(),
+                setup: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |s| setup_ui::step_name(s.step())),
+                setup_focus: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |s| setup_ui::control_name(s.focus())),
                 ..Default::default()
             },
         );
