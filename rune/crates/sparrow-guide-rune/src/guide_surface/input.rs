@@ -9,6 +9,19 @@ impl Guide {
         if self.activation.is_none() {
             return false;
         }
+        if self.source.editor.is_some() {
+            if event.key == Key::Escape && !tx.key_repeat() {
+                self.finish_edit(false, tx);
+                return true;
+            }
+            return false;
+        }
+        if self.setup.is_some() {
+            return self.setup_key(&event.key, tx);
+        }
+        if self.source.sheet.is_some() {
+            return self.sheet_key(&event.key, tx);
+        }
         let key = match event.key {
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
             Key::Escape if !tx.key_repeat() => {
@@ -45,7 +58,20 @@ impl Guide {
     fn press(&mut self, key: ScreenKey, tx: &mut Tx) {
         self.rollover = None;
         self.icons.navigate();
-        if key != ScreenKey::Activate || matches!(self.screen.focus(), ScreenFocus::Board(_)) {
+        if key == ScreenKey::Activate
+            && matches!(
+                self.screen.focus(),
+                ScreenFocus::Toolbar(ToolbarFocus::Sources | ToolbarFocus::Update)
+            )
+        {
+            self.open_sources();
+            if self.update.enabled()
+                && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Update)
+            {
+                self.source.sheet.as_mut().unwrap().focus = super::source_flow::SourceFocus::Update;
+            }
+        } else if key != ScreenKey::Activate || matches!(self.screen.focus(), ScreenFocus::Board(_))
+        {
             let now = chrono::DateTime::<chrono::Local>::from(tx.wall_time());
             let action = self.screen.press(key, now.to_utc(), *now.offset());
             if key == ScreenKey::Activate && matches!(action, ScreenAction::Unavailable) {

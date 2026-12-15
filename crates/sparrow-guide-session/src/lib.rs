@@ -5,7 +5,9 @@ pub mod search_flow;
 use sparrow_installed_catalog::InstalledCatalog;
 use sparrow_installed_playback::tv::TvPlaybackRunner;
 mod diagnostics;
+mod source_diagnostics;
 pub use diagnostics::{GuideDiagnostics, WorkflowDiagnostics};
+pub use source_diagnostics::safe_source_diagnostics;
 use std::time::Duration;
 /// The kind of device a Guide window runs on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

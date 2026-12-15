@@ -71,8 +71,15 @@ pub(crate) fn view(s: &Guide, _cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
+    if let Some(setup) = &s.setup {
+        return root.child(setup::render(s, setup, _cx.is_reduced_motion()));
+    }
     if s.marker.is_some() {
         root = root.child(playback::picture(l, &s.picture));
     }
-    root.child(l.region(l.m.guide).place(board::render(s)))
+    root = root.child(l.region(l.m.guide).place(board::render(s)));
+    if let Some(sheet) = &s.source.sheet {
+        root = root.child(sources::render(s, sheet));
+    }
+    root
 }

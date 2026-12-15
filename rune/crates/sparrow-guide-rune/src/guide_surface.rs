@@ -19,6 +19,7 @@ use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
     now_focus::NowFocus,
+    setup::{Setup, SetupGate},
 };
 use std::{
     sync::{Arc, OnceLock, mpsc},
@@ -26,12 +27,21 @@ use std::{
 };
 mod input;
 mod playback_ui;
+mod setup_ui;
+pub(crate) mod source_flow;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
 const SIZE: (f32, f32) = (1280., 720.);
 
 pub struct Guide {
+    setup_gate: SetupGate,
+    pub(crate) count_text: rune::LiveText,
+    count: Deadline<(u64, f64)>,
+    pub(crate) setup: Option<Setup>,
+    pub(crate) source: source_flow::SourceFlow,
+    pub(crate) update: sparrow_guide_session::UpdateSnapshot,
+    pub(crate) status: Option<Arc<CatalogStatus>>,
     pub(crate) screen: GuideScreen,
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
@@ -80,6 +90,7 @@ pub(crate) enum Message {
         Result<Page<GuideWindowChannel>, CoreError>,
     ),
     Icon(Completion),
+    Source(u64, source_flow::SourceResult),
     Tune(Tune),
     Playback(Option<PlayingMarker>),
 }
@@ -106,6 +117,13 @@ impl Guide {
         screen.set_board_metrics(layout.m.board);
         let (send, inbox) = mpsc::channel();
         let mut state = Self {
+            setup_gate: Default::default(),
+            setup: None,
+            source: Default::default(),
+            update: Default::default(),
+            status: None,
+            count_text: rune::LiveText::new("0"),
+            count: None,
             screen,
             layout,
             now,
@@ -193,6 +211,7 @@ impl Guide {
         let deadline = Instant::now() + Duration::from_secs(30);
         while self.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
             || self.icons.pending()
+            || self.source.draft().busy
         {
             let msg = self
                 .inbox
@@ -241,6 +260,7 @@ impl Guide {
                 changed = true;
             }
         }
+        self.tick_count(clock, tx);
         changed |= due(&mut self.rollover, clock, tx).is_some();
         if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
             self.screen.prefetch(ticket);
@@ -284,6 +304,8 @@ impl Guide {
                 self.status_revision = Some(revision);
                 let previous = self.screen.generation();
                 self.screen.catalog_status(&status);
+                self.setup_catalog(&status);
+                self.status = Some(status);
                 if previous != self.screen.generation() {
                     self.icons.reset();
                 }
@@ -302,6 +324,12 @@ impl Guide {
                 PageUpdate::Applied
             }
             Message::Icon(completion) => return self.icons.apply(completion),
+            Message::Source(session, result) => {
+                if !self.source_result(session, result) {
+                    return false;
+                }
+                PageUpdate::Applied
+            }
             Message::Tune(tune) => {
                 self.finish_tune(tune);
                 return false;
@@ -325,11 +353,28 @@ impl Guide {
         if self.activation.is_none() {
             return;
         }
+        if let Some(setup) = &mut self.setup {
+            setup.roster(
+                self.screen.generation(),
+                self.screen.group_roster_status(),
+                self.screen.group_roster(),
+            );
+        }
         self.catalog.publish_guide(
             &self.screen,
             None,
             sparrow_guide_session::WorkflowDiagnostics {
                 hidden_groups: self.screen.exclusions().len(),
+                sources_open: self.source.sheet.is_some(),
+                editor_open: self.source.editor.is_some(),
+                setup: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |s| setup_ui::step_name(s.step())),
+                setup_focus: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |s| setup_ui::control_name(s.focus())),
                 ..Default::default()
             },
         );
