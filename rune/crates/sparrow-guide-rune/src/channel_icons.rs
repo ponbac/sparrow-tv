@@ -83,10 +83,20 @@ impl ChannelIcons {
         self.cache.note_navigation(now());
     }
 
-    pub fn reconcile(&mut self, screen: &GuideScreen, catalog: &Catalog, sender: &Sender) {
-        let locations = screen.families()[screen.visible_families(1)]
-            .iter()
-            .filter_map(family_icon)
+    pub fn reconcile(
+        &mut self,
+        screen: &GuideScreen,
+        search: Vec<&ChannelIcon>,
+        catalog: &Catalog,
+        sender: &Sender,
+    ) {
+        let locations = search
+            .into_iter()
+            .chain(
+                screen.families()[screen.visible_families(1)]
+                    .iter()
+                    .filter_map(family_icon),
+            )
             .map(ChannelIcon::as_str);
         for id in self.cache.reconcile(locations, now()) {
             self.requests.remove(&id);

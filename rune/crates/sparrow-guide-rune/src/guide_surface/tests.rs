@@ -446,3 +446,119 @@ mod timeline {
         assert!(rt.state.screen.group_chooser().is_some());
     }
 }
+
+fn wait_for_search(rt: &mut Runtime<Guide>) {
+    use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus};
+    rt.frame(SEARCH_DEBOUNCE.as_secs_f64() + 0.01);
+    while rt.state.search.flow.state().status() == SearchStatus::Loading {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+}
+
+#[test]
+fn search_shortcuts_replace_composed_text_and_escape_restores_the_toolbar() {
+    use sparrow_tv_guide::{guide_screen::ToolbarFocus, search::SearchView};
+    let (mut rt, _dir) = open();
+    key(&mut rt, Key::Text("/".into()));
+    rt.ime(rune::Ime::Preedit("Å".into(), None, vec![]));
+    rt.frame(0.);
+    assert!(rt.state.search.flow.term().is_empty());
+    rt.ime(rune::Ime::Commit("Åska".into()));
+    rt.frame(0.);
+    assert_eq!(rt.state.search.flow.term(), "Åska");
+    for (shortcut, term) in [('a', "Ö"), ('k', "Ä"), ('f', "On air")] {
+        rt.key(KeyEvent {
+            key: Key::Command(shortcut),
+            mods: Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::NONE
+            },
+        });
+        rt.frame(0.);
+        rt.paste(term);
+        rt.frame(0.);
+        assert_eq!(rt.state.search.flow.term(), term);
+    }
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.state().programmes().len(), 1);
+    key(&mut rt, Key::Up);
+    assert_eq!(
+        rt.state.search.flow.focus(),
+        sparrow_guide_session::search_flow::SearchFocus::Programme(0)
+    );
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Toolbar(ToolbarFocus::Search)
+    );
+    key(&mut rt, Key::Escape);
+    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(_)));
+}
+
+#[test]
+fn search_desk_scroll_and_scrim_leave_the_board_in_place() {
+    use sparrow_guide_session::search_flow::SearchFocus;
+    use sparrow_tv_guide::search::SearchView;
+    let (mut rt, _dir) = open();
+    let (x, y) = rt.find("search-open").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    rt.paste("Channel");
+    rt.frame(0.);
+    wait_for_search(&mut rt);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.search.flow.focus(), SearchFocus::Desk);
+    key(&mut rt, Key::Enter);
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.state().view(), SearchView::Desk);
+    let (x, y) = rt.find("search-Channel(1)").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -220.).at(x, y));
+    rt.frame(0.);
+    assert!(rt.find("search-Channel(1)").is_none());
+    assert_eq!(rt.state.screen.scroll_offset(), 0.);
+    key(&mut rt, Key::Down);
+    assert!(rt.find("search-Channel(2)").is_some());
+    rt.pointer_down(5., 5.);
+    rt.pointer_up(5., 5.);
+    rt.frame(0.);
+    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
+}
+
+#[test]
+fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
+    use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus, SearchView};
+    let (mut rt, _dir) = open();
+    rt.key(KeyEvent {
+        key: Key::Command('f'),
+        mods: Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::NONE
+        },
+    });
+    rt.frame(0.);
+    rt.paste("Channel");
+    rt.frame(0.);
+    assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Loading);
+    let (x, y) = rt.find("search-Clear").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(SEARCH_DEBOUNCE.as_secs_f64());
+    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Idle);
+    assert!(rt.state.search.editor.text.is_empty());
+    rt.paste("nothing like this");
+    rt.frame(0.);
+    wait_for_search(&mut rt);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Nothing matches that search."))
+    );
+}

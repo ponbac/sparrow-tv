@@ -9,10 +9,11 @@ pub mod minute;
 mod playback;
 pub mod playing_marker;
 mod pocket;
-mod search_panel;
+pub(crate) mod search_panel;
 mod setup;
 mod sources;
 pub(crate) mod timeline;
+mod text_field;
 
 use crate::Guide;
 use chrono::{DateTime, Local, Utc};
@@ -84,5 +85,5 @@ pub(crate) fn view(s: &Guide, _cx: &mut Cx<Guide>) -> El {
         Some(axis) => timeline::render(s, axis),
         None => board::render(s),
     };
-    root.child(l.region(l.m.guide).place(content))
+    root.child(l.region(l.m.guide).place(content)).child(search_panel::render(s))
 }

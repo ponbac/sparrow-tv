@@ -16,6 +16,7 @@ impl Guide {
         if self.activation.is_none() || tx.text_focused() || event.mods.logo || event.mods.alt {
             return false;
         }
+        if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {return false;}
         let control = event.mods.ctrl || event.mods.cmd;
         let sheet = self.screen.group_chooser().is_some();
         let first = !tx.key_repeat();
@@ -36,12 +37,6 @@ impl Guide {
         }
         if sheet {
             return false;
-        }
-        if (!control && text == "/") || event.is_command('f') || event.is_command('k') {
-            if self.desktop.fullscreen {
-                self.send_command(Command::ExitFullscreen);
-            }
-            return self.focus_region(ScreenFocus::Toolbar(ToolbarFocus::Search), tx);
         }
         if control {
             return match event.key {

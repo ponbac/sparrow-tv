@@ -53,10 +53,6 @@ impl Guide {
     }
 
     pub(super) fn tune(&mut self) {
-        let (Some(activation), Some(generation)) = (self.activation, self.screen.generation())
-        else {
-            return;
-        };
         let (index, chip) = match self.screen.focus() {
             ScreenFocus::Board(NowFocus::Channel(index))
             | ScreenFocus::TimelineBoard(
@@ -76,6 +72,14 @@ impl Guide {
             .channel()
             .id()
             .clone();
+        self.tune_channel(channel, prefer);
+    }
+
+    pub(super) fn tune_channel(&mut self, channel: sparrow_core::ChannelId, prefer: bool) {
+        let (Some(activation), Some(generation)) = (self.activation, self.screen.generation())
+        else {
+            return;
+        };
         self.tune_revision = self.tune_revision.wrapping_add(1);
         let revision = self.tune_revision;
         let Some(query) = self.catalog.playback_query(move |core| {

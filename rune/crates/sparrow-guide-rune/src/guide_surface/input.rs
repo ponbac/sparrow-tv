@@ -9,6 +9,12 @@ impl Guide {
         if self.activation.is_none() || self.desktop.fullscreen {
             return false;
         }
+        if self.search_key(event, tx) {
+            return true;
+        }
+        if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {
+            return false;
+        }
         let key = match event.key {
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
             Key::Escape if !tx.key_repeat() => {
@@ -47,6 +53,12 @@ impl Guide {
     }
 
     pub(super) fn press(&mut self, key: ScreenKey, tx: &mut Tx) {
+        if key == ScreenKey::Activate
+            && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Search)
+        {
+            self.open_search(tx);
+            return;
+        }
         self.rollover = None;
         self.icons.navigate();
         if key != ScreenKey::Activate || !matches!(self.screen.focus(), ScreenFocus::Toolbar(_)) {
