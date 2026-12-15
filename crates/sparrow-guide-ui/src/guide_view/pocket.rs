@@ -1,6 +1,7 @@
 //! The compact Pocket Guide's toolbar and its idle picture band.
 
 use gpui::{Div, div, linear_color_stop, linear_gradient, prelude::*, rgb, rgba};
+use sparrow_guide_session::icons::APPEARANCE;
 use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
 
 use super::{
@@ -16,8 +17,6 @@ const GAP: f32 = 12.;
 const CLOCK_WIDTH: f32 = 80.;
 /// Room the toolbar keeps right of the Search pill.
 pub(super) const TRAILING_WIDTH: f32 = 3. * (BUTTON + GAP) + GAP + CLOCK_WIDTH;
-
-const APPEARANCE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2a10 10 0 0 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.3A5.7 5.7 0 0 0 22 9.7C22 5.4 17.5 2 12 2z"/></svg>"#;
 
 /// A compact toolbar control.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,7 +87,7 @@ pub(crate) fn toolbar(
                 .pr(layout.px(8.))
                 .gap(layout.px(12.))
                 .child(layout.icon(
-                    include_bytes!("../../../sparrow-guide-session/assets/icons/search.svg"),
+                    sparrow_guide_session::icons::SEARCH,
                     24.,
                     layout.secondary(DIM),
                 ))
@@ -111,11 +110,7 @@ pub(crate) fn toolbar(
         };
         let icon = match tool {
             PocketTool::Groups => layout
-                .icon(
-                    include_bytes!("../../../sparrow-guide-session/assets/icons/choose-groups.svg"),
-                    26.,
-                    ink,
-                )
+                .icon(sparrow_guide_session::icons::CHOOSE_GROUPS, 26., ink)
                 .into_any_element(),
             PocketTool::Appearance => layout.icon(APPEARANCE, 26., ink).into_any_element(),
             PocketTool::Sources | PocketTool::Search => {

@@ -228,8 +228,7 @@ impl Corner {
                 },
             )
         };
-        const PREVIOUS_PAGE: &[u8] =
-            include_bytes!("../../../../sparrow-guide-session/assets/icons/chevron-left.svg");
+        use sparrow_guide_session::icons::CHEVRON_LEFT as PREVIOUS_PAGE;
         let page = |previous: bool| {
             let target = if previous {
                 start.checked_sub(1)

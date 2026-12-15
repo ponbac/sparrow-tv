@@ -1,4 +1,5 @@
 use gpui::{Div, div, linear_color_stop, linear_gradient, prelude::*, rgb, rgba, svg};
+use sparrow_guide_session::icons::UPDATE as UPDATE_ICON;
 use sparrow_tv_guide::{
     guide_screen::{ScreenFocus, ToolbarFocus},
     preview::{PreviewTiming, following_programmes, preview_timing},
@@ -23,7 +24,6 @@ pub(super) const UPDATE_PILL_RESERVED: f32 = UPDATE_PILL_WIDTH + TOOLBAR_GAP;
 const MIN_SEARCH_WIDTH_WITH_PILL: f32 = 220.;
 const PREVIEW_TOP: f32 = 101.;
 const NO_GUIDE_DATA: &str = "No guide data. The channel still plays.";
-const UPDATE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>"#;
 
 pub(crate) fn render(
     layout: Layout,
@@ -175,7 +175,7 @@ fn toolbar(
                     .pr(layout.px(8.))
                     .gap(layout.px(12.))
                     .child(layout.icon(
-                        include_bytes!("../../../sparrow-guide-session/assets/icons/search.svg"),
+                        sparrow_guide_session::icons::SEARCH,
                         22.,
                         layout.secondary(DIM),
                     ))

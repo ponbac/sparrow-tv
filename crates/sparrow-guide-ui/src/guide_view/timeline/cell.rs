@@ -91,9 +91,7 @@ pub(super) fn render(
                     )
                     .overflow_hidden()
                     .child(layout.icon(
-                        include_bytes!(
-                            "../../../../sparrow-guide-session/assets/icons/chevron-left.svg"
-                        ),
+                        sparrow_guide_session::icons::CHEVRON_LEFT,
                         21.,
                         chevron_ink,
                     )),

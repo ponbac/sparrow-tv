@@ -7,9 +7,9 @@ use chrono::{DateTime, Local, Utc};
 use rune::{Color, Tx, el};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
 use sparrow_guide_session::UpdatePhase;
+use sparrow_guide_session::icons::CHECK;
 use sparrow_installed_catalog::GuideBackdrop;
 use sparrow_tv_guide::setup::SetupField;
-const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m20 6-11 11-5-5"/></svg>"#;
 fn copy_icon(copied: bool) -> &'static rune::Pixels {
     use std::sync::LazyLock;
     static CHECK_ICON: LazyLock<rune::Pixels> = LazyLock::new(|| icons::mask(CHECK, 96));

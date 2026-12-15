@@ -1,3 +1,4 @@
+use sparrow_guide_session::icons::TUNE_RING as RING;
 use std::time::Duration;
 
 use super::super::CELL_ELAPSED;
@@ -206,5 +207,3 @@ pub(super) fn field(
         frame.child(field.with_animation("tuning-field", animation, draw))
     }
 }
-
-const RING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 136"><path d="M68 1.5 A66.5 66.5 0 0 1 134.5 68" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round"/></svg>"#;

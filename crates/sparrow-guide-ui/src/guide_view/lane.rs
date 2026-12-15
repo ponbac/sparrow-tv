@@ -286,11 +286,7 @@ fn time_chip(layout: Layout, rect: Div, label: &str, active: bool, focused: bool
         })
         .text_color(ink)
         .child(label.to_owned())
-        .child(layout.icon(
-            include_bytes!("../../../sparrow-guide-session/assets/icons/chevron-down.svg"),
-            16.,
-            ink,
-        ))
+        .child(layout.icon(sparrow_guide_session::icons::CHEVRON_DOWN, 16., ink))
 }
 
 fn control_y(layout: Layout) -> f32 {
@@ -500,8 +496,8 @@ pub(crate) fn render(
 }
 
 pub(super) fn view_switch(layout: Layout, rect: Div, mode: GuideMode, focused: bool) -> Div {
-    let now_icon = include_bytes!("../../../sparrow-guide-session/assets/icons/now.svg");
-    let timeline_icon = include_bytes!("../../../sparrow-guide-session/assets/icons/timeline.svg");
+    let now_icon = sparrow_guide_session::icons::NOW;
+    let timeline_icon = sparrow_guide_session::icons::TIMELINE;
     let mut switch = rect
         .rounded_full()
         .px(layout.px(if focused { 4. } else { 2.5 }))
@@ -513,12 +509,8 @@ pub(super) fn view_switch(layout: Layout, rect: Div, mode: GuideMode, focused: b
         .flex()
         .gap(layout.px(2.));
     for (label, icon, active) in [
-        ("Now", now_icon.as_slice(), mode == GuideMode::Now),
-        (
-            "Timeline",
-            timeline_icon.as_slice(),
-            mode == GuideMode::Timeline,
-        ),
+        ("Now", now_icon, mode == GuideMode::Now),
+        ("Timeline", timeline_icon, mode == GuideMode::Timeline),
     ] {
         let (ink, fill) = match (active, focused) {
             (true, true) => (rgb(ACCENT), rgb(ON_ACCENT)),
@@ -563,11 +555,7 @@ pub(super) fn choose_groups(layout: Layout, rect: Div, focused: bool) -> Div {
         .items_center()
         .px(layout.px(16.))
         .gap(layout.px(9.))
-        .child(layout.icon(
-            include_bytes!("../../../sparrow-guide-session/assets/icons/choose-groups.svg"),
-            21.,
-            ink,
-        ))
+        .child(layout.icon(sparrow_guide_session::icons::CHOOSE_GROUPS, 21., ink))
         .child("Choose groups")
 }
 

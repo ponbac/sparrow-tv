@@ -1,5 +1,6 @@
 //! Read-only presentation of the two television Search surfaces.
 
+use sparrow_guide_session::icons::{SEARCH, SEARCH_AGAIN};
 use std::ops::Range;
 
 use chrono::{DateTime, Utc};
@@ -25,9 +26,6 @@ use super::{
     programme_title,
 };
 
-const SEARCH: &[u8] = include_bytes!("../../../sparrow-guide-session/assets/icons/search.svg");
-const SEARCH_AGAIN: &[u8] =
-    include_bytes!("../../../sparrow-guide-session/assets/icons/search-again.svg");
 const RESULT_TITLE: &str = "Sparrow Guide 84";
 const DESK_TITLE: &str = "Sparrow Guide 76";
 

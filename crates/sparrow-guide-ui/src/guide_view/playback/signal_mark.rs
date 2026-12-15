@@ -1,4 +1,5 @@
 //! Playback signal mark for tuning, reconnecting, and the landing into live playback.
+use sparrow_guide_session::icons::{SIGNAL_INNER as INNER, SIGNAL_OUTER as OUTER};
 use std::time::Duration;
 
 use gpui::{
@@ -12,8 +13,6 @@ const LAND: Duration = Duration::from_millis(550);
 pub(in crate::guide_view) const TUNING_PERIOD: Duration = Duration::from_millis(1100);
 /// Inner and outer arc opacity when motion is reduced.
 pub(in crate::guide_view) const STEADY_ARCS: (f32, f32) = (0.85, 0.55);
-const INNER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M15.5 7.5a8 8 0 0 0 0 9m17-9a8 8 0 0 1 0 9" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>"#;
-const OUTER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M9 3.5a14 14 0 0 0 0 17m30-17a14 14 0 0 1 0 17" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>"#;
 
 pub(super) fn render(layout: Layout, playback: &PlaybackOverlay<'_>, focused: bool) -> AnyElement {
     let frame = div()

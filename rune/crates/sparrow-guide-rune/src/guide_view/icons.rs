@@ -8,22 +8,17 @@ pub(super) fn mask(bytes: &[u8], size: u32) -> Pixels {
     )
 }
 macro_rules! icon {
-    ($name:ident,$file:literal) => {
-        pub static $name: LazyLock<Pixels> = LazyLock::new(|| {
-            let bytes = include_bytes!(concat!(
-                "../../../../../crates/sparrow-guide-session/assets/icons/",
-                $file
-            ));
-            mask(bytes, 96)
-        });
+    ($name:ident) => {
+        pub static $name: LazyLock<Pixels> =
+            LazyLock::new(|| mask(sparrow_guide_session::icons::$name, 96));
     };
 }
-icon!(CHEVRON_DOWN, "chevron-down.svg");
-icon!(CHEVRON_LEFT, "chevron-left.svg");
-icon!(CHOOSE_GROUPS, "choose-groups.svg");
-icon!(CLOSE, "close.svg");
-icon!(NOW, "now.svg");
-icon!(SEARCH_AGAIN, "search-again.svg");
-icon!(SEARCH, "search.svg");
-icon!(SKIP_FORWARD, "skip-forward.svg");
-icon!(TIMELINE, "timeline.svg");
+icon!(CHEVRON_DOWN);
+icon!(CHEVRON_LEFT);
+icon!(CHOOSE_GROUPS);
+icon!(CLOSE);
+icon!(NOW);
+icon!(SEARCH_AGAIN);
+icon!(SEARCH);
+icon!(SKIP_FORWARD);
+icon!(TIMELINE);

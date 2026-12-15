@@ -173,9 +173,7 @@ pub(super) fn render(
                 layout
                     .rect(21., cue_y.max(GROUPS_TOP), 21., 21.)
                     .child(layout.icon(
-                        include_bytes!(
-                            "../../../../sparrow-guide-session/assets/icons/chevron-down.svg"
-                        ),
+                        sparrow_guide_session::icons::CHEVRON_DOWN,
                         21.,
                         rgba(MUTE),
                     )),

@@ -723,9 +723,7 @@ fn pocket_row(
                             .items_center()
                             .gap(layout.px(7.))
                             .child(layout.icon(
-                                include_bytes!(
-                                    "../../../sparrow-guide-session/assets/icons/skip-forward.svg"
-                                ),
+                                sparrow_guide_session::icons::SKIP_FORWARD,
                                 15.,
                                 layout.secondary(DIM),
                             ))

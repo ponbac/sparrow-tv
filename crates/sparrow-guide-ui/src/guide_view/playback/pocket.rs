@@ -2,6 +2,7 @@
 //! which the native surface covers and draws over.
 
 use sparrow_core::ChannelDirection;
+use sparrow_guide_session::icons::{NOW as GUIDE, SEARCH};
 
 use super::*;
 use crate::guide_view::{
@@ -19,8 +20,6 @@ pub(super) const PICTURE_IN_PICTURE: &[u8] = icon!(
 pub(super) const MORE: &[u8] = icon!(
     r#"<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>"#
 );
-const SEARCH: &[u8] = include_bytes!("../../../../sparrow-guide-session/assets/icons/search.svg");
-const GUIDE: &[u8] = include_bytes!("../../../../sparrow-guide-session/assets/icons/now.svg");
 
 /// Pocket details that only the handheld chrome shows.
 #[derive(Default)]

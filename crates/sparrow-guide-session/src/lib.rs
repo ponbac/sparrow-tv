@@ -4,6 +4,7 @@
 pub mod catalog;
 pub mod channel_icons;
 pub mod fonts;
+pub mod icons;
 pub mod layout;
 pub mod playback;
 pub mod search_flow;

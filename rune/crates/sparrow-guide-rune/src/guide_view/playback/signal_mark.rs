@@ -1,6 +1,5 @@
 use super::*;
-const INNER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M15.5 7.5a8 8 0 0 0 0 9m17-9a8 8 0 0 1 0 9" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>"#;
-const OUTER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M9 3.5a14 14 0 0 0 0 17m30-17a14 14 0 0 1 0 17" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>"#;
+use sparrow_guide_session::icons::{SIGNAL_INNER as INNER, SIGNAL_OUTER as OUTER};
 static ARCS: LazyLock<[Pixels; 2]> =
     LazyLock::new(|| [icons::mask(INNER, 192), icons::mask(OUTER, 192)]);
 pub(super) fn dot(l: Layout, color: Color) -> El {

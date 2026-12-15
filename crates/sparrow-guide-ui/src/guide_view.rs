@@ -2,6 +2,7 @@
 
 pub(super) mod backdrop;
 pub(super) use backdrop::BackdropMotion;
+use sparrow_guide_session::icons::CLOSE;
 pub(crate) mod ambient;
 pub(super) mod arrival;
 pub(super) mod band;
@@ -79,8 +80,6 @@ const SAIRA_TITLE: &str = "Sparrow Guide 80";
 const SAIRA_NOTICE: &str = "Sparrow Guide 84";
 const SAIRA_CLOCK: &str = "Sparrow Guide 100";
 const SAIRA_NUMBER: &str = "Sparrow Guide 110";
-
-const CLOSE: &[u8] = include_bytes!("../../sparrow-guide-session/assets/icons/close.svg");
 
 /// A sheet's round close button. `bounds` places it; `idle` fills it unfocused.
 fn close_button(layout: Layout, bounds: gpui::Div, focused: bool, idle: u32) -> gpui::Div {
