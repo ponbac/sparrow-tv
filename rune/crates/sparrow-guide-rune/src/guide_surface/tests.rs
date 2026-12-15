@@ -262,6 +262,20 @@ mod player {
         rt.frame(0.);
     }
     #[test]
+    fn player_menu_survives_resizing_within_a_profile() {
+        use playback_ui::{Control, PlayerMenu};
+        let (mut rt, _dir) = open();
+        let state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        let menu = PlayerMenu::More(Control::Fullscreen);
+        rt.state.playback.menu = Some(menu);
+        resize(&mut rt, (1290., 730.));
+        assert_eq!(rt.state.playback.menu, Some(menu));
+        resize(&mut rt, (480., 800.));
+        assert!(rt.state.playback.menu.is_none());
+    }
+
+    #[test]
     fn pocket_resize_preserves_channel_focus_and_playback_and_retires_hidden_menus() {
         let (mut rt, _dir) = open();
         key(&mut rt, Key::Down);

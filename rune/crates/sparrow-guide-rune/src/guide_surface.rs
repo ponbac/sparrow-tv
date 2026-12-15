@@ -290,6 +290,7 @@ impl Guide {
         let profile = Profile::select(FormFactor::Desktop, size, Some(self.layout.profile));
         let mut layout = Layout::placed(profile, size, self.layout.insets, Default::default());
         layout.focus_visible = self.layout.focus_visible;
+        let profile_changed = profile != self.layout.profile;
         self.layout = layout;
         if layout.time_chips() {
             self.screen
@@ -298,10 +299,12 @@ impl Guide {
             self.hour_focus = None;
             self.screen.set_viewing_instant(None, self.now.to_utc());
         }
-        if !matches!(
-            profile,
-            Profile::Pocket(guide_view::layout::PocketClass::ShortLandscape, _)
-        ) && !self.fullscreen()
+        if profile_changed
+            && !matches!(
+                profile,
+                Profile::Pocket(guide_view::layout::PocketClass::ShortLandscape, _)
+            )
+            && !self.fullscreen()
         {
             self.playback.menu = None;
         }
