@@ -12,6 +12,7 @@ mod pocket;
 mod search_panel;
 mod setup;
 mod sources;
+mod text_field;
 mod timeline;
 
 use crate::Guide;
