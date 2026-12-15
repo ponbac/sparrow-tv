@@ -1,8 +1,6 @@
 mod cell;
 mod rail;
 
-pub(crate) use rail::RailViewport;
-
 use super::{
     channel_icon::{Plate, family_icon, plate},
     layout::GUTTER,

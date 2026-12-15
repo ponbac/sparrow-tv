@@ -1,7 +1,7 @@
 use super::*;
 use crate::guide_surface::source_flow::{DiagnosticCopy, Sheet, SourceFocus};
 use chrono::{DateTime, Local, Utc};
-use rune::{Color, Phase, Tx, el};
+use rune::{Color, Tx, el};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
 use sparrow_guide_session::UpdatePhase;
 use sparrow_installed_catalog::GuideBackdrop;
@@ -73,45 +73,7 @@ impl SourcePositions {
             save,
         }
     }
-
-    fn scroll(self, content_height: f32, focus: SourceFocus, editing: bool) -> f32 {
-        let (top, height) = match focus {
-            SourceFocus::Close | SourceFocus::Backdrop => return 0.,
-            SourceFocus::Refresh => (STATUS_Y, BUTTON_HEIGHT),
-            SourceFocus::Diagnostics => (DIAGNOSTICS_Y, SUMMARY_HEIGHT),
-            SourceFocus::DiagnosticText => (DIAGNOSTICS_TEXT_Y, self.diagnostics_height),
-            SourceFocus::CopyDiagnostics => (self.copy, BUTTON_HEIGHT),
-            SourceFocus::M3u => (self.m3u, FIELD_HEIGHT),
-            SourceFocus::Epg => (self.epg, FIELD_HEIGHT),
-            SourceFocus::Ambient => (AMBIENT_Y, BUTTON_HEIGHT),
-            SourceFocus::Update => (UPDATE_ROW_Y, BUTTON_HEIGHT + UPDATE_DETAIL_HEIGHT + 6.),
-            SourceFocus::Save => (self.save, BUTTON_HEIGHT),
-        };
-        if editing && matches!(focus, SourceFocus::M3u | SourceFocus::Epg) {
-            return top - FIELD_LABEL_HEIGHT;
-        }
-        (top + height + 12. - content_height).clamp(0., top)
-    }
-
-    /// The content offset: where the viewer scrolled it, or where focus needs
-    /// it. Editing a field keeps the field at the top for the keyboard.
-    fn offset(
-        self,
-        content_height: f32,
-        focus: SourceFocus,
-        editing: bool,
-        pointer: Option<f32>,
-    ) -> f32 {
-        match pointer {
-            Some(offset) if !editing => offset.clamp(
-                0.,
-                (self.save + BUTTON_HEIGHT + 12. - content_height).max(0.),
-            ),
-            _ => self.scroll(content_height, focus, editing),
-        }
-    }
 }
-
 fn target(button: El, focus: SourceFocus) -> El {
     button
         .key(format!("sources-{focus:?}"))
@@ -156,8 +118,6 @@ pub(super) fn render(s: &Guide, sheet: &Sheet) -> El {
     let status = s.status.as_deref();
     let configured = status.map(|c| c.configuration().is_configured());
     let p = SourcePositions::new(sheet.diagnostics.as_deref());
-    let editing = s.source.editor.is_some();
-    let scroll = p.offset(h, sheet.focus, editing, sheet.scroll);
     let heading = |label| l.text(label, SAIRA_NOTICE, 28., 34., 700.);
     let setting = |focus, y, title, value: String| {
         let color = ink(sheet.focus == focus);
@@ -201,8 +161,8 @@ pub(super) fn render(s: &Guide, sheet: &Sheet) -> El {
     } else {
         refresh.opacity(0.55)
     };
-    let mut contents = l
-        .rect(0., -scroll, w, p.save + BUTTON_HEIGHT)
+    let mut contents = el()
+        .size(l.px(w), l.px(p.save + BUTTON_HEIGHT + 12.))
         .child(heading("Appearance"))
         .child(setting(
             Backdrop,
@@ -293,30 +253,16 @@ pub(super) fn render(s: &Guide, sheet: &Sheet) -> El {
     let subtitle = sheet
         .feedback
         .unwrap_or("Source locations stay on this device. Only their status is shown here.");
-    let mut viewport = l
-        .rect(PADDING, CONTENT_Y, w, h)
+    let viewport = rune::col()
+        .absolute(l.px(PADDING), l.px(CONTENT_Y))
+        .size(l.px(w), l.px(h))
         .key("sources-viewport")
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(l.px(12.))
         .clip_soft(0.)
         .child(contents);
-    if !editing {
-        let limit = (p.save + BUTTON_HEIGHT + 12. - h).max(0.);
-        viewport = viewport
-            .on_wheel(move |s: &mut Guide, event, _| {
-                if let Some(sheet) = &mut s.source.sheet {
-                    sheet.scroll =
-                        Some((sheet.scroll.unwrap_or(scroll) - event.dy / l.unit).clamp(0., limit));
-                }
-                true
-            })
-            .on_drag(move |s: &mut Guide, drag, _| {
-                if drag.phase == Phase::Down {
-                    drag.data = scroll;
-                }
-                if let Some(sheet) = &mut s.source.sheet {
-                    sheet.scroll = Some((drag.data - drag.dy / l.unit).clamp(0., limit));
-                }
-            });
-    }
     let panel = l
         .rect(l.width - width, 0., width, l.height)
         .key("sources")

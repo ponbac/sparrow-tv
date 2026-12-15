@@ -56,7 +56,7 @@ pub struct Guide {
     /// Fraction of a half-hour accumulated from horizontal mouse wheel notches.
     pub(crate) hour_focus: Option<usize>,
     wheel_pan: f32,
-    pub(crate) rail: guide_view::timeline::RailViewport,
+
     pub(crate) hover: Option<NowFocus>,
     pub(crate) icons: ChannelIcons,
     pub(crate) picture: Pixels,
@@ -158,7 +158,7 @@ impl Guide {
             now,
             hour_focus: None,
             wheel_pan: 0.,
-            rail: Default::default(),
+
             hover: None,
             icons: ChannelIcons::new(),
             picture,
@@ -297,11 +297,28 @@ impl Guide {
         let presented = self.band.presented;
         let activation = self.activation;
         let was_fullscreen = self.fullscreen();
+        let search_focus = self.search.flow.focus();
+        let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
+        let selected = self.screen.selected_lane();
         while let Ok(msg) = self.inbox.try_recv() {
             match msg {
                 Message::Desktop(event) => changed |= self.desktop_event(event, tx),
                 msg => changed |= self.apply(msg, clock),
             }
+        }
+        if search_focus != self.search.flow.focus() {
+            tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
+        }
+        if let Some(focus) = self.source.sheet.as_ref().map(|sheet| sheet.focus)
+            && Some(focus) != source_focus
+        {
+            tx.scroll_into_view(format!("sources-{focus:?}"));
+        }
+        if selected != self.screen.selected_lane()
+            && self.screen.timeline().is_some()
+            && let Some(i) = guide_view::lane::index(self.screen.selected_lane())
+        {
+            tx.scroll_into_view(format!("timeline-group-{i}"));
         }
         changed |= self.playback.poll(clock, tx);
         self.poll_desktop(clock, was_fullscreen, tx);
@@ -446,10 +463,7 @@ impl Guide {
         if self.activation.is_none() {
             return;
         }
-        if self.screen.timeline().is_some() {
-            self.rail
-                .reveal(self.layout.region(self.layout.m.guide), &self.screen);
-        } else {
+        if self.screen.timeline().is_none() {
             self.wheel_pan = 0.;
         }
         self.sync_band(clock);
@@ -483,10 +497,12 @@ impl Guide {
         if self.group_dwell.map(|(t, _)| t) != ticket {
             self.group_dwell = ticket.map(|t| (t, clock + GROUP_PREFETCH_DELAY.as_secs_f64()));
         }
-        let search_icons = self
-            .search
-            .viewport
-            .sync(self.layout.region(self.layout.m.sheet), &self.search.flow);
+        self.reconcile_icons();
+    }
+
+    pub(crate) fn reconcile_icons(&mut self) {
+        let search_icons =
+            guide_view::search_panel::visible_icons(&self.search.flow, self.search.visible.clone());
         self.icons
             .reconcile(&self.screen, search_icons, &self.catalog, &self.sender);
     }

@@ -110,34 +110,3 @@ impl Layout {
         }
     }
 }
-/// A virtualized row list's position, including a partially visible first row.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct RowScroll(f32);
-
-impl RowScroll {
-    pub fn offset(self) -> f32 {
-        self.0
-    }
-
-    pub fn advance(&mut self, rows: f32) {
-        self.0 = (self.0 + rows).max(0.);
-    }
-
-    pub fn reveal(&mut self, count: usize, capacity: usize, target: Option<usize>) {
-        self.0 = self.0.min(count.saturating_sub(capacity) as f32);
-        // With no room for a row, no offset can show the target.
-        if let Some(row) = target.filter(|_| capacity > 0) {
-            self.0 = self
-                .0
-                .clamp((row + 1).saturating_sub(capacity) as f32, row as f32);
-        }
-    }
-
-    pub fn first(self) -> usize {
-        self.0 as usize
-    }
-
-    pub fn clipped(self, pitch: f32) -> f32 {
-        self.0.fract() * pitch
-    }
-}

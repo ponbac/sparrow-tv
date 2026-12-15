@@ -27,7 +27,7 @@ pub(crate) enum SourceFocus {
 #[derive(Default)]
 pub(crate) struct Sheet {
     pub focus: SourceFocus,
-    pub scroll: Option<f32>,
+
     pub refreshing: bool,
     pub diagnostics: Option<String>,
     pub copy: DiagnosticCopy,
@@ -279,7 +279,6 @@ impl Guide {
                             }
                         }
                         Err(reason) => {
-                            sheet.scroll = None;
                             sheet.feedback = Some(match reason {
                                 SourceSaveFailure::M3u => {
                                     sheet.focus = SourceFocus::M3u;
@@ -384,7 +383,11 @@ impl Guide {
                 };
                 let Some(target) = target else { return false };
                 sheet.focus = target;
-                sheet.scroll = None;
+                if target == DiagnosticText {
+                    tx.scroll_into_view("diagnostics-body");
+                } else {
+                    tx.scroll_into_view(format!("sources-{target:?}"));
+                }
             }
             _ => return false,
         }
@@ -506,7 +509,7 @@ impl Guide {
                 if self.source.m3u.is_empty() {
                     sheet.focus = M3u;
                     sheet.feedback = Some("Enter the channel source.");
-                    sheet.scroll = None;
+                    tx.scroll_into_view("sources-M3u");
                 } else {
                     self.save_sources(true);
                 }

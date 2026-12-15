@@ -640,10 +640,11 @@ mod timeline {
         rt.frame(0.);
         rt.settle_all();
         assert!(rt.find("timeline-group-32").is_some());
-        assert!(rt.find("timeline-group-0").is_none());
+        assert!(rt.scroll_offset_f64("timeline-groups").unwrap().1 > 0.);
         assert_eq!(rt.state.screen.scroll_offset(), 0.);
         key(&mut rt, Key::Down);
         assert!(rt.find("timeline-group-0").is_some());
+        assert_eq!(rt.scroll_offset_f64("timeline-groups").unwrap().1, 0.);
         click(&mut rt, "timeline-choose-groups");
         assert!(rt.state.screen.group_chooser().is_some());
     }
@@ -722,10 +723,25 @@ fn search_desk_scroll_and_scrim_leave_the_board_in_place() {
     let (x, y) = rt.find("search-Channel(1)").unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., -220.).at(x, y));
     rt.frame(0.);
-    assert!(rt.find("search-Channel(1)").is_none());
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 > 100.);
     assert_eq!(rt.state.screen.scroll_offset(), 0.);
     key(&mut rt, Key::Down);
     assert!(rt.find("search-Channel(2)").is_some());
+    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 < 100.);
+    let count = rt.state.search.flow.state().channels().len();
+    assert!(rt.state.search.flow.state().has_more());
+    for _ in 0..count {
+        key(&mut rt, Key::Down);
+    }
+    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 > 100.);
+    while rt.state.search.flow.state().loading_more() {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+    assert!(rt.state.search.flow.state().channels().len() > count);
+    assert!(rt.state.search.visible.end > count);
     rt.pointer_down(5., 5.);
     rt.pointer_up(5., 5.);
     rt.frame(0.);
@@ -1014,15 +1030,8 @@ fn sources_scroll_and_outside_click_do_not_reach_the_board() {
     let (x, y) = rt.find("sources-viewport").unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., -180.).at(x, y));
     rt.frame(0.);
-    assert!(
-        rt.state
-            .source
-            .sheet
-            .as_ref()
-            .unwrap()
-            .scroll
-            .is_some_and(|offset| offset > 0.)
-    );
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("sources-viewport").unwrap().1 > 0.);
     rt.pointer_down(90., 405.);
     rt.pointer_up(90., 405.);
     rt.frame(0.);

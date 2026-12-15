@@ -1,6 +1,6 @@
 use super::*;
-use layout::RowScroll;
-use sparrow_tv_guide::guide_screen::{GuideScreen, LaneFocus};
+
+use sparrow_tv_guide::guide_screen::LaneFocus;
 
 pub(super) const WIDTH: f32 = 270.;
 const GROUPS_TOP: f32 = 68.;
@@ -9,74 +9,20 @@ const HEIGHT: f32 = 46.;
 const INSET: f32 = 7.5;
 const BOTTOM: f32 = 80.;
 
-fn capacity(l: Layout) -> usize {
-    ((l.height - l.band_bottom() - BOTTOM - 12. - GROUPS_TOP + PITCH - HEIGHT) / PITCH) as usize
-}
-
-fn index(target: LaneFocus) -> Option<usize> {
-    match target {
-        LaneFocus::All => Some(0),
-        LaneFocus::Group(i) => Some(i + 1),
-        _ => None,
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct RailViewport {
-    scroll: RowScroll,
-    selected: Option<usize>,
-    count: usize,
-}
-
-impl RailViewport {
-    pub(crate) fn reveal(&mut self, l: Layout, screen: &GuideScreen) {
-        let selected = index(screen.selected_lane());
-        let count = screen.groups().len() + 1;
-        let focused = match l.shown_focus(screen.focus()) {
-            ScreenFocus::GroupLane(target) => index(target),
-            _ => None,
-        };
-        let reveal = if self.selected != selected || (self.count != count && focused.is_none()) {
-            selected
-        } else {
-            focused
-        };
-        self.selected = selected;
-        self.count = count;
-        self.scroll.reveal(count, capacity(l), reveal);
-    }
-}
-
 pub(super) fn render(s: &Guide, l: Layout) -> El {
     let h = l.height - l.band_bottom();
-    let rows = capacity(l);
-    let scroll = s.rail.scroll;
-    let first = scroll.first();
-    let clipped = scroll.clipped(PITCH);
-    let end = (first + rows + usize::from(clipped > 0.)).min(s.screen.groups().len() + 1);
     let focus = l.shown_focus(s.screen.focus());
     let mut rail = l.rect(GUTTER, l.band_bottom(), WIDTH, h).clip_soft(0.);
-    let mut list = l
-        .rect(0., GROUPS_TOP, WIDTH, h - BOTTOM - 12. - GROUPS_TOP)
+    let mut list = rune::col()
+        .absolute(0., l.px(GROUPS_TOP))
+        .size(l.px(WIDTH), l.px((h - BOTTOM - 12. - GROUPS_TOP).max(0.)))
         .key("timeline-groups")
-        .clip_soft(0.)
-        .on_wheel(|s: &mut Guide, e, tx| {
-            let l = s.layout.region(s.layout.m.guide);
-            let before = s.rail.scroll.offset();
-            s.rail.scroll.advance(-e.dy / l.px(PITCH));
-            s.rail
-                .scroll
-                .reveal(s.screen.groups().len() + 1, capacity(l), None);
-            if before == s.rail.scroll.offset() {
-                return false;
-            }
-            s.layout.focus_visible = false;
-            if !e.precise {
-                tx.animated();
-            }
-            true
-        });
-    for i in first..end {
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(l.px(12.))
+        .clip_soft(0.);
+    for i in 0..=s.screen.groups().len() {
         let group = i.checked_sub(1).map(|i| &s.screen.groups()[i]);
         let target = i.checked_sub(1).map_or(LaneFocus::All, LaneFocus::Group);
         let selected = s.screen.selected_lane() == target;
@@ -86,14 +32,14 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
             Some("") => "Ungrouped",
             Some(name) => name,
         };
-        let y = (i - first) as f32 * PITCH - clipped;
+        let mut row = el().w_full().h(l.px(PITCH));
         let rect = || {
-            l.rect(INSET, y, WIDTH - 2. * INSET, HEIGHT)
+            l.rect(INSET, 0., WIDTH - 2. * INSET, HEIGHT)
                 .radius(l.px(HEIGHT / 2.))
                 .frame_motion(motion())
         };
         if selected {
-            list = list.child(rect().key("timeline-selection").fill(Color::srgb(WASH)));
+            row = row.child(rect().key("timeline-selection").fill(Color::srgb(WASH)));
         }
         let mut pill = button(
             rect()
@@ -125,17 +71,9 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                     .color(count),
             );
         }
-        list = list.child(pill);
+        list = list.child(row.child(pill));
     }
     rail = rail.child(list);
-    if end <= s.screen.groups().len() {
-        let used = (rows as f32 * PITCH - (PITCH - HEIGHT)).max(0.);
-        let y = (GROUPS_TOP + used + h - BOTTOM - 12. - 21.) / 2.;
-        rail = rail.child(
-            l.icon(&icons::CHEVRON_DOWN, 21., Color::srgba(MUTE))
-                .absolute(l.px(21.), l.px(y)),
-        );
-    }
     let target = ScreenFocus::GroupLane(LaneFocus::ChooseGroups);
     let focused = focus == target;
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });

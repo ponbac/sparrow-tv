@@ -5,7 +5,7 @@ use super::{
     board::quality_chip,
     channel_icon::{Plate, plate},
     clock_time, icons,
-    layout::{BAND_TOP, POCKET_GUTTER, RowScroll},
+    layout::{BAND_TOP, POCKET_GUTTER},
     programme_title,
 };
 use crate::Guide;
@@ -41,38 +41,6 @@ const DESK_NOTICE_TOP: f32 = 12.;
 const DESK_NOTICE_HEIGHT: f32 = 48.;
 const DESK_BUTTON_HEIGHT: f32 = 44.;
 const DESK_RETRY_WIDTH: f32 = 170.;
-pub(crate) struct SearchViewport {
-    inline_scroll: RowScroll,
-    desk_scroll: RowScroll,
-    /// Cleared by the scroll wheel; the next key press reveals focus again.
-    follow_focus: bool,
-}
-
-impl Default for SearchViewport {
-    fn default() -> Self {
-        Self {
-            inline_scroll: RowScroll::default(),
-            desk_scroll: RowScroll::default(),
-            follow_focus: true,
-        }
-    }
-}
-
-impl SearchViewport {
-    pub(crate) fn scroll(&mut self, view: SearchView, rows: f32) {
-        let scroll = match view {
-            SearchView::Inline => &mut self.inline_scroll,
-            SearchView::Desk => &mut self.desk_scroll,
-            SearchView::Closed => return,
-        };
-        scroll.advance(rows);
-        self.follow_focus = false;
-    }
-
-    pub(crate) fn follow_focus(&mut self) {
-        self.follow_focus = true;
-    }
-}
 fn desk_retry_label(status: SearchStatus) -> Option<&'static str> {
     match status {
         SearchStatus::Failed => Some("Try again"),
@@ -149,41 +117,10 @@ fn inline_rows<'a>(state: &'a SearchState, term: &str) -> Vec<InlineRow<'a>> {
     rows
 }
 
-struct SearchSlice {
-    height: f32,
-    scroll: RowScroll,
-    visible: Range<usize>,
-    rendered: Range<usize>,
-}
-
 fn inline_height(layout: Layout, row_count: usize) -> f32 {
     let all_rows = row_count as f32 * INLINE_PITCH - 2.;
     let available = (layout.height - INLINE_POPUP_Y).clamp(0., 720.);
     (all_rows + INLINE_PADDING * 2.).min(available)
-}
-
-fn inline_slice(
-    layout: Layout,
-    focus: Option<SearchFocus>,
-    rows: &[InlineRow<'_>],
-    mut scroll: RowScroll,
-) -> SearchSlice {
-    let height = inline_height(layout, rows.len());
-    let capacity = ((height - INLINE_PADDING * 2. + 2.) / INLINE_PITCH)
-        .floor()
-        .max(1.) as usize;
-    let target = focus.and_then(|focus| rows.iter().position(|row| row.focus() == Some(focus)));
-    scroll.reveal(rows.len(), capacity, target);
-    let first = scroll.first();
-    let clipped = scroll.clipped(INLINE_PITCH);
-    let visible_rows = ((height - (INLINE_PADDING - 1.) + clipped) / INLINE_PITCH).ceil() as usize;
-    let rendered_end = (first + capacity + 1 + usize::from(clipped > 0.)).min(rows.len());
-    SearchSlice {
-        height,
-        scroll,
-        visible: first..(first + visible_rows).min(rendered_end),
-        rendered: first..rendered_end,
-    }
 }
 
 fn desk_field_width(layout: Layout, state: &SearchState, has_exclusions: bool) -> f32 {
@@ -203,35 +140,6 @@ fn desk_field_width(layout: Layout, state: &SearchState, has_exclusions: bool) -
         0.
     };
     (desk_content_width(layout) - tally - 18. - controls).max(0.)
-}
-
-fn desk_slice(
-    layout: Layout,
-    focus: Option<SearchFocus>,
-    rows: &[SearchChannelRow],
-    has_more: bool,
-    mut scroll: RowScroll,
-) -> SearchSlice {
-    let height = (layout.height - DESK_LIST_Y).max(0.);
-    let capacity = ((height - DESK_FOOTER_SPACE + 4.) / DESK_PITCH)
-        .floor()
-        .max(1.) as usize;
-    let target = match focus {
-        Some(SearchFocus::Channel(number)) => {
-            rows.iter().position(|row| row.channel().number() == number)
-        }
-        Some(SearchFocus::More) if has_more => Some(rows.len()),
-        _ => None,
-    };
-    scroll.reveal(rows.len() + 1, capacity, target);
-    let first = scroll.first();
-    let visible_rows = ((height + scroll.clipped(DESK_PITCH)) / DESK_PITCH).ceil() as usize;
-    SearchSlice {
-        height,
-        scroll,
-        visible: first..(first + visible_rows).min(rows.len()),
-        rendered: first..(first + visible_rows + 1).min(rows.len()),
-    }
 }
 
 fn group_name(source_name: &str) -> &str {
@@ -263,35 +171,37 @@ fn status_text(status: SearchStatus, view: SearchView) -> Option<&'static str> {
     }
 }
 
-impl SearchViewport {
-    pub(crate) fn sync<'a>(&mut self, l: Layout, flow: &'a SearchFlow) -> Vec<&'a ChannelIcon> {
-        let state = flow.state();
-        let focus = self.follow_focus.then_some(flow.focus());
-        match state.view() {
-            SearchView::Inline => {
-                let rows = inline_rows(state, flow.term());
-                let slice = inline_slice(l, focus, &rows, self.inline_scroll);
-                self.inline_scroll = slice.scroll;
-                rows[slice.visible]
-                    .iter()
-                    .filter_map(InlineRow::icon)
-                    .collect()
-            }
-            SearchView::Desk if state.status() == SearchStatus::Ready => {
-                let rows = state.channels();
-                let slice = desk_slice(l, focus, rows, state.has_more(), self.desk_scroll);
-                self.desk_scroll = slice.scroll;
-                rows[slice.visible]
-                    .iter()
-                    .filter_map(|hit| hit.channel().icon())
-                    .collect()
-            }
-            _ => {
-                *self = Self::default();
-                Vec::new()
-            }
-        }
+pub(crate) fn visible_icons(flow: &SearchFlow, visible: Range<usize>) -> Vec<&ChannelIcon> {
+    let state = flow.state();
+    match state.view() {
+        SearchView::Inline => inline_rows(state, flow.term())
+            .iter()
+            .take(visible.end)
+            .skip(visible.start)
+            .filter_map(InlineRow::icon)
+            .collect(),
+        SearchView::Desk if state.status() == SearchStatus::Ready => state
+            .channels()
+            .iter()
+            .take(visible.end)
+            .skip(visible.start)
+            .filter_map(|hit| hit.channel().icon())
+            .collect(),
+        _ => Vec::new(),
     }
+}
+
+fn results(key: &'static str, pitch: f32) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .growth(rune::GrowthSpec::default())
+        .virtualize(pitch)
+        .on_visible_rows(|s: &mut Guide, rows| {
+            s.search.visible = rows;
+            s.reconcile_icons();
+            false
+        })
 }
 
 fn action(e: El, target: SearchFocus, focused: bool) -> El {
@@ -594,16 +504,7 @@ pub(crate) fn render(s: &Guide) -> El {
     let mut overlay = l
         .rect(0., 0., l.width, l.height)
         .key("search-overlay")
-        .on_press(Guide::dismiss_search)
-        .on_wheel(move |s: &mut Guide, event, tx| {
-            let pitch = if view == SearchView::Desk {
-                DESK_PITCH
-            } else {
-                INLINE_PITCH
-            };
-            s.scroll_search(-event.dy / s.layout.px(pitch), tx);
-            true
-        });
+        .on_press(Guide::dismiss_search);
     if view == SearchView::Desk {
         return l.place(
             overlay
@@ -613,9 +514,9 @@ pub(crate) fn render(s: &Guide) -> El {
     }
     let rows = inline_rows(flow.state(), flow.term());
     if !rows.is_empty() {
-        let slice = inline_slice(l, None, &rows, s.search.viewport.inline_scroll);
-        let list = l
-            .rect(x, INLINE_POPUP_Y, popup, slice.height)
+        let list = col()
+            .absolute(l.px(x), l.px(INLINE_POPUP_Y))
+            .size(l.px(popup), l.px(inline_height(l, rows.len())))
             .key("search-results")
             .radius(l.px(12.))
             .clip_rounded(l.px(12.))
@@ -623,23 +524,25 @@ pub(crate) fn render(s: &Guide) -> El {
             .border(l.px(1.), Color::srgba(FAINT))
             .shadow(l.px(24.), l.px(60.), Color::srgba(0x00000073))
             .on_press(|_: &mut Guide| {})
-            .children(rows[slice.rendered].iter().enumerate().map(|(i, item)| {
-                let y =
-                    INLINE_PADDING + i as f32 * INLINE_PITCH - slice.scroll.clipped(INLINE_PITCH);
-                let base = l
-                    .rect(
-                        INLINE_PADDING,
-                        y,
-                        popup - 2. * INLINE_PADDING,
-                        INLINE_ROW_HEIGHT,
-                    )
-                    .center_y()
-                    .radius(l.px(8.))
-                    .pl(l.px(7.))
-                    .pr(l.px(18.))
-                    .gap(l.px(16.));
-                inline_row(s, l, base, item)
-            }));
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                results("inline-rows", l.px(INLINE_PITCH))
+                    .padding(l.px(INLINE_PADDING))
+                    .gap(l.px(2.))
+                    .children(rows.iter().map(|item| {
+                        let base = el()
+                            .w_full()
+                            .h(l.px(INLINE_ROW_HEIGHT))
+                            .center_y()
+                            .radius(l.px(8.))
+                            .pl(l.px(7.))
+                            .pr(l.px(18.))
+                            .gap(l.px(16.));
+                        inline_row(s, l, base, item)
+                    })),
+            );
         overlay = overlay.fill(Color::srgba(INK << 8 | 0xb8)).child(list);
     }
     l.place(overlay.child(field(s, l, rect, width, false)))
@@ -736,8 +639,10 @@ fn desk_list(s: &Guide, l: Layout) -> El {
     let state = s.search.flow.state();
     let width = desk_content_width(l);
     let height = (l.height - DESK_LIST_Y).max(0.);
-    let mut list = l
-        .rect(DESK_PADDING, DESK_LIST_Y, width, height)
+    let mut list = col()
+        .absolute(l.px(DESK_PADDING), l.px(DESK_LIST_Y))
+        .size(l.px(width), l.px(height))
+        .key("search-desk-list")
         .clip_soft(0.);
     if let Some(message) = status_text(state.status(), SearchView::Desk) {
         list = list.child(
@@ -764,36 +669,45 @@ fn desk_list(s: &Guide, l: Layout) -> El {
         return list;
     }
     let rows = state.channels();
-    let slice = desk_slice(
-        l,
-        None,
-        rows,
-        state.has_more(),
-        s.search.viewport.desk_scroll,
-    );
-    let clipped = slice.scroll.clipped(DESK_PITCH);
-    list = list.children(rows[slice.rendered].iter().enumerate().map(|(i, hit)| {
-        let base = l
-            .rect(0., i as f32 * DESK_PITCH - clipped, width, DESK_ROW_HEIGHT)
-            .center_y()
-            .pl(l.px(10.))
-            .pr(l.px(21.))
-            .gap(l.px(14.))
-            .radius(l.px(8.))
-            .fill(Color::srgb(CELL));
-        channel_row(s, l, hit, base, true)
-    }));
-    let footer = (rows.len() - slice.scroll.first()) as f32 * DESK_PITCH + 8. - clipped;
-    if footer < height {
-        let base = l.rect(0., footer, width, DESK_BUTTON_HEIGHT);
-        list=list.child(if state.has_more(){
-            button(s,l,base,SearchFocus::More,if state.loading_more(){"Loading more channels…"}else{"More channels"})
-        }else{
-            base.child(l.text("That is every channel found. To search again, go up to the search field and press OK.",SAIRA,16.,22.4,400.).w_full().wrap().color(Color::srgba(MUTE)))
-        });
-    }
-    list.child(
-        l.rect(0., (height - 84.).max(0.), width, 84.)
-            .gradient(Color::srgb(PANEL).alpha(0.), Color::srgb(PANEL)),
+    let stack = results("desk-rows", l.px(DESK_PITCH))
+        .gap(l.px(4.))
+        .children(rows.iter().map(|hit| {
+            let base = el()
+                .w_full()
+                .h(l.px(DESK_ROW_HEIGHT))
+                .center_y()
+                .pl(l.px(10.))
+                .pr(l.px(21.))
+                .gap(l.px(14.))
+                .radius(l.px(8.))
+                .fill(Color::srgb(CELL));
+            channel_row(s, l, hit, base, true)
+        }));
+    let base = el().w_full().h(l.px(DESK_BUTTON_HEIGHT));
+    let footer = if state.has_more() {
+        let label = if state.loading_more() {
+            "Loading more channels…"
+        } else {
+            "More channels"
+        };
+        button(s, l, base, SearchFocus::More, label)
+    } else {
+        let message =
+            "That is every channel found. To search again, go up to the search field and press OK.";
+        base.key("search-end").child(
+            l.text(message, SAIRA, 16., 22.4, 400.)
+                .w_full()
+                .wrap()
+                .color(Color::srgba(MUTE)),
+        )
+    };
+    list.scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    })
+    .scroll_edge_fade(l.px(24.))
+    .child(
+        stack
+            .child(footer)
+            .pb(l.px(DESK_FOOTER_SPACE - DESK_BUTTON_HEIGHT)),
     )
 }

@@ -106,7 +106,12 @@ impl Guide {
             && let ScreenFocus::GroupLane(lane) = self.screen.focus()
             && let Some(i) = crate::guide_view::lane::index(lane)
         {
-            tx.scroll_into_view(format!("lane-{i}"));
+            let prefix = if self.screen.timeline().is_some() {
+                "timeline-group"
+            } else {
+                "lane"
+            };
+            tx.scroll_into_view(format!("{prefix}-{i}"));
         }
         self.sync(tx.clock());
     }

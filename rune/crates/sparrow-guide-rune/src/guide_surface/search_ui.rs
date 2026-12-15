@@ -1,5 +1,5 @@
 use super::{Deadline, Guide, Message};
-use crate::guide_view::search_panel::SearchViewport;
+
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use sparrow_guide_session::search_flow::{SearchEffect, SearchFlow, SearchFocus};
 use sparrow_tv_guide::{
@@ -12,7 +12,7 @@ use sparrow_tv_guide::{
 pub(crate) struct Search {
     pub flow: SearchFlow,
     pub editor: TextEdit,
-    pub viewport: SearchViewport,
+    pub visible: std::ops::Range<usize>,
     pub(super) dwell: Deadline<SearchDebounce>,
 }
 
@@ -21,7 +21,7 @@ impl Search {
         Self {
             flow: SearchFlow::new(None),
             editor: TextEdit::new(""),
-            viewport: Default::default(),
+            visible: Default::default(),
             dwell: None,
         }
     }
@@ -52,17 +52,11 @@ impl Guide {
         self.search_action(SearchFocus::Field, tx);
     }
 
-    pub(crate) fn scroll_search(&mut self, rows: f32, tx: &mut Tx) {
-        self.search
-            .viewport
-            .scroll(self.search.flow.state().view(), rows);
-        self.sync(tx.clock());
-    }
-
     pub(crate) fn search_changed(&mut self, tx: &mut Tx) {
         let timer = self.search.flow.edit(self.search.editor.text.to_string());
         self.search.schedule(timer, tx.clock());
-        self.search.viewport.follow_focus();
+        tx.scroll_to_instant("search-desk-list", 0., 0.);
+        tx.scroll_to_instant("search-results", 0., 0.);
         self.sync(tx.clock());
     }
 
@@ -124,7 +118,7 @@ impl Guide {
     }
 
     fn search_input(&mut self, effect: SearchEffect, tx: &mut Tx) {
-        self.search.viewport.follow_focus();
+        tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
         if self.search.flow.state().view() == SearchView::Closed {
             tx.blur();
             self.search.dwell = None;
