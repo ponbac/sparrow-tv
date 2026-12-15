@@ -183,6 +183,28 @@ impl RowScroll {
 mod tests {
     use super::*;
     #[test]
+    fn regions_convert_points_and_native_editor_rects() {
+        let profile = Profile::select(FormFactor::Handheld, (412., 915.), None);
+        let layout = Layout::placed(
+            profile,
+            gpui::size(px(412.), px(915.)),
+            Insets {
+                top: 32.,
+                bottom: 24.,
+                ..Insets::default()
+            },
+            PocketMode::Guide,
+        );
+        let guide = layout.region(layout.m.guide);
+        assert_eq!(guide.origin, [layout.m.guide[0], layout.m.guide[1]]);
+        assert_eq!(guide.local([10., guide.origin[1] + 5.]), [10., 5.]);
+        let scale = 2.625;
+        let rect = guide.to_window([4, 6, 100, 40], scale);
+        let top = (guide.origin[1] * layout.unit * scale).round() as i32;
+        assert_eq!(rect, [4, 6 + top, 100, 40]);
+    }
+
+    #[test]
     fn a_row_list_with_no_room_keeps_its_offset() {
         let mut scroll = RowScroll::default();
         scroll.advance(3.);

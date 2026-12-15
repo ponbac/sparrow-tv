@@ -1,11 +1,10 @@
 pub use sparrow_guide_session::{Insets, PlaybackHost, UpdatePhase, UpdateSnapshot};
-use std::sync::Arc;
 
-use gpui::{App, Div, KeyDownEvent, RenderImage, Window};
+use gpui::{App, Window};
 use sparrow_core::ChannelDirection;
 use sparrow_installed_catalog::SavedSourceLocations;
 
-use sparrow_tv_guide::{guide_screen::ScreenKey, now_focus::Direction, setup::SetupField};
+use sparrow_tv_guide::{now_focus::Direction, setup::SetupField};
 
 use crate::FormFactor;
 
@@ -26,27 +25,6 @@ pub trait TextEditorHost {
 
     /// Repositions the active query editor in place without disturbing text, caret, or IME state.
     fn reposition_editor(&self, _generation: u64, _rect: [i32; 4]) {}
-
-    fn editor_key(&self, _event: &KeyDownEvent, _cx: &mut App) -> EditorKey {
-        EditorKey::Ignored
-    }
-
-    fn editor_overlay(&self, _window: &Window) -> Option<Div> {
-        None
-    }
-}
-
-/// A desktop query's terminal keys carry the final edit in the same input event
-/// so the Guide can apply it before acting on the key.
-pub enum EditorKey {
-    Ignored,
-    Handled,
-    QueryCancelled(u64),
-    QueryCommitted {
-        generation: u64,
-        text: String,
-        key: ScreenKey,
-    },
 }
 
 /// Window integration for the shared guide.
@@ -66,8 +44,6 @@ pub trait GuideHost: TextEditorHost {
         false
     }
     fn guide_painted(&self) {}
-    /// Hides the pointer cursor until the pointer moves again.
-    fn hide_cursor(&self) {}
     fn finish(&self, window: &mut Window);
     fn copy_diagnostics(&self, target: ClipboardTarget, text: &str, cx: &mut App) -> bool;
 
@@ -109,9 +85,6 @@ pub enum HostEvent {
         colors: [u32; 3],
     },
     FlightStill(u64, Option<image::RgbaImage>),
-    /// Latest decoded picture for an embedded host. Clear it when the session
-    /// changes or video is unavailable.
-    LivePicture(Option<Arc<RenderImage>>),
     Update(UpdateSnapshot),
     /// Sent when an Activity resumes so the surface re-publishes its current prompt eligibility.
     RefreshUpdateEligibility,

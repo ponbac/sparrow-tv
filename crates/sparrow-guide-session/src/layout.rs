@@ -150,14 +150,6 @@ impl Profile {
         Self::Pocket(class, pointer)
     }
 
-    pub fn pointer(self) -> Option<Pointer> {
-        match self {
-            Self::Tv => None,
-            Self::Desktop(_) => Some(Pointer::Fine),
-            Self::Pocket(_, pointer) => Some(pointer),
-        }
-    }
-
     /// Logical pixels per layout unit; Television derives it from the viewport.
     fn unit(self) -> Option<f32> {
         match self {

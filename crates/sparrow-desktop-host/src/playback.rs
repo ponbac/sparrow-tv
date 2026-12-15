@@ -1,10 +1,4 @@
-use std::{
-    sync::{
-        Arc, OnceLock, Weak,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+use std::sync::{Arc, OnceLock, Weak};
 
 use sparrow_guide_session::PlaybackHost;
 use sparrow_installed_catalog::InstalledCatalog;
@@ -18,7 +12,6 @@ use tokio::sync::watch;
 pub struct DesktopPlayback {
     runner: OnceLock<TvPlaybackRunner>,
     player: watch::Sender<Option<Weak<MpvPresentation>>>,
-    ambient_epoch: AtomicU64,
     screen_wake: Arc<dyn ScreenWake>,
 }
 
@@ -27,7 +20,6 @@ impl DesktopPlayback {
         Self {
             runner: OnceLock::new(),
             player: watch::Sender::default(),
-            ambient_epoch: AtomicU64::default(),
             screen_wake,
         }
     }
@@ -50,10 +42,6 @@ impl PlaybackHost for DesktopPlayback {
         Some(runner)
     }
 
-    fn embedded_picture(&self) -> bool {
-        true
-    }
-
     fn set_picture_bounds(&self, id: u64, docked: Option<[i32; 4]>, fullscreen: Option<[i32; 4]>) {
         let viewport = |[_, _, width, height]: [i32; 4], fullscreen| {
             AndroidPlaybackViewport::parse(
@@ -73,14 +61,6 @@ impl PlaybackHost for DesktopPlayback {
             );
         }
     }
-
-    fn set_ambient_sampling(&self, _id: u64, epoch: u64) {
-        self.ambient_epoch.store(epoch, Ordering::Relaxed);
-    }
-
-    fn picture_reveal_duration(&self) -> Duration {
-        Duration::from_millis(200)
-    }
 }
 
 impl DesktopPlayback {
@@ -90,8 +70,5 @@ impl DesktopPlayback {
 
     pub fn subscribe(&self) -> watch::Receiver<Option<Weak<MpvPresentation>>> {
         self.player.subscribe()
-    }
-    pub fn ambient_epoch(&self) -> u64 {
-        self.ambient_epoch.load(Ordering::Relaxed)
     }
 }

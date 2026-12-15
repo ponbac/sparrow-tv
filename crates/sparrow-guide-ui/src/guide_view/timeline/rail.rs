@@ -108,7 +108,6 @@ pub(super) fn render(
     screen: &GuideScreen,
     viewport: &mut RailViewport,
     slide: super::super::SlideFrame,
-    hover: Option<LaneFocus>,
 ) -> Div {
     let RailRows {
         height,
@@ -138,7 +137,6 @@ pub(super) fn render(
             selected == index,
             focused_group == Some(index),
             false,
-            hover.and_then(lane::group_pill_index) == Some(index),
         )
     });
     let groups = layout
@@ -166,7 +164,6 @@ pub(super) fn render(
             layout.rect(0., TOP, WIDTH, CONTROL_HEIGHT),
             GuideMode::Timeline,
             focus == Some(LaneFocus::Phase),
-            false,
         ))
         .child(groups)
         .when(end < count, |rail| {
@@ -176,7 +173,9 @@ pub(super) fn render(
                 layout
                     .rect(21., cue_y.max(GROUPS_TOP), 21., 21.)
                     .child(layout.icon(
-                        include_bytes!("../../../assets/icons/chevron-down.svg"),
+                        include_bytes!(
+                            "../../../../sparrow-guide-session/assets/icons/chevron-down.svg"
+                        ),
                         21.,
                         rgba(MUTE),
                     )),

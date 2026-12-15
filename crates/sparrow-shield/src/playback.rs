@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Process lifetime for Android TV playback and its Media3 bridge.
 
 use std::{
@@ -104,13 +106,15 @@ fn start(catalog: &InstalledCatalog) {
     };
     let runtime = Handle::current();
     let reader = AndroidMedia3Reader::new(runtime.clone(), Arc::downgrade(&manager));
-    let _ = PLAYBACK.set(Playback {
-        runner,
-        player,
-        reader,
-        runtime,
-        _manager: manager,
-    });
+    PLAYBACK
+        .set(Playback {
+            runner,
+            player,
+            reader,
+            runtime,
+            _manager: manager,
+        })
+        .ok();
 }
 
 pub(super) fn get() -> Option<&'static Playback> {
@@ -151,7 +155,7 @@ impl Playback {
         let sender = self.runner.commands();
         if let Err(TrySendError::Full(command)) = sender.try_send(command) {
             self.runtime.spawn(async move {
-                let _ = sender.send(command).await;
+                sender.send(command).await.ok();
             });
         }
     }

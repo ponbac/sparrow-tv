@@ -19,8 +19,8 @@ pub(super) const PICTURE_IN_PICTURE: &[u8] = icon!(
 pub(super) const MORE: &[u8] = icon!(
     r#"<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>"#
 );
-const SEARCH: &[u8] = include_bytes!("../../../assets/icons/search.svg");
-const GUIDE: &[u8] = include_bytes!("../../../assets/icons/now.svg");
+const SEARCH: &[u8] = include_bytes!("../../../../sparrow-guide-session/assets/icons/search.svg");
+const GUIDE: &[u8] = include_bytes!("../../../../sparrow-guide-session/assets/icons/now.svg");
 
 /// Pocket details that only the handheld chrome shows.
 #[derive(Default)]

@@ -442,11 +442,7 @@ mod tests {
         let locations = ["a", "b", "c", "d", "e", "f", "g", "h"];
         let disk = runtime.block_on(seed_icons(root.path(), &locations));
 
-        for form in [
-            FormFactor::Desktop,
-            FormFactor::Handheld,
-            FormFactor::Television,
-        ] {
+        for form in [FormFactor::Handheld, FormFactor::Television] {
             let (mut icons, _, _) = ChannelIcons::new(Some(Arc::clone(&disk)), form);
             icons.note_navigation();
             cx.update(|cx| icons.reconcile(locations, None, cx));
@@ -466,7 +462,7 @@ mod tests {
         let locations = ["a", "b", "c", "d", "e", "f", "g", "h"];
         let disk = runtime.block_on(seed_icons(root.path(), &locations));
         let (mut icons, network, mut disk_updates) =
-            ChannelIcons::new(Some(disk), FormFactor::Desktop);
+            ChannelIcons::new(Some(disk), FormFactor::Handheld);
         icons.disk_budget = (Duration::ZERO, Duration::ZERO);
         icons.note_navigation();
         cx.update(|cx| icons.reconcile(locations, None, cx));
@@ -492,17 +488,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn desktop_limits_retain_a_full_viewport_of_fresh_disk_hits(cx: &mut TestAppContext) {
+    fn handheld_limits_retain_a_full_viewport_of_fresh_disk_hits(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let owned_locations: Vec<_> = (0..128).map(|index| format!("icon-{index}")).collect();
+        let owned_locations: Vec<_> = (0..96).map(|index| format!("icon-{index}")).collect();
         let locations: Vec<&str> = owned_locations.iter().map(String::as_str).collect();
-        // 128 x (512 x 256 x 4) = 64 MiB decoded, proving Desktop's real byte,
+        // 96 x (512 x 256 x 4) = 48 MiB decoded, proving the handheld's real byte,
         // entry, and desired-set budgets all retain the full viewport.
         let disk = runtime.block_on(seed_icons_with_size(root.path(), &locations, 512, 256));
 
         let (mut icons, _network, _disk_updates) =
-            ChannelIcons::new(Some(disk), FormFactor::Desktop);
+            ChannelIcons::new(Some(disk), FormFactor::Handheld);
         icons.disk_budget = (Duration::from_secs(5), Duration::from_secs(5));
         cx.update(|cx| icons.reconcile(locations.iter().copied(), None, cx));
 

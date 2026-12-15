@@ -25,8 +25,8 @@ jobs:
         part:
           - lint
           - test
+          - rune
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
       RUSTC_WRAPPER: sccache
@@ -49,10 +49,13 @@ jobs:
         env:
           RUST_PART: ${{ matrix.part }}
         run: |
+          if [[ "$RUST_PART" == "rune" ]]; then
+            cd rune
+          fi
           channel="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$channel"
           components=()
-          if [[ "$RUST_PART" == "lint" ]]; then
+          if [[ "$RUST_PART" != "test" ]]; then
             components=(--component rustfmt --component clippy)
           fi
           rustup toolchain install "$channel" --profile minimal "${components[@]}" --no-self-update
@@ -64,6 +67,7 @@ jobs:
       - name: Restore Cargo dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: ${{ matrix.part == 'rune' && 'rune' || '.' }}
           key: ubuntu-22.04-${{ matrix.part }}
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -76,12 +80,17 @@ jobs:
             libmpv-dev \
             libssl-dev \
             libxkbcommon-dev \
-            libxkbcommon-x11-dev \
+            libwayland-dev \
             lld \
             pkg-config
 
       - name: Run Rust ${{ matrix.part }} checks
+        if: matrix.part != 'rune'
         run: just check-rust-${{ matrix.part }}
+
+      - name: Check Rune desktop
+        if: matrix.part == 'rune'
+        run: just check-rune
 
   app:
     runs-on: ubuntu-22.04

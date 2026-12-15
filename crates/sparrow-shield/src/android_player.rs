@@ -1,3 +1,8 @@
+#![allow(
+    unsafe_code,
+    reason = "Export Media3 JNI callbacks and pass signed bytes to Java"
+)]
+
 //! Asynchronous bridge from the installed playback runner to the Activity.
 
 use std::{
@@ -450,7 +455,7 @@ impl AndroidPlayer {
         }
         for (_, pending) in state.pending.extract_if(|_, pending| pending.host == host) {
             pending.activity_released.store(true, Ordering::Release);
-            let _ = pending.send.send(Ack::activity_released(pending.kind));
+            pending.send.send(Ack::activity_released(pending.kind)).ok();
         }
     }
 
@@ -476,7 +481,7 @@ impl AndroidPlayer {
             pending.host == host && pending.generation == generation && pending.kind as i32 == kind
         }) && let Some(pending) = state.pending.remove(&request)
         {
-            let _ = pending.send.send(ack);
+            pending.send.send(ack).ok();
         }
     }
 }
@@ -758,7 +763,8 @@ fn read_bytes(
     if player.identity(host as u64, generation as u64).as_ref() != Some(&identity) {
         return Ok(-1);
     }
-    // SAFETY: u8 and i8 have the same layout, and every bit pattern is valid in both.
+    // SAFETY: i8 and u8 have identical size, alignment and valid bit patterns.
+    // The immutable borrow stays within the live buffer until set_region copies it.
     let signed = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<i8>(), bytes.len()) };
     output.set_region(env, offset, signed)?;
     Ok(bytes.len() as i32)

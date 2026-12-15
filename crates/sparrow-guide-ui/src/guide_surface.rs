@@ -24,13 +24,13 @@ use sparrow_tv_guide::{
 use tokio::task::AbortHandle;
 
 use crate::{
-    Catalog, Edit, EditorKey, GuideHost, HostEvent, HostKey, Insets, Phase, PlaybackHost,
+    Catalog, Edit, GuideHost, HostEvent, HostKey, Insets, Phase, PlaybackHost,
     channel_icons::ChannelIcons,
     guide_view::{self, FormFactor, Profile},
     search_flow::{SearchEffect, SearchFlow},
 };
 
-pub use sparrow_guide_session::{GuideDiagnostics, WorkflowDiagnostics};
+use sparrow_guide_session::WorkflowDiagnostics;
 mod playback_ui;
 mod pocket_ui;
 mod pointer_ui;
@@ -48,7 +48,6 @@ const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_millis(2500);
 
 pub struct GuideSurface {
     host: Rc<dyn GuideHost>,
-    /// The last selected profile, kept for class hysteresis.
     profile: Profile,
     insets: Insets,
     catalog: Arc<Catalog>,
@@ -155,15 +154,6 @@ impl GuideSurface {
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |_, _| presenter.guide_painted());
         });
-        if catalog
-            .playback()
-            .is_some_and(PlaybackHost::embedded_picture)
-        {
-            cx.observe_window_visibility(window, |view, _, window, cx| {
-                view.update_playback_viewports(window, Default::default(), cx);
-            })
-            .detach();
-        }
         if host.form_factor() != FormFactor::Television {
             cx.observe_window_activation(window, |view, window, cx| {
                 view.set_window_active(window.is_window_active(), cx);
@@ -337,7 +327,7 @@ impl GuideSurface {
             _icon_updates: [icon_updates, disk_updates],
             playback,
             pocket: Default::default(),
-            pointer: PointerState::new(window.is_window_hovered(), window.is_window_active()),
+            pointer: PointerState::default(),
             update,
             startup_update_checked: false,
             last_prompt_eligible: None,
@@ -546,35 +536,6 @@ impl GuideSurface {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let editor_key = self.host.editor_key(event, cx);
-        if !matches!(editor_key, EditorKey::Ignored) {
-            cx.stop_propagation();
-            match editor_key {
-                EditorKey::Ignored | EditorKey::Handled => {}
-                EditorKey::QueryCancelled(generation) => {
-                    if self.query_edited(generation, Edit::Cancelled, cx).is_some() {
-                        self.close_top_layer(window, cx);
-                    }
-                }
-                EditorKey::QueryCommitted {
-                    generation,
-                    text,
-                    key,
-                } => match self.query_edited(generation, Edit::Committed(text), cx) {
-                    Some(TextTarget::Search) => {
-                        self.search_viewport.follow_focus();
-                        let effect = self.search.leave_editor(key);
-                        self.search_effect(effect, Some((window, false)), cx);
-                    }
-                    Some(TextTarget::GroupFilter) if matches!(key, ScreenKey::Arrow(_)) => {
-                        self.press(key, false, window, cx);
-                    }
-                    _ => {}
-                },
-            }
-            cx.notify();
-            return;
-        }
         self.cancel_arrival(cx);
         if self.shortcut(event, window, cx) {
             cx.stop_propagation();
@@ -619,9 +580,6 @@ impl GuideSurface {
                 cx.notify();
             }
             HostEvent::Source { session, update } => self.source_event(session, update, cx),
-            HostEvent::LivePicture(image) => {
-                self.playback.set_live_picture(image, window, cx);
-            }
             HostEvent::Update(snapshot) => {
                 if snapshot.revision > 0 && snapshot.revision < self.update.revision {
                     return;
@@ -684,23 +642,18 @@ impl GuideSurface {
                 }
             }
             HostEvent::Edited { generation, edit } => {
-                if self.query_edited(generation, edit, cx).is_some() {
-                    cx.notify();
-                }
+                self.query_edited(generation, edit, cx);
             }
         }
     }
 
-    fn query_edited(
-        &mut self,
-        generation: u64,
-        edit: Edit,
-        cx: &mut Context<Self>,
-    ) -> Option<TextTarget> {
-        let editor = self.active_editor?;
-        if editor.generation != generation {
-            return None;
-        }
+    fn query_edited(&mut self, generation: u64, edit: Edit, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .active_editor
+            .filter(|editor| editor.generation == generation)
+        else {
+            return;
+        };
         let target = editor.target;
         self.minute_tick = None;
         self.icons.note_navigation();
@@ -722,7 +675,7 @@ impl GuideSurface {
             Edit::Rejected => self.show_feedback(Some("Couldn’t open the keyboard."), cx),
             Edit::Cancelled => {}
         }
-        Some(target)
+        cx.notify();
     }
 
     fn press(&mut self, key: ScreenKey, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1369,7 +1322,7 @@ impl Render for GuideSurface {
         let profile = Profile::select(
             self.host.form_factor(),
             (f32::from(viewport.width), f32::from(viewport.height)),
-            Some(self.profile),
+            None,
         );
         if self.profile != profile {
             let previous = self.profile;
@@ -1408,7 +1361,7 @@ impl Render for GuideSurface {
             .is_some_and(|pocket| pocket.mode == guide_view::PocketMode::Watch);
         let guide_area = layout.region(layout.m.guide);
         let sheet_area = layout.region(layout.m.sheet);
-        // A Pocket region lays out from its own corner; TV and Desktop fill the window.
+        // A Pocket region lays out from its own corner; TV fills the window.
         let in_area = |area: guide_view::Layout, content: Div| {
             if pocket { area.place(content) } else { content }
         };
@@ -1441,10 +1394,7 @@ impl Render for GuideSurface {
                     .map_or("None", |setup| control_name(setup.focus())),
             },
         );
-        let editor = self.host.editor_overlay(window);
-        if self.host.form_factor() != FormFactor::Television {
-            self.sync_window_hover(window.is_window_hovered(), cx);
-        }
+
         let root = div()
             .id("sparrow-guide")
             .relative()
@@ -1453,29 +1403,13 @@ impl Render for GuideSurface {
             .on_key_down(cx.listener(Self::key))
             .when(self.host.form_factor() != FormFactor::Television, |root| {
                 let view = cx.weak_entity();
-                root.cursor(self.cursor())
-                    .on_mouse_move(cx.listener(Self::mouse_move))
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::mouse_down))
+                root.on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_scroll_wheel(cx.listener(Self::scroll_wheel))
-                    // Register exit at the window level so keyboard input cannot suppress it
-                    // via element hitbox hover filtering.
                     .child(
                         gpui::canvas(
                             |_, _, _| (),
                             move |_, (), window, _| {
                                 let view = view.clone();
-                                let exit_view = view.clone();
-                                window.on_mouse_event(
-                                    move |event: &gpui::MouseExitEvent, phase, window, cx| {
-                                        if phase == gpui::DispatchPhase::Bubble {
-                                            exit_view
-                                                .update(cx, |view, cx| {
-                                                    view.mouse_exit(event, window, cx);
-                                                })
-                                                .ok();
-                                        }
-                                    },
-                                );
                                 // A press on a lane pill ends wherever it is released.
                                 window.on_mouse_event(
                                     move |event: &gpui::MouseUpEvent, phase, window, cx| {
@@ -1498,8 +1432,7 @@ impl Render for GuideSurface {
             self.icons.hide();
             return root
                 .bg(rgb(guide_view::INK))
-                .child(in_area(layout.region(layout.m.safe), setup))
-                .children(editor);
+                .child(in_area(layout.region(layout.m.safe), setup));
         }
         let choice = self.backdrop();
         let marker = self.playback.playing_marker();
@@ -1523,15 +1456,10 @@ impl Render for GuideSurface {
             cx.reduce_motion(),
             frame,
             self.picture_reveal_duration(),
-            show_picture,
         );
         let root = root.relative().overflow_hidden();
-        let native = !layout.picture_above_guide
-            && show_picture
-            && self
-                .catalog
-                .playback()
-                .is_some_and(|host| !host.embedded_picture());
+        let native =
+            !layout.picture_above_guide && show_picture && self.catalog.playback().is_some();
         let hole = native.then(|| {
             guide_view::playback::picture_rect(layout, window.scale_factor(), picture)
                 .map(|px| px as f32 / window.scale_factor())
@@ -1627,10 +1555,6 @@ impl Render for GuideSurface {
                     } else {
                         layout.shown_focus(self.screen.focus())
                     },
-                    hover: match self.pointer.hover {
-                        Some(pointer_ui::HitTarget::Screen(focus)) => focus,
-                        _ => ScreenFocus::None,
-                    },
                     time_chips,
                     hours_open: time_chips && self.pocket.hours_open,
                     lane_scroll: self.now_lane.position(),
@@ -1710,7 +1634,6 @@ impl Render for GuideSurface {
                         )
                     }),
             )
-            .children(editor)
     }
 }
 
@@ -1806,7 +1729,7 @@ mod update_tests {
             current_version: Some("0.11.4".to_owned()),
             phase: UpdatePhase::Idle,
         };
-        let host = UpdateTestHost::new(FormFactor::Desktop, initial);
+        let host = UpdateTestHost::new(FormFactor::Handheld, initial);
         let catalog = Arc::new(Catalog::new(None));
         let host_trait: Rc<dyn GuideHost> = host.clone();
         let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
@@ -1923,7 +1846,7 @@ mod update_tests {
                 version: "0.12.0".to_owned(),
             },
         };
-        let host = UpdateTestHost::new(FormFactor::Desktop, initial);
+        let host = UpdateTestHost::new(FormFactor::Handheld, initial);
         let catalog = Arc::new(Catalog::new(None));
         let host_trait: Rc<dyn GuideHost> = host.clone();
         let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
@@ -1938,7 +1861,7 @@ mod update_tests {
             })
             .unwrap();
 
-        // Resize below the compact Pocket threshold (900x520).
+        // Resize the tablet into a compact landscape layout.
         cx.simulate_window_resize(window.into(), size(px(800.), px(480.)));
         cx.run_until_parked();
 

@@ -917,15 +917,8 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn desktop(width: f32, height: f32, previous: Option<Profile>) -> Layout {
-        let profile = Profile::select(FormFactor::Desktop, (width, height), previous);
-        Layout::new(profile, size(px(width), px(height)))
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn found_rows_fit_every_layout_and_count() {
-        let resized = desktop(900., 520., None).profile;
         with_shipped_fonts(|window| {
             for (layout, name) in [
                 (phone(412., 915.), "portrait"),
@@ -937,10 +930,6 @@ mod tests {
                 (split_screen(0.), "split screen"),
                 (split_screen(24.), "split screen between bars"),
                 (phone(800., 1280.), "tablet"),
-                (desktop(480., 900., None), "desktop Pocket"),
-                // Short of the class edge, so still Desktop while resizing.
-                (desktop(876., 496., Some(resized)), "smallest desktop"),
-                (desktop(1280., 720., None), "desktop"),
                 (Layout::new(Profile::Tv, size(px(960.), px(540.))), "TV"),
             ] {
                 let page = Page::Found { counted: true };
@@ -984,8 +973,6 @@ mod tests {
             for (layout, channels, name) in [
                 (phone(412., 915.), 999, "portrait"),
                 (phone(915., 412.), 100_000, "landscape"),
-                (desktop(900., 520., None), 100_000, "compact desktop"),
-                (desktop(1280., 720., None), 100_000, "desktop"),
                 (
                     Layout::new(Profile::Tv, size(px(1920.), px(1080.))),
                     1_234_567,

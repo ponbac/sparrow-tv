@@ -260,14 +260,7 @@ fn hours_row(layout: Layout, chips: TimeChips<'_>) -> Div {
         }))
 }
 
-fn time_chip(
-    layout: Layout,
-    rect: Div,
-    label: &str,
-    active: bool,
-    focused: bool,
-    hovered: bool,
-) -> Div {
+fn time_chip(layout: Layout, rect: Div, label: &str, active: bool, focused: bool) -> Div {
     let ink = if focused {
         rgb(ON_ACCENT)
     } else if active {
@@ -288,14 +281,13 @@ fn time_chip(
         .when(!focused && active, |chip| {
             chip.bg(layout.surface(CELL_ELAPSED))
         })
-        .when(!focused && (hovered || !active), |chip| {
-            chip.border(layout.px(1.5))
-                .border_color(control_edge(hovered))
+        .when(!focused && !active, |chip| {
+            chip.border(layout.px(1.5)).border_color(rgba(FAINT))
         })
         .text_color(ink)
         .child(label.to_owned())
         .child(layout.icon(
-            include_bytes!("../../assets/icons/chevron-down.svg"),
+            include_bytes!("../../../sparrow-guide-session/assets/icons/chevron-down.svg"),
             16.,
             ink,
         ))
@@ -440,7 +432,6 @@ pub(crate) fn render(
     viewport: &mut LaneViewport,
     window: &Window,
     (slide, wave): (super::SlideFrame, super::arrival::Wave),
-    hover: Option<LaneFocus>,
     chips: Option<TimeChips<'_>>,
 ) -> Div {
     let lane_focus = match layout.shown_focus(screen.focus()) {
@@ -472,7 +463,6 @@ pub(crate) fn render(
         16.,
     );
     let focused = lane_focus == Some(LaneFocus::Phase);
-    let hovered = hover == Some(LaneFocus::Phase);
     let switch = match chips {
         Some(chips) => time_chip(
             layout,
@@ -480,9 +470,8 @@ pub(crate) fn render(
             chips.label,
             chips.viewing.is_some(),
             focused,
-            hovered,
         ),
-        None => view_switch(layout, switch_rect, GuideMode::Now, focused, hovered),
+        None => view_switch(layout, switch_rect, GuideMode::Now, focused),
     };
 
     lane.child(switch)
@@ -492,52 +481,34 @@ pub(crate) fn render(
             viewport,
             window,
             (groups_x, available),
-            (lane_focus, hover),
+            lane_focus,
             (slide, wave),
         ))
         .when(roster_width > 0., |lane| {
-            lane.child(
-                choose_groups(
+            lane.child(choose_groups(
+                layout,
+                wave.enter(
                     layout,
-                    wave.enter(
-                        layout,
-                        layout.rect(roster_x, control_y, roster_width, CONTROL_HEIGHT),
-                        216.,
-                        0.,
-                        16.,
-                    ),
-                    lane_focus == Some(LaneFocus::ChooseGroups),
-                )
-                .when(hover == Some(LaneFocus::ChooseGroups), |roster| {
-                    roster.bg(super::layout_hover_fill())
-                }),
-            )
+                    layout.rect(roster_x, control_y, roster_width, CONTROL_HEIGHT),
+                    216.,
+                    0.,
+                    16.,
+                ),
+                lane_focus == Some(LaneFocus::ChooseGroups),
+            ))
         })
 }
 
-/// The border of an unfocused lane control.
-fn control_edge(hovered: bool) -> Rgba {
-    rgba(if hovered { super::HOVER_EDGE } else { FAINT })
-}
-
-pub(super) fn view_switch(
-    layout: Layout,
-    rect: Div,
-    mode: GuideMode,
-    focused: bool,
-    hovered: bool,
-) -> Div {
-    let now_icon = include_bytes!("../../assets/icons/now.svg");
-    let timeline_icon = include_bytes!("../../assets/icons/timeline.svg");
+pub(super) fn view_switch(layout: Layout, rect: Div, mode: GuideMode, focused: bool) -> Div {
+    let now_icon = include_bytes!("../../../sparrow-guide-session/assets/icons/now.svg");
+    let timeline_icon = include_bytes!("../../../sparrow-guide-session/assets/icons/timeline.svg");
     let mut switch = rect
         .rounded_full()
         .px(layout.px(if focused { 4. } else { 2.5 }))
         .py(layout.px(if focused { 4. } else { 2.5 }))
         .when(focused, |control| control.bg(rgb(ACCENT)))
         .when(!focused, |control| {
-            control
-                .border(layout.px(1.5))
-                .border_color(control_edge(hovered))
+            control.border(layout.px(1.5)).border_color(rgba(FAINT))
         })
         .flex()
         .gap(layout.px(2.));
@@ -593,7 +564,7 @@ pub(super) fn choose_groups(layout: Layout, rect: Div, focused: bool) -> Div {
         .px(layout.px(16.))
         .gap(layout.px(9.))
         .child(layout.icon(
-            include_bytes!("../../assets/icons/choose-groups.svg"),
+            include_bytes!("../../../sparrow-guide-session/assets/icons/choose-groups.svg"),
             21.,
             ink,
         ))
@@ -606,11 +577,10 @@ fn groups(
     viewport: &mut LaneViewport,
     window: &Window,
     bounds: (f32, f32),
-    (focus, hover): (Option<LaneFocus>, Option<LaneFocus>),
+    focus: Option<LaneFocus>,
     (slide, wave): (super::SlideFrame, super::arrival::Wave),
 ) -> Div {
     let (x, available) = bounds;
-    let hovered = hover.and_then(group_pill_index);
     let groups = screen.groups();
     let selected = group_pill_index(screen.selected_lane()).unwrap_or(0);
     let focused = focus.and_then(group_pill_index);
@@ -657,7 +627,6 @@ fn groups(
             selected == index,
             focused == Some(index),
             content_width > available,
-            hovered == Some(index),
         ));
     }
     row.children(pills)
@@ -710,14 +679,11 @@ impl GroupPill {
         selected: bool,
         focused: bool,
         constrained: bool,
-        hovered: bool,
     ) -> Div {
         let (text, count, fill) = if focused {
             (rgb(ON_ACCENT), rgba(ON_ACCENT_DIM), rgb(ACCENT))
         } else if selected {
             (rgb(TEXT), layout.secondary(DIM), rgba(0))
-        } else if hovered {
-            (rgb(TEXT), layout.secondary(DIM), super::layout_hover_fill())
         } else {
             (layout.secondary(DIM), layout.secondary(MUTE), rgba(0))
         };
@@ -783,8 +749,9 @@ mod tests {
     #[test]
     fn open_time_chips_split_the_lane_into_now_and_each_hour() {
         use super::{CONTROL_HEIGHT, HOUR_GAP, control_y, hour_hit};
-        use crate::guide_view::{Layout, PocketClass, Pointer, Profile};
+        use crate::guide_view::{Layout, PocketClass, Profile};
         use gpui::{px, size};
+        use sparrow_guide_session::layout::Pointer;
 
         let mut tv = Layout::new(Profile::Tv, size(px(1920.), px(1080.)));
         tv.geometry.width = 700.;

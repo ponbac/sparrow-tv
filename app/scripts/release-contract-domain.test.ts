@@ -332,6 +332,14 @@ describe("release contract", () => {
     ).toBe(false);
   });
 
+  it("keeps the installed desktop icon name across updates", () => {
+    const contract = appImageContractFixture();
+    expect(parseAppImageReleaseContract({
+      ...contract,
+      icon: { ...contract.icon, path: "icons/renamed.png" },
+    }).ok).toBe(false);
+  });
+
   it("requires one pinned square PNG before AppImage bundling", () => {
     const contract = successfulAppImageContract();
     expect(

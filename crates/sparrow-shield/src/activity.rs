@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Plain-Activity calls and events correlated to the owning Shield window.
 
 use std::{
@@ -235,11 +237,13 @@ pub(super) fn register_scheduler_context(
     ))?;
     let scheduler_class = env.new_global_ref(&class)?;
     let app_context = env.new_global_ref(application_context)?;
-    let _ = SCHEDULER_HOOK.set(SchedulerHook {
-        vm,
-        scheduler_class,
-        app_context,
-    });
+    SCHEDULER_HOOK
+        .set(SchedulerHook {
+            vm,
+            scheduler_class,
+            app_context,
+        })
+        .ok();
     Ok(())
 }
 
@@ -247,18 +251,20 @@ pub(super) fn reconcile_background_schedule() {
     let Some(hook) = SCHEDULER_HOOK.get() else {
         return;
     };
-    let _ = hook.vm.attach_current_thread(|env| {
-        let result = env.call_static_method(
-            &hook.scheduler_class,
-            jni_str!("reconcileSchedule"),
-            jni_sig!("(Landroid/content/Context;)Z"),
-            &[JValue::Object(hook.app_context.as_ref())],
-        );
-        if result.is_err() && env.exception_check() {
-            env.exception_clear();
-        }
-        result.map(|_| ())
-    });
+    hook.vm
+        .attach_current_thread(|env| {
+            let result = env.call_static_method(
+                &hook.scheduler_class,
+                jni_str!("reconcileSchedule"),
+                jni_sig!("(Landroid/content/Context;)Z"),
+                &[JValue::Object(hook.app_context.as_ref())],
+            );
+            if result.is_err() && env.exception_check() {
+                env.exception_clear();
+            }
+            result.map(|_| ())
+        })
+        .ok();
 }
 
 pub(super) fn register(
@@ -269,7 +275,7 @@ pub(super) fn register(
     picture_in_picture: bool,
 ) -> jni::errors::Result<()> {
     if JVM.get().is_none() {
-        let _ = JVM.set(env.get_java_vm()?);
+        JVM.set(env.get_java_vm()?).ok();
     }
     let activity = env.new_global_ref(activity)?;
     ACTIVITIES.lock().unwrap().insert(
@@ -573,18 +579,18 @@ fn reposition_text_editor(id: u64, generation: u64, [x, y, width, height]: [i32;
 
 pub(super) fn register_app_context(env: &mut Env<'_>, app_context: &JObject<'_>) {
     if let Ok(vm) = env.get_java_vm() {
-        let _ = JVM.set(vm);
+        JVM.set(vm).ok();
     }
     if APP_CONTEXT.get().is_none()
         && let Ok(global) = env.new_global_ref(app_context)
     {
-        let _ = APP_CONTEXT.set(global);
+        APP_CONTEXT.set(global).ok();
     }
     if APP_UPDATER_CLASS.get().is_none()
         && let Ok(cls) = env.find_class(jni_str!("xyz/ponbac/sparrow/shield/AppUpdater"))
         && let Ok(global) = env.new_global_ref(cls)
     {
-        let _ = APP_UPDATER_CLASS.set(global);
+        APP_UPDATER_CLASS.set(global).ok();
     }
 }
 
@@ -673,7 +679,7 @@ pub(super) fn await_startup_reconciliation() {
     let (Some(vm), Some(updater_class)) = (JVM.get(), APP_UPDATER_CLASS.get()) else {
         return;
     };
-    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         let res = env.call_static_method(
             updater_class,
             jni_str!("awaitStartupReconciliation"),
@@ -684,7 +690,8 @@ pub(super) fn await_startup_reconciliation() {
             env.exception_clear();
         }
         Ok(())
-    });
+    })
+    .ok();
 }
 
 pub(super) fn abandon_update_session(session_id: i32) {
@@ -693,7 +700,7 @@ pub(super) fn abandon_update_session(session_id: i32) {
     else {
         return;
     };
-    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         let res = env.call_static_method(
             updater_class,
             jni_str!("abandonSession"),
@@ -707,5 +714,6 @@ pub(super) fn abandon_update_session(session_id: i32) {
             env.exception_clear();
         }
         Ok(())
-    });
+    })
+    .ok();
 }

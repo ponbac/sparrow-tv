@@ -3,6 +3,7 @@
 //! Renderer-independent state shared by installed Guide clients.
 pub mod catalog;
 pub mod channel_icons;
+pub mod fonts;
 pub mod layout;
 pub mod playback;
 pub mod search_flow;
@@ -167,14 +168,8 @@ pub struct Insets {
 }
 
 /// Playback integration shared by the catalog worker and guide windows.
-/// The runner supplies commands and snapshots. These hooks cover presentation
-/// outside GPUI. Embedded playback can deliver LivePicture events instead.
 pub trait PlaybackHost: Send + Sync {
     fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner>;
-    /// An embedded picture can move with GPUI while the renderer keeps an endpoint size.
-    fn embedded_picture(&self) -> bool {
-        false
-    }
     /// Opaque renderers must leave the controls clear of the native picture.
     fn picture_above_guide(&self) -> bool {
         false

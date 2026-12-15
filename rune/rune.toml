@@ -1,0 +1,3 @@
+[dev]
+bin = "sparrow-desktop"
+patch = ["crates/sparrow-guide-rune/src/guide_view.rs", "crates/sparrow-guide-rune/src/guide_view/**/*.rs"]

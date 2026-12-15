@@ -2,7 +2,12 @@ use std::{env, fs, path::Path};
 
 fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
-    let package_json = Path::new(&manifest_dir).join("../../app/package.json");
+    // Rune's hot-reload mirror contains only Cargo packages.
+    println!("cargo:rerun-if-env-changed=SPARROW_DEV_PACKAGE_JSON");
+    let package_json = env::var_os("SPARROW_DEV_PACKAGE_JSON")
+        .filter(|_| env::var("PROFILE").as_deref() == Ok("debug"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(&manifest_dir).join("../../app/package.json"));
     println!("cargo:rerun-if-changed={}", package_json.display());
 
     let profile = env::var("PROFILE").unwrap_or_default();

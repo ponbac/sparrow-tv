@@ -7,7 +7,7 @@ use chrono::{DateTime, FixedOffset, Local, TimeDelta, Utc};
 use gpui::{Div, div, linear_color_stop, linear_gradient, prelude::*, rgb, rgba};
 use sparrow_tv_guide::{
     GuideFamily, VariantPreferences,
-    guide_screen::{GuideScreen, LaneFocus, ScreenFocus},
+    guide_screen::{GuideScreen, ScreenFocus},
     time::{Timeline, timeline_day_label},
     timeline_focus::TimelineFocus,
 };
@@ -111,9 +111,8 @@ pub(crate) fn rail(
     screen: &GuideScreen,
     viewport: &mut RailViewport,
     slide: super::SlideFrame,
-    hover: Option<LaneFocus>,
 ) -> Div {
-    rail::render(layout, screen, viewport, slide, hover)
+    rail::render(layout, screen, viewport, slide)
 }
 
 fn channel_bounds(layout: Layout) -> [f32; 4] {
@@ -132,7 +131,6 @@ pub(crate) fn render(
     icons: &ChannelIcons,
     marker: Option<&PlayingMarker>,
     slide: super::SlideFrame,
-    hover: Option<TimelineFocus>,
 ) -> Div {
     let now = minute.now;
     let axis = screen
@@ -175,7 +173,6 @@ pub(crate) fn render(
                 ),
                 focus,
                 family_icon(family).and_then(|icon| icons.get(icon)),
-                hover.filter(|hover| focus.is_none() && hover.family() == Some(index)),
             );
             row.opacity(opacity)
         });
@@ -342,7 +339,6 @@ fn render_row(
     rect: Div,
     focus: Option<TimelineFocus>,
     icon: Option<&IconImage>,
-    hover: Option<TimelineFocus>,
 ) -> Div {
     let (preferred, source) = family.preferred_with_schedule(preferences);
     let channel_focus = matches!(focus, Some(TimelineFocus::Channel(_)));
@@ -375,12 +371,6 @@ fn render_row(
                 programme_focus.and_then(|index| programmes.get(index)),
                 |track, programme| track.children(cell::render(layout, frame, programme, true)),
             )
-            .children(match hover {
-                Some(TimelineFocus::Programme { cell, .. }) => programmes
-                    .get(cell)
-                    .and_then(|programme| cell::hover_rim(layout, frame, programme)),
-                _ => None,
-            })
     };
     rect.when(icon.is_some(), |row| {
         row.child(
@@ -397,24 +387,15 @@ fn render_row(
                 ),
         )
     })
-    .child(
-        channel(
-            layout,
-            family,
-            preferred.channel().id(),
-            channel_focus,
-            chip_focus,
-            icon,
-            tint,
-        )
-        .when(
-            matches!(
-                hover,
-                Some(TimelineFocus::Channel(_) | TimelineFocus::Variant { .. })
-            ),
-            |channel| channel.child(super::hover_rim(layout, 8.)),
-        ),
-    )
+    .child(channel(
+        layout,
+        family,
+        preferred.channel().id(),
+        channel_focus,
+        chip_focus,
+        icon,
+        tint,
+    ))
     .child(track)
 }
 

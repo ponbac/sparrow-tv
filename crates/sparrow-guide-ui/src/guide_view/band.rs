@@ -33,7 +33,6 @@ pub(crate) fn render(
 ) -> Div {
     let GuideBand {
         focus,
-        hover,
         minute,
         preview: shown,
         description,
@@ -58,7 +57,6 @@ pub(crate) fn render(
             toolbar(
                 layout,
                 focus,
-                hover,
                 minute,
                 docked,
                 inline_search,
@@ -148,7 +146,6 @@ pub(crate) fn toolbar_hit(
 fn toolbar(
     layout: Layout,
     focus: ScreenFocus,
-    hover: Option<ToolbarFocus>,
     minute: super::MinuteFrame<'_>,
     docked: bool,
     inline_search: bool,
@@ -172,17 +169,13 @@ fn toolbar(
                     .when(search_focus, |search| {
                         search.border(layout.px(3.)).border_color(rgb(ACCENT))
                     })
-                    .when(
-                        !search_focus && hover == Some(ToolbarFocus::Search),
-                        |search| search.child(super::hover_rim(layout, TOOLBAR_HEIGHT / 2.)),
-                    )
                     .flex()
                     .items_center()
                     .pl(layout.px(if search_focus { 17. } else { 20. }))
                     .pr(layout.px(8.))
                     .gap(layout.px(12.))
                     .child(layout.icon(
-                        include_bytes!("../../assets/icons/search.svg"),
+                        include_bytes!("../../../sparrow-guide-session/assets/icons/search.svg"),
                         22.,
                         layout.secondary(DIM),
                     ))
@@ -214,14 +207,12 @@ fn toolbar(
             .gap(layout.px(8.))
             .bg(if update_focus {
                 rgb(ACCENT)
-            } else if hover == Some(ToolbarFocus::Update) {
-                super::layout_hover_fill()
             } else {
                 layout.surface(CELL)
             })
             .when(!update_focus, |pill| {
                 pill.border(layout.px(1.))
-                    .border_color(rgba(super::HOVER_EDGE))
+                    .border_color(rgba(super::UPDATE_EDGE))
             })
             .child(layout.icon(UPDATE_ICON, 18., ink))
             .child(div().min_w_0().truncate().child(label.to_owned()))
@@ -245,10 +236,6 @@ fn toolbar(
         .items_center()
         .gap(layout.px(9.))
         .when(sources_focus, |sources| sources.bg(rgb(ACCENT)))
-        .when(
-            !sources_focus && hover == Some(ToolbarFocus::Sources),
-            |sources| sources.bg(super::layout_hover_fill()),
-        )
         .child(sources_mark::render(layout, 22., sources_ink, refresh))
         .child("Sources")
         .when(update_badge, |sources| {
@@ -404,7 +391,6 @@ fn preview(
         )
         .flex()
         .flex_col()
-        // A short Desktop band drops the later rows, then the description.
         .when(layout.profile != super::Profile::Tv, |preview| {
             preview.overflow_hidden()
         });

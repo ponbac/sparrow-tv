@@ -157,7 +157,6 @@ pub(crate) fn render(
     icons: &ChannelIcons,
     marker: Option<&PlayingMarker>,
     (slide, wave): (super::SlideFrame, super::arrival::Wave),
-    hover: Option<NowFocus>,
 ) -> Div {
     let top = layout.m.board.now.top;
     let columns = layout.columns();
@@ -207,7 +206,6 @@ pub(crate) fn render(
             focus,
             minute,
             family_icon(family).and_then(|icon| icons.get(icon)),
-            hover.and_then(NowFocus::family) == Some(index),
         ));
     }
     if !layout.translucent {
@@ -304,15 +302,12 @@ fn card(
     focus: Option<NowFocus>,
     minute: super::MinuteFrame<'_>,
     icon: Option<&IconImage>,
-    hovered: bool,
 ) -> Div {
     let family = &screen.families()[index];
     let focused = matches!(focus, Some(NowFocus::Channel(_)));
-    let hovered = hovered && focus.is_none();
     let tint = marker.and_then(|marker| marker.family_tint(family));
     let fill = match tint {
         Some(tint) => (tint.base, tint.elapsed),
-        None if hovered => (super::CARD_HOVER, CELL_ELAPSED),
         None => (CELL, CELL_ELAPSED),
     };
     let focused_chip = match focus {
@@ -521,7 +516,6 @@ fn card(
                 .border_color(rgb(ACCENT)),
         )
     })
-    .when(hovered, |card| card.child(super::hover_rim(layout, 8.)))
 }
 
 fn programme_lines(
@@ -612,7 +606,6 @@ fn pocket_row(
     focus: Option<NowFocus>,
     minute: super::MinuteFrame<'_>,
     icon: Option<&IconImage>,
-    hovered: bool,
 ) -> Div {
     let family = &screen.families()[index];
     let height = layout.m.board.now.row_height;
@@ -649,7 +642,6 @@ fn pocket_row(
     let mut row = rect.rounded(layout.px(8.)).overflow_hidden();
     row = match tint {
         Some(tint) => row.bg(layout.surface(tint.base)),
-        None if hovered => row.bg(super::layout_hover_fill()),
         None => row,
     };
     if let (Some(tint), Some(elapsed)) = (tint, elapsed) {
@@ -731,7 +723,9 @@ fn pocket_row(
                             .items_center()
                             .gap(layout.px(7.))
                             .child(layout.icon(
-                                include_bytes!("../../assets/icons/skip-forward.svg"),
+                                include_bytes!(
+                                    "../../../sparrow-guide-session/assets/icons/skip-forward.svg"
+                                ),
                                 15.,
                                 layout.secondary(DIM),
                             ))
@@ -921,14 +915,14 @@ fn action(layout: Layout, rect: Div, label: &'static str, focused: bool) -> Div 
 mod tests {
     use gpui::{px, size};
 
-    use super::{super::layout::DesktopClass, card_bounds, card_chip_bounds};
-    use crate::guide_view::{Layout, PocketClass, Pointer, Profile};
+    use super::{card_bounds, card_chip_bounds};
+    use crate::guide_view::{Layout, PocketClass, Profile};
+    use sparrow_guide_session::layout::Pointer;
 
     #[test]
     fn programme_text_stays_readable_across_elapsed_and_remaining_fills() {
         use crate::guide_view::{
-            ACCENT, ACCENT_ELAPSED, CARD_HOVER, CELL, CELL_ELAPSED, DIM, ON_ACCENT, ON_ACCENT_DIM,
-            TEXT, WASH,
+            ACCENT, ACCENT_ELAPSED, CELL, CELL_ELAPSED, DIM, ON_ACCENT, ON_ACCENT_DIM, TEXT, WASH,
         };
         use gpui::{Rgba, rgb, rgba};
 
@@ -961,17 +955,7 @@ mod tests {
             // Timeline paints the elapsed wash on top of the live cell.
             let surface = |fill| rgb(0xffffff).blend(layout.surface(fill));
             let live = surface(CELL_ELAPSED);
-            let hovered = surface(CARD_HOVER);
-            assert!(
-                luminance(hovered) < luminance(live),
-                "Keep the hovered card darker than its elapsed fill"
-            );
-            for bg in [
-                surface(CELL),
-                hovered,
-                live,
-                live.blend(layout.surface(WASH)),
-            ] {
+            for bg in [surface(CELL), live, live.blend(layout.surface(WASH))] {
                 check(bg, rgb(TEXT));
                 check(bg, rgba(DIM));
             }
@@ -979,20 +963,10 @@ mod tests {
     }
 
     #[test]
-    fn now_cards_keep_the_television_grid_and_tile_desktop_columns() {
+    fn now_cards_keep_the_television_grid() {
         let tv = Layout::new(Profile::Tv, size(px(1920.), px(1080.)));
         assert_eq!(card_bounds(tv, 0, 0.), [40., 526., 606., 100.]);
         assert_eq!(card_bounds(tv, 4, 11.), [657., 626., 606., 100.]);
-
-        let wide = Layout::new(
-            Profile::Desktop(DesktopClass::Wide),
-            size(px(1920.), px(1080.)),
-        );
-        let first = card_bounds(wide, 0, 0.);
-        let last = card_bounds(wide, 3, 0.);
-        assert_eq!(first[1], last[1]);
-        assert!((last[0] + last[2] - (wide.width - 40.)).abs() < 0.01);
-        assert_eq!(card_bounds(wide, 4, 0.)[1], first[1] + 111.);
     }
 
     #[test]

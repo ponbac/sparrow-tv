@@ -1,3 +1,0 @@
-[dev]
-bin = "sparrow-desktop"
-patch = ["../sparrow-guide-rune/src/guide_view.rs", "../sparrow-guide-rune/src/guide_view/**/*.rs"]
