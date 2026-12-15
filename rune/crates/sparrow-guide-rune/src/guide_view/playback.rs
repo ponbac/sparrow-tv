@@ -7,6 +7,7 @@ use rune::{Color, Curve, Easing, El, LoopSpec, Pixels, SurfaceFit, Transition, e
 use std::sync::LazyLock;
 mod corner;
 mod fullscreen;
+pub(super) mod pocket;
 mod signal_mark;
 mod tune;
 mod zap;
@@ -103,6 +104,8 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
     root = root.child(picture);
     if full {
         fullscreen::render(root, s, &station)
+    } else if l.compact_pocket() {
+        pocket::render(root, s, &station)
     } else {
         root.child(dock(l, p, &station))
     }

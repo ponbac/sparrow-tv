@@ -95,7 +95,12 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     }
     let g = l.region(l.m.guide);
     let mut content = rune::el().w_full().h_full();
-    if !g.compact_pocket() {
+    if g.compact_pocket() {
+        content = content.child(g.place(pocket::toolbar(s, g, still)));
+        if s.playback.shown().is_none() {
+            content = content.child(playback::pocket::idle(l));
+        }
+    } else {
         content = content.child(g.place(band::render(s, g, still)));
     }
     let board = match s.screen.timeline() {

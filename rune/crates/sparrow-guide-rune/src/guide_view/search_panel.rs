@@ -572,7 +572,7 @@ fn inline_row(s: &Guide, l: Layout, base: El, item: &InlineRow<'_>) -> El {
 fn inline_bounds(l: Layout, s: &Guide) -> (f32, f32, f32) {
     if l.compact_pocket() {
         let w = l.width - 2. * POCKET_GUTTER;
-        return (POCKET_GUTTER, (w - 302.).max(150.).min(w), w);
+        return (POCKET_GUTTER, super::pocket::search_width(l.width), w);
     }
     let (left, panel) = super::band::panel_bounds(l, s.playback.shown().is_some());
     let w = panel

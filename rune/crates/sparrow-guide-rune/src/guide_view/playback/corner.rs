@@ -26,7 +26,7 @@ pub(super) fn bounds(l: Layout, aspect: f32, dial: bool) -> [f32; 4] {
 }
 pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32; 4]) -> El {
     let p = &s.playback;
-    let small = w < 740.;
+    let small = w < 740. || l.compact_pocket();
     let stacked = h > HEIGHT;
     let mut panel = l
         .rect(x, y, w, h)
@@ -162,7 +162,9 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
         l.text(
             detail,
             SAIRA,
-            if small || p.feedback().is_some() {
+            if l.compact_pocket() && p.feedback().is_some() {
+                18.
+            } else if small || p.feedback().is_some() {
                 21.
             } else {
                 26.
@@ -230,7 +232,8 @@ impl<'a> Entry<'a> {
     }
     fn action(c: Control, p: &'a PlaybackUi) -> Self {
         let (label, icon, detail) = match c {
-            Control::ExitFullscreen => ("Back to Guide", &SHRINK, None),
+            Control::Fullscreen if !p.fullscreen() => ("Fullscreen", &EXPAND, None),
+            Control::Fullscreen => ("Back to Guide", &SHRINK, None),
             Control::Mute if p.state.controls.muted => ("Unmute", &MUTED, None),
             Control::Mute => ("Mute", &VOLUME, None),
             Control::AudioTrack => (

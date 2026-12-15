@@ -196,7 +196,13 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
                 ),
             );
         }
-        let later_y = if tight { 210. } else { 224.64 };
+        let later_y = if l.time_chips() && s.band.description.is_none() {
+            meter_y + 40.
+        } else if tight {
+            210.
+        } else {
+            224.64
+        };
         let capacity = ((height - later_y + 3.) / 34.).floor() as usize;
         for (i, next) in following_programmes(source, p).take(capacity).enumerate() {
             preview = preview.child(

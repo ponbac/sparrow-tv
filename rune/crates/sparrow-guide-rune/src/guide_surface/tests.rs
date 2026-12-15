@@ -260,6 +260,26 @@ mod player {
         rt.frame(0.);
     }
     #[test]
+    fn pocket_resize_preserves_channel_focus_and_playback_and_retires_hidden_menus() {
+        let (mut rt, _dir) = open();
+        key(&mut rt, Key::Down);
+        let focus = rt.state.screen.focus();
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        resize(&mut rt, (840., 420.));
+        click(&mut rt, "player-More");
+        state.controls.volume = 0.5;
+        publish(&mut rt, &state);
+        assert!(rt.find("player-menu").is_some());
+        resize(&mut rt, (480., 800.));
+        assert!(rt.state.playback.menu.is_none());
+        assert!(rt.find("player-dock").is_some());
+        resize(&mut rt, SIZE);
+        assert_eq!(rt.state.screen.focus(), focus);
+        assert_eq!(rt.state.playback.shown(), state.selected.as_ref());
+    }
+
+    #[test]
     fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
         let (mut rt, _dir) = open();
         let state = snapshot(&rt, false);
@@ -1133,4 +1153,55 @@ fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
     assert!(rt.state.source.sheet.is_none());
     key(&mut rt, Key::Escape);
     assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(_)));
+}
+
+fn resize(rt: &mut Runtime<Guide>, size: (f32, f32)) {
+    rt.set_viewport(size, 1.);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.);
+}
+
+#[test]
+fn pocket_hours_replace_timeline_and_return_to_live_on_desktop() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "view-switch");
+    assert!(rt.state.screen.timeline().is_some());
+    resize(&mut rt, (480., 800.));
+    assert!(rt.state.screen.timeline().is_none());
+    click(&mut rt, "time-chip");
+    key(&mut rt, Key::Right);
+    key(&mut rt, Key::Enter);
+    let hour = rt.state.screen.viewing_instant().unwrap();
+    assert!(hour > rt.state.now.to_utc());
+    resize(&mut rt, (700., 900.));
+    assert_eq!(rt.state.screen.viewing_instant(), Some(hour));
+    click(&mut rt, "time-chip");
+    key(&mut rt, Key::Escape);
+    assert!(rt.find("lane-0").is_some());
+    resize(&mut rt, SIZE);
+    assert_eq!(rt.state.screen.viewing_instant(), None);
+    assert!(rt.find("view-switch").is_some());
+}
+
+#[test]
+fn pocket_drag_scrolls_without_tuning_and_appearance_survives_resize() {
+    let (mut rt, _dir) = open();
+    resize(&mut rt, (480., 800.));
+    let (x, y) = rt.find("card-3").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, y - 20.);
+    rt.pointer_move(x, y - 120.);
+    rt.pointer_up(x, y - 120.);
+    rt.frame(0.);
+    assert!(rt.state.screen.scroll_offset() > 0.);
+    assert_eq!(rt.state.tune_revision, 0);
+    click(&mut rt, "appearance");
+    resize(&mut rt, SIZE);
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().focus,
+        source_flow::SourceFocus::Backdrop
+    );
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.source.sheet.is_none());
 }

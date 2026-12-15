@@ -81,7 +81,11 @@ fn footer_retry_bounds([x, y, width, height]: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-fn remaining(programme: &GuideProgramme, instant: DateTime<Utc>, viewing: bool) -> String {
+pub(super) fn remaining(
+    programme: &GuideProgramme,
+    instant: DateTime<Utc>,
+    viewing: bool,
+) -> String {
     if viewing {
         format!(
             "{}–{}",
@@ -105,6 +109,17 @@ pub(crate) fn render(s: &Guide) -> El {
         .key("board")
         .clip_soft(0.)
         .on_wheel(|s: &mut Guide, event, tx| s.wheel(event.dy, tx));
+    if l.pocket().is_some() {
+        board = board
+            .claims_drag_axis(false)
+            .on_drag(|s: &mut Guide, d, tx| {
+                let y = d.window_point()[1];
+                if d.phase == rune::Phase::Move {
+                    s.wheel(y - d.data_xy()[1], tx);
+                }
+                d.set_data_xy([0., y]);
+            });
+    }
     let focus = match l.shown_focus(screen.focus()) {
         ScreenFocus::Board(target) => Some(target),
         _ => None,
@@ -186,6 +201,31 @@ fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -
     let family = &screen.families()[index];
     let focused = matches!(focus, Some(NowFocus::Channel(_)));
     let hovered = s.hover.and_then(NowFocus::family) == Some(index) && focus.is_none();
+    let mut card = rect
+        .radius(l.px(8.))
+        .clip_rounded(l.px(8.))
+        .role("button")
+        .label(family.title().to_owned())
+        .on_hover_change(move |s: &mut Guide, inside, _| {
+            if inside {
+                s.layout.focus_visible = false;
+                s.hover = Some(NowFocus::Channel(index));
+            } else if s.hover == Some(NowFocus::Channel(index)) {
+                s.hover = None;
+            }
+        })
+        .on_press(move |s: &mut Guide, tx: &mut Tx| s.click(NowFocus::Channel(index), tx));
+    card = if l.compact_pocket() {
+        pocket::channel(s, l, index, focused, hovered, card)
+    } else {
+        wide_card(s, l, index, focused, hovered, card)
+    };
+    quality_tags(s, l, index, focus, hovered, card)
+}
+
+fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, mut card: El) -> El {
+    let screen = &s.screen;
+    let family = &screen.families()[index];
     let tint = s.marker.as_ref().filter(|m| m.matches(family));
     let (base, meter) = if focused {
         (ACCENT, ACCENT_ELAPSED)
@@ -196,7 +236,7 @@ fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -
     } else {
         (CELL, CELL_ELAPSED)
     };
-    let (preferred, source) = family.preferred_with_schedule(screen.variant_preferences());
+    let (_, source) = family.preferred_with_schedule(screen.variant_preferences());
     let programmes = source.programmes();
     let viewing = screen.viewing_instant();
     let instant = viewing.unwrap_or(s.now.to_utc());
@@ -220,21 +260,7 @@ fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -
     let title_y = top + caption + LINE_GAP;
     let count = family.quality_variants().count();
     let ink = Color::srgba(if focused { ON_ACCENT_DIM } else { DIM });
-    let mut card = rect
-        .radius(l.px(8.))
-        .clip_rounded(l.px(8.))
-        .fill(l.surface(base))
-        .role("button")
-        .label(family.title().to_owned())
-        .on_hover_change(move |s: &mut Guide, inside, _| {
-            if inside {
-                s.layout.focus_visible = false;
-                s.hover = Some(NowFocus::Channel(index));
-            } else if s.hover == Some(NowFocus::Channel(index)) {
-                s.hover = None;
-            }
-        })
-        .on_press(move |s: &mut Guide, tx: &mut Tx| s.click(NowFocus::Channel(index), tx));
+    card = card.fill(l.surface(base));
     if let Some(p) = live.filter(|_| viewing.is_none()) {
         let width = l.column_width() * elapsed_fraction(p, instant) as f32;
         card = card.child(
@@ -341,6 +367,23 @@ fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -
         }
         card = card.child(line);
     }
+    card
+}
+
+fn quality_tags(
+    s: &Guide,
+    l: Layout,
+    index: usize,
+    focus: Option<NowFocus>,
+    hovered: bool,
+    mut card: El,
+) -> El {
+    let screen = &s.screen;
+    let family = &screen.families()[index];
+    let preferred = family.preferred_variant(screen.variant_preferences());
+    let count = family.quality_variants().count();
+    let height = l.m.board.now.row_height;
+    let focused = matches!(focus, Some(NowFocus::Channel(_))) && !l.compact_pocket();
     for (chip, row) in family.quality_variants().enumerate() {
         let Some(quality) = row.channel().variant().map(|v| v.quality()) else {
             continue;
@@ -361,15 +404,18 @@ fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -
         )
         .absolute(l.px(x), l.px(y));
         if count > 1 {
-            tag = tag.on_press(move |s: &mut Guide, tx: &mut Tx| {
-                s.click(
-                    NowFocus::Variant {
-                        family: index,
-                        chip,
-                    },
-                    tx,
-                );
-            });
+            tag = tag
+                .hover_fill(Color::srgb(WASH))
+                .press_scale(0.94)
+                .on_press(move |s: &mut Guide, tx: &mut Tx| {
+                    s.click(
+                        NowFocus::Variant {
+                            family: index,
+                            chip,
+                        },
+                        tx,
+                    );
+                });
         }
         card = card.child(tag);
     }

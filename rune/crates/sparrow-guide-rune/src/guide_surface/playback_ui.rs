@@ -52,7 +52,7 @@ pub(crate) enum Control {
     Transport,
     Restart,
     More,
-    ExitFullscreen,
+    Fullscreen,
     Mute,
     AudioTrack,
     Quality,
@@ -97,6 +97,13 @@ pub(crate) struct PlaybackSubject {
 }
 
 impl PlaybackSubject {
+    pub fn next(&self, now: DateTime<Utc>) -> Option<&ProgrammeSummary> {
+        self.schedule
+            .as_ref()?
+            .items()
+            .iter()
+            .find(|slot| slot.starts_at() > now)
+    }
     pub fn current(&self, now: DateTime<Utc>) -> Option<&ProgrammeSummary> {
         self.schedule
             .as_ref()?
@@ -226,7 +233,7 @@ impl PlaybackUi {
         actions
     }
     pub fn more_actions(&self) -> Vec<Control> {
-        let mut actions = vec![Control::ExitFullscreen];
+        let mut actions = vec![Control::Fullscreen];
         if matches!(self.stage(), Stage::Playing | Stage::Paused) {
             actions.push(Control::Mute);
             if self.selected_audio_track().is_some() {
@@ -436,7 +443,7 @@ impl Guide {
             || old.controls != snapshot.controls
             || old.recovery_attempts != snapshot.recovery_attempts
             || old.quality_fallback != snapshot.quality_fallback
-            || (audio && p.menu.is_some());
+            || (audio && (p.menu.is_some() || self.layout.compact_pocket()));
         let subject_changed = p.shown().map(|t| &t.channel) != shown(&snapshot).map(|t| &t.channel);
         let reset = old.zap_revision != snapshot.zap_revision;
         p.state = snapshot;
@@ -464,7 +471,7 @@ impl Guide {
             p.dock_focus = false;
         }
         let had_menu = p.menu.is_some();
-        if !full || !was_full {
+        if was_full != full || p.shown().is_none() {
             p.pointer = None;
             p.control = None;
             p.menu = None;
@@ -490,6 +497,8 @@ impl Guide {
             } else if p.control.is_some_and(|c| !actions.contains(&c)) {
                 p.control = actions.first().copied();
             }
+        }
+        if p.menu.is_some() {
             p.reconcile_menu(
                 subject_changed || audio && matches!(p.menu, Some(PlayerMenu::Audio(_))),
             );
@@ -559,7 +568,7 @@ impl Guide {
                 .iter()
                 .find(|channel| channel.id() == &channel_id)?;
             let title = channel_title(channel).to_owned();
-            let limit = PageRequest::first(PageLimit::new(1).ok()?);
+            let limit = PageRequest::first(PageLimit::new(2).ok()?);
             let schedule = family_order(channel, family.variants())
                 .filter_map(|candidate| {
                     core.schedule(
@@ -625,7 +634,7 @@ impl Guide {
             return false;
         }
         let p = &mut self.playback;
-        if !p.fullscreen() {
+        if !p.fullscreen() && p.menu.is_none() {
             if p.dock_focus {
                 p.dock_focus = false;
                 self.layout.focus_visible = true;
@@ -752,8 +761,8 @@ impl Guide {
             Control::Transport => {
                 self.toggle_pause();
             }
-            Control::More => p.menu = Some(PlayerMenu::More(Control::ExitFullscreen)),
-            Control::ExitFullscreen => {
+            Control::More => p.menu = Some(PlayerMenu::More(Control::Fullscreen)),
+            Control::Fullscreen => {
                 self.toggle_fullscreen();
             }
             Control::Restart => {

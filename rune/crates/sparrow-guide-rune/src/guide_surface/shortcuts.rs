@@ -68,7 +68,7 @@ impl Guide {
             }
             return handled;
         }
-        if self.fullscreen() {
+        if self.fullscreen() || self.playback.menu.is_some() {
             return false;
         }
         match event.key {
@@ -82,6 +82,7 @@ impl Guide {
                     Direction::Down
                 };
                 self.layout.focus_visible = true;
+                self.hour_focus = None;
                 self.hover = None;
                 for _ in 0..(rows.floor() as usize).max(1) {
                     self.press(ScreenKey::Arrow(direction), tx);
@@ -116,6 +117,7 @@ impl Guide {
 
     fn reveal_focus(&mut self, tx: &mut Tx) {
         self.layout.focus_visible = true;
+        self.hour_focus = None;
         self.hover = None;
         self.sync(tx.clock());
     }

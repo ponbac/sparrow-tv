@@ -4,6 +4,8 @@ static ARC: LazyLock<Pixels> = LazyLock::new(|| mask(RING));
 pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
     let (d, scale, size) = if p.fullscreen() {
         (196., 3.2, 28.)
+    } else if h < 190. {
+        (78., 1.2, 17.)
     } else {
         (136., 2.2, 22.)
     };
@@ -60,7 +62,7 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
                             .absolute(0., 0.)
                             .looping(LoopSpec::rotation(period / 3.)),
                     )
-                    .child(signal_mark::waves(l, color, scale)),
+                    .child(signal_mark::waves(l, color, scale, true)),
             )
             .child(
                 l.text(label, SAIRA, size, size + 6., 500.)

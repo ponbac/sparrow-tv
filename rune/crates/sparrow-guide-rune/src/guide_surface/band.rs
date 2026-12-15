@@ -140,6 +140,8 @@ impl Guide {
 
     pub(crate) fn activate_control(&mut self, focus: ScreenFocus, tx: &mut Tx) {
         if self.activation.is_some() && self.screen.set_focus(focus) {
+            self.hour_focus = None;
+            self.playback.dock_focus = false;
             self.layout.focus_visible = false;
             self.press(sparrow_tv_guide::guide_screen::ScreenKey::Activate, tx);
         }

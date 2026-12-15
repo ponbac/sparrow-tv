@@ -29,6 +29,7 @@ mod band;
 pub(crate) mod desktop;
 mod input;
 pub(crate) mod playback_ui;
+mod pocket_ui;
 mod search_ui;
 mod setup_ui;
 mod shortcuts;
@@ -52,6 +53,7 @@ pub struct Guide {
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
     /// Fraction of a half-hour accumulated from horizontal mouse wheel notches.
+    pub(crate) hour_focus: Option<usize>,
     wheel_pan: f32,
     pub(crate) rail: guide_view::timeline::RailViewport,
     pub(crate) hover: Option<NowFocus>,
@@ -153,6 +155,7 @@ impl Guide {
             screen,
             layout,
             now,
+            hour_focus: None,
             wheel_pan: 0.,
             rail: Default::default(),
             hover: None,
@@ -273,6 +276,16 @@ impl Guide {
         if layout.time_chips() {
             self.screen
                 .leave_timeline(self.now.to_utc(), *self.now.offset());
+        } else {
+            self.hour_focus = None;
+            self.screen.set_viewing_instant(None, self.now.to_utc());
+        }
+        if !matches!(
+            profile,
+            Profile::Pocket(guide_view::layout::PocketClass::ShortLandscape, _)
+        ) && !self.fullscreen()
+        {
+            self.playback.menu = None;
         }
         self.screen.set_board_metrics(layout.m.board);
         self.viewports(tx.scale());

@@ -32,7 +32,7 @@ impl Guide {
             if self.player_key(event, tx) {
                 return true;
             }
-            if self.fullscreen() {
+            if self.fullscreen() || self.playback.menu.is_some() {
                 return false;
             }
         }
@@ -44,6 +44,9 @@ impl Guide {
                         sparrow_tv_guide::group_chooser::GroupChooserIntent::Close,
                         tx,
                     );
+                    return true;
+                }
+                if self.hour_focus.take().is_some() {
                     return true;
                 }
                 if !matches!(self.screen.focus(), ScreenFocus::Toolbar(_)) {
@@ -74,6 +77,9 @@ impl Guide {
     }
 
     pub(super) fn press(&mut self, key: ScreenKey, tx: &mut Tx) {
+        if self.hour_key(key, tx) {
+            return;
+        }
         self.rollover = None;
         self.icons.navigate();
         let previous = (self.screen.mode(), self.screen.selected_lane());

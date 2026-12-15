@@ -97,9 +97,12 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         );
     }
     let y = (l.lane_height() - 50.) / 2.;
-    let right = l.width - gutter - 190.;
-    let start = gutter + 245.;
-    let available = right - 25. - start;
+    if let Some(i) = s.hour_focus {
+        return pocket::hours(s, l, i);
+    }
+    let right = l.width - gutter - if l.compact_pocket() { 0. } else { 215. };
+    let start = gutter + if l.time_chips() { 175. } else { 245. };
+    let available = (right - start).max(0.);
     let mut strip = l
         .rect(start, 0., available, l.lane_height())
         .key("lane")
@@ -187,17 +190,47 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         }
         strip = strip.child(pill);
     }
-    l.rect(0., l.band_bottom(), l.width, l.lane_height())
-        .child(view_switch(
-            l,
-            l.rect(gutter, y, 219., 50.),
-            screen.mode(),
-            focused(LaneFocus::Phase),
-        ))
-        .child(strip)
-        .child(choose_groups(
-            l,
-            l.rect(right, y, 190., 50.),
-            focused(LaneFocus::ChooseGroups),
-        ))
+    let phase = focused(LaneFocus::Phase);
+    let switch = if l.time_chips() {
+        let chip = control(
+            l.rect(gutter, y, 150., 50.)
+                .key("time-chip")
+                .center()
+                .gap(l.px(8.))
+                .radius(l.px(25.))
+                .border(l.px(1.5), Color::srgba(FAINT)),
+            LaneFocus::Phase,
+            phase,
+        );
+        let ink = if phase {
+            Color::srgb(ON_ACCENT)
+        } else {
+            l.guide_text()
+        };
+        chip.child(
+            l.text(
+                pocket::hour_label(screen.viewing_instant()),
+                SAIRA,
+                20.,
+                28.,
+                600.,
+            )
+            .color(ink),
+        )
+        .child(l.icon(&icons::CHEVRON_DOWN, 16., ink))
+    } else {
+        view_switch(l, l.rect(gutter, y, 219., 50.), screen.mode(), phase)
+    };
+    let lane = l
+        .rect(0., l.band_bottom(), l.width, l.lane_height())
+        .child(switch)
+        .child(strip);
+    if l.compact_pocket() {
+        return lane;
+    }
+    lane.child(choose_groups(
+        l,
+        l.rect(right + 25., y, 190., 50.),
+        focused(LaneFocus::ChooseGroups),
+    ))
 }
