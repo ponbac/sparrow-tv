@@ -209,24 +209,174 @@ fn held_enter_does_not_repeat_a_tune_but_held_arrows_move() {
     assert_eq!(rt.state.tune_revision, first);
 }
 
-#[test]
-fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
-    let (mut rt, _dir) = open();
-    rt.update(|s, _| {
-        s.marker = Some(PlayingMarker {
-            channel: s.screen.families()[0].variants()[0].channel().id().clone(),
-            base: 0,
-            elapsed: 0,
-            edge: 0,
-        });
-        s.picture.replace(1, 1, vec![255, 0, 0, 255]);
-    });
-    rt.frame(0.);
-    rt.settle_all();
-    assert!(rt.find("picture").is_some());
-    rt.frame(1. / 60.);
-    let commits = rt.present_view_commits();
-    rt.state.picture.replace(1, 1, vec![0, 0, 255, 255]);
-    rt.frame(1. / 60.);
-    assert_eq!(rt.present_view_commits(), commits);
+mod player {
+    use super::*;
+    use sparrow_installed_playback::tv::{
+        TvPauseCause, TvPlaybackFailure, TvPlaybackPhase as Phase, TvPlaybackSnapshot, TvTuneTarget,
+    };
+
+    fn snapshot(rt: &Runtime<Guide>, full: bool) -> TvPlaybackSnapshot {
+        let channel = rt.state.screen.families()[0].variants()[0]
+            .channel()
+            .id()
+            .clone();
+        let mut state = TvPlaybackSnapshot {
+            selected: Some(TvTuneTarget::new(channel, 1)),
+            phase: Phase::Playing,
+            ..Default::default()
+        };
+        state.controls.fullscreen = full;
+        state
+    }
+    fn publish(rt: &mut Runtime<Guide>, state: &TvPlaybackSnapshot) {
+        rt.state.sender.send(Message::Playback(
+            rt.state.activation.unwrap(),
+            Box::new(state.clone()),
+        ));
+        rt.frame(0.);
+    }
+    fn click(rt: &mut Runtime<Guide>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+    }
+    #[test]
+    fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
+        let (mut rt, _dir) = open();
+        let state = snapshot(&rt, false);
+        rt.state.picture.replace(1, 1, vec![255, 0, 0, 255]);
+        publish(&mut rt, &state);
+        loop {
+            let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+            let subject = matches!(msg, Message::Subject(_));
+            rt.state.sender.send(msg);
+            rt.frame(0.);
+            if subject {
+                break;
+            }
+        }
+        rt.settle_all();
+        assert!(rt.find("picture").is_some());
+        rt.frame(1. / 60.);
+        let commits = rt.present_view_commits();
+        rt.state.picture.replace(1, 1, vec![0, 0, 255, 255]);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.present_view_commits(), commits);
+    }
+
+    #[test]
+    fn reentry_and_small_motion_restart_cursor_timeout_without_revealing_the_island() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        rt.frame(3.9);
+        assert!(!rt.state.player_cursor_idle());
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        rt.frame(0.2);
+        assert!(!rt.state.player_cursor_idle());
+        rt.frame(4.);
+        assert!(rt.state.player_cursor_idle());
+        rt.pointer_move(500., 500.);
+        rt.frame(0.);
+        assert!(rt.state.playback.visible);
+        rt.frame(4.1);
+        assert!(!rt.state.playback.visible);
+        rt.pointer_move(501., 500.);
+        rt.frame(0.);
+        assert!(!rt.state.playback.visible);
+        assert!(!rt.state.player_cursor_idle());
+        rt.frame(4.1);
+        assert!(rt.state.player_cursor_idle());
+    }
+    #[test]
+    fn hover_pause_and_keyboard_focus_hold_controls_until_released() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        rt.pointer_move(400., 200.);
+        rt.frame(0.);
+        rt.settle_all();
+        let (x, y) = rt.find("player-Pause").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.);
+        rt.frame(5.);
+        assert!(rt.state.playback.visible);
+        rt.pointer_leave();
+        rt.frame(0.);
+        rt.frame(4.1);
+        assert!(!rt.state.playback.visible);
+        state.phase = Phase::Paused(TvPauseCause::User);
+        publish(&mut rt, &state);
+        rt.settle_all();
+        rt.frame(5.);
+        assert!(rt.find("player-Resume").is_some());
+        assert!(!rt.animating());
+        assert!(!rt.state.player_cursor_idle());
+        state.phase = Phase::Playing;
+        publish(&mut rt, &state);
+        rt.frame(4.1);
+        assert!(!rt.state.playback.visible);
+        key(&mut rt, Key::Right);
+        rt.frame(5.);
+        assert!(rt.state.playback.visible);
+        key(&mut rt, Key::Up);
+        assert!(!rt.state.playback.visible);
+    }
+    #[test]
+    fn slider_press_keeps_more_open_and_failure_promotes_retry() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        key(&mut rt, Key::Right);
+        key(&mut rt, Key::Right);
+        key(&mut rt, Key::Enter);
+        rt.settle_all();
+        click(&mut rt, "player-volume");
+        rt.frame(5.);
+        assert!(rt.state.playback.menu.is_some());
+        assert!(!rt.state.player_cursor_idle());
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.playback.menu.is_none());
+        state.phase = Phase::Failed {
+            failure: TvPlaybackFailure::SourceRejected,
+            can_restart: true,
+        };
+        publish(&mut rt, &state);
+        assert!(rt.find("player-Retry").is_some());
+        assert_eq!(
+            rt.state.playback.control,
+            Some(playback_ui::Control::Restart)
+        );
+        assert!(rt.state.marker.is_none());
+    }
+    #[test]
+    fn accepted_zap_shows_the_dial_until_idle_or_explicit_focus() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        let channel = rt.state.screen.families()[1].variants()[0]
+            .channel()
+            .id()
+            .clone();
+        state.pending_zap = Some(TvTuneTarget::new(channel, 2));
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.dial);
+        assert_eq!(
+            rt.state.marker.as_ref().unwrap().channel,
+            state.pending_zap.as_ref().unwrap().channel
+        );
+        state.selected = state.pending_zap.take();
+        publish(&mut rt, &state);
+        rt.frame(1.9);
+        assert!(rt.state.playback.dial);
+        rt.frame(0.2);
+        assert!(!rt.state.playback.visible);
+        key(&mut rt, Key::Right);
+        assert!(rt.find("player-Pause").is_some());
+    }
 }

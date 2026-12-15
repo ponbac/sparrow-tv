@@ -1,3 +1,4 @@
+pub mod ambient;
 mod backdrop;
 mod band;
 pub mod board;
@@ -71,8 +72,9 @@ pub(crate) fn view(s: &Guide, _cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
-    if s.marker.is_some() {
-        root = root.child(playback::picture(l, &s.picture));
+    if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light() {
+        root = s.playback.ambient.paint(root, l, s.playback.stage());
     }
-    root.child(l.region(l.m.guide).place(board::render(s)))
+    root = root.child(l.region(l.m.guide).place(board::render(s)));
+    playback::render(root, s)
 }

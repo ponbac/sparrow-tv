@@ -69,7 +69,8 @@ fn run() -> Result<(), &'static str> {
         catalog.clone(),
         playback.picture.clone(),
         options.size.unwrap_or((1280., 720.)),
-    );
+    )
+    .with_ambient(playback.ambient.clone());
     if options.headless() {
         guide.prepare_snapshot()?;
     }

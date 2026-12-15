@@ -1,0 +1,420 @@
+use super::*;
+use rune::{Tx, col};
+const HEIGHT: f32 = 144.;
+const ROW: f32 = 80.;
+pub(super) fn bounds(l: Layout, aspect: f32, dial: bool) -> [f32; 4] {
+    let [left, top, w, h] = l.m.safe;
+    let margin = if l.pocket().is_some() { 16. } else { 48. };
+    let gutter = if l.pocket().is_some() { 16. } else { 56. };
+    let bottom = (l.height + l.width / aspect) * 0.5;
+    let y = if bottom + HEIGHT + 2. * margin <= top + h {
+        bottom + margin
+    } else {
+        top + margin
+    };
+    let height = if dial && y + HEIGHT + 128. + margin <= top + h {
+        HEIGHT + 128.
+    } else {
+        HEIGHT
+    };
+    [
+        left + gutter,
+        y,
+        (w - 2. * gutter).min(if dial { 860. } else { 1040. }),
+        height,
+    ]
+}
+pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32; 4]) -> El {
+    let p = &s.playback;
+    let small = w < 740.;
+    let stacked = h > HEIGHT;
+    let mut panel = l
+        .rect(x, y, w, h)
+        .key("player-island")
+        .fill(Color::srgb(INK).alpha(0.91))
+        .clip_rounded(l.px(22.))
+        .transition(Transition::opacity())
+        .transition_motion(
+            Curve::tween(0.28, Easing::EASE_OUT),
+            Curve::tween(0.48, Easing::EASE_OUT),
+        )
+        .on_hover_change(|s: &mut Guide, inside, tx| {
+            if !inside {
+                s.playback.leave_island(tx.clock());
+            }
+        })
+        .on_press(|s: &mut Guide, tx: &mut Tx| s.playback.reveal(tx.clock()));
+    if stacked {
+        for i in 0..2 {
+            panel = panel.child(
+                l.rect(44., i as f32 * (64. + HEIGHT), w - 88., 64.)
+                    .center_y()
+                    .child(zap::neighbour(l, p, i).grow(1.)),
+            );
+        }
+    }
+    let stage = p.stage();
+    let status = match stage {
+        Stage::Failed => "Failed",
+        Stage::Reconnecting => "Retrying",
+        _ => stage.label(),
+    };
+    let mut tag = row().center().gap(l.px(9.));
+    if stage == Stage::Playing {
+        tag = tag.child(signal_mark::dot(l, stage.color()));
+    }
+    let badge = col()
+        .w(l.px(if small { 84. } else { 116. }))
+        .center()
+        .child(zap::number(
+            l,
+            p,
+            station.number,
+            if small { 38. } else { 48. },
+            54.,
+            Color::srgb(if p.dial { ACCENT } else { TEXT }),
+        ))
+        .child(
+            tag.child(
+                l.text(status, SAIRA, if small { 19. } else { 23. }, 28., 600.)
+                    .color(if stage == Stage::Failed {
+                        stage.color()
+                    } else {
+                        Color::srgb(TEXT)
+                    }),
+            ),
+        );
+    let mut line = l
+        .rect(0., (h - HEIGHT) / 2., w, HEIGHT)
+        .center_y()
+        .px(l.px(if small { 12. } else { 24. }))
+        .gap(l.px(if small { 10. } else { 20. }))
+        .child(badge)
+        .child(el().size(l.px(2.), l.px(80.)).fill(Color::srgba(FAINT)))
+        .child(identity(s, station, small));
+    if p.dial {
+        line = line
+            .fill(Color::srgb(ACCENT).alpha(0.1))
+            .child(l.rect(0., 0., 7., HEIGHT).fill(Color::srgb(ACCENT)));
+        if !stacked && !small {
+            line = line.child(
+                col()
+                    .w(l.px(240.))
+                    .child(zap::neighbour(l, p, 0))
+                    .child(zap::neighbour(l, p, 1)),
+            );
+        }
+    } else {
+        for c in p.actions() {
+            let focused = l.focus_visible && p.control == Some(c);
+            let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
+            let (name, icon) = match c {
+                Control::Restart => ("Retry", &RESTART),
+                Control::Transport if stage == Stage::Playing => ("Pause", &PAUSE),
+                Control::Transport => ("Resume", &PLAY),
+                _ => ("More", &MORE),
+            };
+            let size = if small { 76. } else { 92. };
+            let mut button = row()
+                .key(format!("player-{name}"))
+                .role("button")
+                .label(name)
+                .center()
+                .fill(Color::srgb(if focused { ACCENT } else { CELL_ELAPSED }))
+                .press_scale(0.93)
+                .on_press(move |s: &mut Guide, tx: &mut Tx| {
+                    s.layout.focus_visible = false;
+                    s.playback.menu = None;
+                    s.activate_player(c, tx);
+                })
+                .child(l.icon(icon, 34., ink));
+            if !focused {
+                button = button.hover_fill(Color::srgb(CELL_HOVER));
+            }
+            button = if c == Control::Restart && !small {
+                button
+                    .h(l.px(88.))
+                    .px(l.px(22.))
+                    .gap(l.px(12.))
+                    .radius(l.px(16.))
+                    .child(l.text(name, SAIRA, 30., 34., 600.).color(ink))
+            } else {
+                button.size(l.px(size), l.px(size)).radius(l.px(size / 2.))
+            };
+            line = line.child(button);
+        }
+    }
+    panel.child(line)
+}
+fn identity(s: &Guide, station: &Station, small: bool) -> El {
+    let l = s.layout;
+    let p = &s.playback;
+    let title = station.programme.unwrap_or(station.name);
+    let channel = if title.trim() == station.name.trim() {
+        ""
+    } else {
+        station.name
+    };
+    let detail = p.feedback().unwrap_or(channel);
+    let dim = Color::srgba(DIM);
+    let mut secondary = row().center_y().gap(l.px(14.)).child(
+        l.text(
+            detail,
+            SAIRA,
+            if small || p.feedback().is_some() {
+                21.
+            } else {
+                26.
+            },
+            32.,
+            500.,
+        )
+        .grow(1.)
+        .min_w(0.)
+        .truncate()
+        .color(dim),
+    );
+    if p.state.controls.muted {
+        secondary = secondary.child(l.icon(&MUTED, 26., Color::srgb(ACCENT)));
+    } else if !small && p.state.controls.volume < 1. {
+        secondary = secondary.child(
+            l.text(
+                format!("{:.0}%", 100. * p.state.controls.volume),
+                SAIRA,
+                26.,
+                32.,
+                500.,
+            )
+            .color(dim),
+        );
+    }
+    if p.feedback().is_none() {
+        if !small && let Some(left) = &station.remaining {
+            secondary = secondary.child(l.text(left, SAIRA, 26., 32., 500.).color(dim));
+        }
+        if !small || detail.is_empty() {
+            secondary =
+                secondary.child(l.text(clock_time(s.now.to_utc()), SAIRA_CLOCK, 26., 32., 600.));
+        }
+    }
+    let block = col()
+        .w_full()
+        .gap(l.px(4.))
+        .key(format!("identity-{}", station.identity))
+        .child(
+            l.text(title, SAIRA_TITLE, if small { 32. } else { 44. }, 50., 700.)
+                .truncate(),
+        )
+        .child(secondary);
+    el().grow(1.)
+        .min_w(0.)
+        .h(l.px(86.))
+        .clip_soft(0.)
+        .child(zap::roll(block, p, l.px(86.)))
+}
+struct Entry<'a> {
+    label: &'a str,
+    icon: Option<&'a Pixels>,
+    detail: Option<&'a str>,
+    slider: bool,
+}
+impl<'a> Entry<'a> {
+    fn choice(label: &'a str) -> Self {
+        Self {
+            label,
+            icon: None,
+            detail: None,
+            slider: false,
+        }
+    }
+    fn action(c: Control, p: &'a PlaybackUi) -> Self {
+        let (label, icon, detail) = match c {
+            Control::ExitFullscreen => ("Back to Guide", &SHRINK, None),
+            Control::Mute if p.state.controls.muted => ("Unmute", &MUTED, None),
+            Control::Mute => ("Mute", &VOLUME, None),
+            Control::AudioTrack => (
+                "Audio",
+                &AUDIO,
+                p.selected_audio_track().map(|t| t.display_name()),
+            ),
+            Control::Quality => (
+                "Quality",
+                &QUALITY,
+                p.shown().and_then(|t| t.quality).map(quality_name),
+            ),
+            Control::Restart => ("Restart stream", &RESTART, None),
+            Control::Stop => ("Stop", &STOP, None),
+            Control::CopyDiagnostics => (p.copy.label(), &CLIPBOARD, None),
+            _ => unreachable!("island control in More menu"),
+        };
+        Self {
+            label,
+            icon: Some(icon),
+            detail,
+            slider: c == Control::Mute,
+        }
+    }
+    fn render(&self, l: Layout, index: usize, focus: bool, volume: f32) -> El {
+        let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
+        let mut item = row()
+            .key(format!("player-item-{index}"))
+            .role("button")
+            .label(self.label)
+            .center_y()
+            .h(l.px(ROW))
+            .px(l.px(16.))
+            .gap(l.px(14.))
+            .radius(l.px(12.))
+            .press_scale(0.98)
+            .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(index, true, tx));
+        item = if focus {
+            item.fill(Color::srgb(ACCENT))
+        } else {
+            item.hover_fill(Color::srgb(CELL_ELAPSED))
+        };
+        if let Some(icon) = self.icon {
+            item = item.child(l.icon(icon, 32., ink));
+        }
+        item = item.child(
+            l.text(self.label, SAIRA, 28., 34., 600.)
+                .grow(1.)
+                .min_w(0.)
+                .truncate()
+                .color(ink),
+        );
+        if let Some(detail) = self.detail {
+            item = item.child(
+                l.text(detail, SAIRA, 28., 34., 600.)
+                    .max_w(l.px(180.))
+                    .truncate()
+                    .color(ink),
+            );
+        }
+        if self.slider {
+            let x = 156. * volume;
+            let slider = el()
+                .key("player-volume")
+                .role("slider")
+                .label("Volume")
+                .size(l.px(180.), l.px(76.))
+                .group_opacity(0., 1.)
+                .on_drag(|s: &mut Guide, drag, _| {
+                    let fraction = ((drag.x / drag.w) * 180. - 12.) / 156.;
+                    s.set_volume((fraction * 20.).round() / 20.);
+                })
+                .child(
+                    l.rect(12., 35., 156., 6.)
+                        .radius(l.px(3.))
+                        .fill(ink.alpha(0.3)),
+                )
+                .child(l.rect(12., 35., x, 6.).radius(l.px(3.)).fill(ink))
+                .child(l.rect(x, 26., 24., 24.).radius(l.px(12.)).fill(ink));
+            item = item.hover_group_pointer().child(slider);
+        }
+        item
+    }
+}
+
+pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f32; 4]) -> El {
+    let entries: Vec<_> = match menu {
+        PlayerMenu::More(_) => p
+            .more_actions()
+            .into_iter()
+            .map(|a| Entry::action(a, p))
+            .collect(),
+        PlayerMenu::Audio(_) => p
+            .state
+            .audio
+            .iter()
+            .flat_map(|a| &a.tracks)
+            .map(|t| Entry::choice(t.display_name()))
+            .collect(),
+        PlayerMenu::Quality(_) => p
+            .shown_subject()
+            .into_iter()
+            .flat_map(|s| s.family.variants())
+            .map(|channel| {
+                Entry::choice(
+                    channel
+                        .variant()
+                        .map_or(channel.name(), |v| quality_name(v.quality())),
+                )
+            })
+            .collect(),
+    };
+    let focused = p.menu_index(menu);
+    let [_, top, _, height] = l.m.safe;
+    let above = y - top;
+    let below = top + height - y - h;
+    let rows = ((above.max(below) - 36.) / ROW) as usize;
+    let strip = rows < 2;
+    let width = if strip { w } else { 544f32.min(w) };
+    let capacity = if strip {
+        ((width - 164.) / 360.).max(1.) as usize
+    } else {
+        rows
+    };
+    let start = focused / capacity * capacity;
+    let end = (start + capacity).min(entries.len());
+    let height = if strip {
+        ROW + 16.
+    } else {
+        (end - start) as f32 * ROW + 16.
+    };
+    let my = if strip {
+        y + (h - height) / 2.
+    } else if below >= above {
+        y + h + 12.
+    } else {
+        y - height - 12.
+    };
+    let mut panel = l
+        .rect(x + w - width, my, width, height)
+        .key("player-menu")
+        .fill(Color::srgb(INK).alpha(0.98))
+        .radius(l.px(16.))
+        .padding(l.px(8.))
+        .center_y();
+    let page = |target: Option<usize>, previous: bool| {
+        let mut button = el().size(l.px(64.), l.px(ROW)).center();
+        if let Some(i) = target {
+            button = button
+                .key(if previous {
+                    "player-previous-page"
+                } else {
+                    "player-next-page"
+                })
+                .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(i, false, tx))
+                .hover_fill(Color::srgb(CELL_ELAPSED))
+                .child(l.icon(
+                    if previous {
+                        &icons::CHEVRON_LEFT
+                    } else {
+                        &NEXT_PAGE
+                    },
+                    32.,
+                    Color::srgb(ACCENT),
+                ));
+        }
+        button
+    };
+    if entries.len() > capacity {
+        panel = panel.child(page(start.checked_sub(1), true));
+    }
+    let mut list = if strip { row() } else { col() }.grow(1.).h_full();
+    for (i, entry) in entries.iter().enumerate().take(end).skip(start) {
+        let item = entry.render(l, i, i == focused, p.state.controls.volume);
+        list = list.child(if strip { item.grow(1.) } else { item.w_full() });
+    }
+    panel = panel.child(list);
+    if entries.len() > capacity {
+        panel = panel.child(page((end < entries.len()).then_some(end), false));
+    }
+    l.rect(0., 0., l.width, l.height)
+        .key("player-dismiss")
+        .on_press(|s: &mut Guide, tx: &mut Tx| {
+            s.playback.menu = None;
+            s.playback.reveal(tx.clock());
+        })
+        .child(panel)
+}

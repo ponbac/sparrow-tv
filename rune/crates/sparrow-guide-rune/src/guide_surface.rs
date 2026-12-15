@@ -25,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod input;
-mod playback_ui;
+pub(crate) mod playback_ui;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
@@ -38,6 +38,7 @@ pub struct Guide {
     pub(crate) hover: Option<NowFocus>,
     pub(crate) icons: ChannelIcons,
     pub(crate) picture: Pixels,
+    pub(crate) playback: playback_ui::PlaybackUi,
     pub(crate) marker: Option<PlayingMarker>,
     catalog: Arc<Catalog>,
     activation: Option<u64>,
@@ -81,7 +82,9 @@ pub(crate) enum Message {
     ),
     Icon(Completion),
     Tune(Tune),
-    Playback(Option<PlayingMarker>),
+    Playback(u64, Box<sparrow_installed_playback::tv::TvPlaybackSnapshot>),
+    Subject(Box<playback_ui::SubjectResult>),
+    Zap(playback_ui::Zap),
 }
 
 #[derive(Clone)]
@@ -112,6 +115,7 @@ impl Guide {
             hover: None,
             icons: ChannelIcons::new(),
             picture,
+            playback: Default::default(),
             marker: None,
             catalog,
             activation: None,
@@ -236,11 +240,13 @@ impl Guide {
                 self.rollover = Rollover::at(&self.screen, self.now, now)
                     .map(|roll| (roll, clock + Rollover::SECONDS));
                 self.now = now;
+                self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
                 self.sync(clock);
                 changed = true;
             }
         }
+        changed |= self.playback.poll(clock, tx);
         changed |= due(&mut self.rollover, clock, tx).is_some();
         if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
             self.screen.prefetch(ticket);
@@ -286,6 +292,7 @@ impl Guide {
                 self.screen.catalog_status(&status);
                 if previous != self.screen.generation() {
                     self.icons.reset();
+                    self.refresh_playback_subject();
                 }
                 if resumed {
                     self.observe_playback();
@@ -306,12 +313,14 @@ impl Guide {
                 self.finish_tune(tune);
                 return false;
             }
-            Message::Playback(marker) => {
-                if self.marker == marker {
-                    return false;
-                }
-                self.marker = marker;
-                return true;
+            Message::Playback(activation, snapshot) => {
+                return self.activation == Some(activation)
+                    && self.playback_update(*snapshot, clock);
+            }
+            Message::Subject(result) => return self.apply_subject(*result, clock),
+            Message::Zap(zap) => {
+                self.finish_zap(zap);
+                return false;
             }
         };
         if update == PageUpdate::Superseded || self.activation.is_none() {

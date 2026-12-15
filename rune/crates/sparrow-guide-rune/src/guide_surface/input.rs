@@ -9,6 +9,12 @@ impl Guide {
         if self.activation.is_none() {
             return false;
         }
+        if self.player_key(event, tx) {
+            return true;
+        }
+        if self.fullscreen() {
+            return false;
+        }
         let key = match event.key {
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
             Key::Escape if !tx.key_repeat() => {
@@ -56,7 +62,10 @@ impl Guide {
     }
 
     pub(crate) fn wheel(&mut self, dy: f32, tx: &mut Tx) -> bool {
-        if self.activation.is_none() || !self.screen.scroll_by(-dy / self.layout.unit) {
+        if self.fullscreen()
+            || self.activation.is_none()
+            || !self.screen.scroll_by(-dy / self.layout.unit)
+        {
             return false;
         }
         self.layout.focus_visible = false;

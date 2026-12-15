@@ -1,10 +1,203 @@
-use super::Layout;
-use rune::{Color, El, Pixels, SurfaceFit};
-pub(super) fn picture(l: Layout, pixels: &Pixels) -> El {
-    let [x, y, w, h] = l.m.dock;
-    l.rect(x, y, w, h)
-        .key("picture")
-        .fill(Color::BLACK)
-        .clip_rounded(l.px(8.))
-        .pixels_fit(pixels, SurfaceFit::Fit)
+use super::*;
+use crate::{
+    Guide,
+    guide_surface::playback_ui::{Control, PlaybackUi, PlayerMenu, Stage, quality_name},
+};
+use rune::{Color, Curve, Easing, El, LoopSpec, Pixels, SurfaceFit, Transition, el, row};
+use std::sync::LazyLock;
+mod corner;
+mod fullscreen;
+mod signal_mark;
+mod tune;
+mod zap;
+const TALLY: u32 = 0xff5d5d;
+const ERROR: u32 = 0xff8a75;
+const AMBER: u32 = 0xffb45d;
+
+impl Stage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Playing => "Live",
+            Self::Paused => "Paused",
+            Self::Tuning => "Tuning",
+            Self::Reconnecting => "Reconnecting",
+            Self::Stopping => "Stopping",
+            Self::Failed => "Playback failed",
+        }
+    }
+    fn color(self) -> Color {
+        Color::srgb(match self {
+            Self::Playing => TALLY,
+            Self::Paused => TEXT,
+            Self::Reconnecting => AMBER,
+            Self::Failed => ERROR,
+            _ => ACCENT,
+        })
+    }
 }
+
+struct Station<'a> {
+    identity: u32,
+    number: u32,
+    name: &'a str,
+    programme: Option<&'a str>,
+    remaining: Option<String>,
+}
+pub(super) fn render(mut root: El, s: &Guide) -> El {
+    let p = &s.playback;
+    let Some(target) = p.shown() else { return root };
+    let subject = p.station();
+    let now = s.now.to_utc();
+    let programme = subject.and_then(|sub| sub.current(now));
+    let station = Station {
+        identity: subject.map_or(target.number, |s| s.family.number()),
+        number: p.shown_number(target),
+        name: subject.map_or("", |sub| &sub.title),
+        programme: programme.map(|slot| slot.title()),
+        remaining: programme.map(|slot| {
+            format!(
+                "{} min left",
+                ((slot.ends_at() - now).num_seconds() + 59) / 60
+            )
+        }),
+    };
+    let l = s.layout;
+    let full = p.fullscreen();
+    let [x, y, w, h] = if full {
+        [0., 0., l.width, l.height]
+    } else {
+        l.m.dock
+    };
+    let mut picture = l
+        .rect(x, y, w, h)
+        .key("picture")
+        .fill(Color::srgb(INK))
+        .clip_rounded(if full { 0. } else { l.px(8.) })
+        .frame_motion(Curve::tween(
+            if full { 0.36 } else { 0.3 },
+            Easing::EASE_OUT,
+        ));
+    if let Some(still) = p
+        .recovery
+        .as_ref()
+        .filter(|_| p.state.pending_zap.is_none())
+    {
+        picture = picture.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(still, SurfaceFit::Fit)
+                .grayscale(1.)
+                .opacity(0.4),
+        );
+    } else if matches!(p.stage(), Stage::Playing | Stage::Paused) {
+        picture = picture
+            .fill(Color::BLACK)
+            .pixels_fit(&s.picture, SurfaceFit::Fit);
+    }
+    if matches!(
+        p.stage(),
+        Stage::Tuning | Stage::Reconnecting | Stage::Stopping
+    ) {
+        picture = picture.child(tune::field(l, p, w, h));
+    }
+    root = root.child(picture);
+    if full {
+        fullscreen::render(root, s, &station)
+    } else {
+        root.child(dock(l, p, &station))
+    }
+}
+fn dock(l: Layout, p: &PlaybackUi, station: &Station) -> El {
+    let [x, y, w, h] = l.m.dock;
+    let focused = p.dock_focus && l.focus_visible;
+    let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
+    let dim = Color::srgba(if focused { ON_ACCENT_DIM } else { DIM });
+    let stage = p.stage();
+    let mut bar = l
+        .rect(0., h + 5., w, 44.)
+        .center_y()
+        .px(l.px(10.))
+        .gap(l.px(10.))
+        .fill(Color::srgb(if focused { ACCENT } else { PANEL }))
+        .radius(l.px(8.));
+    if !focused {
+        bar = bar.group_fill(Color::srgb(CELL_HOVER));
+    }
+    if matches!(stage, Stage::Playing | Stage::Paused | Stage::Failed) {
+        bar = bar.child(signal_mark::dot(l, stage.color()));
+    }
+    bar = bar
+        .child(zap::number(l, p, station.number, 20., 22., ink))
+        .child(
+            l.text(station.name, SAIRA, 20., 24., 600.)
+                .max_w(l.px((w * 0.35).min(216.)))
+                .truncate()
+                .color(ink),
+        );
+    if stage != Stage::Playing {
+        bar = bar.child(
+            row()
+                .px(l.px(7.))
+                .radius(l.px(4.))
+                .fill(stage.color().alpha(0.19))
+                .child(
+                    l.text(stage.label().to_uppercase(), SAIRA, 15., 21., 700.)
+                        .color(if focused { ink } else { stage.color() }),
+                ),
+        );
+    }
+    bar = bar.child(
+        l.text(station.programme.unwrap_or_default(), SAIRA, 20., 24., 400.)
+            .grow(1.)
+            .min_w(0.)
+            .truncate()
+            .color(dim),
+    );
+    if let Some(left) = &station.remaining
+        && w > 440.
+    {
+        bar = bar.child(l.text(left, SAIRA, 20., 24., 500.).color(dim));
+    }
+    l.rect(x, y - 5., w, h + 49.)
+        .key("player-dock")
+        .role("button")
+        .label("Fullscreen")
+        .hover_group_pointer()
+        .on_press(|s: &mut Guide| {
+            s.toggle_fullscreen();
+        })
+        .child(l.rect(0., 0., w, 5.).fill(stage.color()))
+        .child(bar.child(l.icon(&EXPAND, 20., dim)))
+}
+fn mask(data: &[u8]) -> Pixels {
+    let (w, h, rgba) = rune::image::svg_rgba(data, 192).expect("player SVG");
+    Pixels::from_rgba(w, h, rgba)
+}
+macro_rules! icon {
+    ($path:literal) => {
+        LazyLock::new(|| mask(concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+            $path,
+            "</svg>"
+        ).as_bytes()))
+    };
+}
+static MORE: LazyLock<Pixels> = icon!(r#"<path d="M5 12h.2M12 12h.2M19 12h.2" stroke-width="3"/>"#);
+static NEXT_PAGE: LazyLock<Pixels> = icon!(r#"<path d="m9 18 6-6-6-6"/>"#);
+static EXPAND: LazyLock<Pixels> = icon!(r#"<path d="M15 3h6v6m0-6-7 7m-5 11H3v-6m0 6 7-7"/>"#);
+static SHRINK: LazyLock<Pixels> = icon!(r#"<path d="M21 3l-7 7m6 0h-6V4M3 21l7-7m-6 0h6v6"/>"#);
+static PAUSE: LazyLock<Pixels> = icon!(
+    r#"<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>"#
+);
+static PLAY: LazyLock<Pixels> = icon!(r#"<path d="m8 5 12 7-12 7z"/>"#);
+static VOLUME: LazyLock<Pixels> =
+    icon!(r#"<path d="M11 5 6 9H3v6h3l5 4V5m4 4a4 4 0 0 1 0 6m2.8-8.8a8 8 0 0 1 0 11.6"/>"#);
+static MUTED: LazyLock<Pixels> = icon!(r#"<path d="M11 5 6 9H3v6h3l5 4V5m5 4 6 6m0-6-6 6"/>"#);
+static RESTART: LazyLock<Pixels> = icon!(r#"<path d="M3 12a9 9 0 1 1 2.64 6.36M3 12V6m0 6h6"/>"#);
+static AUDIO: LazyLock<Pixels> =
+    icon!(r#"<path d="M3 14v-3a9 9 0 0 1 18 0v3m-18 0v4h5v-6H3zm18 0v4h-5v-6h5z"/>"#);
+static QUALITY: LazyLock<Pixels> = icon!(r#"<path d="M5 19v-4m7 4v-8m7 8V5"/>"#);
+static CLIPBOARD: LazyLock<Pixels> = icon!(
+    r#"<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#
+);
+static STOP: LazyLock<Pixels> = icon!(r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#);

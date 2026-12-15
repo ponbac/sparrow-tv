@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 #[derive(Default)]
 pub struct DesktopPlayback {
+    pub ambient: sparrow_guide_rune::guide_view::ambient::Ambient,
     runner: OnceLock<TvPlaybackRunner>,
     pub picture: Pixels,
 }
@@ -30,6 +31,7 @@ impl PlaybackHost for DesktopPlayback {
         let mut frames = player.subscribe_frames();
         let player = Arc::downgrade(&player);
         let picture = self.picture.clone();
+        let ambient = self.ambient.clone();
         tokio::spawn(async move {
             let mut spare = Vec::new();
             let mut serial = None;
@@ -44,6 +46,7 @@ impl PlaybackHost for DesktopPlayback {
                 }
                 serial = next;
                 spare = if let Some(frame) = frame {
+                    ambient.sample(frame.ambient);
                     // mpv retains the BGRA frame for recovery. Swizzle during the one
                     // copy into Rune's recycled upload buffer.
                     spare.resize(frame.bgra.len(), 0);
