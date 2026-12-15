@@ -596,7 +596,7 @@ fn remaining(programme: &GuideProgramme, instant: DateTime<Utc>, viewing: bool) 
             clock_time(programme.ends_at())
         )
     } else {
-        format!("{} min left", minutes_left(programme, instant))
+        format!("{} min left", minutes_left(programme.ends_at(), instant))
     }
 }
 

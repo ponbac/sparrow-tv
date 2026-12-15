@@ -10,7 +10,10 @@ pub(super) fn waves(l: Layout, color: Color, scale: f32, animate: bool) -> El {
     let h = 24. * scale;
     let mut mark = el().size(l.px(w), l.px(h)).center().child(dot(
         Layout {
-            unit: l.unit * scale * 0.68,
+            geometry: sparrow_guide_session::layout::Geometry {
+                unit: l.unit * scale * 0.68,
+                ..l.geometry
+            },
             ..l
         },
         color,

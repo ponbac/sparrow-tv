@@ -1,9 +1,10 @@
 use super::*;
 use crate::{
     Guide,
-    guide_surface::playback_ui::{Control, PlaybackUi, PlayerMenu, Stage, quality_name},
+    guide_surface::playback_ui::{Control, PlaybackUi, PlayerMenu, Stage},
 };
 use rune::{Color, Curve, Easing, El, LoopSpec, Pixels, SurfaceFit, Transition, el, row};
+use sparrow_guide_session::playback::quality_name;
 use std::sync::LazyLock;
 mod corner;
 mod fullscreen;
@@ -58,7 +59,7 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
         remaining: programme.map(|slot| {
             format!(
                 "{} min left",
-                ((slot.ends_at() - now).num_seconds() + 59) / 60
+                sparrow_tv_guide::time::minutes_left(slot.ends_at(), now)
             )
         }),
     };

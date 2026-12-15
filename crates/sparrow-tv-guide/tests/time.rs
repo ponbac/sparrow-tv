@@ -134,12 +134,12 @@ async fn now_next_and_elapsed_use_half_open_slots_and_keep_schedule_gaps() {
     assert_eq!(next_after(&programmes, at(60)).unwrap().title(), "Bulletin");
     assert_eq!(next_after(&programmes, at(450)), None);
 
-    assert_eq!(minutes_left(feature, at(15)), 45);
+    assert_eq!(minutes_left(feature.ends_at(), at(15)), 45);
     assert_eq!(
-        minutes_left(feature, at(15) - TimeDelta::milliseconds(1)),
+        minutes_left(feature.ends_at(), at(15) - TimeDelta::milliseconds(1)),
         46
     );
-    assert_eq!(minutes_left(feature, at(60)), 1);
+    assert_eq!(minutes_left(feature.ends_at(), at(60)), 1);
     assert_eq!(
         elapsed_fraction(feature, at(32) + TimeDelta::seconds(30)),
         0.5

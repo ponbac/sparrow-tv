@@ -127,3 +127,26 @@ pub(crate) fn guide_diagnostics(
         page_status: screen.page_status(),
     }
 }
+use sparrow_tv_guide::setup::{SetupControl, SetupStep};
+pub const fn step_name(step: SetupStep) -> &'static str {
+    match step {
+        SetupStep::Channels => "Channels",
+        SetupStep::Guide => "Guide",
+        SetupStep::Loading => "Loading",
+        SetupStep::Failed(_) => "Failed",
+        SetupStep::Found => "Found",
+    }
+}
+
+pub const fn control_name(control: SetupControl) -> &'static str {
+    match control {
+        SetupControl::Field => "Field",
+        SetupControl::Clear => "Clear",
+        SetupControl::Next => "Next",
+        SetupControl::Skip => "Skip",
+        SetupControl::Load => "Load",
+        SetupControl::TryAgain => "TryAgain",
+        SetupControl::ChangeSources => "ChangeSources",
+        SetupControl::OpenGuide => "OpenGuide",
+    }
+}

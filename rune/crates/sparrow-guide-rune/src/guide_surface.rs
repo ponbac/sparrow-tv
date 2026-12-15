@@ -15,6 +15,7 @@ use sparrow_guide_session::{
     catalog::{Catalog, Phase},
     channel_icons::AbortOnDrop,
 };
+use sparrow_guide_session::{control_name, step_name};
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
@@ -470,14 +471,11 @@ impl Guide {
                 groups_open: self.screen.group_chooser().is_some(),
                 sources_open: self.source.sheet.is_some(),
                 editor_open: self.source.editor.is_some(),
-                setup: self
-                    .setup
-                    .as_ref()
-                    .map_or("None", |s| setup_ui::step_name(s.step())),
+                setup: self.setup.as_ref().map_or("None", |s| step_name(s.step())),
                 setup_focus: self
                     .setup
                     .as_ref()
-                    .map_or("None", |s| setup_ui::control_name(s.focus())),
+                    .map_or("None", |s| control_name(s.focus())),
             },
         );
         self.dispatch_reads();

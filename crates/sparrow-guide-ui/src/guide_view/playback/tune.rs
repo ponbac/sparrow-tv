@@ -73,14 +73,11 @@ pub(super) fn field(
             });
         let turn = (phase * 3.).fract();
         let mid = (0.46 + (phase * std::f32::consts::TAU).sin() * 0.12) * h;
-        let mark_layout = Layout {
-            unit: layout.unit
-                * if hold {
-                    if fullscreen { 3.4 } else { 2.6 }
-                } else {
-                    scale
-                },
-            ..layout
+        let mut mark_layout = layout;
+        mark_layout.geometry.unit *= if hold {
+            if fullscreen { 3.4 } else { 2.6 }
+        } else {
+            scale
         };
         let mark = div()
             .relative()

@@ -1,12 +1,14 @@
 //! Renderer-independent state shared by installed Guide clients.
 pub mod catalog;
 pub mod channel_icons;
+pub mod layout;
+pub mod playback;
 pub mod search_flow;
 use sparrow_installed_catalog::InstalledCatalog;
 use sparrow_installed_playback::tv::TvPlaybackRunner;
 mod diagnostics;
 mod source_diagnostics;
-pub use diagnostics::{GuideDiagnostics, WorkflowDiagnostics};
+pub use diagnostics::{GuideDiagnostics, WorkflowDiagnostics, control_name, step_name};
 pub use source_diagnostics::safe_source_diagnostics;
 use std::time::Duration;
 /// The kind of device a Guide window runs on.

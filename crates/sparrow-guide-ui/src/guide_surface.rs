@@ -1,3 +1,4 @@
+use sparrow_guide_session::{control_name, step_name};
 use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
 use chrono::{DateTime, FixedOffset, Local, Timelike, Utc};
@@ -18,7 +19,7 @@ use sparrow_tv_guide::{
     now_focus::Direction,
     preview::{DescriptionPage, PreviewProgramme},
     search::{SearchDebounce, SearchView},
-    setup::{Setup, SetupControl, SetupGate, SetupStep},
+    setup::{Setup, SetupGate},
 };
 use tokio::task::AbortHandle;
 
@@ -1131,29 +1132,6 @@ fn remote_navigation(key: HostKey, held: bool) -> Option<ScreenKey> {
         HostKey::Arrow(direction) => Some(ScreenKey::Arrow(direction)),
         HostKey::Activate if !held => Some(ScreenKey::Activate),
         _ => None,
-    }
-}
-
-const fn step_name(step: SetupStep) -> &'static str {
-    match step {
-        SetupStep::Channels => "Channels",
-        SetupStep::Guide => "Guide",
-        SetupStep::Loading => "Loading",
-        SetupStep::Failed(_) => "Failed",
-        SetupStep::Found => "Found",
-    }
-}
-
-const fn control_name(control: SetupControl) -> &'static str {
-    match control {
-        SetupControl::Field => "Field",
-        SetupControl::Clear => "Clear",
-        SetupControl::Next => "Next",
-        SetupControl::Skip => "Skip",
-        SetupControl::Load => "Load",
-        SetupControl::TryAgain => "TryAgain",
-        SetupControl::ChangeSources => "ChangeSources",
-        SetupControl::OpenGuide => "OpenGuide",
     }
 }
 

@@ -3,7 +3,7 @@ use rune::{Key, Tx};
 use sparrow_core::CatalogStatus;
 use sparrow_tv_guide::{
     now_focus::Direction,
-    setup::{CatalogProgress, SetupAction, SetupControl, SetupKey, SetupStep},
+    setup::{CatalogProgress, SetupAction, SetupControl, SetupKey},
 };
 
 impl Guide {
@@ -83,29 +83,6 @@ impl Guide {
         self.sync(tx.clock());
     }
 }
-pub(super) const fn step_name(step: SetupStep) -> &'static str {
-    match step {
-        SetupStep::Channels => "Channels",
-        SetupStep::Guide => "Guide",
-        SetupStep::Loading => "Loading",
-        SetupStep::Failed(_) => "Failed",
-        SetupStep::Found => "Found",
-    }
-}
-
-pub(super) const fn control_name(control: SetupControl) -> &'static str {
-    match control {
-        SetupControl::Field => "Field",
-        SetupControl::Clear => "Clear",
-        SetupControl::Next => "Next",
-        SetupControl::Skip => "Skip",
-        SetupControl::Load => "Load",
-        SetupControl::TryAgain => "TryAgain",
-        SetupControl::ChangeSources => "ChangeSources",
-        SetupControl::OpenGuide => "OpenGuide",
-    }
-}
-
 impl Guide {
     pub(crate) fn start_count(&mut self, total: u64, tx: &mut Tx) {
         self.count_text.set_instant("0");

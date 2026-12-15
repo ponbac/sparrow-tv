@@ -253,7 +253,7 @@ mod tests {
             super::super::Profile::Tv,
             gpui::size(gpui::px(1920.), gpui::px(1080.)),
         );
-        layout.width = width;
+        layout.geometry.width = width;
         layout
     }
 

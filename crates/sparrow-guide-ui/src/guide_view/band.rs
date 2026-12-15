@@ -16,7 +16,7 @@ use super::{
 };
 
 pub(super) use super::BAND_TOP;
-pub(super) const TOOLBAR_HEIGHT: f32 = 58.;
+pub(super) use super::layout::TOOLBAR_HEIGHT;
 const TOOLBAR_GAP: f32 = 20.;
 pub(super) const UPDATE_PILL_WIDTH: f32 = 184.;
 pub(super) const UPDATE_PILL_RESERVED: f32 = UPDATE_PILL_WIDTH + TOOLBAR_GAP;

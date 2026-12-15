@@ -10,7 +10,7 @@ use sparrow_tv_guide::{
     time::elapsed_fraction,
 };
 
-pub(super) const TOOLBAR_HEIGHT: f32 = 58.;
+pub(super) use super::layout::TOOLBAR_HEIGHT;
 pub(crate) const UPDATE_PILL_RESERVED: f32 = 204.;
 pub(crate) const INLINE_TRAILING_WIDTH: f32 = 259.4;
 fn poster_width(l: Layout) -> f32 {
@@ -61,7 +61,7 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
                 ],
             ));
         let mut art = l;
-        art.unit *= ((width - 48.) / 276.).min(1.);
+        art.geometry.unit *= ((width - 48.) / 276.).min(1.);
         if let Some(f) = family {
             poster = poster.child(
                 plate(art, Plate::Poster, f.number(), false, icon).absolute(l.px(30.), l.px(30.)),

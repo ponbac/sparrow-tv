@@ -52,7 +52,7 @@ pub fn preview_timing(programme: &GuideProgramme, now: DateTime<Utc>) -> Preview
     if start <= now && now < end {
         return PreviewTiming::Live {
             elapsed_fraction: elapsed_fraction(programme, now),
-            minutes_left: minutes_left(programme, now),
+            minutes_left: minutes_left(programme.ends_at(), now),
         };
     }
     let duration_minutes = (end - start).num_minutes();

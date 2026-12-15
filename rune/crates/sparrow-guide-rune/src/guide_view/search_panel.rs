@@ -1,3 +1,4 @@
+use super::layout::TOOLBAR_HEIGHT;
 use super::{
     ACCENT, CELL, CELL_HOVER, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM, PANEL,
     SAIRA, SCRIM, TEXT, WASH,
@@ -17,7 +18,6 @@ use sparrow_tv_guide::{
     time::minutes_left,
 };
 use std::ops::Range;
-const TOOLBAR_HEIGHT: f32 = 58.;
 const RESULT_TITLE: &str = "Sparrow Guide 84";
 const DESK_TITLE: &str = "Sparrow Guide 76";
 
@@ -471,7 +471,7 @@ fn channel_row(s: &Guide, l: Layout, hit: &SearchChannelRow, base: El, desk: boo
                 )
                 .child(
                     l.text(
-                        format!("·   {} min left", minutes_left(programme, now)),
+                        format!("·   {} min left", minutes_left(programme.ends_at(), now)),
                         SAIRA,
                         16.,
                         19.,

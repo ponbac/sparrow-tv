@@ -968,7 +968,7 @@ fn desk_row(
                                     .child("·")
                                     .child(format!(
                                         "{} min left",
-                                        minutes_left(programme, panel.now)
+                                        minutes_left(programme.ends_at(), panel.now)
                                     )),
                             ),
                     )
@@ -1392,11 +1392,8 @@ mod tests {
             families: &[],
             now: DateTime::UNIX_EPOCH,
         };
-        let short = Layout {
-            unit: 1.,
-            height: INLINE_POPUP_Y + 124.,
-            ..Layout::new(Profile::Tv, size(px(1920.), px(1080.)))
-        };
+        let mut short = Layout::new(Profile::Tv, size(px(1920.), px(1080.)));
+        short.geometry.height = INLINE_POPUP_Y + 124.;
         let mut viewport = SearchViewport::default();
         let frame = SearchFrame::new(short, panel(), &mut viewport);
         let visible_urls: Vec<&str> = frame
@@ -1412,10 +1409,8 @@ mod tests {
             ]
         );
 
-        let clipped = Layout {
-            height: INLINE_POPUP_Y,
-            ..short
-        };
+        let mut clipped = short;
+        clipped.geometry.height = INLINE_POPUP_Y;
         let mut clipped_viewport = SearchViewport::default();
         let clipped_frame = SearchFrame::new(clipped, panel(), &mut clipped_viewport);
         assert!(clipped_frame.visible_icons().is_empty());

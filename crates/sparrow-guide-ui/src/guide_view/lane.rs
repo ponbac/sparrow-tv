@@ -787,7 +787,7 @@ mod tests {
         use gpui::{px, size};
 
         let mut tv = Layout::new(Profile::Tv, size(px(1920.), px(1080.)));
-        tv.width = 700.;
+        tv.geometry.width = 700.;
         let phone = |class, width, height| {
             let layout = Layout::new(
                 Profile::Pocket(class, Pointer::Coarse),

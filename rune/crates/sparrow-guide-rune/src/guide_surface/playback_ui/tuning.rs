@@ -1,8 +1,8 @@
 use super::{Command, Guide, Message, channel_title};
-use sparrow_core::{CatalogGeneration, ChannelDirection, ChannelFamily, ChannelId, ChannelSummary};
+use sparrow_core::{CatalogGeneration, ChannelDirection, ChannelId};
 use sparrow_installed_playback::tv::TvTuneTarget;
 use sparrow_tv_guide::{
-    VariantPreferences, guide_screen::ScreenFocus, normalize_preference_title, now_focus::NowFocus,
+    guide_screen::ScreenFocus, normalize_preference_title, now_focus::NowFocus,
     timeline_focus::TimelineFocus,
 };
 
@@ -131,7 +131,7 @@ impl Guide {
             let family = core
                 .adjacent_channel_family(generation, number, direction, &excluded)
                 .ok()??;
-            let channel = preferred(&family, &preferences)?;
+            let channel = preferences.preferred_channel(&family)?;
             Some(TvTuneTarget::from_family(&family, channel))
         }) else {
             return;
@@ -173,15 +173,4 @@ impl Guide {
         }
         self.advance_zap();
     }
-}
-fn preferred<'a>(
-    family: &'a ChannelFamily,
-    preferences: &VariantPreferences,
-) -> Option<&'a ChannelSummary> {
-    let first = family.variants().first()?;
-    let wanted = preferences.quality(first.group(), channel_title(first));
-    family.variants().iter().max_by_key(|channel| {
-        let quality = channel.variant().map(|variant| variant.quality());
-        (quality.is_some() && quality == wanted, quality)
-    })
 }

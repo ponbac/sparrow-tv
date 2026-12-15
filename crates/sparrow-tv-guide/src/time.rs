@@ -101,8 +101,8 @@ pub fn next_after(
 }
 
 /// The time left in minutes, rounded up with a minimum of one.
-pub fn minutes_left(programme: &GuideProgramme, now: DateTime<Utc>) -> i64 {
-    let remaining = programme.ends_at() - now;
+pub fn minutes_left(ends_at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
+    let remaining = ends_at - now;
     let seconds = remaining.num_seconds();
     let rounded_up = seconds / 60 + i64::from(seconds % 60 > 0 || remaining.subsec_nanos() > 0);
     rounded_up.max(1)
