@@ -25,7 +25,6 @@ const QUALITY_TAGS_TOP: f32 = 10.;
 const QUALITY_TAGS_RIGHT: f32 = 18.;
 const NOTICE_HEIGHT: f32 = 285.;
 const ACTION_HEIGHT: f32 = 54.;
-/// Try again keeps one width so painting and hit-testing share its rectangle.
 const RETRY_WIDTH: f32 = 168.;
 const NOTICE_COPY_HEIGHT: f32 = 47.2 + 12. + 31.5;
 const NOTICE_RETRY_GAP: f32 = 24.;
@@ -206,6 +205,7 @@ fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -
         .clip_rounded(l.px(8.))
         .role("button")
         .label(family.title().to_owned())
+        .pressable()
         .on_hover_change(move |s: &mut Guide, inside, _| {
             if inside {
                 s.layout.focus_visible = false;
@@ -405,8 +405,8 @@ fn quality_tags(
         .absolute(l.px(x), l.px(y));
         if count > 1 {
             tag = tag
-                .hover_fill(Color::srgb(WASH))
-                .press_scale(0.94)
+                .control_hover()
+                .pressable()
                 .on_press(move |s: &mut Guide, tx: &mut Tx| {
                     s.click(
                         NowFocus::Variant {
@@ -546,7 +546,9 @@ fn retry_button(l: Layout, [x, y, w, h]: [f32; 4], focused: bool) -> El {
 }
 
 fn action(l: Layout, rect: El, label: &str, focused: bool) -> El {
-    rect.h(l.px(ACTION_HEIGHT))
+    rect.pressable()
+        .control_hover()
+        .h(l.px(ACTION_HEIGHT))
         .px(l.px(24.))
         .radius(l.px(27.))
         .center()

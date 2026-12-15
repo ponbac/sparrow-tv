@@ -65,7 +65,6 @@ pub struct Guide {
     catalog: Arc<Catalog>,
     activation: Option<u64>,
     status_revision: Option<u64>,
-    tune_revision: u64,
     group_dwell: Deadline<GroupPrefetchTicket>,
     minute: Deadline<()>,
     pub(crate) rollover: Deadline<Rollover>,
@@ -88,6 +87,26 @@ fn due<T>(deadline: &mut Deadline<T>, clock: f64, tx: &mut Tx) -> Option<T> {
     }
     tx.wake_at(at);
     None
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum DiagnosticCopy {
+    #[default]
+    Ready,
+    Pending(u64),
+    Copied,
+    Failed,
+}
+
+impl DiagnosticCopy {
+    pub(crate) fn label(self, copied: &'static str) -> &'static str {
+        match self {
+            Self::Ready => "Copy diagnostics",
+            Self::Pending(_) => "Copying…",
+            Self::Copied => copied,
+            Self::Failed => "Clipboard unavailable",
+        }
+    }
 }
 
 pub(crate) enum Message {
@@ -167,7 +186,6 @@ impl Guide {
             catalog,
             activation: None,
             status_revision: None,
-            tune_revision: 0,
             group_dwell: None,
             minute: None,
             rollover: None,

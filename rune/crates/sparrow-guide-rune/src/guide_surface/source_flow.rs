@@ -1,3 +1,4 @@
+use super::DiagnosticCopy;
 use super::{Guide, Message};
 use rune::{Key, TextEdit, Tx};
 use sparrow_core::CatalogStatus;
@@ -32,26 +33,6 @@ pub(crate) struct Sheet {
     pub diagnostics: Option<String>,
     pub copy: DiagnosticCopy,
     pub feedback: Option<&'static str>,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum DiagnosticCopy {
-    #[default]
-    Ready,
-    Pending(u64),
-    Copied,
-    Failed,
-}
-
-impl DiagnosticCopy {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Ready => "Copy diagnostics",
-            Self::Pending(_) => "Copying…",
-            Self::Copied => "Copied",
-            Self::Failed => "Clipboard unavailable",
-        }
-    }
 }
 
 async fn preference_saved(result: Option<tokio::sync::oneshot::Receiver<bool>>) -> bool {
@@ -109,7 +90,10 @@ pub(crate) enum SourceResult {
 
 impl Guide {
     /// Apply the host updater's publication. Revision zero is an unversioned snapshot.
-    pub fn set_update_snapshot(&mut self, snapshot: sparrow_guide_session::UpdateSnapshot) -> bool {
+    pub(crate) fn set_update_snapshot(
+        &mut self,
+        snapshot: sparrow_guide_session::UpdateSnapshot,
+    ) -> bool {
         if (snapshot.revision > 0 && snapshot.revision < self.update.revision)
             || snapshot == self.update
         {

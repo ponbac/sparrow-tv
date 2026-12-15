@@ -1,10 +1,10 @@
 use super::layout::TOOLBAR_HEIGHT;
 use super::{
-    ACCENT, CELL, CELL_HOVER, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM, PANEL,
+    ACCENT, CELL, ControlStyle, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM, PANEL,
     SAIRA, SCRIM, TEXT, WASH,
     board::quality_chip,
     channel_icon::{Plate, plate},
-    clock_time, icons,
+    clock_time, group_name, icons,
     layout::{BAND_TOP, POCKET_GUTTER},
     programme_title,
 };
@@ -18,7 +18,7 @@ use sparrow_tv_guide::{
     time::minutes_left,
 };
 use std::ops::Range;
-const RESULT_TITLE: &str = "Sparrow Guide 84";
+
 const DESK_TITLE: &str = "Sparrow Guide 76";
 
 const INLINE_TEXT_LEFT: f32 = 54.;
@@ -142,14 +142,6 @@ fn desk_field_width(layout: Layout, state: &SearchState, has_exclusions: bool) -
     (desk_content_width(layout) - tally - 18. - controls).max(0.)
 }
 
-fn group_name(source_name: &str) -> &str {
-    if source_name.is_empty() {
-        "Ungrouped"
-    } else {
-        source_name
-    }
-}
-
 fn status_text(status: SearchStatus, view: SearchView) -> Option<&'static str> {
     use SearchStatus::*;
     let desk = view == SearchView::Desk;
@@ -208,11 +200,11 @@ fn action(e: El, target: SearchFocus, focused: bool) -> El {
     let e = e
         .key(format!("search-{target:?}"))
         .on_press(move |s: &mut Guide, tx: &mut rune::Tx| s.search_action(target, tx))
-        .press_brightness(0.86);
+        .pressable();
     if focused {
         e.fill(Color::srgb(ACCENT))
     } else {
-        e.hover_fill(Color::srgb(CELL_HOVER))
+        e.control_hover()
     }
 }
 
@@ -253,6 +245,8 @@ fn field(s: &Guide, l: Layout, rect: El, width: f32, desk: bool) -> El {
                 Color::srgba(FAINT)
             },
         )
+        .pressable()
+        .hover_border(Color::srgba(super::HOVER_EDGE))
         .on_press(|s: &mut Guide, tx: &mut rune::Tx| s.search_action(SearchFocus::Field, tx))
         .child(
             l.icon(&icons::SEARCH, 22., Color::srgba(DIM))
@@ -293,7 +287,7 @@ fn field(s: &Guide, l: Layout, rect: El, width: f32, desk: bool) -> El {
 }
 
 fn result_title(l: Layout, title: &str, focused: bool) -> El {
-    l.text(title, RESULT_TITLE, 21., 24., 650.)
+    l.text(title, super::SAIRA_NOTICE, 21., 24., 650.)
         .color(ink(focused))
         .shrink()
         .truncate()

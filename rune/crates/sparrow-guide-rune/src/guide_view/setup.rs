@@ -57,13 +57,13 @@ fn control(button: El, control: SetupControl, focused: bool) -> El {
         .key(format!("setup-{control:?}"))
         .role("button")
         .fill(Color::srgb(if focused { ACCENT } else { PLATE }))
-        .hover_fill(Color::srgb(if focused { 0xe1d6ff } else { CELL_HOVER }))
-        .press_offset(0., 1.)
+        .control_hover()
+        .pressable()
         .center()
         .on_press(move |s: &mut Guide, tx: &mut Tx| s.setup_click(control, tx))
 }
 
-pub(super) fn render(s: &Guide, setup: &Setup, reduced: bool) -> El {
+pub(super) fn render(s: &Guide, setup: &Setup, still: bool) -> El {
     let l = s.layout.region(s.layout.m.safe);
     let x = ((l.width - 1600.) / 2.).max(if l.pocket().is_some() { 27. } else { 80. });
     let w = l.width - 2. * x;
@@ -172,6 +172,7 @@ pub(super) fn render(s: &Guide, setup: &Setup, reduced: bool) -> El {
                 .child(address(s, l, field, placeholder, 32.));
             if s.source.editor.is_none() {
                 input = input
+                    .pressable()
                     .role("button")
                     .on_press(|s: &mut Guide, tx: &mut Tx| s.setup_click(SetupControl::Field, tx));
             }
@@ -208,7 +209,7 @@ pub(super) fn render(s: &Guide, setup: &Setup, reduced: bool) -> El {
                 let size = (300. - (lift - 143.).max(0.) / 0.848)
                     .min((w - 120.) / (channels.to_string().len() as f32 * 0.72));
                 let mut count = l.text(channels.to_string(), SAIRA_NUMBER, size, size, 250.);
-                if !reduced {
+                if !still {
                     let total = *channels;
                     count = count
                         .key(format!("setup-count-{:?}", setup.summary_generation()))
@@ -237,16 +238,10 @@ pub(super) fn render(s: &Guide, setup: &Setup, reduced: bool) -> El {
                     names = names.child(
                         el().gap(l.px(8.))
                             .child(
-                                l.text(
-                                    if name.is_empty() { "Ungrouped" } else { name },
-                                    SAIRA,
-                                    26.,
-                                    36.,
-                                    600.,
-                                )
-                                .max_w(l.px(280.))
-                                .truncate()
-                                .color(Color::srgba(DIM)),
+                                l.text(group_name(name), SAIRA, 26., 36., 600.)
+                                    .max_w(l.px(280.))
+                                    .truncate()
+                                    .color(Color::srgba(DIM)),
                             )
                             .child(
                                 l.text(n.to_string(), SAIRA, 26., 36., 400.)
@@ -299,7 +294,7 @@ pub(super) fn render(s: &Guide, setup: &Setup, reduced: bool) -> El {
             l.rect(x, if setup.field().is_some() { 412. } else { 510. }, w, 40.)
                 .child(
                     l.text(message_copy(message), SAIRA, 24., 32., 500.)
-                        .color(Color::srgb(0xff8a75))
+                        .color(Color::srgb(ERROR))
                         .wrap(),
                 ),
         );

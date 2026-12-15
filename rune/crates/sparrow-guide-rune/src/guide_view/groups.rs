@@ -15,11 +15,9 @@ fn button(rect: El, focus: Focus, selected: bool, base: u32) -> El {
     if selected {
         button = button.fill(Color::srgb(ACCENT));
     } else {
-        button = button
-            .fill(Color::srgb(base))
-            .hover_fill(Color::srgb(CELL_HOVER));
+        button = button.fill(Color::srgb(base)).control_hover();
     }
-    button.press_fill(Color::srgb(WASH))
+    button.pressable()
 }
 
 fn filter(s: &Guide, l: Layout) -> El {
@@ -70,7 +68,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
     let tally = if counts.hidden == 0 {
         format!("{} shown", counts.shown)
     } else {
-        format!("{} shown, {} hidden", counts.shown, counts.hidden)
+        format!("{} shown\n{} hidden", counts.shown, counts.hidden)
     };
     let active = focus == Focus::Filter;
     let mut sheet = l
@@ -101,7 +99,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         )
         .child(
             button(
-                l.rect(w - 78., 30., 48., 48.),
+                l.rect(w - 78., 30., 48., 48.).label("Close groups"),
                 Focus::Close,
                 focus == Focus::Close,
                 PLATE,
@@ -112,6 +110,8 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         )
         .child(
             l.rect(30., 116., fw, 56.)
+                .pressable()
+                .hover_border(Color::srgba(HOVER_EDGE))
                 .radius(l.px(28.))
                 .fill(Color::srgb(INK))
                 .border(
@@ -132,8 +132,15 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                 .child(filter(s, l)),
         )
         .child(
-            l.rect(46. + fw, 133., 128., 24.)
-                .child(l.text(tally, SAIRA, 16., 22., 500.).color(dim)),
+            l.rect(46. + fw, 122., 120., 44.)
+                .center_y()
+                .clip_soft(0.)
+                .child(
+                    l.text(tally, SAIRA, 16., 22., 500.)
+                        .w_full()
+                        .wrap()
+                        .color(dim),
+                ),
         );
     if restore {
         sheet = sheet.child(pill(
@@ -161,13 +168,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let selected = screen.selected_group().map(|g| g.as_str()) == group.map(|g| g.name());
         let target = Focus::Pick(row);
         let picked = focus == target;
-        let label = group.map_or("All channels", |g| {
-            if g.name().is_empty() {
-                "Ungrouped"
-            } else {
-                g.name()
-            }
-        });
+        let label = group.map_or("All channels", |g| group_name(g.name()));
         let mut pick = button(
             l.rect(0., 0., width - if group.is_some() { 108. } else { 0. }, 60.),
             target,

@@ -1,6 +1,6 @@
 use super::*;
 const RING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 136"><path d="M68 1.5 A66.5 66.5 0 0 1 134.5 68" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round"/></svg>"#;
-static ARC: LazyLock<Pixels> = LazyLock::new(|| mask(RING));
+static ARC: LazyLock<Pixels> = LazyLock::new(|| icons::mask(RING, 192));
 pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
     let (d, scale, size) = if p.fullscreen() {
         (196., 3.2, 28.)

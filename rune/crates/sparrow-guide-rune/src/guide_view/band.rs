@@ -246,7 +246,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
         rect.key(toolbar_action(target))
             .radius(l.px(29.))
             .center_y()
-            .press_fill(Color::srgb(WASH))
+            .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| {
                 s.activate_control(ScreenFocus::Toolbar(target), tx);
             })
@@ -299,7 +299,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
         } else {
             pill.fill(l.surface(CELL))
                 .border(l.px(1.), Color::srgba(HOVER_EDGE))
-                .hover_fill(Color::srgb(CELL_HOVER))
+                .control_hover()
         };
         bar = bar.child(
             pill.child(l.icon(&sources_mark::UPDATE, 18., ink)).child(
@@ -327,7 +327,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
     sources = if active {
         sources.fill(Color::srgb(ACCENT))
     } else {
-        sources.hover_fill(Color::srgb(CELL_HOVER))
+        sources.control_hover()
     };
     if !fits_update(s) && s.update.shows_indicator() {
         sources = sources.child(

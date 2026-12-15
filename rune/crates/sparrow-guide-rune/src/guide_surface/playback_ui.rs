@@ -1,3 +1,4 @@
+use super::DiagnosticCopy;
 use super::{AbortOnDrop, Deadline, Guide, HOST, Message, PlayingMarker, due};
 use chrono::{DateTime, Utc};
 use rune::{Key, KeyEvent, Pixels, Tx};
@@ -25,6 +26,7 @@ pub(crate) struct PlaybackUi {
     subject_task: Option<AbortOnDrop>,
     subject_revision: u64,
     pub recovery: Option<Pixels>,
+    pub(super) tune_revision: u64,
     zap_keys: VecDeque<ChannelDirection>,
     zap_target: Option<TvTuneTarget>,
     zap_running: bool,
@@ -68,26 +70,6 @@ pub(crate) enum Stage {
     Failed,
     Stopping,
 }
-#[derive(Default, PartialEq)]
-pub(crate) enum DiagnosticCopy {
-    #[default]
-    Ready,
-    Pending(u64),
-    Copied,
-    Unavailable,
-}
-
-impl DiagnosticCopy {
-    pub const fn label(&self) -> &'static str {
-        match self {
-            Self::Ready => "Copy diagnostics",
-            Self::Pending(_) => "Copying…",
-            Self::Copied => "Diagnostics copied",
-            Self::Unavailable => "Clipboard unavailable",
-        }
-    }
-}
-
 pub(crate) struct PlaybackSubject {
     id: ChannelId,
     pub title: String,
@@ -144,7 +126,7 @@ fn shown(state: &TvPlaybackSnapshot) -> Option<&TvTuneTarget> {
 }
 
 impl PlaybackUi {
-    pub fn fullscreen(&self) -> bool {
+    pub(crate) fn fullscreen(&self) -> bool {
         self.state.controls.fullscreen && self.state.selected.is_some()
     }
     pub fn shown(&self) -> Option<&TvTuneTarget> {
@@ -179,6 +161,10 @@ impl PlaybackUi {
             .map_or(target.number, |subject| subject.family.number())
     }
 
+    fn cancel_zap(&mut self) {
+        self.tune_revision = self.tune_revision.wrapping_add(1);
+        self.reset_zap();
+    }
     fn reset_zap(&mut self) {
         self.roll = None;
         self.last_zap = None;
@@ -300,6 +286,8 @@ impl PlaybackUi {
             return false;
         }
         if !self.dial && self.visible && tx.is_hovered("player-island") {
+            self.arm(clock);
+            due(&mut self.idle, clock, tx);
             return false;
         }
         self.cursor_idle = true;
@@ -335,19 +323,18 @@ impl Guide {
         self.playback.ambient = ambient;
         self
     }
-    pub fn fullscreen(&self) -> bool {
+    pub(crate) fn fullscreen(&self) -> bool {
         self.playback.fullscreen()
     }
-    /// The window host also checks window focus and pointer presence.
-    pub fn player_cursor_idle(&self) -> bool {
+    pub(crate) fn player_cursor_idle(&self) -> bool {
         self.playback.cursor_idle
     }
-    pub fn reveal_player_controls(&mut self, clock: f64) {
+    pub(crate) fn reveal_player_controls(&mut self, clock: f64) {
         if self.fullscreen() {
             self.playback.reveal(clock);
         }
     }
-    pub fn toggle_fullscreen(&self) -> bool {
+    pub(crate) fn toggle_fullscreen(&self) -> bool {
         self.playback.state.selected.is_some()
             && self.send_playback(if self.fullscreen() {
                 Command::ExitFullscreen
@@ -355,17 +342,17 @@ impl Guide {
                 Command::Fullscreen
             })
     }
-    pub fn toggle_pause(&self) -> bool {
+    pub(crate) fn toggle_pause(&self) -> bool {
         self.send_playback(match self.playback.state.phase {
             TvPlaybackPhase::Playing => Command::Pause,
             TvPlaybackPhase::Paused(_) => Command::Resume,
             _ => return false,
         })
     }
-    pub fn toggle_mute(&self) -> bool {
+    pub(crate) fn toggle_mute(&self) -> bool {
         self.playback.state.selected.is_some() && self.send_playback(Command::ToggleMute)
     }
-    pub fn set_volume_step(&self, step: f32) -> bool {
+    pub(crate) fn set_volume_step(&self, step: f32) -> bool {
         self.set_volume(self.playback.state.controls.volume + step)
     }
     pub(crate) fn set_volume(&self, volume: f32) -> bool {
@@ -380,7 +367,7 @@ impl Guide {
         if !self.send_playback(command) {
             return false;
         }
-        self.cancel_zap();
+        self.playback.cancel_zap();
         true
     }
     pub(super) fn send_playback(&self, command: Command) -> bool {
@@ -800,7 +787,7 @@ impl Guide {
                         s.playback.copy = if result.is_ok() {
                             DiagnosticCopy::Copied
                         } else {
-                            DiagnosticCopy::Unavailable
+                            DiagnosticCopy::Failed
                         };
                     }
                 });
@@ -808,4 +795,37 @@ impl Guide {
         }
         self.playback.arm(tx.clock());
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn external_stop_cancels_the_queued_and_in_flight_channel_change() {
+    use sparrow_desktop_host::{DesktopPlayback, DesktopScreenWake};
+    let host = DesktopPlayback::new(Arc::new(DesktopScreenWake::default()));
+    let (mut guide, _dir) = super::tests::seeded(Some(Arc::new(host)));
+    guide.prepare_snapshot().unwrap();
+    let channel = guide.screen.families()[0].variants()[0]
+        .channel()
+        .id()
+        .clone();
+    guide.playback.state.selected = Some(TvTuneTarget::new(channel, 1));
+    guide.playback.state.phase = TvPlaybackPhase::Playing;
+    assert!(guide.zap(ChannelDirection::Next, false, 0.));
+    assert!(guide.zap(ChannelDirection::Next, true, 0.1));
+    assert!(guide.playback.zap_running);
+    assert_eq!(guide.playback.zap_keys.len(), 1);
+    assert!(guide.external_playback_intent(Command::Stop));
+    loop {
+        if let Message::Zap(zap) = guide
+            .inbox
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap()
+        {
+            guide.finish_zap(zap);
+            break;
+        }
+    }
+    assert!(!guide.playback.zap_running);
+    assert!(guide.playback.zap_keys.is_empty());
+    assert!(guide.playback.zap_target.is_none());
 }

@@ -122,7 +122,7 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
                 .label(name)
                 .center()
                 .fill(Color::srgb(if focused { ACCENT } else { CELL_ELAPSED }))
-                .press_scale(0.93)
+                .pressable()
                 .on_press(move |s: &mut Guide, tx: &mut Tx| {
                     s.layout.focus_visible = false;
                     s.playback.menu = None;
@@ -130,7 +130,7 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
                 })
                 .child(l.icon(icon, 34., ink));
             if !focused {
-                button = button.hover_fill(Color::srgb(CELL_HOVER));
+                button = button.control_hover();
             }
             button = if c == Control::Restart && !small {
                 button
@@ -248,7 +248,7 @@ impl<'a> Entry<'a> {
             ),
             Control::Restart => ("Restart stream", &RESTART, None),
             Control::Stop => ("Stop", &STOP, None),
-            Control::CopyDiagnostics => (p.copy.label(), &CLIPBOARD, None),
+            Control::CopyDiagnostics => (p.copy.label("Diagnostics copied"), &CLIPBOARD, None),
             _ => unreachable!("island control in More menu"),
         };
         Self {
@@ -269,12 +269,12 @@ impl<'a> Entry<'a> {
             .px(l.px(16.))
             .gap(l.px(14.))
             .radius(l.px(12.))
-            .press_scale(0.98)
+            .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(index, true, tx));
         item = if focus {
             item.fill(Color::srgb(ACCENT))
         } else {
-            item.hover_fill(Color::srgb(CELL_ELAPSED))
+            item.control_hover()
         };
         if let Some(icon) = self.icon {
             item = item.child(l.icon(icon, 32., ink));
@@ -388,8 +388,10 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
                 } else {
                     "player-next-page"
                 })
+                .label(if previous { "Previous" } else { "Next" })
+                .pressable()
                 .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(i, false, tx))
-                .hover_fill(Color::srgb(CELL_ELAPSED))
+                .control_hover()
                 .child(l.icon(
                     if previous {
                         &icons::CHEVRON_LEFT

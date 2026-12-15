@@ -40,23 +40,36 @@ impl Ambient {
             [x + w - 160., y - 120., 600., 500.],
             [x - 80., y + h - 80., 760., 340.],
         ];
-        for ([x, y, w, h], live) in bounds.into_iter().zip(&self.0) {
+        let curve = Curve::tween(0.45, Easing::EASE_OUT);
+        for (i, ([x, y, w, h], live)) in bounds.into_iter().zip(&self.0).enumerate() {
             let glow = l.rect(x - 200., y - 200., w + 400., h + 400.).clip_fade(
                 l.px(400.),
                 l.px(360.),
                 l.px(400.),
                 l.px(360.),
             );
-            let fill = rune::el().w_full().h_full();
+            let fill = rune::el()
+                .w_full()
+                .h_full()
+                .key(match stage {
+                    Stage::Tuning => "tuning",
+                    Stage::Reconnecting => "reconnecting",
+                    _ => "video",
+                })
+                .transition(rune::Transition::opacity())
+                .transition_motion(curve, curve);
             let fill = match stage {
                 Stage::Tuning => fill.fill(Color::srgb(0x9075cc).alpha(0.35)),
                 Stage::Reconnecting => fill.fill(Color::srgb(0x636974).alpha(0.35)),
-                Stage::Playing | Stage::Paused => {
-                    fill.live_fill(live.smooth_with(Curve::tween(0.45, Easing::EASE_OUT)))
-                }
+                Stage::Playing | Stage::Paused => fill.live_fill(live.smooth_with(curve)),
                 _ => return root,
             };
-            root = root.child(glow.child(fill));
+            root = root.child(
+                glow.key(format!("ambient-{i}"))
+                    .transition(rune::Transition::opacity())
+                    .transition_motion(curve, curve)
+                    .child(fill),
+            );
         }
         root
     }

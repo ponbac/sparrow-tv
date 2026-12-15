@@ -8,9 +8,11 @@ use tokio::{
     net::TcpListener,
 };
 
-fn seeded() -> (Guide, tempfile::TempDir) {
+pub(super) fn seeded(
+    host: Option<Arc<dyn sparrow_guide_session::PlaybackHost>>,
+) -> (Guide, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
-    let catalog = Arc::new(Catalog::new(None));
+    let catalog = Arc::new(Catalog::new(host));
     catalog.start(directory.path().to_owned());
     let worker = catalog.runtime().unwrap();
     let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -75,7 +77,7 @@ fn seeded() -> (Guide, tempfile::TempDir) {
 }
 
 fn open() -> (Runtime<Guide>, tempfile::TempDir) {
-    let (mut guide, directory) = seeded();
+    let (mut guide, directory) = seeded(None);
     let now = guide
         .now
         .with_second(0)
@@ -216,14 +218,14 @@ fn held_enter_does_not_repeat_a_tune_but_held_arrows_move() {
         ScreenFocus::Board(NowFocus::Channel(1))
     );
     key(&mut rt, Key::Enter);
-    let first = rt.state.tune_revision;
+    let first = rt.state.playback.tune_revision;
     assert!(first > 0);
     rt.repeat_key(KeyEvent {
         key: Key::Enter,
         mods: Mods::NONE,
     });
     rt.frame(0.);
-    assert_eq!(rt.state.tune_revision, first);
+    assert_eq!(rt.state.playback.tune_revision, first);
 }
 
 mod player {
@@ -552,20 +554,20 @@ mod timeline {
         rt.pointer_up(x - 80., y);
         rt.frame(0.);
         assert!(start(&rt) > before);
-        assert_eq!(rt.state.tune_revision, 0);
+        assert_eq!(rt.state.playback.tune_revision, 0);
         rt.settle_all();
         click(&mut rt, "programme-0-1");
         assert_eq!(
             rt.state.screen.focus(),
             ScreenFocus::TimelineBoard(TimelineFocus::Programme { family: 0, cell: 1 })
         );
-        assert_eq!(rt.state.tune_revision, 1);
+        assert_eq!(rt.state.playback.tune_revision, 1);
         click(&mut rt, "timeline-channel-1");
         assert_eq!(
             rt.state.screen.focus(),
             ScreenFocus::TimelineBoard(TimelineFocus::Channel(1))
         );
-        assert_eq!(rt.state.tune_revision, 2);
+        assert_eq!(rt.state.playback.tune_revision, 2);
     }
 
     #[test]
@@ -629,7 +631,7 @@ mod timeline {
         assert!(rt.presented("programme-0-3").unwrap().0[0] < x);
         assert_eq!(rt.present_view_commits(), commits);
         key(&mut rt, Key::Enter);
-        assert_eq!(rt.state.tune_revision, 1);
+        assert_eq!(rt.state.playback.tune_revision, 1);
     }
 
     #[test]
@@ -1006,7 +1008,7 @@ fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
     assert!(rt.complete_copy(write.id().unwrap(), Ok(())));
     rt.frame(0.);
     assert_eq!(
-        rt.state.source.sheet.as_ref().unwrap().copy.label(),
+        rt.state.source.sheet.as_ref().unwrap().copy.label("Copied"),
         "Copied"
     );
     down(&mut rt, M3u);
@@ -1036,7 +1038,7 @@ fn sources_scroll_and_outside_click_do_not_reach_the_board() {
     rt.pointer_up(90., 405.);
     rt.frame(0.);
     assert!(rt.state.source.sheet.is_none());
-    assert_eq!(rt.state.tune_revision, 0);
+    assert_eq!(rt.state.playback.tune_revision, 0);
 }
 
 #[test]
@@ -1080,7 +1082,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
 
 #[test]
 fn failed_first_page_retries_from_the_loading_screen() {
-    let (mut guide, _dir) = seeded();
+    let (mut guide, _dir) = seeded(None);
     let request = loop {
         let msg = guide.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
         if let Message::Guide(request, _) = msg {
@@ -1204,7 +1206,7 @@ fn pocket_drag_scrolls_without_tuning_and_appearance_survives_resize() {
     rt.pointer_up(x, y - 120.);
     rt.frame(0.);
     assert!(rt.state.screen.scroll_offset() > 0.);
-    assert_eq!(rt.state.tune_revision, 0);
+    assert_eq!(rt.state.playback.tune_revision, 0);
     click(&mut rt, "appearance");
     resize(&mut rt, SIZE);
     assert_eq!(

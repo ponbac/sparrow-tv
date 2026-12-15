@@ -28,7 +28,7 @@ fn motion() -> Curve {
 
 fn button(rect: El, focus: ScreenFocus) -> El {
     rect.role("button")
-        .press_brightness(1.12)
+        .pressable()
         .on_hover_change(|s: &mut Guide, inside, tx| {
             if inside && s.layout.focus_visible {
                 s.layout.focus_visible = false;
@@ -186,7 +186,7 @@ fn channel(mut row: El, s: &Guide, l: Layout, index: usize, focus: Option<Timeli
             .key(format!("timeline-channel-{index}"))
             .label(family.title().to_owned())
             .radius(l.px(8.))
-            .border(1., Color::TRANSPARENT)
+            .border(l.px(1.), Color::TRANSPARENT)
             .hover_border(Color::srgba(HOVER_EDGE)),
         ScreenFocus::TimelineBoard(TimelineFocus::Channel(index)),
     );

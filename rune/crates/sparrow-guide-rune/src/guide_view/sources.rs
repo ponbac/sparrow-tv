@@ -1,21 +1,23 @@
 use super::*;
-use crate::guide_surface::source_flow::{DiagnosticCopy, Sheet, SourceFocus};
+use crate::guide_surface::{
+    DiagnosticCopy,
+    source_flow::{Sheet, SourceFocus},
+};
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, Tx, el};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
 use sparrow_guide_session::UpdatePhase;
 use sparrow_installed_catalog::GuideBackdrop;
 use sparrow_tv_guide::setup::SetupField;
-const CLIPBOARD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>"#;
 const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m20 6-11 11-5-5"/></svg>"#;
 fn copy_icon(copied: bool) -> &'static rune::Pixels {
     use std::sync::LazyLock;
-    fn mask(svg: &[u8]) -> rune::Pixels {
-        icons::mask(svg, 96)
+    static CHECK_ICON: LazyLock<rune::Pixels> = LazyLock::new(|| icons::mask(CHECK, 96));
+    if copied {
+        &CHECK_ICON
+    } else {
+        &playback::CLIPBOARD
     }
-    static COPY_ICON: LazyLock<rune::Pixels> = LazyLock::new(|| mask(CLIPBOARD));
-    static CHECK_ICON: LazyLock<rune::Pixels> = LazyLock::new(|| mask(CHECK));
-    if copied { &CHECK_ICON } else { &COPY_ICON }
 }
 
 const PADDING: f32 = 30.;
@@ -39,7 +41,7 @@ const FIELD_HEIGHT: f32 = 56.;
 const FIELD_LABEL_HEIGHT: f32 = 30.;
 const FIELD_PADDING: f32 = 19.;
 const FOCUSED_FIELD_BORDER: f32 = 3.;
-const ERROR: u32 = 0xff8a75;
+
 #[derive(Clone, Copy)]
 struct SourcePositions {
     diagnostics_height: f32,
@@ -78,8 +80,8 @@ fn target(button: El, focus: SourceFocus) -> El {
     button
         .key(format!("sources-{focus:?}"))
         .role("button")
-        .hover_brightness(1.2)
-        .press_brightness(0.85)
+        .control_hover()
+        .pressable()
         .on_press(move |s: &mut Guide, tx: &mut Tx| {
             s.source_action(focus, false, tx);
         })
@@ -475,7 +477,7 @@ fn diagnostics(
                             ink(sheet.focus == CopyDiagnostics),
                         ))
                         .child(
-                            l.text(sheet.copy.label(), SAIRA, 18., 24., 600.)
+                            l.text(sheet.copy.label("Copied"), SAIRA, 18., 24., 600.)
                                 .color(ink(sheet.focus == CopyDiagnostics)),
                         ),
                     CopyDiagnostics,

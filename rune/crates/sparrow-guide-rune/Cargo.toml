@@ -22,3 +22,6 @@ tokio = { version = "1", features = ["net","io-util"] }
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+sparrow-desktop-host = { path = "../../../crates/sparrow-desktop-host" }

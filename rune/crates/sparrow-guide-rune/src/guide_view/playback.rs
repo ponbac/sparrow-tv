@@ -13,7 +13,7 @@ mod signal_mark;
 mod tune;
 mod zap;
 const TALLY: u32 = 0xff5d5d;
-const ERROR: u32 = 0xff8a75;
+
 const AMBER: u32 = 0xffb45d;
 
 impl Stage {
@@ -73,7 +73,6 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
     let mut picture = l
         .rect(x, y, w, h)
         .key("picture")
-        .fill(Color::srgb(INK))
         .clip_rounded(if full { 0. } else { l.px(8.) })
         .frame_motion(Curve::tween(
             if full { 0.36 } else { 0.3 },
@@ -84,7 +83,7 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
         .as_ref()
         .filter(|_| p.state.pending_zap.is_none())
     {
-        picture = picture.child(
+        picture = picture.fill(Color::srgb(INK)).child(
             el().w_full()
                 .h_full()
                 .pixels_fit(still, SurfaceFit::Fit)
@@ -166,6 +165,7 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station) -> El {
         .key("player-dock")
         .role("button")
         .label("Fullscreen")
+        .pressable()
         .hover_group_pointer()
         .on_press(|s: &mut Guide| {
             s.toggle_fullscreen();
@@ -173,16 +173,13 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station) -> El {
         .child(l.rect(0., 0., w, 5.).fill(stage.color()))
         .child(bar.child(l.icon(&EXPAND, 20., dim)))
 }
-fn mask(data: &[u8]) -> Pixels {
-    icons::mask(data, 192)
-}
 macro_rules! icon {
     ($path:literal) => {
-        LazyLock::new(|| mask(concat!(
+        LazyLock::new(|| icons::mask(concat!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
             $path,
             "</svg>"
-        ).as_bytes()))
+        ).as_bytes(),192))
     };
 }
 static MORE: LazyLock<Pixels> = icon!(r#"<path d="M5 12h.2M12 12h.2M19 12h.2" stroke-width="3"/>"#);
@@ -200,7 +197,7 @@ static RESTART: LazyLock<Pixels> = icon!(r#"<path d="M3 12a9 9 0 1 1 2.64 6.36M3
 static AUDIO: LazyLock<Pixels> =
     icon!(r#"<path d="M3 14v-3a9 9 0 0 1 18 0v3m-18 0v4h5v-6H3zm18 0v4h-5v-6h5z"/>"#);
 static QUALITY: LazyLock<Pixels> = icon!(r#"<path d="M5 19v-4m7 4v-8m7 8V5"/>"#);
-static CLIPBOARD: LazyLock<Pixels> = icon!(
+pub(super) static CLIPBOARD: LazyLock<Pixels> = icon!(
     r#"<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#
 );
 static STOP: LazyLock<Pixels> = icon!(r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#);

@@ -48,17 +48,13 @@ impl Guide {
             .clone();
         self.tune_channel(channel, chip.is_some());
     }
-    pub(super) fn cancel_zap(&mut self) {
-        self.playback.reset_zap();
-        self.tune_revision = self.tune_revision.wrapping_add(1);
-    }
     pub(crate) fn tune_channel(&mut self, channel: ChannelId, prefer: bool) {
         let (Some(activation), Some(generation)) = (self.activation, self.screen.generation())
         else {
             return;
         };
-        self.cancel_zap();
-        let revision = self.tune_revision;
+        self.playback.cancel_zap();
+        let revision = self.playback.tune_revision;
         let Some(query) = self.catalog.playback_query(move |core| {
             let number = core.channel_number(generation, &channel).ok()??;
             let family = core.channel_family(generation, number).ok()??;
@@ -84,7 +80,7 @@ impl Guide {
 
     pub(in super::super) fn finish_tune(&self, tune: Tune) {
         if self.activation != Some(tune.activation)
-            || self.tune_revision != tune.revision
+            || self.playback.tune_revision != tune.revision
             || self.screen.generation() != Some(tune.generation)
         {
             return;
@@ -98,7 +94,7 @@ impl Guide {
             self.catalog.prefer_variant(group, title, quality);
         }
     }
-    pub fn zap(&mut self, direction: ChannelDirection, repeat: bool, clock: f64) -> bool {
+    pub(crate) fn zap(&mut self, direction: ChannelDirection, repeat: bool, clock: f64) -> bool {
         let p = &mut self.playback;
         if p.state.selected.is_none() || p.zap_keys.len() >= MAX_ZAP_KEYS {
             return false;
@@ -137,7 +133,7 @@ impl Guide {
             return;
         };
         self.playback.zap_running = true;
-        let revision = self.tune_revision;
+        let revision = self.playback.tune_revision;
         let zap_revision = self.playback.state.zap_revision;
         self.deliver(async move {
             let target = query.await.ok().flatten().flatten();
@@ -151,7 +147,7 @@ impl Guide {
         });
     }
     pub(in super::super) fn finish_zap(&mut self, zap: Zap) {
-        if zap.revision != self.tune_revision
+        if zap.revision != self.playback.tune_revision
             || zap.zap_revision != self.playback.state.zap_revision
         {
             return;
@@ -160,7 +156,7 @@ impl Guide {
         if self.activation != Some(zap.activation)
             || self.screen.generation() != Some(zap.generation)
         {
-            self.cancel_zap();
+            self.playback.cancel_zap();
             return;
         }
         if let Some(target) = zap.target

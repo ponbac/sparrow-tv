@@ -15,11 +15,11 @@ fn control(rect: El, target: LaneFocus, focused: bool) -> El {
         .on_press(move |s: &mut Guide, tx: &mut Tx| {
             s.activate_control(ScreenFocus::GroupLane(target), tx);
         })
-        .press_fill(Color::srgb(WASH));
+        .pressable();
     if focused {
         rect.fill(Color::srgb(ACCENT))
     } else {
-        rect.hover_fill(Color::srgb(CELL_HOVER))
+        rect.control_hover()
     }
 }
 
@@ -131,13 +131,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let target = i.checked_sub(1).map_or(LaneFocus::All, LaneFocus::Group);
         let selected = screen.selected_lane() == target;
         let active = focused(target);
-        let label = group.map_or("All", |g| {
-            if g.name().is_empty() {
-                "Ungrouped"
-            } else {
-                g.name()
-            }
-        });
+        let label = group.map_or("All", |g| group_name(g.name()));
         let mut pill = control(
             el().key(format!("lane-{i}"))
                 .h(l.px(50.))

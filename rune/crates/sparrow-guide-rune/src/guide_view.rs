@@ -55,6 +55,29 @@ pub const SAIRA_NOTICE: &str = "Sparrow Guide 84";
 pub const SAIRA_CLOCK: &str = "Sparrow Guide 100";
 pub const SAIRA_NUMBER: &str = "Sparrow Guide 110";
 
+fn group_name(source_name: &str) -> &str {
+    if source_name.is_empty() {
+        "Ungrouped"
+    } else {
+        source_name
+    }
+}
+
+const ERROR: u32 = 0xff8a75;
+
+trait ControlStyle {
+    fn pressable(self) -> Self;
+    fn control_hover(self) -> Self;
+}
+impl ControlStyle for El {
+    fn pressable(self) -> Self {
+        self.press_brightness(0.94)
+    }
+    fn control_hover(self) -> Self {
+        self.hover_fill(rune::Color::srgb(CELL_HOVER))
+    }
+}
+
 fn programme_title(programme: &GuideProgramme) -> String {
     if programme.title_truncated() {
         format!("{}…", programme.title())

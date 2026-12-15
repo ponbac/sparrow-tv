@@ -63,12 +63,9 @@ pub(super) fn track(
                 .clip_rounded(l.px(8.)),
             ScreenFocus::TimelineBoard(target),
         );
-        tile = if placement.cut_at_start {
-            tile.hover_brightness(1.16)
-        } else {
-            tile.border(1., Color::TRANSPARENT)
-                .hover_border(Color::srgba(HOVER_EDGE))
-        };
+        tile = tile
+            .border(l.px(1.), Color::TRANSPARENT)
+            .hover_border(Color::srgba(HOVER_EDGE));
         let fill = |color| {
             let rect = l.rect(0., 0., w, h);
             if placement.cut_at_start {

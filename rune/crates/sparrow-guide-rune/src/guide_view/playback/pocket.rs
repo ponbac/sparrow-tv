@@ -51,6 +51,7 @@ pub(super) fn render(mut root: El, s: &Guide, station: &Station) -> El {
         .key("player-dock")
         .role("button")
         .label("Fullscreen")
+        .pressable()
         .on_press(|s: &mut Guide| {
             s.toggle_fullscreen();
         })
@@ -233,8 +234,8 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
                 let selected = p.shown().is_some_and(|target| target.channel == id);
                 chips = chips.child(
                     board::quality_chip(l, v.quality(), selected, false, false, false)
-                        .hover_fill(Color::srgb(WASH))
-                        .press_scale(0.94)
+                        .control_hover()
+                        .pressable()
                         .on_press(move |s: &mut Guide| s.tune_channel(id.clone(), true)),
                 );
             }
@@ -299,7 +300,7 @@ fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
             .size(l.px(size), l.px(size))
             .radius(l.px(size / 2.))
             .center()
-            .press_scale(0.93)
+            .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| {
                 s.layout.focus_visible = false;
                 s.activate_player(control, tx);
@@ -312,9 +313,7 @@ fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
         if active {
             b = b.fill(Color::srgb(ACCENT));
         } else {
-            b = b
-                .fill(l.surface(CELL_ELAPSED))
-                .hover_fill(Color::srgb(CELL_HOVER));
+            b = b.fill(l.surface(CELL_ELAPSED)).control_hover();
         }
         b
     };

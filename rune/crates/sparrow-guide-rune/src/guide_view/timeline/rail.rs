@@ -27,11 +27,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let target = i.checked_sub(1).map_or(LaneFocus::All, LaneFocus::Group);
         let selected = s.screen.selected_lane() == target;
         let focused = focus == ScreenFocus::GroupLane(target);
-        let name = match group.map(|g| g.name()) {
-            None => "All",
-            Some("") => "Ungrouped",
-            Some(name) => name,
-        };
+        let name = group.map_or("All", |g| group_name(g.name()));
         let mut row = el().w_full().h(l.px(PITCH));
         let rect = || {
             l.rect(INSET, 0., WIDTH - 2. * INSET, HEIGHT)
@@ -56,7 +52,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         } else if selected {
             (l.guide_text(), l.secondary(DIM))
         } else {
-            pill = pill.hover(Color::srgb(CELL_HOVER));
+            pill = pill.control_hover();
             (l.secondary(DIM), l.secondary(MUTE))
         };
         pill = pill.child(

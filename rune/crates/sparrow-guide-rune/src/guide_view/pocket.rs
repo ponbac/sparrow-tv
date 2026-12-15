@@ -60,8 +60,8 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
                 Color::srgba(0)
             },
         )
-        .hover_fill(Color::srgb(CELL_HOVER))
-        .press_fill(Color::srgb(WASH))
+        .control_hover()
+        .pressable()
         .on_press(move |s: &mut Guide, tx: &mut Tx| s.activate_control(search, tx))
         .child(l.icon(&icons::SEARCH, 24., dim))
         .child(
@@ -105,7 +105,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
             .size(l.px(TOOLBAR_HEIGHT), l.px(TOOLBAR_HEIGHT))
             .radius(l.px(29.))
             .center()
-            .press_scale(0.94)
+            .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| {
                 s.activate_control(target, tx);
                 if appearance && let Some(sheet) = &mut s.source.sheet {
@@ -116,9 +116,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
         if active {
             button = button.fill(Color::srgb(ACCENT));
         } else {
-            button = button
-                .fill(l.surface(CELL_ELAPSED))
-                .hover_fill(Color::srgb(CELL_HOVER));
+            button = button.fill(l.surface(CELL_ELAPSED)).control_hover();
         }
         if target == sources && !appearance && s.update.shows_indicator() {
             button = button.child(
@@ -172,7 +170,7 @@ pub(super) fn hours(s: &Guide, l: Layout, focus: usize) -> El {
             .h(l.px(50.))
             .center()
             .radius(l.px(25.))
-            .press_scale(0.96)
+            .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| s.choose_hour(hour, tx))
             .child(
                 l.text(hour_label(hour), SAIRA, font, 28., 600.)
@@ -186,7 +184,7 @@ pub(super) fn hours(s: &Guide, l: Layout, focus: usize) -> El {
             chip.fill(Color::srgb(ACCENT))
         } else {
             chip.fill(l.surface(if selected { WASH } else { CELL }))
-                .hover_fill(Color::srgb(CELL_HOVER))
+                .control_hover()
         };
         lane = lane.child(chip);
     }

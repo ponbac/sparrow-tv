@@ -24,7 +24,7 @@ pub(crate) struct IconImage {
 }
 
 impl IconImage {
-    fn new(decoded: DecodedChannelIcon) -> Option<Self> {
+    fn new(decoded: DecodedChannelIcon) -> Self {
         let source = decoded.source_dimensions();
         let (w, h, mut rgba) = decoded.into_bgra();
         let tint = channel_icons::dominant_hue(&rgba);
@@ -32,12 +32,12 @@ impl IconImage {
             pixel.swap(0, 2);
         }
         let bytes = rgba.capacity() + rgba.len();
-        Some(Self {
+        Self {
             tint,
             pixels: Pixels::from_rgba(w, h, rgba),
             bytes,
             source,
-        })
+        }
     }
 
     fn charged(self) -> (Self, usize) {
@@ -113,7 +113,7 @@ impl ChannelIcons {
                 let task = rt.spawn_blocking(move || {
                     let hit = disk
                         .load(&location)
-                        .and_then(|hit| Some((IconImage::new(hit.icon)?, hit.stale)));
+                        .map(|hit| (IconImage::new(hit.icon), hit.stale));
                     sender.send(Message::Icon(Completion::Disk(id, hit)));
                 });
                 self.requests.insert(id, AbortOnDrop(task.abort_handle()));
@@ -130,7 +130,12 @@ impl ChannelIcons {
             let sender = sender.clone();
             let disk = catalog.icon_cache();
             let task = rt.spawn(async move {
-                let image = channel_icons::load(IconImage::new, disk, request.location()).await;
+                let image = channel_icons::load(
+                    |icon| Some(IconImage::new(icon)),
+                    disk,
+                    request.location(),
+                )
+                .await;
                 sender.send(Message::Icon(Completion::Network(id, image)));
             });
             self.requests.insert(id, AbortOnDrop(task.abort_handle()));

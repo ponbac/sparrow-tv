@@ -1,7 +1,8 @@
 use super::*;
 const INNER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M15.5 7.5a8 8 0 0 0 0 9m17-9a8 8 0 0 1 0 9" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>"#;
 const OUTER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"><path d="M9 3.5a14 14 0 0 0 0 17m30-17a14 14 0 0 1 0 17" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>"#;
-static ARCS: LazyLock<[Pixels; 2]> = LazyLock::new(|| [mask(INNER), mask(OUTER)]);
+static ARCS: LazyLock<[Pixels; 2]> =
+    LazyLock::new(|| [icons::mask(INNER, 192), icons::mask(OUTER, 192)]);
 pub(super) fn dot(l: Layout, color: Color) -> El {
     el().size(l.px(14.), l.px(14.)).radius(l.px(7.)).fill(color)
 }
