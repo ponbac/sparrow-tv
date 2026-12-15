@@ -201,7 +201,6 @@ impl Guide {
                 tx.set_cursor(None);
             }
         })
-        .on_visibility(|s, visible, _| s.catalog.set_active(HOST, visible))
     }
 
     fn observe(&mut self) {
