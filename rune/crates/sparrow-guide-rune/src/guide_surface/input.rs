@@ -5,7 +5,7 @@ use sparrow_tv_guide::{
     now_focus::{Direction, NowFocus},
 };
 impl Guide {
-    pub(super) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+    pub(crate) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.activation.is_none() || self.desktop.fullscreen {
             return false;
         }
@@ -18,6 +18,13 @@ impl Guide {
         let key = match event.key {
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
             Key::Escape if !tx.key_repeat() => {
+                if self.screen.group_chooser().is_some() {
+                    self.choose(
+                        sparrow_tv_guide::group_chooser::GroupChooserIntent::Close,
+                        tx,
+                    );
+                    return true;
+                }
                 if self.screen.focus() != ScreenFocus::Toolbar(ToolbarFocus::Search) {
                     return false;
                 }
@@ -42,31 +49,32 @@ impl Guide {
     }
 
     pub(crate) fn click(&mut self, focus: NowFocus, tx: &mut Tx) {
-        self.click_screen(ScreenFocus::Board(focus), tx);
-    }
-
-    pub(crate) fn click_screen(&mut self, focus: ScreenFocus, tx: &mut Tx) {
-        if self.activation.is_some() && self.screen.set_focus(focus) {
-            self.layout.focus_visible = false;
-            self.press(ScreenKey::Activate, tx);
-        }
+        self.activate_control(ScreenFocus::Board(focus), tx);
     }
 
     pub(super) fn press(&mut self, key: ScreenKey, tx: &mut Tx) {
-        if key == ScreenKey::Activate
-            && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Search)
-        {
-            self.open_search(tx);
-            return;
-        }
         self.rollover = None;
         self.icons.navigate();
-        if key != ScreenKey::Activate || !matches!(self.screen.focus(), ScreenFocus::Toolbar(_)) {
-            let now = chrono::DateTime::<chrono::Local>::from(tx.wall_time());
-            let action = self.screen.press(key, now.to_utc(), *now.offset());
-            if key == ScreenKey::Activate && matches!(action, ScreenAction::Unavailable) {
-                self.tune();
+        let previous = (self.screen.mode(), self.screen.selected_lane());
+        let now = chrono::DateTime::<chrono::Local>::from(tx.wall_time());
+        let action = self.screen.press(key, now.to_utc(), *now.offset());
+        self.band.slide.change(previous, &self.screen, tx);
+        if key == ScreenKey::Activate && action == ScreenAction::Unavailable {
+            match self.screen.focus() {
+                ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => self.tune(),
+                ScreenFocus::Toolbar(ToolbarFocus::Search)=>self.open_search(tx),
+                ScreenFocus::Toolbar(target) => {
+                    tx.dispatch_action(crate::guide_view::band::toolbar_action(target))
+                }
+                _ => {}
             }
+        }
+        self.group_action(action, tx);
+        if self.screen.group_chooser().is_none()
+            && let ScreenFocus::GroupLane(lane) = self.screen.focus()
+            && let Some(i) = crate::guide_view::lane::index(lane)
+        {
+            tx.scroll_into_view(format!("lane-{i}"));
         }
         self.sync(tx.clock());
     }

@@ -495,7 +495,7 @@ fn retry_button(l: Layout, [x, y, w, h]: [f32; 4], focused: bool) -> El {
             } else {
                 ScreenFocus::Board(NowFocus::Retry)
             };
-            s.click_screen(target, tx)
+            s.activate_control(target, tx)
         })
 }
 

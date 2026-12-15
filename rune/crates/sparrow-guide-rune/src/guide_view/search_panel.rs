@@ -4,7 +4,7 @@ use super::{
     board::quality_chip,
     channel_icon::{Plate, plate},
     clock_time, icons,
-    layout::{BAND_TOP, GUTTER, POCKET_GUTTER, RowScroll},
+    layout::{BAND_TOP, POCKET_GUTTER, RowScroll},
     programme_title,
 };
 use crate::Guide;
@@ -21,8 +21,6 @@ const TOOLBAR_HEIGHT: f32 = 58.;
 const RESULT_TITLE: &str = "Sparrow Guide 84";
 const DESK_TITLE: &str = "Sparrow Guide 76";
 
-// The toolbar's Sources control, tabular clock, and gaps.
-pub(super) const INLINE_TRAILING_WIDTH: f32 = 259.4;
 const INLINE_TEXT_LEFT: f32 = 54.;
 const INLINE_CLEAR_INSET: f32 = 50.;
 const INLINE_POPUP_Y: f32 = BAND_TOP + TOOLBAR_HEIGHT + 14.;
@@ -571,49 +569,22 @@ fn inline_row(s: &Guide, l: Layout, base: El, item: &InlineRow<'_>) -> El {
         .child(detail(l, &extra, focused, 336.))
 }
 
-fn inline_bounds(l: Layout, docked: bool) -> (f32, f32, f32) {
+fn inline_bounds(l: Layout, s: &Guide) -> (f32, f32, f32) {
     if l.compact_pocket() {
         let w = l.width - 2. * POCKET_GUTTER;
         return (POCKET_GUTTER, (w - 302.).max(150.).min(w), w);
     }
-    let left = if docked {
-        l.dock_preview_x()
-    } else {
-        GUTTER + l.m.dock[2] * 21. / 40. + 44.
-    };
-    let w = l.width - GUTTER - left - INLINE_TRAILING_WIDTH;
+    let (left,panel) = super::band::panel_bounds(l,s.marker.is_some()); let w = panel - super::band::INLINE_TRAILING_WIDTH - if super::band::fits_update(s) && s.update().shows_indicator(){super::band::UPDATE_PILL_RESERVED}else{0.};
     (left, w, w)
 }
 
 pub(crate) fn render(s: &Guide) -> El {
     let l = s.layout.region(s.layout.m.sheet);
     let flow = &s.search.flow;
-    let (x, width, popup) = inline_bounds(l, s.marker.is_some());
+    let (x, width, popup) = inline_bounds(l,s);
     let rect = l.rect(x, BAND_TOP, width, TOOLBAR_HEIGHT);
     let view = flow.state().view();
-    if view == SearchView::Closed {
-        use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
-        let focused = l.shown_focus(s.screen.focus()) == ScreenFocus::Toolbar(ToolbarFocus::Search);
-        return l.place(
-            rect.key("search-open")
-                .border(l.px(if focused { 3. } else { 0. }), Color::srgb(ACCENT))
-                .radius(l.px(29.))
-                .fill(Color::srgb(CELL))
-                .hover_fill(Color::srgb(CELL_HOVER))
-                .on_press(Guide::open_search)
-                .child(
-                    l.icon(&icons::SEARCH, 22., Color::srgba(DIM))
-                        .absolute(l.px(20.), l.px(18.)),
-                )
-                .child(
-                    l.text("Search channels and programmes", SAIRA, 20., 28., 400.)
-                        .color(Color::srgba(DIM))
-                        .absolute(l.px(54.), l.px(15.))
-                        .w(l.px((width - 70.).max(0.)))
-                        .truncate(),
-                ),
-        );
-    }
+    if view == SearchView::Closed {return el();}
     let mut overlay = l
         .rect(0., 0., l.width, l.height)
         .key("search-overlay")

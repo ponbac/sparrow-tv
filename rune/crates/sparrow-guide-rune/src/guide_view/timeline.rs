@@ -38,7 +38,7 @@ fn button(rect: El, focus: ScreenFocus) -> El {
                 tx.live_only();
             }
         })
-        .on_press(move |s: &mut Guide, tx: &mut Tx| s.click_screen(focus, tx))
+        .on_press(move |s: &mut Guide, tx: &mut Tx| s.activate_control(focus, tx))
 }
 
 pub(super) fn render(s: &Guide, axis: Timeline) -> El {

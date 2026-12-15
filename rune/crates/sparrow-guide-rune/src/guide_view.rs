@@ -1,9 +1,12 @@
+mod arrival;
 mod backdrop;
-mod band;
+pub(crate) mod band;
 pub mod board;
 pub mod channel_icon;
+pub(crate) mod group_slide;
+mod groups;
 pub mod icons;
-mod lane;
+pub(crate) mod lane;
 pub mod layout;
 pub mod minute;
 mod playback;
@@ -14,6 +17,7 @@ mod setup;
 mod sources;
 pub(crate) mod timeline;
 mod text_field;
+mod sources_mark;
 
 use crate::Guide;
 use chrono::{DateTime, Local, Utc};
@@ -62,9 +66,10 @@ pub(super) fn clock_time(instant: DateTime<Utc>) -> String {
     instant.with_timezone(&Local).format("%H:%M").to_string()
 }
 
-pub(crate) fn view(s: &Guide, _cx: &mut Cx<Guide>) -> El {
+pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     let l = s.layout;
-    let mut root = backdrop::render(l)
+    let still = cx.is_reduced_motion() || s.screen.group_chooser().is_some();
+    let mut root = backdrop::render(s, l, still)
         .key("guide")
         .w_full()
         .h_full()
@@ -72,18 +77,49 @@ pub(crate) fn view(s: &Guide, _cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
-    if s.fullscreen() {
-        root = root.on_pointer_move_any(|_, tx| {
-            tx.set_cursor(None);
-            tx.live_only();
-        });
+    if !s.band.presented
+        && s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
+    {
+        return root.child(arrival::loading(s, l));
+    }
+    let g = l.region(l.m.guide);
+    let mut content = rune::el().w_full().h_full();
+    if !g.compact_pocket() {
+        content = content.child(g.place(band::render(s, g, still)));
     }
     if s.marker.is_some() {
-        root = root.child(playback::picture(l, &s.picture));
+        content = content.child(playback::picture(l, &s.picture));
     }
-    let content = match s.screen.timeline() {
-        Some(axis) => timeline::render(s, axis),
-        None => board::render(s),
+    let board = match s.screen.timeline(){Some(axis)=>timeline::render(s,axis),None=>board::render(s)};
+    let board = if s.screen.families().is_empty() {
+        board
+    } else {
+        s.band.slide.board(board)
     };
-    root.child(l.region(l.m.guide).place(content)).child(search_panel::render(s))
+    let board = rune::el()
+        .key("board-arrival")
+        .w_full()
+        .h_full()
+        .child(board);
+    content = content
+        .child(g.place(arrival::Section::Lane.enter(lane::render(s, g).key("group-lane"))))
+        .child(g.place(arrival::Section::Board.enter(board)));
+    if s.screen.group_chooser().is_some() {
+        let sheet = l.region(l.m.sheet);
+        root = root
+            .child(content.inert())
+            .child(sheet.place(groups::render(s, sheet)));
+    } else {
+        root = root.child(content);
+    }
+    if s.band.error.is_some() {
+        root = root.child(
+            l.rect(0., l.height - 88., l.width, 64.).center().child(
+                l.text("Couldn’t save channel groups.", SAIRA, 22., 32., 600.)
+                    .fill(rune::Color::srgb(PANEL))
+                    .px(l.px(18.)),
+            ),
+        );
+    }
+    root.child(search_panel::render(s))
 }
