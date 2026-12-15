@@ -36,7 +36,11 @@ impl Guide {
     }
 
     pub(crate) fn click(&mut self, focus: NowFocus, tx: &mut Tx) {
-        if self.activation.is_some() && self.screen.set_focus(ScreenFocus::Board(focus)) {
+        self.click_screen(ScreenFocus::Board(focus), tx);
+    }
+
+    pub(crate) fn click_screen(&mut self, focus: ScreenFocus, tx: &mut Tx) {
+        if self.activation.is_some() && self.screen.set_focus(focus) {
             self.layout.focus_visible = false;
             self.press(ScreenKey::Activate, tx);
         }
@@ -45,7 +49,7 @@ impl Guide {
     pub(super) fn press(&mut self, key: ScreenKey, tx: &mut Tx) {
         self.rollover = None;
         self.icons.navigate();
-        if key != ScreenKey::Activate || matches!(self.screen.focus(), ScreenFocus::Board(_)) {
+        if key != ScreenKey::Activate || !matches!(self.screen.focus(), ScreenFocus::Toolbar(_)) {
             let now = chrono::DateTime::<chrono::Local>::from(tx.wall_time());
             let action = self.screen.press(key, now.to_utc(), *now.offset());
             if key == ScreenKey::Activate && matches!(action, ScreenAction::Unavailable) {
@@ -56,7 +60,34 @@ impl Guide {
     }
 
     pub(crate) fn wheel(&mut self, dy: f32, tx: &mut Tx) -> bool {
-        if self.activation.is_none() || !self.screen.scroll_by(-dy / self.layout.unit) {
+        self.scroll_board(0., dy, false, tx)
+    }
+
+    pub(crate) fn scroll_board(&mut self, dx: f32, dy: f32, notch: bool, tx: &mut Tx) -> bool {
+        if self.activation.is_none() {
+            return false;
+        }
+        let mut moved = dy != 0. && self.screen.scroll_by(-dy / self.layout.unit);
+        if dx != 0.
+            && let Some(axis) = self.screen.timeline()
+        {
+            let track =
+                crate::guide_view::timeline::track_width(self.layout.region(self.layout.m.guide));
+            let fraction = -dx / self.layout.px(track);
+            if notch {
+                self.wheel_pan += fraction * 4.;
+                let steps = self.wheel_pan.trunc();
+                self.wheel_pan -= steps;
+                moved |= self.screen.pan_timeline(steps as i64);
+            } else {
+                let span = (axis.ends_at() - axis.starts_at()).num_milliseconds();
+                let millis = f64::from(fraction) * span as f64;
+                moved |= self
+                    .screen
+                    .pan_timeline_by(chrono::TimeDelta::milliseconds(millis.round() as i64));
+            }
+        }
+        if !moved {
             return false;
         }
         self.layout.focus_visible = false;

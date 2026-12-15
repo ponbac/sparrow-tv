@@ -19,7 +19,7 @@ const LINE_GAP: f32 = 4.;
 const QUALITY_CHIP_WIDTH: f32 = 48.;
 const QUALITY_CHIP_HEIGHT: f32 = 28.;
 const QUALITY_CHIP_GAP: f32 = 4.;
-const QUALITY_CHIP_PITCH: f32 = QUALITY_CHIP_WIDTH + QUALITY_CHIP_GAP;
+pub(super) const QUALITY_CHIP_PITCH: f32 = QUALITY_CHIP_WIDTH + QUALITY_CHIP_GAP;
 /// Where a card's or row's Quality Variant chips sit, from its top right corner.
 const QUALITY_TAGS_TOP: f32 = 10.;
 const QUALITY_TAGS_RIGHT: f32 = 18.;
@@ -110,9 +110,6 @@ pub(crate) fn render(s: &Guide) -> El {
         _ => None,
     };
     let retry = focus == Some(NowFocus::Retry);
-    if let Some(notice) = screen.notice() {
-        board = board.child(panel(l, w, notice, retry));
-    }
     for i in screen.visible_families(1) {
         let [x, y, cw, ch] = card_bounds(l, i, screen.scroll_offset());
         let rect = l
@@ -126,6 +123,16 @@ pub(crate) fn render(s: &Guide) -> El {
             rect,
             focus.filter(|target| target.family() == Some(i)),
         ));
+    }
+    finish(board, s, w, h, retry)
+}
+
+pub(super) fn finish(mut board: El, s: &Guide, w: f32, h: f32, retry: bool) -> El {
+    let l = s.layout.region(s.layout.m.guide);
+    let screen = &s.screen;
+    if let Some(notice) = screen.notice() {
+        let top = l.m.board.board(screen.mode()).row_top;
+        board = board.child(panel(l, w, top, notice, retry));
     }
     if !l.translucent {
         board = board.child(
@@ -426,7 +433,7 @@ pub(super) fn quality_chip(
     tag.child(layout.text(label, SAIRA, 16., 16., 700.).color(ink))
 }
 
-fn panel(l: Layout, width: f32, notice: ScreenNotice, focused: bool) -> El {
+fn panel(l: Layout, width: f32, top: f32, notice: ScreenNotice, focused: bool) -> El {
     use ScreenNotice::*;
     let (title, detail) = match notice {
         Loading => ("Opening the guide", "Loading channels and programme times."),
@@ -455,7 +462,7 @@ fn panel(l: Layout, width: f32, notice: ScreenNotice, focused: bool) -> El {
         (NOTICE_HEIGHT - NOTICE_COPY_HEIGHT) / 2.
     };
     let mut panel = l
-        .rect(0., l.m.board.now.row_top, width, NOTICE_HEIGHT)
+        .rect(0., top, width, NOTICE_HEIGHT)
         .child(l.rect(0., y, width, 47.2).center().child(l.text(
             title,
             SAIRA_NOTICE,
@@ -482,7 +489,14 @@ fn panel(l: Layout, width: f32, notice: ScreenNotice, focused: bool) -> El {
 fn retry_button(l: Layout, [x, y, w, h]: [f32; 4], focused: bool) -> El {
     action(l, l.rect(x, y, w, h), "Try again", focused)
         .key("retry")
-        .on_press(|s: &mut Guide, tx: &mut Tx| s.click(NowFocus::Retry, tx))
+        .on_press(|s: &mut Guide, tx: &mut Tx| {
+            let target = if s.screen.timeline().is_some() {
+                ScreenFocus::TimelineBoard(sparrow_tv_guide::timeline_focus::TimelineFocus::Retry)
+            } else {
+                ScreenFocus::Board(NowFocus::Retry)
+            };
+            s.click_screen(target, tx)
+        })
 }
 
 fn action(l: Layout, rect: El, label: &str, focused: bool) -> El {
