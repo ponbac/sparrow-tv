@@ -768,6 +768,7 @@ fn search_desk_scroll_and_scrim_leave_the_board_in_place() {
 fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
     use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus, SearchView};
     let (mut rt, _dir) = open();
+    rt.enable_key_warnings();
     rt.key(KeyEvent {
         key: Key::Command('f'),
         mods: Mods {
@@ -780,6 +781,8 @@ fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
     rt.paste("Channel");
     rt.frame(0.);
     assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Loading);
+    let warnings = rt.key_warnings().unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
     rt.settle_all();
     let (x, y) = rt.find("search-Clear").unwrap();
     rt.pointer_down(x, y);

@@ -459,7 +459,7 @@ fn inline_row(s: &Guide, l: Layout, base: El, item: &InlineRow<'_>) -> El {
             )
         }
         InlineRow::Notice(text) => {
-            return base.child(
+            return base.key("search-notice").child(
                 l.text(*text, SAIRA, 18., 24., 400.)
                     .shrink()
                     .truncate()
