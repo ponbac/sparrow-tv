@@ -56,7 +56,7 @@ jobs:
             libmpv-dev \
             libssl-dev \
             libxkbcommon-dev \
-            libxkbcommon-x11-dev \
+            libwayland-dev \
             lld \
             pkg-config
 
@@ -91,18 +91,24 @@ jobs:
             --requested-version "$REQUESTED_VERSION" \
             --github-output "$GITHUB_OUTPUT"
 
+      - name: Install pinned Rune toolchain
+        working-directory: rune
+        run: env -u RUSTUP_TOOLCHAIN rustup show active-toolchain
+
       - name: Set up sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Restore Cargo dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: |
+            .
+            rune
           key: ubuntu-22.04-release-check
           cache-bin: false
 
       - name: Run provider-free deterministic checks
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
           CARGO_INCREMENTAL: "0"
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
@@ -139,7 +145,7 @@ jobs:
             libmpv-dev \
             libssl-dev \
             libxkbcommon-dev \
-            libxkbcommon-x11-dev \
+            libwayland-dev \
             lld \
             mesa-vulkan-drivers \
             patchelf \
@@ -147,12 +153,17 @@ jobs:
             xauth \
             xvfb
 
+      - name: Install pinned Rune toolchain
+        working-directory: rune
+        run: env -u RUSTUP_TOOLCHAIN rustup show active-toolchain
+
       - name: Set up sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Restore Cargo dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: rune -> ../target
           key: ubuntu-22.04-release-appimage
           cache-bin: false
 

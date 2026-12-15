@@ -130,13 +130,15 @@ export interface GradleDependencyLockContractInput {
   readonly appLock: unknown;
 }
 
+export const LINUX_EXECUTABLE_NAME = "sparrow-desktop";
+
 const appImageReleaseContractSchema = z
   .object({
     schemaVersion: z.literal(1),
     architecture: z.literal("x86_64"),
     icon: z
       .object({
-        path: z.string().regex(/^icons\/[A-Za-z0-9._+-]+\.png$/u),
+        path: z.literal(`icons/${LINUX_EXECUTABLE_NAME}.png`),
         width: z.number().int().positive().max(4096),
         height: z.number().int().positive().max(4096),
         sha256: z.string().regex(SHA256),

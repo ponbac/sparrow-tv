@@ -1,7 +1,7 @@
 //! Profile selection and the geometry each profile lays the Guide out with.
 //!
 //! Every component draws in layout units. Television keeps the shipped
-//! 1920-unit canvas. Desktop and Pocket keep the same type and control sizes in
+//! 1920-unit canvas. Pocket layouts keep the same type and control sizes in
 //! units, choose a legible unit size in logical pixels, and let the canvas width
 //! and the band, dock and board geometry follow the window.
 
@@ -13,23 +13,10 @@ use crate::Insets;
 pub use sparrow_guide_session::FormFactor;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DesktopClass {
-    Compact,
-    Regular,
-    Wide,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PocketClass {
     Portrait,
     ShortLandscape,
     Tablet,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Pointer {
-    Coarse,
-    Fine,
 }
 
 /// Where a handheld shows the picture outside fullscreen: on the Watch stage
@@ -44,11 +31,7 @@ pub(crate) enum PocketMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Profile {
     Tv,
-    Desktop(DesktopClass),
-    /// Handhelds, and Desktop windows too small for the Desktop band. Portrait
-    /// and short landscape lay out the compact Pocket list; tablets keep the
-    /// band model inside the safe area.
-    Pocket(PocketClass, Pointer),
+    Pocket(PocketClass),
 }
 
 pub(super) const CANVAS_WIDTH: f32 = 1920.;
@@ -58,10 +41,6 @@ pub(super) const CARD_GAP: f32 = 11.;
 const DOCK_CAPTION: f32 = 44.;
 const DOCK_GAP: f32 = 13.;
 const LANE_HEIGHT: f32 = 78.;
-const DESKTOP_MIN: (f32, f32) = (900., 520.);
-/// A Desktop window has to cross a class edge by this much, in logical pixels,
-/// to change class. Pocket classes follow the viewport directly.
-const HYSTERESIS: f32 = 24.;
 const MIN_CARD_WIDTH: f32 = 560.;
 const MAX_COLUMNS: usize = 6;
 const SHEET_MAX_WIDTH: f32 = 760.;
@@ -93,54 +72,11 @@ const WATCH_LOWER_THIRD: f32 = 190.;
 const WATCH_CONTROLS: f32 = 96.;
 const WATCH_CHANNEL_BAR: f32 = 112.;
 
-impl DesktopClass {
-    /// Window widths, in logical pixels, that select this class.
-    fn widths(self) -> (f32, f32) {
-        match self {
-            Self::Compact => (0., 1280.),
-            Self::Regular => (1280., 1800.),
-            Self::Wide => (1800., f32::INFINITY),
-        }
-    }
-
-    fn for_width(width: f32) -> Self {
-        [Self::Compact, Self::Regular, Self::Wide]
-            .into_iter()
-            .find(|class| width < class.widths().1)
-            .unwrap_or(Self::Wide)
-    }
-}
-
 impl Profile {
-    /// Picks the profile for a viewport in logical pixels, keeping `previous`
-    /// while the viewport stays within the hysteresis margin of its class.
-    pub(crate) fn select(form: FormFactor, viewport: (f32, f32), previous: Option<Self>) -> Self {
-        let (width, height) = viewport;
-        match form {
-            FormFactor::Television => return Self::Tv,
-            FormFactor::Desktop => {
-                let kept = match previous {
-                    Some(Self::Desktop(class)) => Some(class),
-                    _ => None,
-                };
-                let slack = kept.map_or(0., |_| HYSTERESIS);
-                if width >= DESKTOP_MIN.0 - slack && height >= DESKTOP_MIN.1 - slack {
-                    let class = kept
-                        .filter(|class| {
-                            let (low, high) = class.widths();
-                            width >= low - HYSTERESIS && width < high + HYSTERESIS
-                        })
-                        .unwrap_or_else(|| DesktopClass::for_width(width));
-                    return Self::Desktop(class);
-                }
-            }
-            FormFactor::Handheld => {}
+    pub(crate) fn select(form: FormFactor, (width, height): (f32, f32)) -> Self {
+        if form == FormFactor::Television {
+            return Self::Tv;
         }
-        let pointer = if form == FormFactor::Handheld {
-            Pointer::Coarse
-        } else {
-            Pointer::Fine
-        };
         let class = if width > height && (height < 520. || (width <= 1050. && height <= 600.)) {
             PocketClass::ShortLandscape
         } else if width.min(height) >= 600. {
@@ -148,27 +84,15 @@ impl Profile {
         } else {
             PocketClass::Portrait
         };
-        Self::Pocket(class, pointer)
-    }
-
-    pub(crate) fn pointer(self) -> Option<Pointer> {
-        match self {
-            Self::Tv => None,
-            Self::Desktop(_) => Some(Pointer::Fine),
-            Self::Pocket(_, pointer) => Some(pointer),
-        }
+        Self::Pocket(class)
     }
 
     /// Logical pixels per layout unit; Television derives it from the viewport.
     fn unit(self) -> Option<f32> {
         match self {
             Self::Tv => None,
-            Self::Desktop(DesktopClass::Compact) => Some(0.65),
-            Self::Desktop(DesktopClass::Regular) => Some(0.7),
-            Self::Desktop(DesktopClass::Wide) => Some(0.75),
-            Self::Pocket(_, Pointer::Fine) => Some(0.62),
-            Self::Pocket(PocketClass::Tablet, Pointer::Coarse) => Some(0.66),
-            Self::Pocket(_, Pointer::Coarse) => Some(0.6),
+            Self::Pocket(PocketClass::Tablet) => Some(0.66),
+            Self::Pocket(_) => Some(0.6),
         }
     }
 }
@@ -448,17 +372,17 @@ impl Layout {
         // Television's canvas is exactly the shipped width at any viewport.
         let width = match profile {
             Profile::Tv => CANVAS_WIDTH,
-            Profile::Desktop(_) | Profile::Pocket(..) => logical_width / unit,
+            Profile::Pocket(..) => logical_width / unit,
         };
         let height = logical_height / unit;
         let insets = match profile {
             Profile::Pocket(..) => insets,
-            Profile::Tv | Profile::Desktop(_) => Insets::default(),
+            Profile::Tv => Insets::default(),
         };
         let m = match profile {
             Profile::Tv => Metrics::tv(width, height),
-            Profile::Desktop(_) => Metrics::fluid(width, height),
-            Profile::Pocket(class, _) => {
+
+            Profile::Pocket(class) => {
                 let edge = |value: f32| (value / unit).clamp(0., width.max(height));
                 let (left, top) = (edge(insets.left), edge(insets.top));
                 let (right, bottom) = (edge(insets.right), edge(insets.bottom.max(insets.ime)));
@@ -696,15 +620,10 @@ mod tests {
 
     use super::*;
 
-    fn desktop(width: f32, height: f32) -> Layout {
-        let profile = Profile::select(FormFactor::Desktop, (width, height), None);
-        Layout::new(profile, size(px(width), px(height)))
-    }
-
     #[test]
     fn television_keeps_the_shipped_canvas_at_any_size() {
         for (width, height) in [(1920., 1080.), (3840., 2160.), (1280., 720.)] {
-            let profile = Profile::select(FormFactor::Television, (width, height), None);
+            let profile = Profile::select(FormFactor::Television, (width, height));
             assert_eq!(profile, Profile::Tv);
             let layout = Layout::new(profile, size(px(width), px(height)));
             assert_eq!(layout.width, 1920.);
@@ -720,53 +639,20 @@ mod tests {
     }
 
     #[test]
-    fn desktop_classes_follow_the_window_width_with_hysteresis() {
-        let select = |viewport, previous| Profile::select(FormFactor::Desktop, viewport, previous);
-        let compact = Profile::Desktop(DesktopClass::Compact);
-        let regular = Profile::Desktop(DesktopClass::Regular);
-        let wide = Profile::Desktop(DesktopClass::Wide);
-        assert_eq!(select((900., 600.), None), compact);
-        assert_eq!(select((950., 1060.), None), compact);
-        assert_eq!(select((1440., 900.), None), regular);
-        assert_eq!(select((1920., 1080.), None), wide);
-        assert_eq!(select((3440., 1440.), None), wide);
-
-        assert_eq!(select((1290., 800.), Some(compact)), compact);
-        assert_eq!(select((1310., 800.), Some(compact)), regular);
-        assert_eq!(select((1790., 800.), Some(wide)), wide);
-        assert_eq!(select((1770., 800.), Some(wide)), regular);
-        assert_eq!(select((1270., 800.), Some(regular)), regular);
-        assert_eq!(select((1250., 800.), Some(regular)), compact);
-        assert_eq!(select((890., 510.), Some(compact)), compact);
-        assert_eq!(
-            select((890., 510.), None),
-            Profile::Pocket(PocketClass::ShortLandscape, Pointer::Fine)
-        );
-    }
-
-    #[test]
-    fn small_desktop_windows_and_handhelds_select_a_pocket_class() {
+    fn handhelds_select_a_pocket_class() {
         let select = Profile::select;
         assert_eq!(
-            select(FormFactor::Desktop, (1920., 500.), None),
-            Profile::Pocket(PocketClass::ShortLandscape, Pointer::Fine)
+            select(FormFactor::Handheld, (412., 915.)),
+            Profile::Pocket(PocketClass::Portrait)
         );
         assert_eq!(
-            select(FormFactor::Desktop, (800., 1000.), None),
-            Profile::Pocket(PocketClass::Tablet, Pointer::Fine)
-        );
-        assert_eq!(
-            select(FormFactor::Handheld, (412., 915.), None),
-            Profile::Pocket(PocketClass::Portrait, Pointer::Coarse)
-        );
-        assert_eq!(
-            select(FormFactor::Handheld, (915., 412.), None),
-            Profile::Pocket(PocketClass::ShortLandscape, Pointer::Coarse)
+            select(FormFactor::Handheld, (915., 412.)),
+            Profile::Pocket(PocketClass::ShortLandscape)
         );
     }
 
     fn handheld(width: f32, height: f32, insets: Insets, mode: PocketMode) -> Layout {
-        let profile = Profile::select(FormFactor::Handheld, (width, height), None);
+        let profile = Profile::select(FormFactor::Handheld, (width, height));
         Layout::placed(profile, size(px(width), px(height)), insets, mode)
     }
 
@@ -799,19 +685,14 @@ mod tests {
             left: 20.,
             ime: 300.,
         };
-        for (profile, width, height) in [
-            (Profile::Tv, 1920., 1080.),
-            (Profile::Desktop(DesktopClass::Regular), 1440., 900.),
-        ] {
-            let viewport = size(px(width), px(height));
-            let placed = Layout::placed(profile, viewport, insets, PocketMode::Watch);
-            let plain = Layout::new(profile, viewport);
-            assert_eq!(placed.m, plain.m);
-            assert_eq!(placed.insets, Insets::default());
-            assert_eq!(placed.m.guide, [0., 0., placed.width, placed.height]);
-            assert_eq!(placed.m.sheet, placed.m.guide);
-            assert_eq!(placed.sheet_width(), (placed.width * 0.36).min(760.));
-        }
+        let viewport = size(px(1920.), px(1080.));
+        let placed = Layout::placed(Profile::Tv, viewport, insets, PocketMode::Watch);
+        let plain = Layout::new(Profile::Tv, viewport);
+        assert_eq!(placed.m, plain.m);
+        assert_eq!(placed.insets, Insets::default());
+        assert_eq!(placed.m.guide, [0., 0., placed.width, placed.height]);
+        assert_eq!(placed.m.sheet, placed.m.guide);
+        assert_eq!(placed.sheet_width(), (placed.width * 0.36).min(760.));
     }
 
     #[test]
@@ -971,27 +852,5 @@ mod tests {
         scroll.advance(3.);
         scroll.reveal(10, 0, Some(5));
         assert_eq!(scroll.first(), 3);
-    }
-
-    #[test]
-    fn desktop_columns_and_dock_scale_with_the_window() {
-        for ((width, height), columns, dock_px) in [
-            ((900., 600.), 2, 301.6),
-            ((1440., 900.), 3, 481.6),
-            ((1920., 1080.), 4, 576.),
-            ((3440., 1440.), 6, 576.),
-        ] {
-            let layout = desktop(width, height);
-            assert_eq!(layout.columns(), columns, "{width}x{height}");
-            assert!((layout.m.dock[2] * layout.unit - dock_px).abs() < 0.5);
-            assert_eq!(layout.m.dock[2] * 9., layout.m.dock[3] * 16.);
-            assert_eq!(layout.m.board.surface_height, layout.height);
-            assert!(layout.column_width() >= MIN_CARD_WIDTH);
-            // Text stays at a legible size instead of shrinking with the canvas.
-            assert!(layout.unit >= 0.65);
-            // The board always keeps room for at least three rows of cards.
-            let rows = (layout.height - layout.m.board.now.top) / layout.m.board.now.pitch;
-            assert!(rows >= 3., "{width}x{height} fits {rows} rows");
-        }
     }
 }

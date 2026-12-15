@@ -319,7 +319,7 @@ pub(in super::super) fn group_sheet(
                 .px(layout.px(FILTER_PADDING - filter_border))
                 .gap(layout.px(FILTER_GAP))
                 .child(layout.icon(
-                    include_bytes!("../../assets/icons/search.svg"),
+                    include_bytes!("../../../sparrow-guide-session/assets/icons/search.svg"),
                     FILTER_ICON_SIZE,
                     rgba(DIM),
                 ))

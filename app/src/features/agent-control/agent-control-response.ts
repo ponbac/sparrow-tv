@@ -1,9 +1,5 @@
 import { z } from "zod";
 
-// The only producer is crates/sparrow-desktop/src/linux/agent_control.rs. Its
-// socket test and cli.test.ts both check agent-control-snapshot.json, so a
-// field the producer adds or drops fails one of them.
-
 const count = z.number().finite().nonnegative();
 const label = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const phase = z.enum([

@@ -38,7 +38,7 @@ pub(super) enum Turn {
 
 /// Only portrait handhelds have a Watch screen.
 pub(super) fn watch_profile(form: FormFactor, profile: Profile) -> bool {
-    form == FormFactor::Handheld && matches!(profile, Profile::Pocket(PocketClass::Portrait, _))
+    form == FormFactor::Handheld && matches!(profile, Profile::Pocket(PocketClass::Portrait))
 }
 
 impl PocketState {
@@ -93,7 +93,7 @@ impl PocketState {
             return None;
         }
         let class = |profile| match profile {
-            Profile::Pocket(class, _) => Some(class),
+            Profile::Pocket(class) => Some(class),
             _ => None,
         };
         match (class(from)?, class(to)?) {
@@ -220,11 +220,11 @@ mod tests {
     use gpui::{px, size};
 
     use super::*;
-    use crate::guide_view::{Layout, Pointer};
+    use crate::guide_view::Layout;
 
-    const PORTRAIT: Profile = Profile::Pocket(PocketClass::Portrait, Pointer::Coarse);
-    const LANDSCAPE: Profile = Profile::Pocket(PocketClass::ShortLandscape, Pointer::Coarse);
-    const TABLET: Profile = Profile::Pocket(PocketClass::Tablet, Pointer::Coarse);
+    const PORTRAIT: Profile = Profile::Pocket(PocketClass::Portrait);
+    const LANDSCAPE: Profile = Profile::Pocket(PocketClass::ShortLandscape);
+    const TABLET: Profile = Profile::Pocket(PocketClass::Tablet);
     const HANDHELD: FormFactor = FormFactor::Handheld;
     /// A sideways 412 by 915 phone.
     const PHONE_HEIGHT: f32 = 412.;
@@ -251,17 +251,12 @@ mod tests {
     }
 
     #[test]
-    fn desktop_and_tablet_tunes_stay_in_the_guide() {
+    fn tablet_tunes_stay_in_the_guide() {
         let mut pocket = PocketState::default();
-        let small_window = Profile::Pocket(PocketClass::Portrait, Pointer::Fine);
-        pocket.tuned(FormFactor::Desktop, small_window);
         pocket.tuned(HANDHELD, TABLET);
         assert_eq!(pocket.mode(HANDHELD, PORTRAIT, true), PocketMode::Guide);
         pocket.show_watch();
-        assert_eq!(
-            pocket.mode(FormFactor::Desktop, small_window, true),
-            PocketMode::Guide
-        );
+        assert_eq!(pocket.mode(HANDHELD, TABLET, true), PocketMode::Guide);
     }
 
     #[test]
@@ -321,18 +316,6 @@ mod tests {
         assert_eq!(turn(&mut pocket, PocketMode::Watch, false, false), None);
         assert_eq!(turn(&mut pocket, PocketMode::Watch, true, true), None);
         assert_eq!(
-            pocket.turn(
-                FormFactor::Desktop,
-                (PORTRAIT, LANDSCAPE),
-                PHONE_HEIGHT,
-                PocketMode::Watch,
-                true,
-                false
-            ),
-            None
-        );
-
-        assert_eq!(
             turn(&mut pocket, PocketMode::Watch, true, false),
             Some(Turn::Enter)
         );
@@ -373,7 +356,7 @@ mod tests {
         let mut screen = GuideScreen::new(now.to_utc(), *now.offset(), Default::default());
         let mut pocket = PocketState::default();
         let tablet = |width: f32, height: f32| {
-            let profile = Profile::select(HANDHELD, (width, height), None);
+            let profile = Profile::select(HANDHELD, (width, height));
             Layout::new(profile, size(px(width), px(height))).time_chips()
         };
         let (landscape, portrait) = (tablet(1280., 800.), tablet(800., 1280.));

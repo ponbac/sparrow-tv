@@ -37,6 +37,7 @@ import {
   formatWorkflowRunArtifactsEndpoint,
   parseApkBadging,
   parseApkSignerCertificate,
+  LINUX_EXECUTABLE_NAME,
   parseAppImageReleaseContract,
   parseCandidateManifest,
   parseCertificateSha256,
@@ -68,7 +69,7 @@ const COMMAND_OUTPUT_LIMIT = 4 * 1024 * 1024;
 const APPIMAGE_TOOL_SIZE_LIMIT = 64 * 1024 * 1024;
 const APPIMAGE_TOOL_DOWNLOAD_TIMEOUT_MS = 60_000;
 const APPIMAGE_SMOKE_MS = 8_000;
-const LINUX_EXECUTABLE_NAME = "sparrow-desktop";
+const LINUX_DESKTOP_FILE = "xyz.ponbac.sparrow.desktop";
 const ANDROID_PROJECT = join(REPOSITORY_ROOT, "app/src-shield/android");
 const SHA256 = /^[0-9a-f]{64}$/u;
 
@@ -437,6 +438,7 @@ async function staticCheck(): Promise<void> {
 
   for (const lockPath of [
     "Cargo.lock",
+    "rune/Cargo.lock",
     "app/bun.lockb",
     "mise.lock",
     "app/src-shield/android/buildscript-gradle.lockfile",
@@ -455,6 +457,13 @@ async function staticCheck(): Promise<void> {
     join(REPOSITORY_ROOT, "rust-toolchain.toml"),
     "utf8",
   );
+  const desktopToolchain = await readFile(
+    join(REPOSITORY_ROOT, "rune/rust-toolchain.toml"),
+    "utf8",
+  );
+  if (!/^channel = "\d+\.\d+\.\d+"$/mu.test(desktopToolchain)) {
+    throw new ContractFailure("the desktop Rust toolchain must pin an exact version");
+  }
   const requiredRustFragments = [
     'channel = "1.98.0"',
     '"aarch64-linux-android"',
@@ -547,7 +556,7 @@ async function packageAppImage(values: ReadonlyMap<string, string>): Promise<voi
   const staging = await mkdtemp(join(bundleDirectory, ".sparrow-appimage-"));
   try {
     const appDir = join(staging, "Sparrow.AppDir");
-    const desktop = join(staging, "xyz.ponbac.sparrow.desktop");
+    const desktop = join(staging, LINUX_DESKTOP_FILE);
     const desktopEntry = await readFile(
       join(releaseDirectory, "appimage", basename(desktop)),
       "utf8",
@@ -847,6 +856,7 @@ async function verifyAppImageFile(
     }
     const desktop = await readFile(desktopFiles[0] ?? "", "utf8");
     if (
+      basename(desktopFiles[0] ?? "") !== LINUX_DESKTOP_FILE ||
       !/^Name=Zippa$/mu.test(desktop) ||
       !desktop.split("\n").includes(`X-Sparrow-Version=${version.text}`) ||
       !desktop.split("\n").includes(`Icon=${LINUX_EXECUTABLE_NAME}`) ||
@@ -890,8 +900,15 @@ async function smokeAppImage(
       cwd: privateRoot,
       timeout: 60_000,
     });
+    const appRun = join(privateRoot, "squashfs-root/AppRun");
+    const reported = run(appRun, ["--version"], "read the packaged Zippa version", {
+      timeout: 10_000,
+    });
+    if (reported.stdout.trim() !== `Zippa ${version.text}`) {
+      throw new ContractFailure("the packaged desktop version does not match the candidate");
+    }
     // AppRun execs Zippa directly, so the smoke check can stop and reap it.
-    const child = spawn(join(privateRoot, "squashfs-root/AppRun"), [], {
+    const child = spawn(appRun, [], {
       env: {
         ...process.env,
         XDG_CACHE_HOME: join(privateRoot, "cache"),

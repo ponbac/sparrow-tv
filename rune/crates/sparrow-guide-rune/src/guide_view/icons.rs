@@ -11,7 +11,7 @@ macro_rules! icon {
     ($name:ident,$file:literal) => {
         pub static $name: LazyLock<Pixels> = LazyLock::new(|| {
             let bytes = include_bytes!(concat!(
-                "../../../../../crates/sparrow-guide-ui/assets/icons/",
+                "../../../../../crates/sparrow-guide-session/assets/icons/",
                 $file
             ));
             mask(bytes, 96)

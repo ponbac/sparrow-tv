@@ -4,7 +4,6 @@ members = [
   "crates/sparrow-channel-icons",
   "crates/sparrow-client-contract",
   "crates/sparrow-core",
-  "crates/sparrow-desktop",
   "crates/sparrow-desktop-host",
   "crates/sparrow-guide-ui",
   "crates/sparrow-guide-session",

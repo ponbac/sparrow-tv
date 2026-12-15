@@ -63,7 +63,6 @@ pub(crate) fn toolbar_hit(layout: Layout, [x, y]: [f32; 2]) -> Option<PocketTool
 pub(crate) fn toolbar(
     layout: Layout,
     focus: ScreenFocus,
-    hover: Option<ToolbarFocus>,
     minute: super::MinuteFrame<'_>,
     inline_search: bool,
     update_badge: bool,
@@ -83,17 +82,13 @@ pub(crate) fn toolbar(
                 .when(search_focus, |search| {
                     search.border(layout.px(3.)).border_color(rgb(ACCENT))
                 })
-                .when(
-                    !search_focus && hover == Some(ToolbarFocus::Search),
-                    |search| search.child(super::hover_rim(layout, height / 2.)),
-                )
                 .flex()
                 .items_center()
                 .pl(layout.px(20.))
                 .pr(layout.px(8.))
                 .gap(layout.px(12.))
                 .child(layout.icon(
-                    include_bytes!("../../assets/icons/search.svg"),
+                    include_bytes!("../../../sparrow-guide-session/assets/icons/search.svg"),
                     24.,
                     layout.secondary(DIM),
                 ))
@@ -117,7 +112,7 @@ pub(crate) fn toolbar(
         let icon = match tool {
             PocketTool::Groups => layout
                 .icon(
-                    include_bytes!("../../assets/icons/choose-groups.svg"),
+                    include_bytes!("../../../sparrow-guide-session/assets/icons/choose-groups.svg"),
                     26.,
                     ink,
                 )
@@ -140,10 +135,6 @@ pub(crate) fn toolbar(
             } else {
                 layout.surface(CELL_ELAPSED)
             })
-            .when(
-                !focused && tool == PocketTool::Sources && hover == Some(ToolbarFocus::Sources),
-                |button| button.child(super::hover_rim(layout, BUTTON / 2.)),
-            )
             .child(icon)
             .when(update_badge && tool == PocketTool::Sources, |button| {
                 button.child(

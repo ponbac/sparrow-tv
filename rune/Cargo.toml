@@ -1,8 +1,35 @@
 # The Rune desktop app. A separate workspace because gpui-mobile (crates/sparrow-shield)
 # pins libc to a version Rune cannot use. Shared crates are path dependencies on ../crates.
 [workspace]
-members = ["crates/*"]
+members = ["crates/sparrow-guide-rune"]
 resolver = "3"
+
+# Rune only hot-patches files beneath the app manifest, including the Guide.
+[package]
+name = "sparrow-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Live view editing with `just dev-desktop`.
+hot = ["rune/hot"]
+loopback-update = ["sparrow-desktop-host/loopback-update"]
+
+[dependencies]
+rune = { workspace = true, features = ["tooling"] }
+sparrow-guide-rune = { path = "crates/sparrow-guide-rune" }
+sparrow-guide-session = { path = "../crates/sparrow-guide-session", features = ["fixture"] }
+sparrow-desktop-host = { path = "../crates/sparrow-desktop-host" }
+tempfile = "3"
+tokio = { version = "1", features = ["sync", "rt", "time"] }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sparrow-desktop"
+path = "crates/sparrow-desktop/src/main.rs"
 
 [workspace.package]
 version = "0.0.0"

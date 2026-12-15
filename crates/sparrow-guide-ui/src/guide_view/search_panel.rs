@@ -25,8 +25,9 @@ use super::{
     programme_title,
 };
 
-const SEARCH: &[u8] = include_bytes!("../../assets/icons/search.svg");
-const SEARCH_AGAIN: &[u8] = include_bytes!("../../assets/icons/search-again.svg");
+const SEARCH: &[u8] = include_bytes!("../../../sparrow-guide-session/assets/icons/search.svg");
+const SEARCH_AGAIN: &[u8] =
+    include_bytes!("../../../sparrow-guide-session/assets/icons/search-again.svg");
 const RESULT_TITLE: &str = "Sparrow Guide 84";
 const DESK_TITLE: &str = "Sparrow Guide 76";
 
@@ -1185,7 +1186,7 @@ mod tests {
         SearchFrame, SearchHit, SearchPanel, SearchViewport, desk_x, inline_slice,
         search_editor_rect, search_hit,
     };
-    use crate::guide_view::{POCKET_GUTTER, PocketClass, Pointer, Profile};
+    use crate::guide_view::{POCKET_GUTTER, PocketClass, Profile};
 
     #[test]
     fn inline_search_keeps_the_docked_picture_clear_even_on_a_short_viewport() {
@@ -1245,7 +1246,7 @@ mod tests {
     #[test]
     fn pocket_inline_results_take_the_full_content_width() {
         let layout = Layout::new(
-            Profile::Pocket(PocketClass::Portrait, Pointer::Coarse),
+            Profile::Pocket(PocketClass::Portrait),
             size(px(412.), px(915.)),
         );
         assert!(layout.compact_pocket());

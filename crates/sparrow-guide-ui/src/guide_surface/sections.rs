@@ -39,10 +39,6 @@ impl Render for SectionView {
                     Section::Band if layout.compact_pocket() => guide_view::pocket_toolbar(
                         layout,
                         frame.band_focus,
-                        match frame.hover {
-                            ScreenFocus::Toolbar(toolbar) => Some(toolbar),
-                            _ => None,
-                        },
                         minute,
                         frame.inline_search,
                         frame.update_badge,
@@ -62,10 +58,6 @@ impl Render for SectionView {
                             docked: frame.docked,
                             inline_search: frame.inline_search,
                             focus: frame.band_focus,
-                            hover: match frame.hover {
-                                ScreenFocus::Toolbar(toolbar) => Some(toolbar),
-                                _ => None,
-                            },
                             update_pill: owner
                                 .sections
                                 .band
@@ -93,7 +85,6 @@ impl Render for SectionView {
                                 &mut owner.now_lane,
                                 window,
                                 (slide, wave),
-                                frame.lane_hover(),
                                 frame.time_chips.then_some(guide_view::lane::TimeChips {
                                     label: &label,
                                     hours: &hours,
@@ -107,7 +98,6 @@ impl Render for SectionView {
                             &owner.screen,
                             &mut owner.timeline_rail,
                             slide,
-                            frame.lane_hover(),
                         ),
                     },
                     Section::Board => match owner.screen.mode() {
@@ -118,10 +108,6 @@ impl Render for SectionView {
                             &owner.icons,
                             marker,
                             (slide, wave),
-                            match frame.hover {
-                                ScreenFocus::Board(focus) => Some(focus),
-                                _ => None,
-                            },
                         ),
                         GuideMode::Timeline => guide_view::timeline::render(
                             layout,
@@ -130,10 +116,6 @@ impl Render for SectionView {
                             &owner.icons,
                             marker,
                             slide,
-                            match frame.hover {
-                                ScreenFocus::TimelineBoard(focus) => Some(focus),
-                                _ => None,
-                            },
                         ),
                     },
                 };
@@ -211,7 +193,6 @@ fn area(layout: Layout) -> [u32; 4] {
 struct BandInputs {
     area: [u32; 4],
     toolbar: Option<ToolbarFocus>,
-    hover: ScreenFocus,
     docked: bool,
     inline_search: bool,
     translucent: bool,
@@ -233,7 +214,6 @@ struct LaneInputs {
     mode: GuideMode,
     selected: LaneFocus,
     focus: Option<LaneFocus>,
-    hover: Option<LaneFocus>,
     /// Where the Now lane and the Timeline rail are scrolled to.
     scroll: ((usize, f32), f32),
     translucent: bool,
@@ -247,7 +227,6 @@ struct BoardInputs {
     marker: Option<guide_view::playing_marker::PlayingMarker>,
     mode: GuideMode,
     focus: ScreenFocus,
-    hover: ScreenFocus,
     selected: LaneFocus,
     scroll: f32,
     translucent: bool,
@@ -269,8 +248,6 @@ pub(super) struct GuideFrame {
     pub docked: bool,
     pub inline_search: bool,
     pub band_focus: ScreenFocus,
-    /// The Guide control under the pointer.
-    pub hover: ScreenFocus,
     /// The lane starts with the time chip, and whether its hours are open.
     pub time_chips: bool,
     pub hours_open: bool,
@@ -281,15 +258,6 @@ pub(super) struct GuideFrame {
     pub rail_scroll: f32,
     pub update_badge: bool,
     pub refresh: guide_view::SourcesRefresh,
-}
-
-impl GuideFrame {
-    fn lane_hover(&self) -> Option<LaneFocus> {
-        match self.hover {
-            ScreenFocus::GroupLane(lane) => Some(lane),
-            _ => None,
-        }
-    }
 }
 
 pub(super) struct Sections {
@@ -350,18 +318,12 @@ impl Sections {
             shown @ (ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_)) => shown,
             _ => ScreenFocus::None,
         };
-        let hover = |region: fn(&ScreenFocus) -> bool| {
-            Some(frame.hover)
-                .filter(region)
-                .unwrap_or(ScreenFocus::None)
-        };
         let now = minute.now.timestamp();
         let viewing = screen.viewing_instant().map(|instant| instant.timestamp());
         let band = self.band.element(
             BandInputs {
                 area: area(layout),
                 toolbar,
-                hover: hover(|focus| matches!(focus, ScreenFocus::Toolbar(_))),
                 docked,
                 inline_search,
                 translucent,
@@ -393,7 +355,6 @@ impl Sections {
                 mode: screen.mode(),
                 selected: screen.selected_lane(),
                 focus: lane,
-                hover: frame.lane_hover(),
                 scroll: (frame.lane_scroll, frame.rail_scroll),
                 translucent,
                 catalog: screen.content_revision(),
@@ -408,9 +369,6 @@ impl Sections {
                 marker,
                 mode: screen.mode(),
                 focus: active,
-                hover: hover(|focus| {
-                    matches!(focus, ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_))
-                }),
                 selected: screen.selected_lane(),
                 scroll: screen.scroll_offset(),
                 translucent,

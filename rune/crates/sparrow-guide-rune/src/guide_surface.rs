@@ -182,7 +182,7 @@ impl Guide {
 
     pub fn app(self) -> rune::App<Self> {
         AppSpec {
-            fonts: crate::guide_fonts::FONTS,
+            fonts: sparrow_guide_session::fonts::FONTS,
             families: (guide_view::SAIRA, "ui-monospace"),
             min_size: Some((480., 360.)),
             setup: Some(|s: &mut Guide, wake| {

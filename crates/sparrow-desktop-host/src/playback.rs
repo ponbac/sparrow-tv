@@ -50,10 +50,6 @@ impl PlaybackHost for DesktopPlayback {
         Some(runner)
     }
 
-    fn embedded_picture(&self) -> bool {
-        true
-    }
-
     fn set_picture_bounds(&self, id: u64, docked: Option<[i32; 4]>, fullscreen: Option<[i32; 4]>) {
         let viewport = |[_, _, width, height]: [i32; 4], fullscreen| {
             AndroidPlaybackViewport::parse(

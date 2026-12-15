@@ -13,7 +13,7 @@ mod groups;
 mod layout;
 pub use layout::FormFactor;
 use layout::{BAND_TOP, CARD_GAP, GUTTER, POCKET_GUTTER, WatchGeometry};
-pub(crate) use layout::{Layout, PocketClass, PocketMode, Pointer, Profile, contains};
+pub(crate) use layout::{Layout, PocketClass, PocketMode, Profile, contains};
 pub(super) mod lane;
 mod minute;
 mod pocket;
@@ -59,7 +59,6 @@ const SCRIM: u32 = 0x090812;
 const PANEL: u32 = 0x171527;
 const CELL: u32 = 0x1c1b31;
 const WASH: u32 = 0x514380;
-const CARD_HOVER: u32 = 0x24223c;
 const CELL_ELAPSED: u32 = 0x2b2947;
 pub(super) const PLATE: u32 = 0x383353;
 const FOCUSED_PLATE: u32 = 0x584c7a;
@@ -72,9 +71,7 @@ const PROGRESS: u32 = 0xff986a;
 const ACCENT_ELAPSED: u32 = 0xb29af4;
 const ON_ACCENT: u32 = 0x191332;
 const ON_ACCENT_DIM: u32 = ON_ACCENT << 8 | 0xcc;
-/// A control under the pointer on Desktop.
-const CELL_HOVER: u32 = 0x3c345d;
-pub(super) const HOVER_EDGE: u32 = ACCENT << 8 | 0x47;
+pub(super) const UPDATE_EDGE: u32 = ACCENT << 8 | 0x47;
 
 pub(super) const SAIRA: &str = "Sparrow Guide 92";
 const SAIRA_PREVIEW: &str = "Sparrow Guide 72";
@@ -83,23 +80,7 @@ const SAIRA_NOTICE: &str = "Sparrow Guide 84";
 const SAIRA_CLOCK: &str = "Sparrow Guide 100";
 const SAIRA_NUMBER: &str = "Sparrow Guide 110";
 
-fn layout_hover_fill() -> gpui::Rgba {
-    gpui::rgb(CELL_HOVER)
-}
-
-/// The 1px rim on a control under the pointer. A control with its own border
-/// recolors that to `HOVER_EDGE` instead, or it would show two outlines.
-fn hover_rim(layout: Layout, radius: f32) -> gpui::Div {
-    use gpui::{Styled, div};
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(layout.px(radius))
-        .border(gpui::px(1.))
-        .border_color(gpui::rgba(HOVER_EDGE))
-}
-
-const CLOSE: &[u8] = include_bytes!("../assets/icons/close.svg");
+const CLOSE: &[u8] = include_bytes!("../../sparrow-guide-session/assets/icons/close.svg");
 
 /// A sheet's round close button. `bounds` places it; `idle` fills it unfocused.
 fn close_button(layout: Layout, bounds: gpui::Div, focused: bool, idle: u32) -> gpui::Div {
@@ -115,7 +96,6 @@ fn close_button(layout: Layout, bounds: gpui::Div, focused: bool, idle: u32) -> 
 
 pub(super) struct GuideBand<'a> {
     pub(super) minute: MinuteFrame<'a>,
-    pub(super) hover: Option<sparrow_tv_guide::guide_screen::ToolbarFocus>,
     pub(super) preview: Option<&'a PreviewSelection>,
     pub(super) description: Option<&'a gpui::SharedString>,
     pub(super) docked: bool,
