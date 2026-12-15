@@ -574,7 +574,7 @@ fn inline_bounds(l: Layout, s: &Guide) -> (f32, f32, f32) {
         let w = l.width - 2. * POCKET_GUTTER;
         return (POCKET_GUTTER, (w - 302.).max(150.).min(w), w);
     }
-    let (left,panel) = super::band::panel_bounds(l,s.marker.is_some()); let w = panel - super::band::INLINE_TRAILING_WIDTH - if super::band::fits_update(s) && s.update().shows_indicator(){super::band::UPDATE_PILL_RESERVED}else{0.};
+    let (left,panel) = super::band::panel_bounds(l,s.playback.shown().is_some()); let w = panel - super::band::INLINE_TRAILING_WIDTH - if super::band::fits_update(s) && s.update().shows_indicator(){super::band::UPDATE_PILL_RESERVED}else{0.};
     (left, w, w)
 }
 

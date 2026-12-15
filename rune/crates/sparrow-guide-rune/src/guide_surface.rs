@@ -28,11 +28,11 @@ use std::{
 mod desktop;
 mod band;
 mod input;
-mod playback_ui;
 mod shortcuts;
 mod search_ui;
 mod setup_ui;
 pub(crate) mod source_flow;
+pub(crate) mod playback_ui;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
@@ -57,6 +57,7 @@ pub struct Guide {
     pub(crate) hover: Option<NowFocus>,
     pub(crate) icons: ChannelIcons,
     pub(crate) picture: Pixels,
+    pub(crate) playback: playback_ui::PlaybackUi,
     pub(crate) marker: Option<PlayingMarker>,
     catalog: Arc<Catalog>,
     activation: Option<u64>,
@@ -106,9 +107,10 @@ pub(crate) enum Message {
     Search(sparrow_tv_guide::search::SearchCompletion),
     Source(u64, source_flow::SourceResult),
     Tune(Tune),
-    Channel(shortcuts::ChannelChange),
-    Playback(Option<PlayingMarker>, bool),
     Desktop(desktop::Event),
+    Playback(u64, Box<sparrow_installed_playback::tv::TvPlaybackSnapshot>),
+    Subject(Box<playback_ui::SubjectResult>),
+    Zap(playback_ui::Zap),
 }
 
 #[derive(Clone)]
@@ -156,6 +158,7 @@ impl Guide {
             hover: None,
             icons: ChannelIcons::new(),
             picture,
+            playback: Default::default(),
             marker: None,
             catalog,
             activation: None,
@@ -273,7 +276,7 @@ impl Guide {
         let mut changed = false;
         let presented = self.band.presented;
         let activation = self.activation;
-        let was_fullscreen = self.desktop.fullscreen;
+        let was_fullscreen = self.fullscreen();
         while let Ok(msg) = self.inbox.try_recv() {
             match msg {
                 Message::Desktop(event) => changed |= self.desktop_event(event, tx),
@@ -281,7 +284,7 @@ impl Guide {
             }
         }
         self.poll_desktop(clock, was_fullscreen, tx);
-        changed |= was_fullscreen != self.desktop.fullscreen;
+        changed |= was_fullscreen != self.fullscreen();
         if self.activation.is_none() {
             return changed;
         }
@@ -301,6 +304,7 @@ impl Guide {
                 self.rollover = Rollover::at(&self.screen, self.now, now)
                     .map(|roll| (roll, clock + Rollover::SECONDS));
                 self.now = now;
+                self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
                 self.sync(clock);
                 changed = true;
@@ -308,6 +312,8 @@ impl Guide {
         }
         changed |= self.poll_band(clock, tx);
         self.tick_count(clock, tx);
+        changed |= self.playback.poll(clock, tx);
+        if self.fullscreen(){tx.set_cursor(self.player_cursor_idle().then_some(rune::Cursor::Hidden));}
         changed |= due(&mut self.rollover, clock, tx).is_some();
         if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
             self.screen.prefetch(ticket);
@@ -365,6 +371,7 @@ impl Guide {
                 self.status = Some(status);
                 if previous != self.screen.generation() {
                     self.icons.reset();
+                    self.refresh_playback_subject();
                 }
                 if resumed {
                     self.observe_playback();
@@ -388,10 +395,6 @@ impl Guide {
                 PageUpdate::Applied
             }
             Message::Icon(completion) => return self.icons.apply(completion),
-            Message::Channel(change) => {
-                self.finish_channel(change);
-                return false;
-            }
             Message::Search(result) => self.finish_search(result, clock),
             Message::Source(session, result) => {
                 if !self.source_result(session, result) {
@@ -403,15 +406,15 @@ impl Guide {
                 self.finish_tune(tune);
                 return false;
             }
-            Message::Desktop(_) => unreachable!("desktop attached after snapshot preparation"),
-            Message::Playback(marker, fullscreen) => {
-                self.desktop.fullscreen = fullscreen;
-                if self.marker == marker {
-                    return false;
-                }
-                self.marker = marker;
-                self.sync_band(clock);
-                return true;
+            Message::Desktop(_) => return false,
+            Message::Playback(activation, snapshot) => {
+                return self.activation == Some(activation)
+                    && self.playback_update(*snapshot, clock);
+            }
+            Message::Subject(result) => return self.apply_subject(*result, clock),
+            Message::Zap(zap) => {
+                self.finish_zap(zap);
+                return false;
             }
         };
         if update == PageUpdate::Superseded || self.activation.is_none() {

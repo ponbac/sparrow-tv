@@ -27,12 +27,12 @@ pub(crate) fn panel_bounds(l: Layout, docked: bool) -> (f32, f32) {
 pub(crate) fn fits_update(s: &Guide) -> bool {
     let l = s.layout.region(s.layout.m.guide);
     !l.compact_pocket()
-        && panel_bounds(l, s.marker.is_some()).1
+        && panel_bounds(l, s.playback.shown().is_some()).1
             >= INLINE_TRAILING_WIDTH + UPDATE_PILL_RESERVED + 220.
 }
 
 pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
-    let docked = s.marker.is_some();
+    let docked = s.playback.shown().is_some();
     let (x, w) = panel_bounds(l, docked);
     let mut band = l
         .rect(0., 0., l.width, l.band_bottom())

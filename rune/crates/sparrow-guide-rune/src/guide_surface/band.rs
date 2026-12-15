@@ -153,6 +153,7 @@ impl Guide {
             ScreenAction::EditGroupFilter => tx.focus("group-filter", true),
             ScreenAction::GroupVisibilityChanged(change) => {
                 self.sync_search(tx.clock());
+            self.refresh_playback_subject();
                 let update = match change {
                     GroupVisibilityChange::Set { name, hidden } => {
                         GuidePreferenceChange::SetGroupVisibility { name, hidden }
@@ -189,6 +190,7 @@ impl Guide {
             .is_some_and(|groups| self.screen.set_group_exclusions(groups));
         if changed {
             self.sync_search(clock);
+            self.refresh_playback_subject();
             self.sync(clock);
         }
         changed || !saved || cleared

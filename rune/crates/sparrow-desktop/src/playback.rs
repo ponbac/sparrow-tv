@@ -1,7 +1,7 @@
 use rune::Pixels;
 use sparrow_desktop_host::DesktopPlayback;
 use std::sync::Weak;
-pub async fn present(playback: &DesktopPlayback, picture: Pixels) {
+pub async fn present(playback: &DesktopPlayback, picture: Pixels,ambient:sparrow_guide_rune::guide_view::ambient::Ambient) {
     let mut players = playback.subscribe();
     let Ok(Some(player)) = players.wait_for(Option::is_some).await.map(|p| p.clone()) else {
         return;
@@ -22,6 +22,7 @@ pub async fn present(playback: &DesktopPlayback, picture: Pixels) {
         }
         serial = next;
         spare = if let Some(frame) = frame {
+            ambient.sample(frame.ambient);
             // mpv retains the BGRA frame for recovery. Swizzle during the one
             // copy into Rune's recycled upload buffer.
             spare.resize(frame.bgra.len(), 0);

@@ -2,14 +2,12 @@ use super::{AbortOnDrop, Deadline, Guide, Message, due};
 use rune::Tx;
 use sparrow_desktop_host::{agent_control::Intent, updater::DesktopUpdater};
 use sparrow_guide_session::UpdateSnapshot;
-use sparrow_installed_playback::tv::TvPlaybackCommand;
 use tokio::sync::{mpsc, watch};
 
 #[derive(Default)]
 pub(super) struct Desktop {
     updater: Option<DesktopUpdater>,
     startup: Deadline<()>,
-    pub(super) fullscreen: bool,
 }
 
 pub(crate) enum Event {
@@ -60,17 +58,6 @@ impl Guide {
         ));
     }
 
-    pub(crate) fn fullscreen(&self) -> bool {
-        self.desktop.fullscreen
-    }
-
-    /// Called by the fullscreen idle deadline. Pointer motion restores the normal cursor.
-    pub fn hide_cursor(&self, tx: &mut Tx) {
-        if self.desktop.fullscreen {
-            tx.set_cursor(Some(rune::Cursor::Hidden));
-        }
-    }
-
     pub fn updater(&self) -> Option<&DesktopUpdater> {
         self.desktop.updater.as_ref()
     }
@@ -84,9 +71,9 @@ impl Guide {
         {
             updater.check_for_update(false);
         }
-        if self.desktop.fullscreen != was_fullscreen {
-            tx.set_full_screen(self.desktop.fullscreen);
-            if !self.desktop.fullscreen {
+        if self.fullscreen() != was_fullscreen {
+            tx.set_full_screen(self.fullscreen());
+            if !self.fullscreen() {
                 tx.set_cursor(None);
             }
         }
@@ -99,24 +86,9 @@ impl Guide {
             Event::Update(update) => {
                 return self.set_update_snapshot(update);
             }
-            Event::Intent(intent) => intent.commit(|command| self.external_playback(command)),
+            Event::Intent(intent) => intent.commit(|command| self.external_playback_intent(command)),
         }
         false
     }
 
-    pub(super) fn external_playback(&mut self, command: TvPlaybackCommand) -> bool {
-        if matches!(command, TvPlaybackCommand::Tune { .. }) && self.activation.is_none() {
-            return false;
-        }
-        if self.send_command(command) {
-            self.tune_revision = self.tune_revision.wrapping_add(1);
-            return true;
-        }
-        false
-    }
-    pub(super) fn send_command(&self, command: TvPlaybackCommand) -> bool {
-        self.catalog
-            .runner()
-            .is_some_and(|runner| runner.commands().try_send(command).is_ok())
-    }
 }

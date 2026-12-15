@@ -1,4 +1,5 @@
 mod arrival;
+pub mod ambient;
 mod backdrop;
 pub(crate) mod band;
 pub mod board;
@@ -68,7 +69,7 @@ pub(super) fn clock_time(instant: DateTime<Utc>) -> String {
 
 pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     let l = s.layout;
-    let still = cx.is_reduced_motion() || s.screen.group_chooser().is_some();
+    let still = s.source.sheet.is_some() || s.search.flow.state().view()!=sparrow_tv_guide::search::SearchView::Closed || cx.is_reduced_motion() || s.screen.group_chooser().is_some();
     let mut root = backdrop::render(s, l, still)
         .key("guide")
         .w_full()
@@ -83,13 +84,11 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     {
         return root.child(arrival::loading(s, l));
     }
+    if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light(){root=s.playback.ambient.paint(root,l,s.playback.stage());}
     let g = l.region(l.m.guide);
     let mut content = rune::el().w_full().h_full();
     if !g.compact_pocket() {
         content = content.child(g.place(band::render(s, g, still)));
-    }
-    if s.marker.is_some() {
-        content = content.child(playback::picture(l, &s.picture));
     }
     let board = match s.screen.timeline(){Some(axis)=>timeline::render(s,axis),None=>board::render(s)};
     let board = if s.screen.families().is_empty() {
@@ -105,6 +104,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     content = content
         .child(g.place(arrival::Section::Lane.enter(lane::render(s, g).key("group-lane"))))
         .child(g.place(arrival::Section::Board.enter(board)));
+    content=playback::render(content,s);
     if s.screen.group_chooser().is_some() {
         let sheet = l.region(l.m.sheet);
         root = root

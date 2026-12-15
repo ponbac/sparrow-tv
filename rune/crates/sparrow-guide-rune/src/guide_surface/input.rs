@@ -6,13 +6,7 @@ use sparrow_tv_guide::{
 };
 impl Guide {
     pub(crate) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.activation.is_none() || self.desktop.fullscreen {
-            return false;
-        }
-        if self.search_key(event, tx) {
-            return true;
-        }
-        if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {
+        if self.activation.is_none() {
             return false;
         }
         if self.source.editor.is_some() {
@@ -28,6 +22,16 @@ impl Guide {
         if self.source.sheet.is_some() {
             return self.sheet_key(&event.key, tx);
         }
+        if self.screen.group_chooser().is_none(){
+        if self.search_key(event, tx) {
+            return true;
+        }
+        if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {
+            return false;
+        }
+        if self.player_key(event,tx){return true}
+        if self.fullscreen(){return false}
+        }
         let key = match event.key {
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
             Key::Escape if !tx.key_repeat() => {
@@ -38,7 +42,7 @@ impl Guide {
                     );
                     return true;
                 }
-                if self.screen.focus() != ScreenFocus::Toolbar(ToolbarFocus::Search) {
+                if !matches!(self.screen.focus(),ScreenFocus::Toolbar(_)) {
                     return false;
                 }
                 self.screen
@@ -97,9 +101,7 @@ impl Guide {
     }
 
     pub(crate) fn scroll_board(&mut self, dx: f32, dy: f32, notch: bool, tx: &mut Tx) -> bool {
-        if self.activation.is_none() {
-            return false;
-        }
+        if self.activation.is_none() || self.fullscreen() {return false;}
         let mut moved = dy != 0. && self.screen.scroll_by(-dy / self.layout.unit);
         if dx != 0.
             && let Some(axis) = self.screen.timeline()

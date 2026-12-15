@@ -35,6 +35,7 @@ impl Search {
 
 impl Guide {
     pub(crate) fn open_search(&mut self, tx: &mut Tx) {
+        if self.fullscreen(){self.toggle_fullscreen();}
         if self.search.flow.state().view() == SearchView::Closed {
             if !self
                 .screen

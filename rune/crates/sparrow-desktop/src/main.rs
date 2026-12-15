@@ -57,6 +57,7 @@ fn run() -> Result<(), &'static str> {
     let wake = Arc::new(DesktopScreenWake::default());
     let playback = Arc::new(DesktopPlayback::new(wake.clone()));
     let picture = rune::Pixels::new();
+    let ambient = sparrow_guide_rune::guide_view::ambient::Ambient::default();
     let catalog = Arc::new(Catalog::new(Some(playback.clone())));
     catalog.start(root);
     if fixture.is_some() {
@@ -73,7 +74,8 @@ fn run() -> Result<(), &'static str> {
         catalog.clone(),
         picture.clone(),
         options.size.unwrap_or((1280., 720.)),
-    );
+    )
+    .with_ambient(ambient.clone());
     if options.headless() {
         guide.prepare_snapshot()?;
     }
@@ -93,7 +95,7 @@ fn run() -> Result<(), &'static str> {
     guide.attach_desktop(updater, updates, intents, wake.subscribe(), quitting);
     if let Some(rt) = catalog.runtime() {
         rt.spawn(async move {
-            playback::present(&playback, picture).await;
+            playback::present(&playback, picture,ambient).await;
         });
     }
     // The default fast exit skips socket cleanup, playback teardown and verified relaunch.
