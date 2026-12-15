@@ -24,8 +24,10 @@ use std::{
     sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant},
 };
+mod desktop;
 mod input;
 mod playback_ui;
+mod shortcuts;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
@@ -50,6 +52,7 @@ pub struct Guide {
     sender: Sender,
     observers: Vec<AbortOnDrop>,
     playback_updates: Option<AbortOnDrop>,
+    desktop: desktop::Desktop,
 }
 
 /// Work to do at a time on Rune's clock. Clearing it cancels the work.
@@ -81,7 +84,9 @@ pub(crate) enum Message {
     ),
     Icon(Completion),
     Tune(Tune),
-    Playback(Option<PlayingMarker>),
+    Channel(shortcuts::ChannelChange),
+    Playback(Option<PlayingMarker>, bool),
+    Desktop(desktop::Event),
 }
 
 #[derive(Clone)]
@@ -124,6 +129,7 @@ impl Guide {
             sender: Sender(send, Arc::default()),
             observers: Vec::new(),
             playback_updates: None,
+            desktop: Default::default(),
         };
         state.observe();
         state
@@ -142,6 +148,9 @@ impl Guide {
             ..AppSpec::without_init("Zippa", SIZE, guide_view::view)
         }
         .with_state(self)
+        .media_keys()
+        .on_key_capture(Self::shortcut)
+        .on_visibility(|s, visible, _| s.catalog.set_active(HOST, visible))
     }
 
     fn observe(&mut self) {
@@ -217,9 +226,15 @@ impl Guide {
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         let activation = self.activation;
+        let was_fullscreen = self.desktop.fullscreen;
         while let Ok(msg) = self.inbox.try_recv() {
-            changed |= self.apply(msg, clock);
+            match msg {
+                Message::Desktop(event) => changed |= self.desktop_event(event, tx),
+                msg => changed |= self.apply(msg, clock),
+            }
         }
+        self.poll_desktop(clock, was_fullscreen, tx);
+        changed |= was_fullscreen != self.desktop.fullscreen;
         if self.activation.is_none() {
             return changed;
         }
@@ -263,6 +278,7 @@ impl Guide {
                 let resumed = self.activation != activation;
                 if resumed {
                     self.activation = activation;
+                    self.desktop.activation(activation, clock);
                     self.minute = activation.map(|_| ((), clock));
                     self.rollover = None;
                     self.group_dwell = None;
@@ -302,11 +318,17 @@ impl Guide {
                 PageUpdate::Applied
             }
             Message::Icon(completion) => return self.icons.apply(completion),
+            Message::Channel(change) => {
+                self.finish_channel(change);
+                return false;
+            }
             Message::Tune(tune) => {
                 self.finish_tune(tune);
                 return false;
             }
-            Message::Playback(marker) => {
+            Message::Desktop(_) => unreachable!("desktop attached after snapshot preparation"),
+            Message::Playback(marker, fullscreen) => {
+                self.desktop.fullscreen = fullscreen;
                 if self.marker == marker {
                     return false;
                 }

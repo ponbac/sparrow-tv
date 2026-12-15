@@ -5,7 +5,6 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use gpui::{
@@ -15,15 +14,14 @@ use gpui::{
 use sparrow_guide_ui::{Catalog, GuideHost, GuideSurface, register_fonts};
 use tokio::sync::mpsc;
 
-mod agent_control;
+use sparrow_desktop_host::{DesktopPlayback, DesktopScreenWake, agent_control, updater};
 mod host;
 mod playback;
 mod screen_wake;
-mod updater;
 
 use host::DesktopHost;
-use playback::DesktopPlayback;
-use screen_wake::{DesktopScreenWake, ScreenWakeController};
+
+use screen_wake::ScreenWakeController;
 use updater::{DesktopUpdater, VerifiedRelaunch};
 
 const USAGE: &str = "Usage: sparrow-desktop [--data-dir DIRECTORY | --fixture]\n\
@@ -83,9 +81,10 @@ pub(super) fn run() -> Result<(), &'static str> {
 
         let (events, mut pending) = mpsc::unbounded_channel();
         let (quit_tx, mut quit_rx) = mpsc::unbounded_channel();
+        let (updates, mut update_rx) = mpsc::unbounded_channel();
         let desktop_updater = DesktopUpdater::new(
             catalog.runtime().map(|rt| rt.handle().clone()),
-            events.clone(),
+            updates,
             user_args,
             relaunch_for_updater,
             quit_tx,
@@ -150,7 +149,7 @@ pub(super) fn run() -> Result<(), &'static str> {
             .detach();
         }
         status.set(true);
-        playback.present(window, cx);
+        playback::present(playback, window, cx);
         let fixture = use_fixture.then(|| {
             catalog.seed_fixture(
                 "http://127.0.0.1:18108/catalog.m3u".into(),
@@ -175,6 +174,13 @@ pub(super) fn run() -> Result<(), &'static str> {
             }
             loop {
                 tokio::select! {
+                    Some(update) = update_rx.recv() => {
+                        if cx.update(|cx| window.update(cx, |view, window, cx| {
+                            view.host_event(sparrow_guide_ui::HostEvent::Update(update), window, cx)
+                        })).is_err() {
+                            break;
+                        }
+                    }
                     event = pending.recv() => {
                         let Some(event) = event else { break };
                         if cx.update(|cx| window.update(cx, |view, window, cx| {
@@ -213,30 +219,7 @@ pub(super) fn run() -> Result<(), &'static str> {
         .detach();
         cx.activate(true);
     });
-    if let Some(runtime) = catalog.runtime() {
-        let shutdown = runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), async {
-                if let Some(agent) = agent {
-                    agent.shutdown().await;
-                }
-                if let Some(runner) = catalog.runner()
-                    && runner.stop().await.is_err()
-                {
-                    eprintln!("Couldn’t confirm Playback Session cleanup.");
-                }
-            })
-            .await
-        });
-        if shutdown.is_err() {
-            // Dropping the runtime can wait for the same stalled teardown.
-            eprintln!("Zippa shutdown timed out.");
-            std::process::exit(1);
-        }
-    }
-    drop(catalog);
-    if let Some(relaunch) = relaunch_slot.lock().unwrap().take() {
-        updater::exec_verified_relaunch(relaunch);
-    }
+    sparrow_desktop_host::shutdown(catalog, agent, relaunch_slot);
     opened
         .get()
         .then_some(())

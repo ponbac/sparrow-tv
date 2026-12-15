@@ -514,6 +514,17 @@ impl TextEditorHost for DesktopHost {
 
 #[cfg(test)]
 mod tests {
+    fn disabled_updater() -> DesktopUpdater {
+        DesktopUpdater::new(
+            None,
+            mpsc::unbounded_channel().0,
+            Vec::new(),
+            Default::default(),
+            mpsc::unbounded_channel().0,
+            true,
+        )
+    }
+
     use gpui::{Keystroke, Modifiers};
 
     use super::*;
@@ -536,7 +547,7 @@ mod tests {
     #[test]
     fn query_arrows_and_enter_commit_the_text_and_return_the_navigation_key() {
         let (send, _) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send, DesktopUpdater::disabled(), || {});
+        let host = DesktopHost::new(send, disabled_updater(), || {});
         for (name, expected) in [
             ("down", ScreenKey::Arrow(Direction::Down)),
             ("up", ScreenKey::Arrow(Direction::Up)),
@@ -554,7 +565,7 @@ mod tests {
     #[test]
     fn escape_dismisses_the_query_layer_but_only_cancels_a_source_field() {
         let (send, mut events) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send, DesktopUpdater::disabled(), || {});
+        let host = DesktopHost::new(send, disabled_updater(), || {});
         let escape = key("escape", false);
         assert!(host.open_query(1, [0; 4], "query"));
         assert!(matches!(
@@ -596,7 +607,7 @@ mod tests {
     #[test]
     fn search_shortcuts_select_query_text_for_replacement() {
         let (send, mut events) = mpsc::unbounded_channel();
-        let host = DesktopHost::new(send, DesktopUpdater::disabled(), || {});
+        let host = DesktopHost::new(send, disabled_updater(), || {});
         for shortcut in ["f", "k"] {
             assert!(host.open_query(1, [0; 4], "old"));
             assert!(matches!(

@@ -230,3 +230,72 @@ fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
     rt.frame(1. / 60.);
     assert_eq!(rt.present_view_commits(), commits);
 }
+
+#[test]
+fn desktop_paging_and_region_shortcuts_follow_board_focus() {
+    let (mut rt, _dir) = open();
+    key(&mut rt, Key::PageDown);
+    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(NowFocus::Channel(i)) if i > 3));
+    key(&mut rt, Key::PageUp);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(0))
+    );
+    key(&mut rt, Key::End);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(39))
+    );
+    key(&mut rt, Key::Home);
+    assert_eq!(rt.state.screen.first_visible_row(), 0);
+    key(&mut rt, Key::Tab);
+    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Toolbar(_)));
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    });
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(0))
+    );
+}
+
+#[test]
+fn search_shortcuts_leave_plain_letters_and_modified_arrows_alone() {
+    use sparrow_tv_guide::guide_screen::ToolbarFocus;
+    let (mut rt, _dir) = open();
+    let board = rt.state.screen.focus();
+    key(&mut rt, Key::Text("k".into()));
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.screen.focus(), board);
+    for shortcut in [Key::Text("/".into()), Key::Command('f'), Key::Command('k')] {
+        let control = matches!(shortcut, Key::Command(_));
+        rt.key(KeyEvent {
+            key: shortcut,
+            mods: Mods {
+                ctrl: control,
+                cmd: control,
+                ..Mods::NONE
+            },
+        });
+        rt.frame(0.);
+        assert_eq!(
+            rt.state.screen.focus(),
+            ScreenFocus::Toolbar(ToolbarFocus::Search)
+        );
+        key(&mut rt, Key::Escape);
+        assert_eq!(rt.state.screen.focus(), board);
+    }
+}

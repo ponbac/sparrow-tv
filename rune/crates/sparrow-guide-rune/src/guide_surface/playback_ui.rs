@@ -35,9 +35,13 @@ impl Guide {
         self.playback_updates = Some(AbortOnDrop(
             rt.spawn(async move {
                 loop {
-                    sender.send(Message::Playback(PlayingMarker::new(
-                        &updates.borrow_and_update(),
-                    )));
+                    {
+                        let state = updates.borrow_and_update();
+                        sender.send(Message::Playback(
+                            PlayingMarker::new(&state),
+                            state.controls.fullscreen,
+                        ));
+                    }
                     if updates.changed().await.is_err() {
                         break;
                     }

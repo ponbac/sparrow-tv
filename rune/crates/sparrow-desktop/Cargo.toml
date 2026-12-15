@@ -8,11 +8,9 @@ publish.workspace = true
 rune = { workspace = true, features = ["tooling"] }
 sparrow-guide-rune = { path = "../sparrow-guide-rune" }
 sparrow-guide-session = { path = "../../../crates/sparrow-guide-session", features = ["fixture"] }
-sparrow-installed-catalog = { path = "../../../crates/sparrow-installed-catalog" }
-sparrow-installed-playback = { path = "../../../crates/sparrow-installed-playback" }
-sparrow-mpv-player = { path = "../../../crates/sparrow-mpv-player", features = ["embedded"] }
-sparrow-source-http = { path = "../../../crates/sparrow-source-http" }
+sparrow-desktop-host = { path = "../../../crates/sparrow-desktop-host" }
 tempfile = "3"
 tokio = { version = "1", features = ["sync", "rt", "time"] }
-[build-dependencies]
-serde_json = "1"
+
+[features]
+loopback-update = ["sparrow-desktop-host/loopback-update"]

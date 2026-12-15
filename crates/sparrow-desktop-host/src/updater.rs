@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use sparrow_guide_ui::{HostEvent, UpdatePhase, UpdateSnapshot};
+use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
 use sparrow_updater::{
     AvailableRelease, ProductVersion, ReleaseAssetKind, UpdateClient, UpdateError, sha256_reader,
 };
@@ -38,19 +38,19 @@ const SCRUBBED_APPIMAGE_ENV: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct FileIdentity {
+struct FileIdentity {
     pub dev: u64,
     pub ino: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct InstalledReplacement {
+struct InstalledReplacement {
     pub identity: FileIdentity,
     pub sha256: [u8; 32],
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct AppImageTarget {
+struct AppImageTarget {
     pub path: PathBuf,
     pub parent: PathBuf,
     pub parent_identity: FileIdentity,
@@ -59,22 +59,22 @@ pub(super) struct AppImageTarget {
     pub extract_and_run: bool,
 }
 
-/// Verified executable handle carried past GPUI/Agent Control/mpv shutdown to final exec.
-pub(super) struct VerifiedRelaunch {
-    pub fd: OwnedFd,
-    pub path: PathBuf,
-    pub extract_and_run: bool,
-    pub user_args: Vec<OsString>,
+/// Verified executable handle carried past window/Agent Control/mpv shutdown to final exec.
+pub struct VerifiedRelaunch {
+    fd: OwnedFd,
+    path: PathBuf,
+    extract_and_run: bool,
+    user_args: Vec<OsString>,
 }
 
-pub(super) fn product_version() -> ProductVersion {
+pub fn product_version() -> ProductVersion {
     ProductVersion::parse(PRODUCT_VERSION_STR).expect("build.rs validates SPARROW_PRODUCT_VERSION")
 }
 
-pub(super) struct DesktopUpdater {
+pub struct DesktopUpdater {
     inner: Arc<Mutex<UpdaterInner>>,
     runtime: Option<Handle>,
-    events: mpsc::UnboundedSender<HostEvent>,
+    events: mpsc::UnboundedSender<UpdateSnapshot>,
     user_args: Vec<OsString>,
     relaunch_slot: Arc<Mutex<Option<VerifiedRelaunch>>>,
     quit_signal: mpsc::UnboundedSender<()>,
@@ -97,9 +97,9 @@ struct UpdaterInner {
 }
 
 impl DesktopUpdater {
-    pub(super) fn new(
+    pub fn new(
         runtime: Option<Handle>,
-        events: mpsc::UnboundedSender<HostEvent>,
+        events: mpsc::UnboundedSender<UpdateSnapshot>,
         user_args: Vec<OsString>,
         relaunch_slot: Arc<Mutex<Option<VerifiedRelaunch>>>,
         quit_signal: mpsc::UnboundedSender<()>,
@@ -120,29 +120,13 @@ impl DesktopUpdater {
         )
     }
 
-    #[cfg(test)]
-    pub(super) fn disabled() -> Self {
-        let (events, _) = mpsc::unbounded_channel();
-        let (quit_signal, _) = mpsc::unbounded_channel();
-        Self::from_parts(
-            product_version(),
-            None,
-            None,
-            None,
-            events,
-            Vec::new(),
-            Arc::new(Mutex::new(None)),
-            quit_signal,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn from_parts(
         current: ProductVersion,
         target: Option<AppImageTarget>,
         client: Option<UpdateClient>,
         runtime: Option<Handle>,
-        events: mpsc::UnboundedSender<HostEvent>,
+        events: mpsc::UnboundedSender<UpdateSnapshot>,
         user_args: Vec<OsString>,
         relaunch_slot: Arc<Mutex<Option<VerifiedRelaunch>>>,
         quit_signal: mpsc::UnboundedSender<()>,
@@ -176,12 +160,12 @@ impl DesktopUpdater {
         }
     }
 
-    pub(super) fn snapshot(&self) -> UpdateSnapshot {
+    pub fn snapshot(&self) -> UpdateSnapshot {
         let guard = self.inner.lock().unwrap();
         snapshot_from(&guard)
     }
 
-    pub(super) fn check_for_update(&self, manual: bool) {
+    pub fn check_for_update(&self, manual: bool) {
         let Some(runtime) = self.runtime.clone() else {
             return;
         };
@@ -207,7 +191,7 @@ impl DesktopUpdater {
                 if manual && !was_manual {
                     guard.in_flight_check = Some((check_op, true));
                     let snapshot = set_phase(&mut guard, UpdatePhase::Checking);
-                    let _ = self.events.send(HostEvent::Update(snapshot));
+                    let _ = self.events.send(snapshot);
                 }
                 return;
             }
@@ -222,7 +206,7 @@ impl DesktopUpdater {
             guard.in_flight_check = Some((op_id, manual));
             if manual {
                 let snapshot = set_phase(&mut guard, UpdatePhase::Checking);
-                let _ = self.events.send(HostEvent::Update(snapshot));
+                let _ = self.events.send(snapshot);
             }
             (client, guard.current, op_id)
         };
@@ -276,7 +260,7 @@ impl DesktopUpdater {
                 };
                 set_phase(&mut guard, next_phase)
             };
-            let _ = events.send(HostEvent::Update(snapshot));
+            let _ = events.send(snapshot);
         });
         let mut guard = self.inner.lock().unwrap();
         if guard.op_id != my_op_id {
@@ -286,7 +270,7 @@ impl DesktopUpdater {
         }
     }
 
-    pub(super) fn start_update(&self) {
+    pub fn start_update(&self) {
         let Some(runtime) = self.runtime.clone() else {
             return;
         };
@@ -330,7 +314,7 @@ impl DesktopUpdater {
                     percent: Some(0),
                 },
             );
-            let _ = self.events.send(HostEvent::Update(snapshot));
+            let _ = self.events.send(snapshot);
             (client, target, release, op_id)
         };
 
@@ -374,7 +358,7 @@ impl DesktopUpdater {
                                 percent: progress.percent(),
                             },
                         );
-                        let _ = events.send(HostEvent::Update(snapshot));
+                        let _ = events.send(snapshot);
                     }
                 })
                 .await
@@ -409,7 +393,7 @@ impl DesktopUpdater {
                         version: version_text.clone(),
                     },
                 );
-                let _ = events.send(HostEvent::Update(snapshot));
+                let _ = events.send(snapshot);
             }
 
             let expected_sha256 = release.sha256;
@@ -439,7 +423,7 @@ impl DesktopUpdater {
                 };
                 set_phase(&mut guard, next_phase)
             };
-            let _ = events.send(HostEvent::Update(snapshot));
+            let _ = events.send(snapshot);
         });
 
         let mut guard = self.inner.lock().unwrap();
@@ -450,7 +434,7 @@ impl DesktopUpdater {
         }
     }
 
-    pub(super) fn cancel_update(&self) {
+    pub fn cancel_update(&self) {
         let snapshot = {
             let mut guard = self.inner.lock().unwrap();
             if !matches!(guard.phase, UpdatePhase::Downloading { .. }) {
@@ -468,13 +452,13 @@ impl DesktopUpdater {
             };
             set_phase(&mut guard, next_phase)
         };
-        let _ = self.events.send(HostEvent::Update(snapshot));
+        let _ = self.events.send(snapshot);
     }
 
     /// Validates the replaced AppImage (parent dir, identity, header, and full SHA-256) on a
     /// blocking worker while the UI stays responsive, then hands the verified descriptor to
     /// post-shutdown relaunch and requests quit.
-    pub(super) fn finish_update(&self) {
+    pub fn finish_update(&self) {
         let Some(runtime) = self.runtime.clone() else {
             return;
         };
@@ -514,7 +498,7 @@ impl DesktopUpdater {
                         let version = guard.available.as_ref().map(|r| r.version.to_string());
                         set_phase(&mut guard, UpdatePhase::Failed { version, message })
                     };
-                    let _ = events.send(HostEvent::Update(snapshot));
+                    let _ = events.send(snapshot);
                 }
             },
         );
@@ -529,7 +513,7 @@ fn set_phase(inner: &mut UpdaterInner, phase: UpdatePhase) -> UpdateSnapshot {
 
 fn finish_download_error(
     inner: &Arc<Mutex<UpdaterInner>>,
-    events: &mpsc::UnboundedSender<HostEvent>,
+    events: &mpsc::UnboundedSender<UpdateSnapshot>,
     my_op_id: u64,
     version: &str,
     message: &'static str,
@@ -554,7 +538,7 @@ fn finish_download_error(
             },
         )
     };
-    let _ = events.send(HostEvent::Update(snapshot));
+    let _ = events.send(snapshot);
 }
 
 fn snapshot_from(inner: &UpdaterInner) -> UpdateSnapshot {
@@ -769,7 +753,7 @@ fn fstatat_nofollow(dir_fd: &OwnedFd, name: &CString) -> Result<libc::stat, &'st
     Ok(st)
 }
 
-pub(super) fn resolve_appimage_target(
+fn resolve_appimage_target(
     appdir: &Path,
     appimage: &Path,
     current_exe: &Path,
@@ -873,7 +857,7 @@ impl ExclusiveLock {
     }
 }
 
-pub(super) fn replace_verified_appimage(
+fn replace_verified_appimage(
     target: &AppImageTarget,
     mut temp: tempfile::NamedTempFile,
     expected_sha256: [u8; 32],
@@ -947,7 +931,7 @@ pub(super) fn replace_verified_appimage(
     })
 }
 
-pub(super) fn open_verified_replacement(
+fn open_verified_replacement(
     target: &AppImageTarget,
     expected: InstalledReplacement,
 ) -> Result<OwnedFd, &'static str> {
@@ -994,7 +978,7 @@ pub(super) fn open_verified_replacement(
 
 /// Replaces the current process with the already-verified AppImage descriptor after
 /// GPUI, Agent Control, playback, and catalog shutdown have completed.
-pub(super) fn exec_verified_relaunch(relaunch: VerifiedRelaunch) -> ! {
+pub fn exec_verified_relaunch(relaunch: VerifiedRelaunch) -> ! {
     mark_extra_fds_cloexec();
     let argv = build_relaunch_argv(
         &relaunch.path,
@@ -1379,10 +1363,10 @@ mod tests {
                 .unwrap();
             assert!(matches!(
                 first,
-                HostEvent::Update(UpdateSnapshot {
+                UpdateSnapshot {
                     phase: UpdatePhase::Checking,
                     ..
-                })
+                }
             ));
             assert_eq!(requests.load(Ordering::SeqCst), 1);
 
@@ -1393,10 +1377,10 @@ mod tests {
                 .unwrap();
             assert!(matches!(
                 done,
-                HostEvent::Update(UpdateSnapshot {
+                UpdateSnapshot {
                     phase: UpdatePhase::UpToDate,
                     ..
-                })
+                }
             ));
             assert_eq!(requests.load(Ordering::SeqCst), 1);
         });

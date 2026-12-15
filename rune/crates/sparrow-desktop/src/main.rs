@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
-use playback::DesktopPlayback;
+use sparrow_desktop_host::{DesktopPlayback, DesktopScreenWake, agent_control, updater};
 use sparrow_guide_rune::{Guide, HOST};
 use sparrow_guide_session::catalog::Catalog;
-use std::{env, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
+use tokio::sync::mpsc;
 mod playback;
 
 const USAGE: &str =
     "Usage: sparrow-desktop [--data-dir DIRECTORY | --fixture] [--snap FILE --size WIDTHxHEIGHT]
     Click, scroll or use the arrow keys. Enter selects. Escape goes back.
+    /, Ctrl+F or Ctrl+K focuses search, F toggles fullscreen, Space pauses, M mutes, G returns to the Guide.
     --fixture uses a temporary data directory and the loopback Shield fixture on port 18108.";
 
 fn main() -> ExitCode {
@@ -28,7 +30,7 @@ fn run() -> Result<(), &'static str> {
             return Ok(());
         }
         Some("--version" | "-V") => {
-            println!("Zippa {}", env!("SPARROW_PRODUCT_VERSION"));
+            println!("Zippa {}", updater::product_version());
             return Ok(());
         }
         Some("--fixture") => {
@@ -52,7 +54,9 @@ fn run() -> Result<(), &'static str> {
     if !rune::extra_args().is_empty() {
         return Err(USAGE);
     }
-    let playback = Arc::new(DesktopPlayback::default());
+    let wake = Arc::new(DesktopScreenWake::default());
+    let playback = Arc::new(DesktopPlayback::new(wake.clone()));
+    let picture = rune::Pixels::new();
     let catalog = Arc::new(Catalog::new(Some(playback.clone())));
     catalog.start(root);
     if fixture.is_some() {
@@ -67,33 +71,40 @@ fn run() -> Result<(), &'static str> {
     catalog.set_active(HOST, true);
     let mut guide = Guide::new(
         catalog.clone(),
-        playback.picture.clone(),
+        picture.clone(),
         options.size.unwrap_or((1280., 720.)),
     );
     if options.headless() {
         guide.prepare_snapshot()?;
     }
+    let relaunch = Arc::default();
+    let (ui, intents) = mpsc::channel(8);
+    let agent = agent_control::Server::start(catalog.clone(), playback.clone(), ui);
+    let (events, updates) = mpsc::unbounded_channel();
+    let (quit, quitting) = mpsc::unbounded_channel();
+    let updater = updater::DesktopUpdater::new(
+        catalog.runtime().map(|rt| rt.handle().clone()),
+        events,
+        env::args_os().skip(1).collect(),
+        Arc::clone(&relaunch),
+        quit,
+        fixture.is_some() || options.headless(),
+    );
+    guide.attach_desktop(updater, updates, intents, wake.subscribe(), quitting);
+    if let Some(rt) = catalog.runtime() {
+        rt.spawn(async move {
+            playback::present(&playback, picture).await;
+        });
+    }
+    // The default fast exit skips socket cleanup, playback teardown and verified relaunch.
+    rune::orderly_exit();
     let result = guide
         .app()
         .app_id("xyz.ponbac.sparrow")
         .args(flags)
         .try_run();
     catalog.host_destroyed(HOST, true);
-    if let Some(rt) = catalog.runtime()
-        && let Some(runner) = catalog.runner()
-    {
-        match rt
-            .block_on(async { tokio::time::timeout(Duration::from_secs(2), runner.stop()).await })
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) => eprintln!("Couldn’t confirm Playback Session cleanup."),
-            Err(_) => {
-                // Dropping the runtime can wait for the same stalled teardown.
-                eprintln!("Zippa shutdown timed out.");
-                std::process::exit(1);
-            }
-        }
-    }
+    sparrow_desktop_host::shutdown(catalog, agent, relaunch);
     result.map_err(|_| "Couldn’t run Zippa.")
 }
 

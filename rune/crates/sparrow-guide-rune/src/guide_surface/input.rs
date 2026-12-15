@@ -6,7 +6,7 @@ use sparrow_tv_guide::{
 };
 impl Guide {
     pub(super) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.activation.is_none() {
+        if self.activation.is_none() || self.desktop.fullscreen {
             return false;
         }
         let key = match event.key {
@@ -42,7 +42,7 @@ impl Guide {
         }
     }
 
-    fn press(&mut self, key: ScreenKey, tx: &mut Tx) {
+    pub(super) fn press(&mut self, key: ScreenKey, tx: &mut Tx) {
         self.rollover = None;
         self.icons.navigate();
         if key != ScreenKey::Activate || matches!(self.screen.focus(), ScreenFocus::Board(_)) {

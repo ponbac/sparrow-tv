@@ -110,7 +110,7 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         // producer cannot drift apart.
         let snapshot = rpc(&socket, TOKEN, json!({"_tag": "snapshot"})).await;
         let expected: Value = serde_json::from_str(include_str!(
-            "../../../../../app/src/features/agent-control/agent-control-snapshot.json"
+            "../../../../app/src/features/agent-control/agent-control-snapshot.json"
         ))
         .unwrap();
         assert_eq!(snapshot, expected);

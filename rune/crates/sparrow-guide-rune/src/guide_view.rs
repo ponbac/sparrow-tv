@@ -71,6 +71,12 @@ pub(crate) fn view(s: &Guide, _cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
+    if s.fullscreen() {
+        root = root.on_pointer_move_any(|_, tx| {
+            tx.set_cursor(None);
+            tx.live_only();
+        });
+    }
     if s.marker.is_some() {
         root = root.child(playback::picture(l, &s.picture));
     }
