@@ -25,19 +25,33 @@ impl DesktopPlayback {
     }
 }
 
+/// The Guide only learns that playback is unavailable, so name the failed step here.
+fn or_report<T, E>(step: &str, result: Result<T, E>) -> Option<T> {
+    if result.is_err() {
+        eprintln!("Zippa can’t play channels: couldn’t start {step}.");
+    }
+    result.ok()
+}
+
 impl PlaybackHost for DesktopPlayback {
     fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner> {
         let core = catalog.core().clone();
         let manager = Arc::new(PlaybackManager::new(
             core.clone(),
-            HttpPlaybackAccess::new().ok()?,
+            or_report("the stream client", HttpPlaybackAccess::new())?,
             catalog.private_root().to_path_buf(),
             Arc::clone(&self.screen_wake),
         ));
-        let player = Arc::new(MpvPresentation::new(&manager, Backend::Software).ok()?);
-        let runner = TvPlaybackRunner::spawn(core, manager, player.clone()).ok()?;
+        let player = Arc::new(or_report(
+            "the mpv player",
+            MpvPresentation::new(&manager, Backend::Software),
+        )?);
+        let runner = or_report(
+            "the playback runner",
+            TvPlaybackRunner::spawn(core, manager, player.clone()),
+        )?;
         player.connect(&runner);
-        self.runner.set(runner.clone()).ok()?;
+        or_report("a second playback runner", self.runner.set(runner.clone()))?;
         self.player.send_replace(Some(Arc::downgrade(&player)));
         Some(runner)
     }

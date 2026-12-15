@@ -31,7 +31,9 @@ impl IconImage {
         for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
-        let bytes = rgba.capacity() + rgba.len();
+        // Charge both copies: `Pixels` keeps this buffer and Rune uploads it to the GPU.
+        let (cpu, gpu) = (rgba.capacity(), rgba.len());
+        let bytes = cpu + gpu;
         Self {
             tint,
             pixels: Pixels::from_rgba(w, h, rgba),

@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+#[cfg(all(feature = "hot", not(debug_assertions)))]
+compile_error!("the hot feature is for `just dev-desktop`; build releases without it");
+
 use sparrow_desktop_host::{DesktopPlayback, DesktopScreenWake, agent_control, updater};
 use sparrow_guide_rune::{DesktopEvent, Guide, HOST, UpdateCommand};
 use sparrow_guide_session::catalog::Catalog;
