@@ -1,6 +1,12 @@
 //! White Lucide masks, tinted by Layout::icon at paint time.
 use rune::Pixels;
 use std::sync::LazyLock;
+pub(super) fn mask(bytes: &[u8], size: u32) -> Pixels {
+    rune::image::svg_rgba(bytes, size).map_or_else(
+        |_| Pixels::new(),
+        |(w, h, rgba)| Pixels::from_rgba(w, h, rgba),
+    )
+}
 macro_rules! icon {
     ($name:ident,$file:literal) => {
         pub static $name: LazyLock<Pixels> = LazyLock::new(|| {
@@ -8,8 +14,7 @@ macro_rules! icon {
                 "../../../../../crates/sparrow-guide-ui/assets/icons/",
                 $file
             ));
-            let (w, h, rgba) = rune::image::svg_rgba(bytes, 96).expect("bundled Guide SVG");
-            Pixels::from_rgba(w, h, rgba)
+            mask(bytes, 96)
         });
     };
 }

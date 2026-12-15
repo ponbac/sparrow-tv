@@ -242,7 +242,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
             .center_y()
             .press_fill(Color::srgb(WASH))
             .on_press(move |s: &mut Guide, tx: &mut Tx| {
-                s.activate_control(ScreenFocus::Toolbar(target), tx)
+                s.activate_control(ScreenFocus::Toolbar(target), tx);
             })
     };
     let dim = l.secondary(DIM);
@@ -277,7 +277,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
         .gap(l.px(20.))
         .child(search);
     if fits_update(s)
-        && let Some(label) = s.update().toolbar_pill_label()
+        && let Some(label) = s.update.toolbar_pill_label()
     {
         let active = focused(ToolbarFocus::Update);
         let ink = Color::srgb(if active { ON_ACCENT } else { ACCENT });
@@ -323,7 +323,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
     } else {
         sources.hover_fill(Color::srgb(CELL_HOVER))
     };
-    if !fits_update(s) && s.update().shows_indicator() {
+    if !fits_update(s) && s.update.shows_indicator() {
         sources = sources.child(
             l.rect(121., 6., 9., 9.)
                 .radius(l.px(4.5))

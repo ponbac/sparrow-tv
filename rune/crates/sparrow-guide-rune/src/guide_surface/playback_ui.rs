@@ -497,7 +497,10 @@ impl Guide {
         if changed || zap || was_full != full || had_menu != p.menu.is_some() {
             p.arm(clock);
         }
-        if was_full && !full {
+        if was_full
+            && !full
+            && self.search.flow.state().view() == sparrow_tv_guide::search::SearchView::Closed
+        {
             let channel = p
                 .state
                 .selected
@@ -508,6 +511,7 @@ impl Guide {
             self.sync(clock);
         }
         if subject_changed {
+            self.sync_update_toolbar();
             self.refresh_playback_subject();
         }
         true
@@ -585,16 +589,14 @@ impl Guide {
         };
 
         self.playback.subject_task = Some(AbortOnDrop(query.abort_handle()));
-        let sender = self.sender.clone();
-        self.catalog.runtime().unwrap().spawn(async move {
-            if let Ok(Some(subject)) = query.await {
-                sender.send(Message::Subject(Box::new(SubjectResult {
-                    activation,
-                    generation,
-                    revision,
-                    subject,
-                })));
-            }
+        self.deliver(async move {
+            let subject = query.await.ok()??;
+            Some(Message::Subject(Box::new(SubjectResult {
+                activation,
+                generation,
+                revision,
+                subject,
+            })))
         });
     }
     pub(super) fn player_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -849,15 +851,16 @@ fn playback_diagnostics(state: &TvPlaybackSnapshot) -> Option<String> {
         "sparrow-safe-playback-diagnostics/v1\nplayback.phase=failed\nplayback.failure={failure}\nplayback.can-restart={can_restart}"
     );
     if let Some(audio) = &state.audio {
-        let _ = write!(text, "\naudio.track-count={}", audio.tracks.len());
+        write!(text, "\naudio.track-count={}", audio.tracks.len()).ok()?;
     }
     if let Some(status) = state.status {
-        let _ = write!(
+        write!(
             text,
             "\nvideo.decoded-frames={}\nvideo.dropped-frames={}",
             status.decoded_frames(),
             status.dropped_frames()
-        );
+        )
+        .ok()?;
     }
     Some(text)
 }

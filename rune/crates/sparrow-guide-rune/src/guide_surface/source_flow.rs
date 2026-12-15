@@ -116,6 +116,7 @@ impl Guide {
             return false;
         }
         self.update = snapshot;
+        self.sync_update_toolbar();
         if !self.update.enabled()
             && let Some(sheet) = &mut self.source.sheet
             && sheet.focus == SourceFocus::Update
@@ -172,10 +173,7 @@ impl Guide {
     }
     fn source_task(&self, task: impl Future<Output = SourceResult> + Send + 'static) {
         let session = self.source.session;
-        let sender = self.sender.clone();
-        self.catalog.runtime().unwrap().spawn(async move {
-            sender.send(Message::Source(session, task.await));
-        });
+        self.deliver(async move { Some(Message::Source(session, task.await)) });
     }
     pub(super) fn seed_setup(&mut self) {
         self.source.reset();
@@ -276,7 +274,9 @@ impl Guide {
                     match result {
                         Ok(_) => {
                             self.open_sources();
-                            self.source.sheet.as_mut().unwrap().feedback = Some("Sources saved.");
+                            if let Some(sheet) = &mut self.source.sheet {
+                                sheet.feedback = Some("Sources saved.");
+                            }
                         }
                         Err(reason) => {
                             sheet.scroll = None;
@@ -339,7 +339,9 @@ impl Guide {
     }
     pub(super) fn sheet_key(&mut self, key: &Key, tx: &mut Tx) -> bool {
         use SourceFocus::*;
-        let sheet = self.source.sheet.as_mut().unwrap();
+        let Some(sheet) = &mut self.source.sheet else {
+            return false;
+        };
         let focus = sheet.focus;
         match key {
             Key::Escape if !tx.key_repeat() => self.close_sources(tx),
@@ -430,8 +432,24 @@ impl Guide {
                     SourceResult::Ambient(id, preference_saved(saved).await)
                 });
             }
-            // Host command dispatch belongs here alongside set_update_snapshot.
-            Update => {use sparrow_guide_session::UpdatePhase::*; let Some(updater)=self.updater() else{return false};match self.update.phase {Idle|UpToDate|Failed{version:None,..}=>updater.check_for_update(true),Available{..}|Failed{version:Some(_),..}=>updater.start_update(),Downloading{..}=>updater.cancel_update(),ReadyToRestart{..}|ReadyToInstall{..}|PermissionRequired{..}=>updater.finish_update(),Disabled|Checking|Installing{..}=>return false}}
+            Update => {
+                use crate::UpdateCommand;
+                use sparrow_guide_session::UpdatePhase::*;
+                return self.update_command(match self.update.phase {
+                    Idle | UpToDate | Failed { version: None, .. } => {
+                        UpdateCommand::Check { manual: true }
+                    }
+                    Available { .. }
+                    | Failed {
+                        version: Some(_), ..
+                    } => UpdateCommand::Start,
+                    Downloading { .. } => UpdateCommand::Cancel,
+                    ReadyToRestart { .. } | ReadyToInstall { .. } | PermissionRequired { .. } => {
+                        UpdateCommand::Finish
+                    }
+                    Disabled | Checking | Installing { .. } => return false,
+                });
+            }
             Refresh if !sheet.refreshing => {
                 let Some(refresh) = self.catalog.refresh_now() else {
                     sheet.feedback = Some("Couldn’t refresh sources.");

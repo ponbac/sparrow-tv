@@ -8,7 +8,7 @@ use tokio::{
     net::TcpListener,
 };
 
-fn open() -> (Runtime<Guide>, tempfile::TempDir) {
+fn seeded() -> (Guide, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let catalog = Arc::new(Catalog::new(None));
     catalog.start(directory.path().to_owned());
@@ -71,7 +71,17 @@ fn open() -> (Runtime<Guide>, tempfile::TempDir) {
         .unwrap();
     assert!(ready.blocking_recv().unwrap());
     catalog.set_active(HOST, true);
-    let mut guide = Guide::new(catalog, Pixels::new(), SIZE);
+    (Guide::new(catalog, Pixels::new(), SIZE), directory)
+}
+
+fn open() -> (Runtime<Guide>, tempfile::TempDir) {
+    let (mut guide, directory) = seeded();
+    let now = guide
+        .now
+        .with_second(0)
+        .unwrap()
+        .with_nanosecond(0)
+        .unwrap();
     guide.prepare_snapshot().unwrap();
     let mut rt = guide.app().headless_runtime(SIZE, Env::default());
     rt.set_wall_time(now.into());
@@ -255,14 +265,10 @@ mod player {
         let state = snapshot(&rt, false);
         rt.state.picture.replace(1, 1, vec![255, 0, 0, 255]);
         publish(&mut rt, &state);
-        loop {
+        while rt.state.playback.shown_subject().is_none() {
             let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
-            let subject = matches!(msg, Message::Subject(_));
             rt.state.sender.send(msg);
             rt.frame(0.);
-            if subject {
-                break;
-            }
         }
         rt.settle_all();
         assert!(rt.find("picture").is_some());
@@ -273,6 +279,24 @@ mod player {
         assert_eq!(rt.present_view_commits(), commits);
     }
 
+    #[test]
+    fn stopping_keeps_the_last_station_until_idle() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        state.last_played = state.selected.take();
+        state.phase = Phase::Stopping;
+        publish(&mut rt, &state);
+        assert!(rt.find("picture").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Stopping"))
+        );
+        publish(&mut rt, &TvPlaybackSnapshot::default());
+        rt.settle_all();
+        assert!(rt.find("picture").is_none());
+    }
     #[test]
     fn reentry_and_small_motion_restart_cursor_timeout_without_revealing_the_island() {
         let (mut rt, _dir) = open();
@@ -324,6 +348,9 @@ mod player {
         assert!(rt.find("player-Resume").is_some());
         assert!(!rt.animating());
         assert!(!rt.state.player_cursor_idle());
+        let commits = rt.present_view_commits();
+        rt.frame(1.);
+        assert_eq!(rt.present_view_commits(), commits);
         state.phase = Phase::Playing;
         publish(&mut rt, &state);
         rt.frame(4.1);
@@ -451,6 +478,11 @@ fn search_shortcuts_leave_plain_letters_and_modified_arrows_alone() {
         assert_eq!(
             rt.state.screen.focus(),
             ScreenFocus::Toolbar(ToolbarFocus::Search)
+        );
+        key(&mut rt, Key::Escape);
+        assert_eq!(
+            rt.state.search.flow.state().view(),
+            sparrow_tv_guide::search::SearchView::Closed
         );
         key(&mut rt, Key::Escape);
         assert_eq!(rt.state.screen.focus(), board);
@@ -587,7 +619,7 @@ mod timeline {
         rt.wheel_event(WheelEvent::new(0., -3000.).at(x, y));
         rt.frame(0.);
         rt.settle_all();
-        assert!(rt.find("timeline-group-20").is_some());
+        assert!(rt.find("timeline-group-32").is_some());
         assert!(rt.find("timeline-group-0").is_none());
         assert_eq!(rt.state.screen.scroll_offset(), 0.);
         key(&mut rt, Key::Down);
@@ -666,6 +698,7 @@ fn search_desk_scroll_and_scrim_leave_the_board_in_place() {
     key(&mut rt, Key::Enter);
     wait_for_search(&mut rt);
     assert_eq!(rt.state.search.flow.state().view(), SearchView::Desk);
+    rt.settle_all();
     let (x, y) = rt.find("search-Channel(1)").unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., -220.).at(x, y));
     rt.frame(0.);
@@ -695,6 +728,7 @@ fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
     rt.paste("Channel");
     rt.frame(0.);
     assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Loading);
+    rt.settle_all();
     let (x, y) = rt.find("search-Clear").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -1013,4 +1047,90 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
         rt.state.source.sheet.as_ref().unwrap().focus,
         SourceFocus::Ambient
     );
+}
+
+#[test]
+fn failed_first_page_retries_from_the_loading_screen() {
+    let (mut guide, _dir) = seeded();
+    let request = loop {
+        let msg = guide.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        if let Message::Guide(request, _) = msg {
+            break request;
+        }
+        guide.apply(msg, 0.);
+    };
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.frame(0.);
+    assert!(rt.find("opening").is_some());
+    rt.state
+        .sender
+        .send(Message::Guide(request, Err(CoreError::Cancelled)));
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(1.); // Let the staggered board entrance finish before clicking.
+    click(&mut rt, "retry");
+    while rt.state.screen.page_status() == Some(PageStatus::Loading) {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+    assert!(rt.find("card-0").is_some());
+}
+
+#[test]
+fn failed_desk_read_retries_the_same_search() {
+    use sparrow_tv_guide::search::SearchStatus;
+    let (mut rt, _dir) = open();
+    key(&mut rt, Key::Text("/".into()));
+    rt.paste("Channel");
+    rt.frame(0.);
+    wait_for_search(&mut rt);
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Enter);
+    let search = &mut rt.state.search;
+    let (ticket, _) = search.dwell.take().unwrap();
+    let read = search.flow.finish_debounce(ticket).unwrap();
+    rt.state.sender.send(Message::Search(read.unavailable()));
+    rt.frame(0.);
+    rt.settle_all();
+    assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Failed);
+    click(&mut rt, "search-Retry");
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.term(), "Channel");
+    assert!(rt.find("search-Channel(1)").is_some());
+}
+
+#[test]
+fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
+    use crate::{DesktopEvent, UpdateCommand};
+    use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
+    let (mut rt, _dir) = open();
+    let (send, commands) = mpsc::channel();
+    let publish = rt
+        .state
+        .attach_desktop(UpdateSnapshot::default(), move |cmd| {
+            send.send(cmd).unwrap();
+        });
+    publish(DesktopEvent::Update(UpdateSnapshot {
+        revision: 1,
+        current_version: Some("1".into()),
+        phase: UpdatePhase::Available {
+            version: "2".into(),
+        },
+    }));
+    rt.frame(0.);
+    rt.settle_all();
+    click(&mut rt, "update-open");
+    assert!(rt.accessibility_json().to_string().contains("Zippa 1"));
+    let focus = rt.state.screen.focus();
+    for keypress in [Key::Tab, Key::PageDown, Key::Text("/".into())] {
+        key(&mut rt, keypress);
+    }
+    assert_eq!(rt.state.screen.focus(), focus);
+    key(&mut rt, Key::Enter);
+    assert!(matches!(commands.try_recv(), Ok(UpdateCommand::Start)));
+    key(&mut rt, Key::Text("g".into()));
+    assert!(rt.state.source.sheet.is_none());
+    key(&mut rt, Key::Escape);
+    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(_)));
 }

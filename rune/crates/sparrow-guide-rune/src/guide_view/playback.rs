@@ -170,8 +170,7 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station) -> El {
         .child(bar.child(l.icon(&EXPAND, 20., dim)))
 }
 fn mask(data: &[u8]) -> Pixels {
-    let (w, h, rgba) = rune::image::svg_rgba(data, 192).expect("player SVG");
-    Pixels::from_rgba(w, h, rgba)
+    icons::mask(data, 192)
 }
 macro_rules! icon {
     ($path:literal) => {

@@ -1,5 +1,5 @@
 use super::Guide;
-use rune::{Key,KeyEvent,MediaKey,Tx};
+use rune::{Key, KeyEvent, MediaKey, Tx};
 use sparrow_core::ChannelDirection;
 use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
@@ -11,46 +11,66 @@ use sparrow_tv_guide::{
 
 impl Guide {
     pub(super) fn shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.setup.is_some() || self.source.sheet.is_some(){return false;}
+        if self.setup.is_some() || self.source.editor.is_some() {
+            return false;
+        }
         if self.activation.is_none() || tx.text_focused() || event.mods.logo || event.mods.alt {
             return false;
         }
-        if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {return false;}
+        let searching =
+            self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
         let control = event.mods.ctrl || event.mods.cmd;
-        let sheet = self.screen.group_chooser().is_some();
+        let choosing = self.screen.group_chooser().is_some();
         let first = !tx.key_repeat();
         let text = match &event.key {
             Key::Text(text) => text.as_str(),
             _ => "",
         };
-        if !control && first && text.eq_ignore_ascii_case("g"){
-            if sheet {self.choose(GroupChooserIntent::Close,tx);return true;}
+        if !control && first && text.eq_ignore_ascii_case("g") {
+            if self.source.sheet.is_some() {
+                self.close_sources(tx);
+                return true;
+            }
+            if searching {
+                self.dismiss_search(tx);
+                return true;
+            }
+            if choosing {
+                self.choose(GroupChooserIntent::Close, tx);
+                return true;
+            }
             return self.fullscreen() && self.toggle_fullscreen();
         }
-        if sheet || control {return false}
-        if let Key::Media(key)=event.key{
-            return match key {
-                MediaKey::Next=>self.zap(ChannelDirection::Next,!first,tx.clock()),
-                MediaKey::Previous=>self.zap(ChannelDirection::Previous,!first,tx.clock()),
-                MediaKey::Play if first=>self.send_playback(Command::Resume),
-                MediaKey::Pause if first=>self.send_playback(Command::Pause),
-                MediaKey::PlayPause if first=>self.toggle_pause(),
-                MediaKey::Stop if first=>self.external_playback_intent(Command::Stop),
-                _=>false,
-            }
+        if self.source.sheet.is_some() || searching || choosing || control {
+            return false;
         }
-        if !text.is_empty(){
-            let handled=match text{
-                "f"|"F" if first=>return self.toggle_fullscreen(),
-                " " if first=>return self.toggle_pause(),
-                "m"|"M" if first=>self.toggle_mute(),
-                "-"|"="|"+"=> self.set_volume_step(if text=="-"{-0.05}else{0.05}),
-                _=>false,
+        if let Key::Media(key) = event.key {
+            return match key {
+                MediaKey::Next => self.zap(ChannelDirection::Next, !first, tx.clock()),
+                MediaKey::Previous => self.zap(ChannelDirection::Previous, !first, tx.clock()),
+                MediaKey::Play if first => self.send_playback(Command::Resume),
+                MediaKey::Pause if first => self.send_playback(Command::Pause),
+                MediaKey::PlayPause if first => self.toggle_pause(),
+                MediaKey::Stop if first => self.external_playback_intent(Command::Stop),
+                _ => false,
             };
-            if handled {self.reveal_player_controls(tx.clock());}
+        }
+        if !text.is_empty() {
+            let handled = match text {
+                "f" | "F" if first => return self.toggle_fullscreen(),
+                " " if first => return self.toggle_pause(),
+                "m" | "M" if first => self.toggle_mute(),
+                "-" | "=" | "+" => self.set_volume_step(if text == "-" { -0.05 } else { 0.05 }),
+                _ => false,
+            };
+            if handled {
+                self.reveal_player_controls(tx.clock());
+            }
             return handled;
         }
-        if self.fullscreen(){return false}
+        if self.fullscreen() {
+            return false;
+        }
         match event.key {
             Key::PageUp | Key::PageDown => {
                 let metrics = self.screen.board_metrics();
@@ -124,5 +144,4 @@ impl Guide {
             .into_iter()
             .any(|offset| self.focus_region(regions[(current + offset) % 3], tx))
     }
-
 }

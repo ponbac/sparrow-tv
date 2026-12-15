@@ -45,10 +45,11 @@ fn loading_status(screen: &GuideScreen) -> String {
 }
 pub(super) fn loading(s: &Guide, l: Layout) -> El {
     static LOGO: LazyLock<Pixels> = LazyLock::new(|| {
-        let (w, h, rgba) = rune::image::png_rgba_bytes(include_bytes!(
+        let Some((w, h, rgba)) = rune::image::png_rgba_bytes(include_bytes!(
             "../../../../../crates/sparrow-guide-ui/assets/brand/drawable-nodpi/zippa.png"
-        ))
-        .expect("bundled logo");
+        )) else {
+            return Pixels::new();
+        };
         Pixels::from_rgba(w, h, rgba)
     });
     let y = l.height / 2. - 165.;

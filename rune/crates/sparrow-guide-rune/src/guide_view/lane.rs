@@ -13,7 +13,7 @@ pub(crate) fn index(focus: LaneFocus) -> Option<usize> {
 fn control(rect: El, target: LaneFocus, focused: bool) -> El {
     let rect = rect
         .on_press(move |s: &mut Guide, tx: &mut Tx| {
-            s.activate_control(ScreenFocus::GroupLane(target), tx)
+            s.activate_control(ScreenFocus::GroupLane(target), tx);
         })
         .press_fill(Color::srgb(WASH));
     if focused {

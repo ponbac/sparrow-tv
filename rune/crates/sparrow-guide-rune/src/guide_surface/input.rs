@@ -22,15 +22,19 @@ impl Guide {
         if self.source.sheet.is_some() {
             return self.sheet_key(&event.key, tx);
         }
-        if self.screen.group_chooser().is_none(){
-        if self.search_key(event, tx) {
-            return true;
-        }
-        if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {
-            return false;
-        }
-        if self.player_key(event,tx){return true}
-        if self.fullscreen(){return false}
+        if self.screen.group_chooser().is_none() {
+            if self.search_key(event, tx) {
+                return true;
+            }
+            if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {
+                return false;
+            }
+            if self.player_key(event, tx) {
+                return true;
+            }
+            if self.fullscreen() {
+                return false;
+            }
         }
         let key = match event.key {
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
@@ -42,7 +46,7 @@ impl Guide {
                     );
                     return true;
                 }
-                if !matches!(self.screen.focus(),ScreenFocus::Toolbar(_)) {
+                if !matches!(self.screen.focus(), ScreenFocus::Toolbar(_)) {
                     return false;
                 }
                 self.screen
@@ -79,9 +83,14 @@ impl Guide {
         if key == ScreenKey::Activate && action == ScreenAction::Unavailable {
             match self.screen.focus() {
                 ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => self.tune(),
-                ScreenFocus::Toolbar(ToolbarFocus::Search)=>self.open_search(tx),
+                ScreenFocus::Toolbar(ToolbarFocus::Search) => self.open_search(tx),
                 ScreenFocus::Toolbar(target) => {
-                    self.open_sources(); if target==ToolbarFocus::Update && let Some(sheet)=&mut self.source.sheet {sheet.focus=super::source_flow::SourceFocus::Update;}
+                    self.open_sources();
+                    if target == ToolbarFocus::Update
+                        && let Some(sheet) = &mut self.source.sheet
+                    {
+                        sheet.focus = super::source_flow::SourceFocus::Update;
+                    }
                 }
                 _ => {}
             }
@@ -101,7 +110,9 @@ impl Guide {
     }
 
     pub(crate) fn scroll_board(&mut self, dx: f32, dy: f32, notch: bool, tx: &mut Tx) -> bool {
-        if self.activation.is_none() || self.fullscreen() {return false;}
+        if self.activation.is_none() || self.fullscreen() {
+            return false;
+        }
         let mut moved = dy != 0. && self.screen.scroll_by(-dy / self.layout.unit);
         if dx != 0.
             && let Some(axis) = self.screen.timeline()

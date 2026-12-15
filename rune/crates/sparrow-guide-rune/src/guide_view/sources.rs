@@ -11,8 +11,7 @@ const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24
 fn copy_icon(copied: bool) -> &'static rune::Pixels {
     use std::sync::LazyLock;
     fn mask(svg: &[u8]) -> rune::Pixels {
-        let (w, h, rgba) = rune::image::svg_rgba(svg, 96).expect("bundled Guide SVG");
-        rune::Pixels::from_rgba(w, h, rgba)
+        icons::mask(svg, 96)
     }
     static COPY_ICON: LazyLock<rune::Pixels> = LazyLock::new(|| mask(CLIPBOARD));
     static CHECK_ICON: LazyLock<rune::Pixels> = LazyLock::new(|| mask(CHECK));
@@ -612,6 +611,7 @@ fn failure_detail(failure: &SafeFailure) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
 struct SourceDetails<'a> {
     label: &'static str,
     dot: u32,

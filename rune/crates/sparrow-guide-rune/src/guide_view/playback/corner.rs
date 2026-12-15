@@ -106,7 +106,8 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
         }
     } else {
         for c in p.actions() {
-            let focused = l.focus_visible && p.control == Some(c);
+            let focused = (l.focus_visible && p.control == Some(c))
+                || (c == Control::More && p.menu.is_some());
             let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
             let (name, icon) = match c {
                 Control::Restart => ("Retry", &RESTART),

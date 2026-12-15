@@ -1,5 +1,5 @@
-mod arrival;
 pub mod ambient;
+mod arrival;
 mod backdrop;
 pub(crate) mod band;
 pub mod board;
@@ -16,9 +16,9 @@ mod pocket;
 pub(crate) mod search_panel;
 mod setup;
 mod sources;
-pub(crate) mod timeline;
-mod text_field;
 mod sources_mark;
+mod text_field;
+pub(crate) mod timeline;
 
 use crate::Guide;
 use chrono::{DateTime, Local, Utc};
@@ -69,7 +69,11 @@ pub(super) fn clock_time(instant: DateTime<Utc>) -> String {
 
 pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     let l = s.layout;
-    let still = s.source.sheet.is_some() || s.search.flow.state().view()!=sparrow_tv_guide::search::SearchView::Closed || cx.is_reduced_motion() || s.screen.group_chooser().is_some();
+    let searching = s.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
+    let still = s.source.sheet.is_some()
+        || searching
+        || cx.is_reduced_motion()
+        || s.screen.group_chooser().is_some();
     let mut root = backdrop::render(s, l, still)
         .key("guide")
         .w_full()
@@ -78,19 +82,26 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
-    if let Some(setup)=&s.setup {return root.child(setup::render(s,setup,still));}
+    if let Some(setup) = &s.setup {
+        return root.child(setup::render(s, setup, still));
+    }
     if !s.band.presented
         && s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
     {
         return root.child(arrival::loading(s, l));
     }
-    if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light(){root=s.playback.ambient.paint(root,l,s.playback.stage());}
+    if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light() {
+        root = s.playback.ambient.paint(root, l, s.playback.stage());
+    }
     let g = l.region(l.m.guide);
     let mut content = rune::el().w_full().h_full();
     if !g.compact_pocket() {
         content = content.child(g.place(band::render(s, g, still)));
     }
-    let board = match s.screen.timeline(){Some(axis)=>timeline::render(s,axis),None=>board::render(s)};
+    let board = match s.screen.timeline() {
+        Some(axis) => timeline::render(s, axis),
+        None => board::render(s),
+    };
     let board = if s.screen.families().is_empty() {
         board
     } else {
@@ -104,7 +115,10 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     content = content
         .child(g.place(arrival::Section::Lane.enter(lane::render(s, g).key("group-lane"))))
         .child(g.place(arrival::Section::Board.enter(board)));
-    content=playback::render(content,s);
+    content = playback::render(content, s);
+    if s.source.sheet.is_some() || searching {
+        content = content.inert();
+    }
     if s.screen.group_chooser().is_some() {
         let sheet = l.region(l.m.sheet);
         root = root
@@ -122,5 +136,11 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
             ),
         );
     }
-    if let Some(sheet)=&s.source.sheet {root.child(sources::render(s,sheet))}else{root.child(search_panel::render(s))}
+    if let Some(sheet) = &s.source.sheet {
+        root.child(sources::render(s, sheet))
+    } else if searching {
+        root.child(search_panel::render(s).key("search-layer"))
+    } else {
+        root
+    }
 }

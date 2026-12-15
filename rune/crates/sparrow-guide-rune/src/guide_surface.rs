@@ -25,14 +25,14 @@ use std::{
     sync::{Arc, OnceLock, mpsc},
     time::Duration,
 };
-mod desktop;
 mod band;
+pub(crate) mod desktop;
 mod input;
-mod shortcuts;
+pub(crate) mod playback_ui;
 mod search_ui;
 mod setup_ui;
+mod shortcuts;
 pub(crate) mod source_flow;
-pub(crate) mod playback_ui;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
@@ -192,6 +192,12 @@ impl Guide {
         .with_state(self)
         .media_keys()
         .on_key_capture(Self::shortcut)
+        .on_focus(|s, focused, tx| {
+            s.desktop.focused = focused;
+            if !focused {
+                tx.set_cursor(None);
+            }
+        })
         .on_visibility(|s, visible, _| s.catalog.set_active(HOST, visible))
     }
 
@@ -245,6 +251,7 @@ impl Guide {
             + chrono::TimeDelta::nanoseconds(self.now.nanosecond().into());
         let deadline = rune::time::now() + Duration::from_secs(30);
         while self.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
+            || self.screen.group_roster_status() == Some(sparrow_tv_guide::PageStatus::Loading)
             || self.icons.pending()
             || self.source.draft().busy
         {
@@ -283,8 +290,8 @@ impl Guide {
                 msg => changed |= self.apply(msg, clock),
             }
         }
+        changed |= self.playback.poll(clock, tx);
         self.poll_desktop(clock, was_fullscreen, tx);
-        changed |= was_fullscreen != self.fullscreen();
         if self.activation.is_none() {
             return changed;
         }
@@ -312,8 +319,6 @@ impl Guide {
         }
         changed |= self.poll_band(clock, tx);
         self.tick_count(clock, tx);
-        changed |= self.playback.poll(clock, tx);
-        if self.fullscreen(){tx.set_cursor(self.player_cursor_idle().then_some(rune::Cursor::Hidden));}
         changed |= due(&mut self.rollover, clock, tx).is_some();
         if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
             self.screen.prefetch(ticket);
@@ -343,7 +348,7 @@ impl Guide {
                 let resumed = self.activation != activation;
                 if resumed {
                     self.activation = activation;
-                    self.desktop.activation(activation, clock,self.update.enabled());
+                    self.schedule_update(clock);
                     self.minute = activation.map(|_| ((), clock));
                     self.rollover = None;
                     self.group_dwell = None;
@@ -461,7 +466,6 @@ impl Guide {
                     .setup
                     .as_ref()
                     .map_or("None", |s| setup_ui::control_name(s.focus())),
-                ..Default::default()
             },
         );
         self.dispatch_reads();

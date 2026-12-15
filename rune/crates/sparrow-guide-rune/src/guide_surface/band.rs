@@ -36,12 +36,14 @@ impl Guide {
         )
     }
 
-
+    pub(super) fn sync_update_toolbar(&mut self) {
+        self.screen.set_update_toolbar_visible(
+            self.update.shows_indicator() && guide_view::band::fits_update(self),
+        );
+    }
     pub(super) fn sync_band(&mut self, clock: f64) {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;
-        self.screen.set_update_toolbar_visible(
-            self.update().shows_indicator() && guide_view::band::fits_update(self),
-        );
+        self.sync_update_toolbar();
         self.band.presented |= self.screen.notice() != Some(ScreenNotice::Loading);
         let programme = self.screen.generation().and_then(|generation| {
             let (row, p) = self.programme()?;
@@ -92,7 +94,7 @@ impl Guide {
         let Some(rt) = self.catalog.runtime() else {
             return;
         };
-        let catalog = self.catalog.clone();
+        let catalog = Arc::clone(&self.catalog);
         let start = self.screen.displayed_window().starts_at();
         let revision = self.band.revision;
         let sender = self.sender.clone();
@@ -119,7 +121,10 @@ impl Guide {
         ));
     }
 
-    pub(super) fn prepare_description(&mut self, deadline: std::time::Instant) -> Result<(), &'static str> {
+    pub(super) fn prepare_description(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> Result<(), &'static str> {
         while self.band.dwell.take().is_some() {
             self.read_description();
             while self.band.read.is_some() {
@@ -153,7 +158,7 @@ impl Guide {
             ScreenAction::EditGroupFilter => tx.focus("group-filter", true),
             ScreenAction::GroupVisibilityChanged(change) => {
                 self.sync_search(tx.clock());
-            self.refresh_playback_subject();
+                self.refresh_playback_subject();
                 let update = match change {
                     GroupVisibilityChange::Set { name, hidden } => {
                         GuidePreferenceChange::SetGroupVisibility { name, hidden }
@@ -162,9 +167,8 @@ impl Guide {
                 };
                 if let Some((revision, saved)) = self.catalog.save_group_visibility(update) {
                     self.band.pending_write = Some(revision);
-                    let sender = self.sender.clone();
-                    self.catalog.runtime().unwrap().spawn(async move {
-                        sender.send(Message::GroupSaved(revision, saved.await.unwrap_or(false)));
+                    self.deliver(async move {
+                        Some(Message::GroupSaved(revision, saved.await.unwrap_or(false)))
                     });
                 } else {
                     self.restore_groups(false, tx.clock());

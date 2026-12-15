@@ -3298,7 +3298,6 @@ dependencies = [
  "rune",
  "sparrow-channel-icons",
  "sparrow-core",
- "sparrow-desktop-host",
  "sparrow-guide-session",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",

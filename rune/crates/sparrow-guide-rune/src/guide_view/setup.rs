@@ -14,20 +14,23 @@ pub(super) fn address(
     if let Some((active, edit)) = &s.source.editor
         && *active == field
     {
-        return l.text_field(edit,placeholder,size,size+8.).key("source-editor").w_full()
-        .on_edit_opt(|s: &mut Guide| s.source.editor.as_mut().map(|(_, edit)| edit))
-        .on_focus_change(move |s: &mut Guide, focused, tx| {
-            if !focused
-                && s.source
-                    .editor
-                    .as_ref()
-                    .is_some_and(|(active, _)| *active == field)
-            {
-                s.finish_edit(false, tx);
-            }
-        })
-        .on_submit(|s: &mut Guide, tx: &mut Tx| s.finish_edit(true, tx))
-        .on_escape(|s: &mut Guide, tx| s.finish_edit(false, tx));
+        return l
+            .text_field(edit, placeholder, size, size + 8.)
+            .key("source-editor")
+            .w_full()
+            .on_edit_opt(|s: &mut Guide| s.source.editor.as_mut().map(|(_, edit)| edit))
+            .on_focus_change(move |s: &mut Guide, focused, tx| {
+                if !focused
+                    && s.source
+                        .editor
+                        .as_ref()
+                        .is_some_and(|(active, _)| *active == field)
+                {
+                    s.finish_edit(false, tx);
+                }
+            })
+            .on_submit(|s: &mut Guide, tx: &mut Tx| s.finish_edit(true, tx))
+            .on_escape(|s: &mut Guide, tx| s.finish_edit(false, tx));
     }
     let filled = s.source.draft().has(field);
     l.text(
@@ -107,7 +110,9 @@ pub(super) fn render(s: &Guide, setup: &Setup, reduced: bool) -> El {
     let ink = |focused| Color::srgb(if focused { ON_ACCENT } else { TEXT });
     match setup.step() {
         SetupStep::Channels | SetupStep::Guide => {
-            let field = setup.field().unwrap();
+            let Some(field) = setup.field() else {
+                return el();
+            };
             let (step, title, placeholder, description) = match field {
                 SetupField::M3u => (
                     0,

@@ -6,8 +6,7 @@ use super::Layout;
 use rune::{Color, El, LoopSpec, Pixels, el};
 use std::sync::LazyLock;
 fn mask(bytes: &[u8]) -> Pixels {
-    let (w, h, rgba) = rune::image::svg_rgba(bytes, 96).expect("bundled toolbar icon");
-    Pixels::from_rgba(w, h, rgba)
+    super::icons::mask(bytes, 96)
 }
 pub(super) static UPDATE: LazyLock<Pixels> = LazyLock::new(|| mask(UPDATE_ICON));
 pub(super) fn render(l: Layout, ink: Color, refresh: bool, still: bool) -> El {

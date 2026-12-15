@@ -35,7 +35,9 @@ impl Search {
 
 impl Guide {
     pub(crate) fn open_search(&mut self, tx: &mut Tx) {
-        if self.fullscreen(){self.toggle_fullscreen();}
+        if self.fullscreen() {
+            self.toggle_fullscreen();
+        }
         if self.search.flow.state().view() == SearchView::Closed {
             if !self
                 .screen
@@ -149,7 +151,7 @@ impl Guide {
         self.search.schedule(timer, clock);
         let effect = self.search.flow.set_preferences(
             self.screen.exclusions().clone(),
-            self.screen.variant_preferences().clone(),
+            std::sync::Arc::clone(self.screen.variant_preferences()),
         );
         self.search_effect(effect, clock);
     }
@@ -169,10 +171,7 @@ impl Guide {
             self.sender.send(Message::Search(unavailable));
             return;
         };
-        let sender = self.sender.clone();
-        self.catalog.runtime().unwrap().spawn(async move {
-            sender.send(Message::Search(query.await.unwrap_or(unavailable)));
-        });
+        self.deliver(async move { Some(Message::Search(query.await.unwrap_or(unavailable))) });
     }
 
     pub(super) fn finish_search(&mut self, completion: SearchCompletion, clock: f64) -> PageUpdate {

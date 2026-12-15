@@ -59,20 +59,18 @@ impl Guide {
         }
     }
     fn setup_action(&mut self, action: SetupAction, tx: &mut Tx) {
+        let Some(setup) = &mut self.setup else { return };
         match action {
             SetupAction::None => {}
             SetupAction::Edit(field) => self.source_edit(field, tx),
             SetupAction::Clear(field) => {
                 self.source.field(field).clear();
-                self.setup.as_mut().unwrap().field_cleared(field);
+                setup.field_cleared(field);
             }
             SetupAction::Save { include_epg } => self.save_sources(include_epg),
             SetupAction::Retry => self.retry_setup(),
             SetupAction::ChangeSources => {
-                self.setup
-                    .as_mut()
-                    .unwrap()
-                    .change_sources(Default::default());
+                setup.change_sources(Default::default());
                 self.seed_setup();
             }
             SetupAction::OpenGuide => {

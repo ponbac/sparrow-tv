@@ -79,12 +79,7 @@ impl Guide {
         }) else {
             return;
         };
-        let sender = self.sender.clone();
-        self.catalog.runtime().unwrap().spawn(async move {
-            if let Ok(Some(Some(tune))) = query.await {
-                sender.send(Message::Tune(tune));
-            }
-        });
+        self.deliver(async move { query.await.ok()??.map(Message::Tune) });
     }
 
     pub(in super::super) fn finish_tune(&self, tune: Tune) {
@@ -130,7 +125,7 @@ impl Guide {
         };
         let channel_id = subject.channel.clone();
         let excluded = self.screen.exclusions().clone();
-        let preferences = self.screen.variant_preferences().clone();
+        let preferences = std::sync::Arc::clone(self.screen.variant_preferences());
         let Some(query) = self.catalog.playback_query(move |core| {
             let number = core.channel_number(generation, &channel_id).ok()??;
             let family = core
@@ -144,16 +139,15 @@ impl Guide {
         self.playback.zap_running = true;
         let revision = self.tune_revision;
         let zap_revision = self.playback.state.zap_revision;
-        let sender = self.sender.clone();
-        self.catalog.runtime().unwrap().spawn(async move {
+        self.deliver(async move {
             let target = query.await.ok().flatten().flatten();
-            sender.send(Message::Zap(Zap {
+            Some(Message::Zap(Zap {
                 activation,
                 generation,
                 revision,
                 zap_revision,
                 target,
-            }));
+            }))
         });
     }
     pub(in super::super) fn finish_zap(&mut self, zap: Zap) {

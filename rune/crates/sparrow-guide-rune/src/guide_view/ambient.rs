@@ -3,7 +3,7 @@ use super::Layout;
 use crate::guide_surface::playback_ui::Stage;
 use rune::{Color, Curve, Easing, El, Live};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Ambient([Live<Color>; 3]);
 impl Default for Ambient {
     fn default() -> Self {

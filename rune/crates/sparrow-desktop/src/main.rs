@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use sparrow_desktop_host::{DesktopPlayback, DesktopScreenWake, agent_control, updater};
-use sparrow_guide_rune::{Guide, HOST};
+use sparrow_guide_rune::{DesktopEvent, Guide, HOST, UpdateCommand};
 use sparrow_guide_session::catalog::Catalog;
 use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
 use tokio::sync::mpsc;
@@ -55,10 +55,10 @@ fn run() -> Result<(), &'static str> {
         return Err(USAGE);
     }
     let wake = Arc::new(DesktopScreenWake::default());
-    let playback = Arc::new(DesktopPlayback::new(wake.clone()));
+    let playback = Arc::new(DesktopPlayback::new(Arc::<DesktopScreenWake>::clone(&wake)));
     let picture = rune::Pixels::new();
     let ambient = sparrow_guide_rune::guide_view::ambient::Ambient::default();
-    let catalog = Arc::new(Catalog::new(Some(playback.clone())));
+    let catalog = Arc::new(Catalog::new(Some(Arc::<DesktopPlayback>::clone(&playback))));
     catalog.start(root);
     if fixture.is_some() {
         let ready = catalog.seed_fixture(
@@ -71,7 +71,7 @@ fn run() -> Result<(), &'static str> {
     }
     catalog.set_active(HOST, true);
     let mut guide = Guide::new(
-        catalog.clone(),
+        Arc::clone(&catalog),
         picture.clone(),
         options.size.unwrap_or((1280., 720.)),
     )
@@ -80,10 +80,10 @@ fn run() -> Result<(), &'static str> {
         guide.prepare_snapshot()?;
     }
     let relaunch = Arc::default();
-    let (ui, intents) = mpsc::channel(8);
-    let agent = agent_control::Server::start(catalog.clone(), playback.clone(), ui);
-    let (events, updates) = mpsc::unbounded_channel();
-    let (quit, quitting) = mpsc::unbounded_channel();
+    let (ui, mut intents) = mpsc::channel(8);
+    let agent = agent_control::Server::start(Arc::clone(&catalog), Arc::clone(&playback), ui);
+    let (events, mut updates) = mpsc::unbounded_channel();
+    let (quit, mut quitting) = mpsc::unbounded_channel();
     let updater = updater::DesktopUpdater::new(
         catalog.runtime().map(|rt| rt.handle().clone()),
         events,
@@ -92,10 +92,28 @@ fn run() -> Result<(), &'static str> {
         quit,
         fixture.is_some() || options.headless(),
     );
-    guide.attach_desktop(updater, updates, intents, wake.subscribe(), quitting);
+    let send = guide.attach_desktop(updater.snapshot(), move |command| match command {
+        UpdateCommand::Check { manual } => updater.check_for_update(manual),
+        UpdateCommand::Start => updater.start_update(),
+        UpdateCommand::Cancel => updater.cancel_update(),
+        UpdateCommand::Finish => updater.finish_update(),
+    });
+    let mut wake = wake.subscribe();
     if let Some(rt) = catalog.runtime() {
         rt.spawn(async move {
-            playback::present(&playback, picture,ambient).await;
+            send(DesktopEvent::Wake(*wake.borrow_and_update()));
+            loop {
+                send(tokio::select! {
+                    Some(intent) = intents.recv() => DesktopEvent::Intent(Box::new(move |guide| intent.commit(|command|guide.external_playback_intent(command)))),
+                    Some(update) = updates.recv() => DesktopEvent::Update(update),
+                    Some(()) = quitting.recv() => DesktopEvent::Quit,
+                    Ok(()) = wake.changed() => DesktopEvent::Wake(*wake.borrow_and_update()),
+                    else => break,
+                });
+            }
+        });
+        rt.spawn(async move {
+            playback::present(&playback, picture, ambient).await;
         });
     }
     // The default fast exit skips socket cleanup, playback teardown and verified relaunch.

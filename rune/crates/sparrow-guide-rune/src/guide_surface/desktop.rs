@@ -1,81 +1,80 @@
-use super::{AbortOnDrop, Deadline, Guide, Message, due};
+use super::{Deadline, Guide, Message, due};
 use rune::Tx;
-use sparrow_desktop_host::{agent_control::Intent, updater::DesktopUpdater};
 use sparrow_guide_session::UpdateSnapshot;
-use tokio::sync::{mpsc, watch};
 
 #[derive(Default)]
 pub(super) struct Desktop {
-    updater: Option<DesktopUpdater>,
+    update: Option<Box<dyn Fn(UpdateCommand)>>,
     startup: Deadline<()>,
+    pub(super) focused: bool,
 }
 
-pub(crate) enum Event {
-    Intent(Intent),
+#[derive(Debug)]
+pub enum UpdateCommand {
+    Check { manual: bool },
+    Start,
+    Cancel,
+    Finish,
+}
+
+pub enum Event {
+    Intent(Box<dyn FnOnce(&mut Guide) + Send>),
     Update(UpdateSnapshot),
     Wake(bool),
     Quit,
 }
 
-impl Desktop {
-    pub(super) fn activation(&mut self, activation: Option<u64>, clock: f64, enabled: bool) {
-        self.startup = activation
-            .filter(|_| enabled)
-            .map(|_| ((), clock + 2.5));
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Intent(_) => "Intent",
+            Self::Update(_) => "Update",
+            Self::Wake(_) => "Wake",
+            Self::Quit => "Quit",
+        })
     }
 }
 
 impl Guide {
     pub fn attach_desktop(
         &mut self,
-        updater: DesktopUpdater,
-        mut updates: mpsc::UnboundedReceiver<UpdateSnapshot>,
-        mut intents: mpsc::Receiver<Intent>,
-        mut wake: watch::Receiver<bool>,
-        mut quit: mpsc::UnboundedReceiver<()>,
-    ) {
-        let Some(rt) = self.catalog.runtime() else {
-            return;
-        };
-        self.update = updater.snapshot();
-        self.desktop.updater = Some(updater);
+        snapshot: UpdateSnapshot,
+        update: impl Fn(UpdateCommand) + 'static,
+    ) -> impl Fn(Event) + Send + 'static {
+        self.set_update_snapshot(snapshot);
+        self.desktop.update = Some(Box::new(update));
         let sender = self.sender.clone();
-        self.observers.push(AbortOnDrop(
-            rt.spawn(async move {
-                sender.send(Message::Desktop(Event::Wake(*wake.borrow_and_update())));
-                loop {
-                    let event = tokio::select! {
-                        Some(intent) = intents.recv() => Event::Intent(intent),
-                        Some(update) = updates.recv() => Event::Update(update),
-                        Some(()) = quit.recv() => Event::Quit,
-                        Ok(()) = wake.changed() => Event::Wake(*wake.borrow_and_update()),
-                        else => break,
-                    };
-                    sender.send(Message::Desktop(event));
-                }
-            })
-            .abort_handle(),
-        ));
+        move |event| sender.send(Message::Desktop(event))
     }
 
-    pub fn updater(&self) -> Option<&DesktopUpdater> {
-        self.desktop.updater.as_ref()
+    pub(super) fn schedule_update(&mut self, clock: f64) {
+        self.desktop.startup = self
+            .activation
+            .filter(|_| self.update.enabled())
+            .map(|_| ((), clock + 2.5));
     }
-    pub fn update(&self) -> &UpdateSnapshot {
-        &self.update
+
+    pub(super) fn update_command(&self, command: UpdateCommand) -> bool {
+        let Some(send) = &self.desktop.update else {
+            return false;
+        };
+        send(command);
+        true
     }
 
     pub(super) fn poll_desktop(&mut self, clock: f64, was_fullscreen: bool, tx: &mut Tx) {
-        if due(&mut self.desktop.startup, clock, tx).is_some()
-            && let Some(updater) = self.updater()
-        {
-            updater.check_for_update(false);
+        if due(&mut self.desktop.startup, clock, tx).is_some() && self.update.enabled() {
+            self.update_command(UpdateCommand::Check { manual: false });
         }
         if self.fullscreen() != was_fullscreen {
             tx.set_full_screen(self.fullscreen());
-            if !self.fullscreen() {
-                tx.set_cursor(None);
-            }
+        }
+        if self.fullscreen() || was_fullscreen {
+            let hidden = self.fullscreen()
+                && self.desktop.focused
+                && tx.is_hovered("player-fullscreen")
+                && self.player_cursor_idle();
+            tx.set_cursor(hidden.then_some(rune::Cursor::Hidden));
         }
     }
 
@@ -83,12 +82,9 @@ impl Guide {
         match event {
             Event::Quit => tx.quit(),
             Event::Wake(active) => tx.set_keep_awake(active),
-            Event::Update(update) => {
-                return self.set_update_snapshot(update);
-            }
-            Event::Intent(intent) => intent.commit(|command| self.external_playback_intent(command)),
+            Event::Update(update) => return self.set_update_snapshot(update),
+            Event::Intent(apply) => apply(self),
         }
         false
     }
-
 }

@@ -7,6 +7,7 @@ pub(super) fn render(root: El, s: &Guide, station: &Station) -> El {
         .key("player-fullscreen")
         .on_pointer_move_local(|s: &mut Guide, event, tx| {
             s.layout.focus_visible = false;
+            tx.set_cursor(None);
             s.playback.pointer_move([event.x, event.y], tx.clock());
         })
         .on_press(|s: &mut Guide, tx: &mut rune::Tx| {

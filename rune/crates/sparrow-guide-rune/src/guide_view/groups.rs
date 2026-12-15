@@ -10,7 +10,7 @@ fn button(rect: El, focus: Focus, selected: bool, base: u32) -> El {
         rect.key(format!("chooser-{focus:?}"))
             .on_press(move |s: &mut Guide, tx: &mut Tx| {
                 tx.blur();
-                s.choose(Intent::Activate(focus), tx)
+                s.choose(Intent::Activate(focus), tx);
             });
     if selected {
         button = button.fill(Color::srgb(ACCENT));
@@ -22,20 +22,19 @@ fn button(rect: El, focus: Focus, selected: bool, base: u32) -> El {
     button.press_fill(Color::srgb(WASH))
 }
 
-
 fn filter(s: &Guide, l: Layout) -> El {
-    l.text_field(&s.band.filter,"Find a group",21.,28.)
+    l.text_field(&s.band.filter, "Find a group", 21., 28.)
         .key("group-filter")
         .grow(1.)
         .shrink()
         .on_edit(|s: &mut Guide| &mut s.band.filter)
         .on_focus_change(|s: &mut Guide, on, tx| {
             if on {
-                s.choose(Intent::Activate(Focus::Filter), tx)
+                s.choose(Intent::Activate(Focus::Filter), tx);
             }
         })
         .on_input_change(|s: &mut Guide, tx| {
-            s.choose(Intent::Filter(s.band.filter.text.clone()), tx)
+            s.choose(Intent::Filter(s.band.filter.text.clone()), tx);
         })
         .on_key_preview(|s: &mut Guide, event, tx| match event.key {
             Key::Enter | Key::Escape if !tx.key_repeat() => {
@@ -52,7 +51,9 @@ fn filter(s: &Guide, l: Layout) -> El {
 
 pub(super) fn render(s: &Guide, l: Layout) -> El {
     let screen = &s.screen;
-    let chooser = screen.group_chooser().unwrap();
+    let Some(chooser) = screen.group_chooser() else {
+        return rune::el();
+    };
     let focus = chooser.focus();
     let w = l.sheet_width();
     let dim = Color::srgba(DIM);
@@ -122,7 +123,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                     },
                 )
                 .on_press(|s: &mut Guide, tx: &mut Tx| {
-                    s.choose(Intent::Activate(Focus::Filter), tx)
+                    s.choose(Intent::Activate(Focus::Filter), tx);
                 })
                 .px(l.px(20.))
                 .gap(l.px(12.))

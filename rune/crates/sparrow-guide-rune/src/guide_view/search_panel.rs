@@ -361,7 +361,7 @@ fn field(s: &Guide, l: Layout, rect: El, width: f32, desk: bool) -> El {
                 .on_input_key(Guide::search_key)
                 .on_focus_change(|s: &mut Guide, focused, tx| {
                     if focused && s.search.flow.focus() != SearchFocus::Field {
-                        s.search_action(SearchFocus::Field, tx)
+                        s.search_action(SearchFocus::Field, tx);
                     }
                 }),
         );
@@ -574,17 +574,23 @@ fn inline_bounds(l: Layout, s: &Guide) -> (f32, f32, f32) {
         let w = l.width - 2. * POCKET_GUTTER;
         return (POCKET_GUTTER, (w - 302.).max(150.).min(w), w);
     }
-    let (left,panel) = super::band::panel_bounds(l,s.playback.shown().is_some()); let w = panel - super::band::INLINE_TRAILING_WIDTH - if super::band::fits_update(s) && s.update().shows_indicator(){super::band::UPDATE_PILL_RESERVED}else{0.};
+    let (left, panel) = super::band::panel_bounds(l, s.playback.shown().is_some());
+    let w = panel
+        - super::band::INLINE_TRAILING_WIDTH
+        - if super::band::fits_update(s) && s.update.shows_indicator() {
+            super::band::UPDATE_PILL_RESERVED
+        } else {
+            0.
+        };
     (left, w, w)
 }
 
 pub(crate) fn render(s: &Guide) -> El {
     let l = s.layout.region(s.layout.m.sheet);
     let flow = &s.search.flow;
-    let (x, width, popup) = inline_bounds(l,s);
+    let (x, width, popup) = inline_bounds(l, s);
     let rect = l.rect(x, BAND_TOP, width, TOOLBAR_HEIGHT);
     let view = flow.state().view();
-    if view == SearchView::Closed {return el();}
     let mut overlay = l
         .rect(0., 0., l.width, l.height)
         .key("search-overlay")
