@@ -77,7 +77,7 @@ pub struct Snapshot {
 
 /// Live scheduling intent for an OS background job scheduler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ScheduleIntent {
+enum ScheduleIntent {
     Starting,
     Unconfigured {
         epoch: u64,
@@ -385,7 +385,7 @@ impl Catalog {
 
     /// Non-blocking snapshot of the current configuration epoch and earliest
     /// automatic refresh deadline for OS job scheduling.
-    pub fn schedule_intent(&self) -> ScheduleIntent {
+    fn schedule_intent(&self) -> ScheduleIntent {
         let Some(catalog) = self.state.catalog.get() else {
             return ScheduleIntent::Starting;
         };

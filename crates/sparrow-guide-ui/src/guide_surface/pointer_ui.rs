@@ -59,7 +59,7 @@ pub(super) struct PointerState {
     pan: f32,
     /// What the last press landed on, so a double press needs both on one target.
     last_press: Option<HitTarget>,
-    /// A press on a Now lane pill, held until it is released or dragged.
+    /// The Now lane pill under the initial press.
     lane_press: Option<ScreenFocus>,
 }
 
@@ -239,7 +239,7 @@ impl GuideSurface {
         })
     }
 
-    /// Ends a press on a lane pill: one that never dragged selects its group.
+    /// Select the group only if the release hits the same pill.
     pub(super) fn mouse_up(
         &mut self,
         event: &MouseUpEvent,
@@ -355,8 +355,6 @@ impl GuideSurface {
                 self.toggle_player_controls(cx);
             }
             HitTarget::Band => self.reveal_player_controls(cx),
-            // The Now lane scrolls sideways under a held pointer, so its pills
-            // wait for the release to tell a click from a drag.
             HitTarget::Screen(
                 focus @ ScreenFocus::GroupLane(LaneFocus::All | LaneFocus::Group(_)),
             ) if self.screen.mode() == GuideMode::Now => {
@@ -560,7 +558,7 @@ impl GuideSurface {
         (rows != 0.).then_some(rows)
     }
 
-    /// keyboard shortcuts. Returns whether the key was taken.
+    /// Returns whether a keyboard shortcut handled the key.
     pub(super) fn shortcut(
         &mut self,
         event: &KeyDownEvent,
