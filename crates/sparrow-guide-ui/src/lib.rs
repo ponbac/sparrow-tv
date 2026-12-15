@@ -2,13 +2,12 @@
 //! with GPUI. GPUI has no Android accessibility tree, so the Android packages
 //! ship without TalkBack support; that is accepted.
 
-mod catalog;
+use sparrow_guide_session::{catalog, search_flow};
 mod channel_icons;
 mod guide_fonts;
 mod guide_surface;
 mod guide_view;
 mod host;
-mod search_flow;
 
 pub use catalog::{
     Catalog, FixtureSeed, HttpsProbe, Phase, ScheduleIntent, Snapshot as CatalogDiagnostics,

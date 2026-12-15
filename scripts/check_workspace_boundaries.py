@@ -9,6 +9,7 @@ from collections import deque
 INSTALLED = (
     "sparrow-desktop",
     "sparrow-guide-ui",
+    "sparrow-guide-session",
     "sparrow-installed-catalog",
     "sparrow-installed-playback",
     "sparrow-mpv-player",
@@ -42,7 +43,6 @@ def diagnostic(path, reason, fix):
 def violations(workspace):
     core = "sparrow-core"
     server = "sparrow-server"
-    guide = "sparrow-tv-guide"
 
     for edge in workspace[core]:
         name = edge["name"]
@@ -70,13 +70,14 @@ def violations(workspace):
                 "Use the server's Snapshot Store or share domain behavior through sparrow-core.",
             )
 
-    for path in dependency_paths(workspace, guide, (None,)):
-        if path[-1].startswith("gpui"):
-            yield diagnostic(
-                path,
-                "Guide state must be testable without a renderer.",
-                "Keep GPUI in sparrow-guide-ui and pass renderer-independent data to sparrow-tv-guide.",
-            )
+    for guide in ("sparrow-tv-guide", "sparrow-guide-session"):
+        for path in dependency_paths(workspace, guide, NORMAL_AND_BUILD):
+            if path[-1].startswith(("gpui", "rune")):
+                yield diagnostic(
+                    path,
+                    "Guide state must be testable without a renderer.",
+                    "Keep rendering dependencies in the UI crates.",
+                )
 
 
 def self_test():

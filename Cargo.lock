@@ -6030,6 +6030,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sparrow-guide-session"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "log",
+ "reqwest",
+ "sparrow-bounded-blocking",
+ "sparrow-channel-icons",
+ "sparrow-core",
+ "sparrow-installed-catalog",
+ "sparrow-installed-playback",
+ "sparrow-tv-guide",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "sparrow-guide-ui"
 version = "0.0.0"
 dependencies = [
@@ -6038,10 +6055,9 @@ dependencies = [
  "gpui-pre-wgpu",
  "image",
  "log",
- "reqwest",
- "sparrow-bounded-blocking",
  "sparrow-channel-icons",
  "sparrow-core",
+ "sparrow-guide-session",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
  "sparrow-tv-guide",

@@ -1,0 +1,22 @@
+# The Rune desktop app. A separate workspace because gpui-mobile (crates/sparrow-shield)
+# pins libc to a version Rune cannot use. Shared crates are path dependencies on ../crates.
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "62d28a389b5c0dda28a3720425ff5ebf5bb42b18" }
+
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "62d28a389b5c0dda28a3720425ff5ebf5bb42b18" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "62d28a389b5c0dda28a3720425ff5ebf5bb42b18" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "62d28a389b5c0dda28a3720425ff5ebf5bb42b18" }
+
+# Layout, text and image decoding are too slow to judge motion by without optimization.
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,9 @@
+{
+  "repo": "https://github.com/anomalyco/rune",
+  "rev": "62d28a389b5c0dda28a3720425ff5ebf5bb42b18",
+  "required_patches": [
+    "naga",
+    "wgpu",
+    "wgpu-hal"
+  ]
+}

@@ -10,14 +10,7 @@ use sparrow_tv_guide::guide_screen::{BoardGeometry, BoardMetrics, ScreenFocus};
 
 use super::TEXT;
 use crate::Insets;
-
-/// The kind of device a Guide window runs on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FormFactor {
-    Television,
-    Handheld,
-    Desktop,
-}
+pub use sparrow_guide_session::FormFactor;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DesktopClass {

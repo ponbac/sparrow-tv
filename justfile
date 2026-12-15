@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-check: check-rust check-app
+check: check-rust check-rune check-app
 
 check-rust: check-rust-lint check-rust-test
 
@@ -24,6 +24,13 @@ check-rust-members:
 check-rust-test:
     cargo nextest run --workspace --all-targets --locked
     cargo test --doc --workspace --locked
+
+# The Rune desktop app is a separate Cargo workspace with its own toolchain.
+[working-directory: 'rune']
+check-rune:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo nextest run --workspace --all-targets --locked
 
 check-app:
     cd app && bun install --frozen-lockfile

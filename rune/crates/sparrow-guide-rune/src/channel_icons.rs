@@ -1,0 +1,149 @@
+use crate::{
+    guide_surface::{Message, Sender},
+    guide_view::channel_icon::family_icon,
+};
+use rune::Pixels;
+use sparrow_channel_icons::{
+    DecodedChannelIcon,
+    cache::{IconCache, RequestId},
+};
+use sparrow_core::ChannelIcon;
+use sparrow_guide_session::{
+    FormFactor,
+    catalog::Catalog,
+    channel_icons::{self, AbortOnDrop},
+};
+use sparrow_tv_guide::guide_screen::GuideScreen;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+pub(crate) struct IconImage {
+    pub pixels: Pixels,
+    pub source: (u32, u32),
+    bytes: usize,
+}
+
+impl IconImage {
+    fn new(decoded: DecodedChannelIcon) -> Option<Self> {
+        let source = decoded.source_dimensions();
+        let (w, h, mut rgba) = decoded.into_bgra();
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let bytes = rgba.capacity() + rgba.len();
+        Some(Self {
+            pixels: Pixels::from_rgba(w, h, rgba),
+            bytes,
+            source,
+        })
+    }
+
+    fn charged(self) -> (Self, usize) {
+        let bytes = self.bytes;
+        (self, bytes)
+    }
+}
+
+pub(crate) enum Completion {
+    Disk(RequestId, Option<(IconImage, bool)>),
+    Network(RequestId, Option<IconImage>),
+}
+
+pub(crate) struct ChannelIcons {
+    cache: IconCache<IconImage>,
+    requests: HashMap<RequestId, AbortOnDrop>,
+}
+
+impl ChannelIcons {
+    pub fn new() -> Self {
+        Self {
+            cache: IconCache::with_limits(channel_icons::limits(FormFactor::Desktop).0),
+            requests: HashMap::new(),
+        }
+    }
+
+    pub fn get(&self, icon: &ChannelIcon) -> Option<&IconImage> {
+        self.cache.get(icon.as_str())
+    }
+
+    pub fn pending(&self) -> bool {
+        !self.requests.is_empty()
+    }
+
+    pub fn hide(&mut self) {
+        self.cache.hide();
+        self.requests.clear();
+    }
+
+    pub fn reset(&mut self) {
+        self.cache.reset_generation();
+        self.requests.clear();
+    }
+
+    pub fn navigate(&mut self) {
+        self.cache.note_navigation(Instant::now());
+    }
+
+    pub fn reconcile(&mut self, screen: &GuideScreen, catalog: &Catalog, sender: &Sender) {
+        let locations = screen.families()[screen.visible_families(1)]
+            .iter()
+            .filter_map(family_icon)
+            .map(ChannelIcon::as_str);
+        for id in self.cache.reconcile(locations, Instant::now()) {
+            self.requests.remove(&id);
+        }
+        if let (Some(disk), Some(rt)) = (catalog.icon_cache(), catalog.runtime()) {
+            for location in self.cache.disk_candidates().collect::<Vec<_>>() {
+                let disk = disk.clone();
+                let sender = sender.clone();
+                let id = self.cache.begin_disk_read(location.clone());
+                let task = rt.spawn_blocking(move || {
+                    let hit = disk
+                        .load(&location)
+                        .and_then(|hit| Some((IconImage::new(hit.icon)?, hit.stale)));
+                    sender.send(Message::Icon(Completion::Disk(id, hit)));
+                });
+                self.requests.insert(id, AbortOnDrop(task.abort_handle()));
+            }
+        }
+        self.admit(catalog, sender);
+    }
+
+    pub fn admit(&mut self, catalog: &Catalog, sender: &Sender) -> Option<Duration> {
+        let rt = catalog.runtime()?;
+        let now = Instant::now();
+        for request in self.cache.admit(now) {
+            let id = request.id();
+            let sender = sender.clone();
+            let disk = catalog.icon_cache();
+            let task = rt.spawn(async move {
+                let image = channel_icons::load(IconImage::new, disk, request.location()).await;
+                sender.send(Message::Icon(Completion::Network(id, image)));
+            });
+            self.requests.insert(id, AbortOnDrop(task.abort_handle()));
+        }
+        self.cache
+            .deferred_admission(now)
+            .map(|due| due.saturating_duration_since(now))
+    }
+
+    pub fn apply(&mut self, result: Completion) -> bool {
+        let now = Instant::now();
+        match result {
+            Completion::Network(id, image) => {
+                self.requests.remove(&id);
+                self.cache
+                    .complete(id, image.map(IconImage::charged), now)
+                    .0
+            }
+            Completion::Disk(id, hit) => {
+                self.requests.remove(&id);
+                self.cache
+                    .complete_disk_read(id, hit.map(|(i, stale)| (i.charged(), stale)), now)
+                    .0
+            }
+        }
+    }
+}

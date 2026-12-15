@@ -1,0 +1,25 @@
+[package]
+name = "sparrow-guide-session"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+fixture = ["dep:reqwest"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+log = "0.4"
+reqwest = { version = "0.13.4", optional = true }
+sparrow-bounded-blocking = { path = "../sparrow-bounded-blocking" }
+sparrow-channel-icons = { path = "../sparrow-channel-icons" }
+sparrow-core = { path = "../sparrow-core" }
+sparrow-installed-catalog = { path = "../sparrow-installed-catalog" }
+sparrow-installed-playback = { path = "../sparrow-installed-playback" }
+sparrow-tv-guide = { path = "../sparrow-tv-guide" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "net"] }
+

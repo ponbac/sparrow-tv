@@ -16,7 +16,7 @@ use sparrow_tv_guide::{
 const PREFETCH_TAIL_ROWS: usize = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SearchFocus {
+pub enum SearchFocus {
     Field,
     Clear,
     Close,
@@ -28,7 +28,7 @@ pub(super) enum SearchFocus {
     More,
 }
 
-pub(super) enum SearchEffect {
+pub enum SearchEffect {
     None,
     Edit,
     Debounce(SearchDebounce),
@@ -41,7 +41,7 @@ pub(super) enum SearchEffect {
 
 /// Owns surface focus and the editor's displayed text. SearchState owns the
 /// normalized term, result pages, request identities and worker cancellation.
-pub(super) struct SearchFlow {
+pub struct SearchFlow {
     state: SearchState,
     term: String,
     focus: SearchFocus,
@@ -51,7 +51,7 @@ pub(super) struct SearchFlow {
 }
 
 impl SearchFlow {
-    pub(super) fn new(generation: Option<CatalogGeneration>) -> Self {
+    pub fn new(generation: Option<CatalogGeneration>) -> Self {
         Self {
             state: SearchState::new(generation),
             term: String::new(),
@@ -62,24 +62,24 @@ impl SearchFlow {
         }
     }
 
-    pub(super) fn state(&self) -> &SearchState {
+    pub fn state(&self) -> &SearchState {
         &self.state
     }
 
-    pub(super) fn term(&self) -> &str {
+    pub fn term(&self) -> &str {
         &self.term
     }
 
-    pub(super) fn focus(&self) -> SearchFocus {
+    pub fn focus(&self) -> SearchFocus {
         self.focus
     }
 
-    pub(super) fn has_exclusions(&self) -> bool {
+    pub fn has_exclusions(&self) -> bool {
         self.has_exclusions
     }
 
     /// Opens the toolbar Search before the Activity takes editor focus.
-    pub(super) fn open_inline(&mut self) -> Option<SearchDebounce> {
+    pub fn open_inline(&mut self) -> Option<SearchDebounce> {
         self.focus = SearchFocus::Field;
         self.clear_handoff();
         self.state.set_view(SearchView::Inline)
@@ -87,7 +87,7 @@ impl SearchFlow {
 
     /// Accepts text from the current Activity editor. The host owns IME focus
     /// and rejects updates from superseded editor sessions.
-    pub(super) fn edit(&mut self, text: String) -> Option<SearchDebounce> {
+    pub fn edit(&mut self, text: String) -> Option<SearchDebounce> {
         if self.state.view() == SearchView::Closed || self.term == text {
             return None;
         }
@@ -97,7 +97,7 @@ impl SearchFlow {
         self.state.set_term(&self.term)
     }
 
-    pub(super) fn set_generation(
+    pub fn set_generation(
         &mut self,
         generation: Option<CatalogGeneration>,
     ) -> Option<SearchDebounce> {
@@ -109,7 +109,7 @@ impl SearchFlow {
         timer
     }
 
-    pub(super) fn set_preferences(
+    pub fn set_preferences(
         &mut self,
         excluded: HashSet<String>,
         preferences: Arc<VariantPreferences>,
@@ -130,13 +130,13 @@ impl SearchFlow {
         self.advance_hidden()
     }
 
-    pub(super) fn finish_debounce(&mut self, ticket: SearchDebounce) -> Option<SearchRead> {
+    pub fn finish_debounce(&mut self, ticket: SearchDebounce) -> Option<SearchRead> {
         self.state.finish_debounce(ticket)
     }
 
     /// A current completion may advance a hidden-only desk or hand off focus.
     /// Superseded completions cannot move it.
-    pub(super) fn complete(&mut self, completion: SearchCompletion) -> (PageUpdate, SearchEffect) {
+    pub fn complete(&mut self, completion: SearchCompletion) -> (PageUpdate, SearchEffect) {
         let update = self.state.complete(completion);
         if update == PageUpdate::Superseded {
             return (update, SearchEffect::None);
@@ -153,7 +153,7 @@ impl SearchFlow {
         (update, effect)
     }
 
-    pub(super) fn key(&mut self, key: ScreenKey) -> SearchEffect {
+    pub fn key(&mut self, key: ScreenKey) -> SearchEffect {
         match (self.state.view(), key) {
             (SearchView::Closed, _) => SearchEffect::GuideKey(key),
             (_, ScreenKey::Activate) => self.activate(self.focus),
@@ -170,7 +170,7 @@ impl SearchFlow {
 
     /// Move from the Desktop text editor without activating a result or
     /// dismissing inline Search when the query has no actionable rows yet.
-    pub(super) fn leave_editor(&mut self, key: ScreenKey) -> SearchEffect {
+    pub fn leave_editor(&mut self, key: ScreenKey) -> SearchEffect {
         let target = match (self.state.view(), key) {
             (SearchView::Inline, ScreenKey::Arrow(Direction::Up)) => self.inline_options().last(),
             (SearchView::Inline, _) => self.inline_options().next(),
@@ -184,7 +184,7 @@ impl SearchFlow {
     }
 
     /// Activates a typed renderer target. Stale or hidden choices have no effect.
-    pub(super) fn activate(&mut self, target: SearchFocus) -> SearchEffect {
+    pub fn activate(&mut self, target: SearchFocus) -> SearchEffect {
         if !self.available(target) {
             return SearchEffect::None;
         }
@@ -232,7 +232,7 @@ impl SearchFlow {
 
     /// Close the overlay and restore the Guide toolbar's Search field. The
     /// Activity handles Back from an open IME before passing it here.
-    pub(super) fn back(&mut self) -> SearchEffect {
+    pub fn back(&mut self) -> SearchEffect {
         if self.state.view() == SearchView::Closed {
             return SearchEffect::None;
         }

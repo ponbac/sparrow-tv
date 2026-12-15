@@ -112,9 +112,8 @@ pub struct Catalog {
     state: Arc<State>,
     worker: OnceLock<Option<Worker>>,
     foreground_attached: AtomicBool,
-    pub(crate) guide: Mutex<GuideDiagnostics>,
-    pub(crate) workflows: Mutex<WorkflowDiagnostics>,
-    pub(crate) icon_cache: OnceLock<Arc<DiskCache>>,
+    guide: Mutex<(GuideDiagnostics, WorkflowDiagnostics)>,
+    icon_cache: OnceLock<Arc<DiskCache>>,
 }
 
 struct State {
@@ -157,25 +156,25 @@ enum PreferenceWrite {
 }
 
 /// The Guide's typed catalog state and the host that owns each active window.
-pub(super) struct Publication {
+pub struct Publication {
     snapshot: Snapshot,
     active_hosts: HashMap<u64, u64>,
     next_activation: u64,
-    pub(super) status: Option<Arc<CatalogStatus>>,
-    pub(super) status_revision: u64,
+    pub status: Option<Arc<CatalogStatus>>,
+    pub status_revision: u64,
 }
 
 impl Publication {
-    pub(super) fn activation(&self, host: u64) -> Option<u64> {
+    pub fn activation(&self, host: u64) -> Option<u64> {
         self.active_hosts.get(&host).copied()
     }
 
-    pub(super) fn phase(&self) -> Phase {
+    pub fn phase(&self) -> Phase {
         self.snapshot.phase
     }
 
     /// Whether the M3U Source or the EPG Source is refreshing.
-    pub(super) fn refreshing(&self) -> bool {
+    pub fn refreshing(&self) -> bool {
         self.snapshot.refreshing
     }
 
@@ -278,13 +277,12 @@ impl Catalog {
             }),
             worker: OnceLock::new(),
             foreground_attached: AtomicBool::new(false),
-            guide: Mutex::new(GuideDiagnostics::default()),
-            workflows: Mutex::new(WorkflowDiagnostics::default()),
+            guide: Mutex::default(),
             icon_cache: OnceLock::new(),
         }
     }
 
-    pub(crate) fn playback(&self) -> Option<&dyn PlaybackHost> {
+    pub fn playback(&self) -> Option<&dyn PlaybackHost> {
         self.state.playback.as_deref()
     }
 
@@ -296,8 +294,24 @@ impl Catalog {
         self.worker.get()?.as_ref().map(|worker| &worker.runtime)
     }
 
+    pub fn icon_cache(&self) -> Option<Arc<DiskCache>> {
+        self.icon_cache.get().cloned()
+    }
+
+    pub fn publish_guide(
+        &self,
+        screen: &sparrow_tv_guide::guide_screen::GuideScreen,
+        focused_dock: Option<u32>,
+        workflows: WorkflowDiagnostics,
+    ) {
+        *self.guide.lock().unwrap() = (
+            crate::diagnostics::guide_diagnostics(screen, focused_dock),
+            workflows,
+        );
+    }
+
     pub fn guide_diagnostics(&self) -> (GuideDiagnostics, WorkflowDiagnostics) {
-        (*self.guide.lock().unwrap(), *self.workflows.lock().unwrap())
+        *self.guide.lock().unwrap()
     }
 
     fn ensure_worker(&self) -> Option<&Worker> {
@@ -488,18 +502,15 @@ impl Catalog {
         }
     }
 
-    pub(super) fn subscribe(&self) -> watch::Receiver<Publication> {
+    pub fn subscribe(&self) -> watch::Receiver<Publication> {
         self.state.publication.subscribe()
     }
 
-    pub(super) fn status(&self) -> Option<Arc<CatalogStatus>> {
+    pub fn status(&self) -> Option<Arc<CatalogStatus>> {
         self.state.publication.borrow().status.clone()
     }
 
-    pub(super) fn search(
-        &self,
-        read: SearchRead,
-    ) -> Option<tokio::task::JoinHandle<SearchCompletion>> {
+    pub fn search(&self, read: SearchRead) -> Option<tokio::task::JoinHandle<SearchCompletion>> {
         let worker = self.worker.get()?.as_ref()?;
         let catalog = self.state.catalog.get()?.core().clone();
         let searches = self.state.searches.clone();
@@ -513,7 +524,7 @@ impl Catalog {
     }
 
     /// Saves the draft and returns the catalog status once its first refresh ends.
-    pub(super) fn save_sources(
+    pub fn save_sources(
         &self,
         m3u: String,
         epg: Option<String>,
@@ -557,7 +568,7 @@ impl Catalog {
 
     /// The saved Source Configuration, for prefilling a draft. `Err` means the
     /// private record could not be read, which differs from nothing saved.
-    pub(super) fn saved_source_locations(
+    pub fn saved_source_locations(
         &self,
     ) -> Option<tokio::task::JoinHandle<Result<Option<SavedSourceLocations>, ()>>> {
         let worker = self.worker.get()?.as_ref()?;
@@ -570,7 +581,7 @@ impl Catalog {
     }
 
     /// Refreshes the sources now and reports how it went.
-    pub(super) fn refresh_now(&self) -> Option<tokio::task::JoinHandle<RefreshReport>> {
+    pub fn refresh_now(&self) -> Option<tokio::task::JoinHandle<RefreshReport>> {
         let worker = self.worker.get()?.as_ref()?;
         let core = self.state.catalog.get()?.core().clone();
         let commands = worker.commands.clone();
@@ -581,23 +592,23 @@ impl Catalog {
         }))
     }
 
-    pub(super) fn group_exclusions(&self) -> Option<HashSet<String>> {
+    pub fn group_exclusions(&self) -> Option<HashSet<String>> {
         let preferences = self.state.catalog.get()?.guide_preferences();
         Some(preferences.excluded_groups().clone())
     }
 
-    pub(super) fn variant_preferences(&self) -> watch::Receiver<Arc<VariantPreferences>> {
+    pub fn variant_preferences(&self) -> watch::Receiver<Arc<VariantPreferences>> {
         self.state.variant_preferences.subscribe()
     }
 
-    pub(super) fn ambient_light(&self) -> bool {
+    pub fn ambient_light(&self) -> bool {
         self.state
             .catalog
             .get()
             .is_none_or(|catalog| catalog.guide_preferences().ambient_light())
     }
 
-    pub(super) fn set_ambient_light(&self, enabled: bool) -> Option<oneshot::Receiver<bool>> {
+    pub fn set_ambient_light(&self, enabled: bool) -> Option<oneshot::Receiver<bool>> {
         let (completed, result) = oneshot::channel();
         self.worker
             .get()?
@@ -608,7 +619,7 @@ impl Catalog {
         Some(result)
     }
 
-    pub(super) fn prefer_variant(
+    pub fn prefer_variant(
         &self,
         group: String,
         normalized_title: String,
@@ -635,7 +646,7 @@ impl Catalog {
         self.bounded_read(&self.state.playback_queries, query)
     }
 
-    pub(super) fn playback_subject_query<T: Send + 'static>(
+    pub fn playback_subject_query<T: Send + 'static>(
         &self,
         query: impl FnOnce(&CatalogAccess) -> T + Send + 'static,
     ) -> Option<tokio::task::JoinHandle<Option<T>>> {
@@ -657,11 +668,11 @@ impl Catalog {
         )
     }
 
-    pub(super) fn subscribe_group_writes(&self) -> watch::Receiver<u64> {
+    pub fn subscribe_group_writes(&self) -> watch::Receiver<u64> {
         self.state.group_revision.subscribe()
     }
 
-    pub(super) fn backdrop(&self) -> sparrow_installed_catalog::GuideBackdrop {
+    pub fn backdrop(&self) -> sparrow_installed_catalog::GuideBackdrop {
         self.state
             .catalog
             .get()
@@ -669,7 +680,7 @@ impl Catalog {
             .unwrap_or_default()
     }
 
-    pub(super) fn save_backdrop(
+    pub fn save_backdrop(
         &self,
         choice: sparrow_installed_catalog::GuideBackdrop,
     ) -> Option<oneshot::Receiver<bool>> {
@@ -682,7 +693,7 @@ impl Catalog {
         Some(result)
     }
 
-    pub(super) fn save_group_visibility(
+    pub fn save_group_visibility(
         &self,
         change: GuidePreferenceChange,
     ) -> Option<(u64, oneshot::Receiver<bool>)> {
@@ -700,7 +711,7 @@ impl Catalog {
         Some((sequence, result))
     }
 
-    pub(super) fn reconcile_status(&self) {
+    pub fn reconcile_status(&self) {
         if let Some(Some(worker)) = self.worker.get() {
             let _ = worker.commands.send(Command::ReconcileStatus);
         }
@@ -713,7 +724,7 @@ impl Catalog {
         )
     }
 
-    pub(super) fn read<R: Send + 'static>(
+    pub fn read<R: Send + 'static>(
         &self,
         read: impl FnOnce(&CatalogAccess) -> R + Send + 'static,
     ) -> Option<tokio::task::JoinHandle<R>> {
@@ -724,13 +735,13 @@ impl Catalog {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SourceSaveFailure {
+pub enum SourceSaveFailure {
     M3u,
     Epg,
     Unavailable,
 }
 
-pub(super) fn refresh_summary(report: &RefreshReport) -> &'static str {
+pub fn refresh_summary(report: &RefreshReport) -> &'static str {
     match report.m3u() {
         RefreshOutcome::Failed { .. } => "The channel source couldn’t refresh.",
         _ if matches!(report.epg(), Some(RefreshOutcome::Failed { .. })) => {

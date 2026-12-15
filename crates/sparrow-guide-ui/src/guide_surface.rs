@@ -10,16 +10,15 @@ use sparrow_core::{
 };
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageStatus, PageUpdate,
-    group_chooser::{GroupChooserFocus, GroupChooserIntent},
+    group_chooser::GroupChooserIntent,
     guide_screen::{
         GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GroupVisibilityChange, GuideMode, GuideRead,
         GuideScreen, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus,
     },
-    now_focus::{Direction, NowFocus},
+    now_focus::Direction,
     preview::{DescriptionPage, PreviewProgramme},
     search::{SearchDebounce, SearchView},
     setup::{Setup, SetupControl, SetupGate, SetupStep},
-    timeline_focus::TimelineFocus,
 };
 use tokio::task::AbortHandle;
 
@@ -30,6 +29,7 @@ use crate::{
     search_flow::{SearchEffect, SearchFlow},
 };
 
+pub use sparrow_guide_session::{GuideDiagnostics, WorkflowDiagnostics};
 mod playback_ui;
 mod pocket_ui;
 mod pointer_ui;
@@ -44,68 +44,6 @@ use source_flow::SourceFlow;
 const PREVIEW_DWELL: Duration = Duration::from_millis(300);
 const FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
 const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_millis(2500);
-
-#[derive(Clone, Copy)]
-pub struct GuideDiagnostics {
-    pub mode: GuideMode,
-    pub focus: &'static str,
-    pub channel: Option<u32>,
-    pub group_index: Option<usize>,
-    pub chip_index: Option<usize>,
-    pub programme_index: Option<usize>,
-    pub pan_minutes: Option<i64>,
-    pub first_row: usize,
-    pub scroll_offset_units: u32,
-    pub loaded_families: usize,
-    pub page_status: Option<PageStatus>,
-}
-
-#[derive(Clone, Copy)]
-pub struct WorkflowDiagnostics {
-    pub search: SearchView,
-    pub channel_results: usize,
-    pub programme_results: usize,
-    pub hidden_groups: usize,
-    pub groups_open: bool,
-    pub sources_open: bool,
-    pub editor_open: bool,
-    pub setup: &'static str,
-    pub setup_focus: &'static str,
-}
-
-impl Default for WorkflowDiagnostics {
-    fn default() -> Self {
-        Self {
-            search: SearchView::Closed,
-            channel_results: 0,
-            programme_results: 0,
-            hidden_groups: 0,
-            groups_open: false,
-            sources_open: false,
-            editor_open: false,
-            setup: "None",
-            setup_focus: "None",
-        }
-    }
-}
-
-impl Default for GuideDiagnostics {
-    fn default() -> Self {
-        Self {
-            mode: GuideMode::Now,
-            focus: "None",
-            channel: None,
-            group_index: None,
-            chip_index: None,
-            programme_index: None,
-            pan_minutes: None,
-            first_row: 0,
-            scroll_offset_units: 0,
-            loaded_families: 0,
-            page_status: None,
-        }
-    }
-}
 
 pub struct GuideSurface {
     host: Rc<dyn GuideHost>,
@@ -298,7 +236,7 @@ impl GuideSurface {
             }
         });
         let (icons, mut icon_updates, mut disk_updates) =
-            ChannelIcons::new(catalog.icon_cache.get().cloned(), host.form_factor());
+            ChannelIcons::new(catalog.icon_cache(), host.form_factor());
         let icon_updates = cx.spawn(async move |view, cx| {
             while let Some(batch) = icon_updates.next_batch(cx.background_executor()).await {
                 if view
@@ -1219,63 +1157,6 @@ const fn control_name(control: SetupControl) -> &'static str {
     }
 }
 
-fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDiagnostics {
-    let chooser_focus = screen.group_chooser().map(|chooser| match chooser.focus() {
-        GroupChooserFocus::Close => ("GroupClose", None),
-        GroupChooserFocus::Filter => ("GroupFilter", None),
-        GroupChooserFocus::ShowAll => ("GroupShowAll", None),
-        GroupChooserFocus::Pick(row) => ("GroupPick", Some(row)),
-        GroupChooserFocus::Toggle(row) => ("GroupToggle", Some(row)),
-    });
-    let (focus, family, group_index, chip_index, programme_index) = match screen.focus() {
-        ScreenFocus::None => ("None", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::Phase) => ("Phase", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::All) => ("All", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::Group(index)) => ("Group", None, Some(index), None, None),
-        ScreenFocus::GroupLane(LaneFocus::ChooseGroups) => ("ChooseGroups", None, None, None, None),
-        ScreenFocus::Board(NowFocus::Channel(family))
-        | ScreenFocus::TimelineBoard(TimelineFocus::Channel(family)) => {
-            ("Channel", Some(family), None, None, None)
-        }
-        ScreenFocus::Board(NowFocus::Variant { family, chip })
-        | ScreenFocus::TimelineBoard(TimelineFocus::Variant { family, chip }) => {
-            ("Quality", Some(family), None, Some(chip), None)
-        }
-        ScreenFocus::TimelineBoard(TimelineFocus::Programme { family, cell }) => {
-            ("Programme", Some(family), None, None, Some(cell))
-        }
-        ScreenFocus::Board(NowFocus::Retry) | ScreenFocus::TimelineBoard(TimelineFocus::Retry) => {
-            ("Retry", None, None, None, None)
-        }
-    };
-    let channel = family
-        .and_then(|index| screen.families().get(index))
-        .map(|row| row.number());
-    let focused_control = focused_dock.map_or((focus, channel, group_index), |number| {
-        ("Dock", Some(number), None)
-    });
-    let (focus, channel, group_index) =
-        chooser_focus.map_or(focused_control, |(focus, row)| (focus, None, row));
-    GuideDiagnostics {
-        mode: screen.mode(),
-        focus,
-        channel,
-        group_index,
-        chip_index,
-        programme_index,
-        pan_minutes: screen.timeline().map(|timeline| {
-            (timeline.starts_at() - screen.displayed_window().starts_at()).num_minutes()
-        }),
-        first_row: screen.first_visible_row(),
-        scroll_offset_units: screen.scroll_offset().round() as u32,
-        loaded_families: screen.families().len(),
-        page_status: screen.page_status(),
-    }
-}
-
 impl GuideSurface {
     pub(super) fn band_update_pill_visible(&self, layout: guide_view::Layout) -> bool {
         self.update.shows_indicator()
@@ -1553,25 +1434,27 @@ impl Render for GuideSurface {
         let picture = self.update_playback_viewports(window, picture, cx);
         self.sync_ambient(cx.reduce_motion());
         self.schedule_preview_frame(window, cx);
-        *self.catalog.guide.lock().unwrap() =
-            guide_diagnostics(&self.screen, self.playback.focused_dock_channel());
-        *self.catalog.workflows.lock().unwrap() = WorkflowDiagnostics {
-            search: self.search.state().view(),
-            channel_results: self.search.state().channels().len(),
-            programme_results: self.search.state().programmes().len(),
-            hidden_groups: self.screen.exclusions().len(),
-            groups_open: self.screen.group_chooser().is_some(),
-            sources_open: self.sources_sheet_open(),
-            editor_open: self.active_editor.is_some() || self.source_editor_open(),
-            setup: self
-                .setup
-                .as_ref()
-                .map_or("None", |setup| step_name(setup.step())),
-            setup_focus: self
-                .setup
-                .as_ref()
-                .map_or("None", |setup| control_name(setup.focus())),
-        };
+        self.catalog.publish_guide(
+            &self.screen,
+            self.playback.focused_dock_channel(),
+            WorkflowDiagnostics {
+                search: self.search.state().view(),
+                channel_results: self.search.state().channels().len(),
+                programme_results: self.search.state().programmes().len(),
+                hidden_groups: self.screen.exclusions().len(),
+                groups_open: self.screen.group_chooser().is_some(),
+                sources_open: self.sources_sheet_open(),
+                editor_open: self.active_editor.is_some() || self.source_editor_open(),
+                setup: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |setup| step_name(setup.step())),
+                setup_focus: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |setup| control_name(setup.focus())),
+            },
+        );
         let editor = self.host.editor_overlay(window);
         if self.host.form_factor() != FormFactor::Television {
             self.sync_window_hover(window.is_window_hovered(), cx);
