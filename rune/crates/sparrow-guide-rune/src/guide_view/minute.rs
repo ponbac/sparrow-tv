@@ -84,3 +84,13 @@ pub(super) fn sweep(l: Layout, focused: bool, index: usize) -> El {
         )
         .loop_times(1)
 }
+
+pub(super) fn clock(s: &crate::Guide, l: Layout) -> El {
+    l.text(
+        s.now.format("%H:%M").to_string(),
+        super::SAIRA_CLOCK,
+        30.,
+        40.,
+        600.,
+    )
+}

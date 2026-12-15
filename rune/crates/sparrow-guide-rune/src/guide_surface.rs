@@ -24,6 +24,7 @@ use std::{
     sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant},
 };
+mod band;
 mod input;
 mod playback_ui;
 use playback_ui::Tune;
@@ -32,6 +33,7 @@ pub const HOST: u64 = 1;
 const SIZE: (f32, f32) = (1280., 720.);
 
 pub struct Guide {
+    pub(crate) band: band::Band,
     pub(crate) screen: GuideScreen,
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
@@ -69,10 +71,13 @@ fn due<T>(deadline: &mut Deadline<T>, clock: f64, tx: &mut Tx) -> Option<T> {
 pub(crate) enum Message {
     Catalog {
         activation: Option<u64>,
+        refreshing: bool,
         phase: Phase,
         revision: u64,
         status: Option<Arc<CatalogStatus>>,
     },
+    Description(u64, Option<String>),
+    GroupSaved(u64, bool),
     Variants(Arc<VariantPreferences>),
     Groups(GroupPageRequest, Result<Page<ChannelGroupView>, CoreError>),
     Guide(
@@ -106,6 +111,7 @@ impl Guide {
         screen.set_board_metrics(layout.m.board);
         let (send, inbox) = mpsc::channel();
         let mut state = Self {
+            band: Default::default(),
             screen,
             layout,
             now,
@@ -160,6 +166,7 @@ impl Guide {
                         sender.send(Message::Catalog {
                             activation: p.activation(HOST),
                             phase: p.phase(),
+                            refreshing: p.refreshing(),
                             revision: p.status_revision,
                             status: p.status.clone(),
                         });
@@ -201,7 +208,7 @@ impl Guide {
             self.apply(msg, 0.);
             self.icons.admit(&self.catalog, &self.sender);
         }
-        Ok(())
+        self.prepare_description(deadline)
     }
 
     pub(crate) fn resize(&mut self, size: (f32, f32), tx: &mut Tx) {
@@ -216,12 +223,16 @@ impl Guide {
 
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
+        let presented = self.band.presented;
         let activation = self.activation;
         while let Ok(msg) = self.inbox.try_recv() {
             changed |= self.apply(msg, clock);
         }
         if self.activation.is_none() {
             return changed;
+        }
+        if !presented && self.band.presented {
+            tx.animated();
         }
         if self.activation != activation {
             self.viewports(tx.scale());
@@ -241,6 +252,7 @@ impl Guide {
                 changed = true;
             }
         }
+        changed |= self.poll_band(clock, tx);
         changed |= due(&mut self.rollover, clock, tx).is_some();
         if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
             self.screen.prefetch(ticket);
@@ -257,15 +269,18 @@ impl Guide {
             Message::Catalog {
                 activation,
                 phase,
+                refreshing,
                 revision,
                 status,
             } => {
+                self.band.refresh = refreshing;
                 let resumed = self.activation != activation;
                 if resumed {
                     self.activation = activation;
                     self.minute = activation.map(|_| ((), clock));
                     self.rollover = None;
                     self.group_dwell = None;
+                    self.band.cancel_preview();
                     self.icons.hide();
                 }
                 if phase == Phase::StartupFailed {
@@ -292,6 +307,12 @@ impl Guide {
                 }
                 PageUpdate::Applied
             }
+            Message::Description(revision, description) => {
+                return self.band.complete(revision, description);
+            }
+            Message::GroupSaved(revision, saved) => {
+                return self.group_saved(revision, saved, clock);
+            }
             Message::Groups(request, result) => self.screen.groups_completed(request, result),
             Message::Guide(request, result) => self.screen.guide_completed(request, result),
             Message::Variants(preferences) => {
@@ -311,6 +332,7 @@ impl Guide {
                     return false;
                 }
                 self.marker = marker;
+                self.sync_band(clock);
                 return true;
             }
         };
@@ -325,11 +347,13 @@ impl Guide {
         if self.activation.is_none() {
             return;
         }
+        self.sync_band(clock);
         self.catalog.publish_guide(
             &self.screen,
             None,
             sparrow_guide_session::WorkflowDiagnostics {
                 hidden_groups: self.screen.exclusions().len(),
+                groups_open: self.screen.group_chooser().is_some(),
                 ..Default::default()
             },
         );

@@ -16,10 +16,11 @@ fn open() -> (Runtime<Guide>, tempfile::TempDir) {
     let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let mut channels = String::from("#EXTM3U\n");
-    for i in 1..=160 {
+    for i in 1_usize..=160 {
         writeln!(
             channels,
-            "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"Local\",Channel {i}\n{origin}/{i}.ts"
+            "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"Local {:02}\",Channel {i}\n{origin}/{i}.ts",
+            i.div_ceil(5)
         )
         .unwrap();
     }
@@ -31,7 +32,7 @@ fn open() -> (Runtime<Guide>, tempfile::TempDir) {
         .unwrap();
     let stamp = |t: DateTime<chrono::Utc>| t.format("%Y%m%d%H%M%S +0000").to_string();
     let epg = format!(
-        r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel><programme start="{}" stop="{}" channel="c1"><title>On air</title></programme></tv>"#,
+        r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel><programme start="{}" stop="{}" channel="c1"><title>On air</title><desc>Åland today</desc></programme></tv>"#,
         stamp(now - TimeDelta::minutes(10)),
         stamp(now + TimeDelta::minutes(10))
     );
@@ -229,4 +230,116 @@ fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
     rt.state.picture.replace(1, 1, vec![0, 0, 255, 255]);
     rt.frame(1. / 60.);
     assert_eq!(rt.present_view_commits(), commits);
+}
+
+fn click(rt: &mut Runtime<Guide>, name: &str) {
+    let (x, y) = rt.find(name).unwrap_or_else(|| panic!("missing {name}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    rt.settle_all();
+}
+
+#[test]
+fn dragging_the_lane_scrolls_without_picking_and_clicking_selects() {
+    let (mut rt, _dir) = open();
+    let (x, y) = rt.find("lane-5").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x - 20., y);
+    rt.frame(1. / 60.);
+    rt.pointer_move(x - 80., y);
+    rt.frame(1. / 60.);
+    assert!(rt.scroll_offset_f64("lane").unwrap().0 > 30.);
+    rt.pointer_up(x - 80., y);
+    rt.frame(0.);
+    assert!(rt.state.screen.selected_group().is_none());
+    click(&mut rt, "lane-5");
+    assert_eq!(
+        rt.state.screen.selected_group().unwrap().as_str(),
+        "Local 05"
+    );
+}
+
+#[test]
+fn chooser_filters_hides_and_restores_groups() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "choose-groups");
+    assert!(rt.scroll_max_f64("group-list").unwrap().1 > 0.);
+    click(&mut rt, "group-filter");
+    rt.paste("local 05");
+    rt.frame(0.);
+    assert_eq!(rt.state.screen.group_chooser().unwrap().matches().len(), 1);
+    key(&mut rt, Key::Escape);
+    click(&mut rt, "chooser-Toggle(1)");
+    assert!(rt.state.screen.exclusions().contains("Local 05"));
+    click(&mut rt, "chooser-ShowAll");
+    assert!(rt.state.screen.exclusions().is_empty());
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.screen.group_chooser().is_none());
+    click(&mut rt, "choose-groups");
+    assert!(rt.state.screen.group_chooser().unwrap().filter().is_empty());
+}
+
+#[test]
+fn moving_focus_drops_the_old_description_and_returning_waits_for_dwell() {
+    let (mut rt, _dir) = open();
+    assert_eq!(rt.state.band.description.as_deref(), Some("Åland today"));
+    key(&mut rt, Key::Right);
+    assert!(rt.state.band.description.is_none());
+    key(&mut rt, Key::Left);
+    rt.frame(0.2);
+    assert!(rt.state.band.description.is_none());
+    rt.frame(0.12);
+    while rt.state.band.description.is_none() {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+    assert_eq!(rt.state.band.description.as_deref(), Some("Åland today"));
+}
+
+#[test]
+fn keyboard_reveals_offscreen_groups_and_picking_from_the_sheet_moves_the_lane() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "choose-groups");
+    for _ in 0..21 {
+        key(&mut rt, Key::Down);
+    }
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("group-list").unwrap().1 > 0.);
+    key(&mut rt, Key::Enter);
+    rt.settle_all();
+    assert_eq!(
+        rt.state.screen.selected_group().unwrap().as_str(),
+        "Local 21"
+    );
+    assert!(rt.scroll_offset_f64("lane").unwrap().0 > 0.);
+    let (x, _) = rt.find("lane-21").unwrap();
+    assert!(x < rt.find("choose-groups").unwrap().0);
+}
+
+#[test]
+fn view_switch_toggles_the_screen_in_both_directions() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "view-switch");
+    assert!(rt.state.screen.timeline().is_some());
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.screen.timeline().is_none());
+}
+
+#[test]
+fn wheel_over_group_controls_does_not_scroll_the_board() {
+    let (mut rt, _dir) = open();
+    let (x, y) = rt.find("lane-3").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -180.).at(x, y));
+    rt.frame(0.1);
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("lane").unwrap().0 > 0.);
+    click(&mut rt, "choose-groups");
+    let (x, y) = rt.find("group-row-4").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -180.).at(x, y));
+    rt.frame(0.1);
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("group-list").unwrap().1 > 0.);
+    assert_eq!(rt.state.screen.scroll_offset(), 0.);
 }
