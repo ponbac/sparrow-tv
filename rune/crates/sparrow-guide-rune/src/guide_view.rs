@@ -12,7 +12,7 @@ mod pocket;
 mod search_panel;
 mod setup;
 mod sources;
-mod timeline;
+pub(crate) mod timeline;
 
 use crate::Guide;
 use chrono::{DateTime, Local, Utc};
@@ -74,5 +74,9 @@ pub(crate) fn view(s: &Guide, _cx: &mut Cx<Guide>) -> El {
     if s.marker.is_some() {
         root = root.child(playback::picture(l, &s.picture));
     }
-    root.child(l.region(l.m.guide).place(board::render(s)))
+    let content = match s.screen.timeline() {
+        Some(axis) => timeline::render(s, axis),
+        None => board::render(s),
+    };
+    root.child(l.region(l.m.guide).place(content))
 }

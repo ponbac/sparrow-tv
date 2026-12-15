@@ -3,6 +3,7 @@ use sparrow_core::CatalogGeneration;
 use sparrow_installed_playback::tv::{TvPlaybackCommand, TvTuneTarget};
 use sparrow_tv_guide::{
     guide_screen::ScreenFocus, normalize_preference_title, now_focus::NowFocus,
+    timeline_focus::TimelineFocus,
 };
 
 pub(crate) struct Tune {
@@ -48,19 +49,23 @@ impl Guide {
     }
 
     pub(super) fn tune(&mut self) {
-        let (Some(activation), Some(generation), ScreenFocus::Board(focus)) = (
-            self.activation,
-            self.screen.generation(),
-            self.screen.focus(),
-        ) else {
+        let (Some(activation), Some(generation)) = (self.activation, self.screen.generation())
+        else {
             return;
         };
-        let Some(index) = focus.family() else { return };
-        let family = &self.screen.families()[index];
-        let selected = match focus {
-            NowFocus::Variant { chip, .. } => family.quality_variants().nth(chip),
-            _ => None,
+        let (index, chip) = match self.screen.focus() {
+            ScreenFocus::Board(NowFocus::Channel(index))
+            | ScreenFocus::TimelineBoard(
+                TimelineFocus::Channel(index) | TimelineFocus::Programme { family: index, .. },
+            ) => (index, None),
+            ScreenFocus::Board(NowFocus::Variant { family, chip })
+            | ScreenFocus::TimelineBoard(TimelineFocus::Variant { family, chip }) => {
+                (family, Some(chip))
+            }
+            _ => return,
         };
+        let family = &self.screen.families()[index];
+        let selected = chip.and_then(|chip| family.quality_variants().nth(chip));
         let prefer = selected.is_some();
         let channel = selected
             .unwrap_or_else(|| family.preferred_variant(self.screen.variant_preferences()))

@@ -19,7 +19,8 @@ fn open() -> (Runtime<Guide>, tempfile::TempDir) {
     for i in 1..=160 {
         writeln!(
             channels,
-            "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"Local\",Channel {i}\n{origin}/{i}.ts"
+            "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"Local {}\",Channel {i}\n{origin}/{i}.ts",
+            (i - 1) / 8
         )
         .unwrap();
     }
@@ -30,11 +31,17 @@ fn open() -> (Runtime<Guide>, tempfile::TempDir) {
         .with_nanosecond(0)
         .unwrap();
     let stamp = |t: DateTime<chrono::Utc>| t.format("%Y%m%d%H%M%S +0000").to_string();
-    let epg = format!(
-        r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel><programme start="{}" stop="{}" channel="c1"><title>On air</title></programme></tv>"#,
+    let mut epg = format!(
+        r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel><programme start="{}" stop="{}" channel="c1"><title>On air</title></programme>"#,
         stamp(now - TimeDelta::minutes(10)),
         stamp(now + TimeDelta::minutes(10))
     );
+    for i in 0..6 {
+        write!(epg, r#"<programme start="{}" stop="{}" channel="c1"><title>Åska över Öresund {i}</title></programme>"#,
+            stamp(now + TimeDelta::minutes(10+30*i)),
+            stamp(now + TimeDelta::minutes(40+30*i))).unwrap();
+    }
+    epg.push_str("</tv>");
     worker.spawn(async move {
         for _ in 0..2 {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -229,4 +236,144 @@ fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
     rt.state.picture.replace(1, 1, vec![0, 0, 255, 255]);
     rt.frame(1. / 60.);
     assert_eq!(rt.present_view_commits(), commits);
+}
+
+mod timeline {
+    use super::*;
+    use rune::WheelEvent;
+    use sparrow_tv_guide::{guide_screen::LaneFocus, timeline_focus::TimelineFocus};
+
+    fn timeline() -> (Runtime<Guide>, tempfile::TempDir) {
+        let (mut rt, dir) = open();
+        rt.update(|s, tx| s.click_screen(ScreenFocus::GroupLane(LaneFocus::Phase), tx));
+        rt.frame(0.);
+        while rt.state.screen.page_status() == Some(PageStatus::Loading) {
+            let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+            rt.state.sender.send(msg);
+            rt.frame(0.);
+        }
+        rt.settle_all();
+        rt.frame(0.);
+        (rt, dir)
+    }
+
+    fn start(rt: &Runtime<Guide>) -> DateTime<chrono::Utc> {
+        rt.state.screen.timeline().unwrap().starts_at()
+    }
+
+    fn click(rt: &mut Runtime<Guide>, id: &str) {
+        let (x, y) = rt.find(id).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+    }
+
+    #[test]
+    fn drag_from_a_programme_pans_without_tuning_and_a_click_tunes() {
+        let (mut rt, _dir) = timeline();
+        let before = start(&rt);
+        let (x, y) = rt.find("programme-0-1").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 40., y);
+        rt.pointer_move(x - 80., y);
+        rt.pointer_up(x - 80., y);
+        rt.frame(0.);
+        assert!(start(&rt) > before);
+        assert_eq!(rt.state.tune_revision, 0);
+        rt.settle_all();
+        click(&mut rt, "programme-0-1");
+        assert_eq!(
+            rt.state.screen.focus(),
+            ScreenFocus::TimelineBoard(TimelineFocus::Programme { family: 0, cell: 1 })
+        );
+        assert_eq!(rt.state.tune_revision, 1);
+        click(&mut rt, "timeline-channel-1");
+        assert_eq!(
+            rt.state.screen.focus(),
+            ScreenFocus::TimelineBoard(TimelineFocus::Channel(1))
+        );
+        assert_eq!(rt.state.tune_revision, 2);
+    }
+
+    #[test]
+    fn wheel_axes_pan_and_scroll_independently() {
+        let (mut rt, _dir) = timeline();
+        let (x, y) = rt.find("programme-0-1").unwrap();
+        let before = start(&rt);
+        let mut shift = WheelEvent::new(0., -80.).at(x, y);
+        shift.mods.shift = true;
+        rt.wheel_event(shift);
+        rt.frame(0.);
+        assert!(start(&rt) > before);
+        assert_eq!(rt.state.screen.scroll_offset(), 0.);
+        rt.wheel_event(WheelEvent::new(80., 0.).at(x, y));
+        rt.frame(0.);
+        assert_eq!(start(&rt), before);
+        rt.wheel_event(WheelEvent::new(0., -160.).at(x, y));
+        rt.frame(0.);
+        assert!(rt.state.screen.scroll_offset() > 0.);
+        assert_eq!(start(&rt), before);
+    }
+
+    #[test]
+    fn wheel_notches_accumulate_in_half_hour_steps() {
+        let (mut rt, _dir) = timeline();
+        let (x, y) = rt.find("programme-0-1").unwrap();
+        let before = start(&rt);
+        for _ in 0..3 {
+            rt.wheel_event(WheelEvent::new(-80., 0.).at(x, y).notch(true));
+            rt.frame(0.);
+        }
+        assert_eq!(start(&rt), before + TimeDelta::minutes(30));
+    }
+
+    #[test]
+    fn minute_moves_the_playhead_and_now_label_together() {
+        let (mut rt, _dir) = timeline();
+        let x = |rt: &Runtime<Guide>, key: &str| rt.presented(key).unwrap().0[0];
+        let before = x(&rt, "playhead");
+        rt.frame(61.);
+        rt.settle_all();
+        let after = x(&rt, "playhead");
+        assert_ne!(before, after);
+        assert!((after - x(&rt, "timeline-now")).abs() < 1.);
+    }
+
+    #[test]
+    fn keyboard_pan_animates_between_commits_and_enter_tunes() {
+        let (mut rt, _dir) = timeline();
+        let before = start(&rt);
+        for _ in 0..7 {
+            key(&mut rt, Key::Right);
+            if start(&rt) > before {
+                break;
+            }
+        }
+        assert!(start(&rt) > before);
+        let commits = rt.present_view_commits();
+        let x = rt.presented("programme-0-3").unwrap().0[0];
+        rt.frame(0.05);
+        assert!(rt.presented("programme-0-3").unwrap().0[0] < x);
+        assert_eq!(rt.present_view_commits(), commits);
+        key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.tune_revision, 1);
+    }
+
+    #[test]
+    fn rail_wheel_stops_at_last_group_and_keyboard_reveals_focus() {
+        let (mut rt, _dir) = timeline();
+        let (x, y) = rt.find("timeline-group-1").unwrap();
+        rt.wheel_event(WheelEvent::new(0., -3000.).at(x, y));
+        rt.frame(0.);
+        rt.settle_all();
+        assert!(rt.find("timeline-group-20").is_some());
+        assert!(rt.find("timeline-group-0").is_none());
+        assert_eq!(rt.state.screen.scroll_offset(), 0.);
+        key(&mut rt, Key::Down);
+        assert!(rt.find("timeline-group-0").is_some());
+        click(&mut rt, "timeline-choose-groups");
+        assert!(rt.state.screen.group_chooser().is_some());
+    }
 }

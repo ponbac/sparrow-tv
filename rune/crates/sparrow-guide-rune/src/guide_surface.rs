@@ -35,6 +35,9 @@ pub struct Guide {
     pub(crate) screen: GuideScreen,
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
+    /// Fraction of a half-hour accumulated from horizontal mouse wheel notches.
+    wheel_pan: f32,
+    pub(crate) rail: guide_view::timeline::RailViewport,
     pub(crate) hover: Option<NowFocus>,
     pub(crate) icons: ChannelIcons,
     pub(crate) picture: Pixels,
@@ -109,6 +112,8 @@ impl Guide {
             screen,
             layout,
             now,
+            wheel_pan: 0.,
+            rail: Default::default(),
             hover: None,
             icons: ChannelIcons::new(),
             picture,
@@ -209,6 +214,10 @@ impl Guide {
         let mut layout = Layout::placed(profile, size, self.layout.insets, Default::default());
         layout.focus_visible = self.layout.focus_visible;
         self.layout = layout;
+        if layout.time_chips() {
+            self.screen
+                .leave_timeline(self.now.to_utc(), *self.now.offset());
+        }
         self.screen.set_board_metrics(layout.m.board);
         self.viewports(tx.scale());
         self.sync(tx.clock());
@@ -324,6 +333,12 @@ impl Guide {
     fn sync(&mut self, clock: f64) {
         if self.activation.is_none() {
             return;
+        }
+        if self.screen.timeline().is_some() {
+            self.rail
+                .reveal(self.layout.region(self.layout.m.guide), &self.screen);
+        } else {
+            self.wheel_pan = 0.;
         }
         self.catalog.publish_guide(
             &self.screen,
