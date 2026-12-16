@@ -83,6 +83,8 @@ sparrow_mpv *sparrow_mpv_create(void *stream, mpv_stream_cb_read_fn read,
     // Coarse PulseAudio latency reports make mpv miss 20 ms video deadlines.
     // The option is absent when libmpv was built without PulseAudio.
     mpv_set_option_string(mpv->player, "pulse-buffer", "20");
+    // Automatic zimg parallelism spends more CPU on 4K scaling than four workers.
+    mpv_set_option_string(mpv->player, "zimg-threads", "4");
     if (mpv_initialize(mpv->player) < 0 ||
         mpv_stream_cb_add_ro(mpv->player, "sparrow", mpv, open_stream) < 0)
         goto failed;
