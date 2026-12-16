@@ -2807,7 +2807,6 @@ dependencies = [
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
  "sparrow-source-http",
- "sparrow-tv-guide",
  "sparrow-updater",
  "tokio",
 ]
