@@ -405,6 +405,36 @@ mod player {
     }
 
     #[test]
+    fn desktop_double_click_leaves_fullscreen_only_on_the_picture() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        let (x, y) = rt.find("player-dock").unwrap();
+        let press = |rt: &mut Runtime<Guide>, (x, y): (f32, f32)| {
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.);
+        };
+        // The dock's first click opens fullscreen; the second must not close it.
+        press(&mut rt, (x, y));
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        // Leaving fullscreen clears the rotation owner, also without a player to command.
+        rt.state.pocket.turned = true;
+        press(&mut rt, (x, y));
+        assert!(rt.state.pocket.turned);
+        rt.frame(1.);
+        for (target, leaves) in [("player-island", false), ("player-fullscreen", true)] {
+            let at = rt.find(target).unwrap();
+            press(&mut rt, at);
+            press(&mut rt, at);
+            assert_eq!(!rt.state.pocket.turned, leaves, "{target}");
+            rt.frame(1.);
+        }
+    }
+
+    #[test]
     fn television_channel_keys_respect_panels_and_hold_repeats() {
         let (mut rt, _dir) = television();
         let state = snapshot(&rt, false);

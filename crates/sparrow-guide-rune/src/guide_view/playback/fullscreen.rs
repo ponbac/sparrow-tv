@@ -20,12 +20,10 @@ pub(super) fn render(root: El, s: &Guide, station: &Station) -> El {
                 s.playback.menu = None;
                 s.playback.reveal(tx.clock());
             }
-        });
-    if s.form == sparrow_guide_session::FormFactor::Handheld {
-        layer = layer.on_double_press(|s: &mut Guide| {
+        })
+        .on_double_press(|s: &mut Guide| {
             s.toggle_fullscreen();
         });
-    }
     if p.visible {
         let (w, h) = s.picture.as_ref().map_or((0, 0), Pixels::size);
         let aspect = if h == 0 {
