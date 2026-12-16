@@ -37,7 +37,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "62d28a389b5c0dda28a3720425ff5ebf5bb42b18" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "1304df3bf5cbab59057a04cf640107cdbcba92fd" }
 
 [workspace.lints.rust]
 unsafe_code = "deny" # FFI leaves opt in locally
@@ -71,11 +71,6 @@ semicolon_if_nothing_returned = "warn"
 explicit_iter_loop = "warn"
 match_wildcard_for_single_variants = "warn"
 trivially_copy_pass_by_ref = "warn"
-
-[patch.crates-io]
-wgpu = { git = "https://github.com/anomalyco/rune", rev = "62d28a389b5c0dda28a3720425ff5ebf5bb42b18" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "62d28a389b5c0dda28a3720425ff5ebf5bb42b18" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "62d28a389b5c0dda28a3720425ff5ebf5bb42b18" }
 
 # Layout, text and image decoding are too slow to judge motion by without optimization.
 [profile.dev.package."*"]
