@@ -367,6 +367,7 @@ impl Guide {
                 };
                 let Some(target) = target else { return false };
                 sheet.focus = target;
+                tx.instant();
                 if target == DiagnosticText {
                     tx.scroll_into_view("diagnostics-body");
                 } else {
@@ -493,6 +494,7 @@ impl Guide {
                 if self.source.m3u.is_empty() {
                     sheet.focus = M3u;
                     sheet.feedback = Some("Enter the channel source.");
+                    tx.instant();
                     tx.scroll_into_view("sources-M3u");
                 } else {
                     self.save_sources(true);

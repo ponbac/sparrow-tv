@@ -133,8 +133,10 @@ impl Guide {
     pub(super) fn turn(&mut self, profile: Profile, height: f32) {
         if let Some(command) = self.turn_command(profile, height) {
             self.pocket.turned = matches!(command, Command::Fullscreen);
+            self.playback.cut = true;
             if !self.send_playback(command) {
                 self.pocket.turned = false;
+                self.playback.cut = false;
             }
         }
     }

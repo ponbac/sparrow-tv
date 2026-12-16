@@ -18,7 +18,9 @@ use sparrow_installed_playback::{
 };
 use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
 use std::{collections::VecDeque, sync::Arc};
+mod growth;
 mod tuning;
+pub(crate) use growth::Growth;
 pub(crate) use tuning::{Tune, Zap};
 
 #[derive(Default)]
@@ -34,6 +36,9 @@ pub(crate) struct PlaybackUi {
     // clean frame in Rune while the picture bounds animate there.
     clean_frame: Option<Arc<TvRecoveryFrame>>,
     pub flight: Deadline<Pixels>,
+    pub growth: Growth,
+    /// The system already animates a phone's rotation.
+    pub(super) cut: bool,
     placed: Option<bool>,
     pub(super) tune_revision: u64,
     zap_keys: VecDeque<ChannelDirection>,
@@ -292,22 +297,28 @@ impl PlaybackUi {
             .then_some(((), clock + if self.dial { 2. } else { 4. }));
     }
     pub(super) fn poll(&mut self, clock: f64, tx: &mut Tx, tv: bool) -> bool {
-        let landed = if let Some((_, end)) = &self.flight {
-            let release = if self.placed == Some(self.fullscreen()) {
-                *end
+        let growth = self.growth;
+        if self.growth.advance(clock) {
+            tx.wake_at(clock);
+        }
+        let landed = growth != self.growth;
+        let landed = landed
+            | if let Some((_, end)) = &self.flight {
+                let release = if self.placed == Some(self.fullscreen()) {
+                    *end
+                } else {
+                    *end + 1.
+                };
+                if clock >= release {
+                    self.flight = None;
+                    true
+                } else {
+                    tx.wake_at(release);
+                    false
+                }
             } else {
-                *end + 1.
-            };
-            if clock >= release {
-                self.flight = None;
-                true
-            } else {
-                tx.wake_at(release);
                 false
-            }
-        } else {
-            false
-        };
+            };
         if !tv && self.control.is_some() {
             self.idle = None;
             return landed;
@@ -526,8 +537,7 @@ impl Guide {
         if was_full != full
             && let Some(frame) = &p.clean_frame
         {
-            let duration = if full { 0.36 } else { 0.30 };
-            p.flight = Some((still_pixels(frame), clock + duration));
+            p.flight = Some((still_pixels(frame), clock + Growth::seconds(full)));
         }
         if changed || was_full != full {
             p.copy = DiagnosticCopy::Ready;
@@ -535,6 +545,8 @@ impl Guide {
         if full || p.state.selected.is_none() {
             p.dock_focus = false;
         }
+        let cut = std::mem::take(&mut p.cut) || p.state.selected.is_none();
+        p.growth.retarget(full, cut, clock);
         let had_menu = p.menu.is_some();
         if was_full != full || p.shown().is_none() {
             p.pointer = None;

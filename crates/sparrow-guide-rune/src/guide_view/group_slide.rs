@@ -1,12 +1,28 @@
-use super::lane;
-use rune::{Beat, El, Sequence, Tx};
+use super::{lane, layout::Layout};
+use rune::{Beat, Easing, El, Sequence, Tx};
 use sparrow_tv_guide::guide_screen::{GuideMode, GuideScreen, LaneFocus};
 
+/// Cards and rows arrive from the side the viewer moved towards, top row first.
 #[derive(Default)]
 pub(crate) struct Slide {
     last: Option<f64>,
     direction: i8,
+    state: State,
 }
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum State {
+    #[default]
+    Settled,
+    /// Waiting for the new group's rows.
+    Waiting,
+    Until(f64),
+}
+
+const STAGGER: f64 = 0.02;
+const LAST_ROW: usize = 5;
+const TRAVEL: f64 = 0.36;
+
 impl Slide {
     pub(crate) fn change(
         &mut self,
@@ -16,6 +32,8 @@ impl Slide {
     ) {
         let current = (screen.mode(), screen.selected_lane());
         if previous == current {
+            // Lists jump to the focus. Only a group change scrolls with its ink.
+            tx.instant();
             return;
         }
         let rapid = self
@@ -34,28 +52,55 @@ impl Slide {
         } else {
             -1
         };
+        self.state = if self.direction == 0 {
+            State::Settled
+        } else {
+            State::Waiting
+        };
         if let Some(i) = lane::index(current.1) {
             tx.scroll_into_view(format!("lane-{i}"));
         }
     }
 
-    pub(crate) fn board(&self, board: El) -> El {
+    /// Whether the last group change was one unhurried step.
+    pub(super) fn glides(&self) -> bool {
+        self.direction != 0
+    }
+
+    pub(crate) fn poll(&mut self, rows: bool, clock: f64, tx: &mut Tx) {
+        if self.state == State::Waiting && rows {
+            self.state = State::Until(clock + TRAVEL + LAST_ROW as f64 * STAGGER);
+        }
+        if let State::Until(end) = self.state {
+            if clock >= end {
+                self.state = State::Settled;
+            } else {
+                tx.wake_at(end);
+            }
+        }
+    }
+
+    /// `row` counts from the top of the board.
+    pub(super) fn item(&self, l: Layout, key: &str, row: usize, item: El) -> El {
+        const OUT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
         const LEFT: &[Beat] = &[
             Beat::new(0.).translate(-42., 0.).opacity(0.25),
-            Beat::new(0.36),
+            Beat::new(TRAVEL).easing(OUT),
         ];
         const RIGHT: &[Beat] = &[
             Beat::new(0.).translate(42., 0.).opacity(0.25),
-            Beat::new(0.36),
+            Beat::new(TRAVEL).easing(OUT),
         ];
-        match self.direction {
-            0 => board,
-            direction => rune::el()
-                .w_full()
-                .h_full()
-                .child(board)
-                .key(format!("slide-{:?}", self.last))
-                .sequence(Sequence::new(if direction > 0 { RIGHT } else { LEFT })),
+        let slot = l
+            .rect(0., 0., l.width, l.height)
+            .key(format!("{key}-{:?}", self.last))
+            .child(item);
+        if self.state == State::Settled {
+            return slot;
         }
+        slot.sequence(
+            Sequence::new(if self.direction > 0 { RIGHT } else { LEFT })
+                .delay(row.min(LAST_ROW) as f64 * STAGGER),
+        )
     }
 }

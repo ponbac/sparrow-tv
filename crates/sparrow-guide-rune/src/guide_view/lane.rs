@@ -10,12 +10,15 @@ pub(crate) fn index(focus: LaneFocus) -> Option<usize> {
     }
 }
 
+fn pressed(rect: El, target: LaneFocus) -> El {
+    rect.on_press(move |s: &mut Guide, tx: &mut Tx| {
+        s.activate_control(ScreenFocus::GroupLane(target), tx);
+    })
+    .pressable()
+}
+
 fn control(rect: El, target: LaneFocus, focused: bool) -> El {
-    let rect = rect
-        .on_press(move |s: &mut Guide, tx: &mut Tx| {
-            s.activate_control(ScreenFocus::GroupLane(target), tx);
-        })
-        .pressable();
+    let rect = pressed(rect, target);
     if focused {
         rect.fill(Color::srgb(ACCENT))
     } else {
@@ -139,30 +142,31 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let selected = screen.selected_lane() == target;
         let active = focused(target);
         let label = group.map_or("All", |g| group_name(g.name()));
-        let mut pill = control(
-            el().key(format!("lane-{i}"))
-                .h(l.px(50.))
-                .max_w(l.px(available))
-                .radius(l.px(25.))
-                .px(l.px(14.))
-                .gap(l.px(8.))
-                .center_y(),
-            target,
-            active,
-        );
-        if selected {
-            pill = pill.child(
+        let rect = el()
+            .key(format!("lane-{i}"))
+            .h(l.px(50.))
+            .max_w(l.px(available))
+            .radius(l.px(25.))
+            .px(l.px(14.))
+            .gap(l.px(8.))
+            .center_y();
+        let mut pill = if selected && !active {
+            // The ink passes behind the other labels.
+            pressed(rect, target).paint_order(-1)
+        } else {
+            control(rect, target, active)
+        };
+        pill = pill.child(ink(
+            s,
+            selected.then(|| {
                 el().absolute(0., 0.)
                     .w_full()
                     .h_full()
                     .radius(l.px(25.))
                     .key(format!("ink-{i}"))
-                    .matched("lane-selected-ink")
-                    .matched_in_place()
-                    .matched_motion(Curve::tween(0.35, Easing::EASE_OUT))
-                    .fill(Color::srgb(if active { ACCENT } else { WASH })),
-            );
-        }
+                    .fill(Color::srgb(if active { ACCENT } else { WASH }))
+            }),
+        ));
         let ink = if active {
             Color::srgb(ON_ACCENT)
         } else if selected {
@@ -189,7 +193,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                     .color(ink),
             );
         }
-        strip = strip.child(pill);
+        strip = strip.child(arrival::part(s, pill, 0.118 + 0.02 * i as f64));
     }
     let phase = focused(LaneFocus::Phase);
     let switch = if l.time_chips() {
@@ -224,14 +228,36 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
     };
     let lane = l
         .rect(0., l.band_bottom(), l.width, l.lane_height())
-        .child(switch)
+        .child(arrival::part(s, switch, 0.102))
         .child(strip);
     if l.compact_pocket() {
         return lane;
     }
-    lane.child(choose_groups(
+    let roster = choose_groups(
         l,
         l.rect(right + 25., y, 190., 50.),
         focused(LaneFocus::ChooseGroups),
-    ))
+    );
+    lane.child(arrival::part(s, roster, 0.216))
+}
+
+/// The selection's ink flies from the last selected group to this one. Every group
+/// needs this layer: without it the old ink is gone before the new one can start there.
+pub(super) fn ink(s: &Guide, ink: Option<El>) -> El {
+    let layer = stage("ink");
+    let Some(ink) = ink else {
+        return layer;
+    };
+    let motion = if s.band.slide.glides() {
+        Curve::tween(0.35, Easing::cubic(0.22, 1., 0.36, 1.)).into()
+    } else {
+        Anim::INSTANT
+    };
+    layer.child(
+        ink.transition(rune::Transition::identity())
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
+            .matched("selected-group-ink")
+            .matched_in_place()
+            .matched_motion(motion),
+    )
 }

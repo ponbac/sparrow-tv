@@ -71,6 +71,7 @@ pub struct Guide {
     group_dwell: Deadline<GroupPrefetchTicket>,
     minute: Deadline<()>,
     pub(crate) rollover: Deadline<Rollover>,
+    pub(crate) minute_turn: Deadline<()>,
     inbox: mpsc::Receiver<Message>,
     sender: Sender,
     observers: Vec<AbortOnDrop>,
@@ -205,6 +206,7 @@ impl Guide {
             group_dwell: None,
             minute: None,
             rollover: None,
+            minute_turn: None,
             inbox,
             sender: Sender(send, Arc::default()),
             observers: Vec::new(),
@@ -371,6 +373,7 @@ impl Guide {
         let search_focus = self.search.flow.focus();
         let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
         let selected = self.screen.selected_lane();
+        let mut scrolls = false;
         while let Ok(msg) = self.inbox.try_recv() {
             match msg {
                 Message::Host(event) => changed |= self.host_event(event, tx),
@@ -392,17 +395,20 @@ impl Guide {
         }
         if search_focus != self.search.flow.focus() {
             tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
+            scrolls = true;
         }
         if let Some(focus) = self.source.sheet.as_ref().map(|sheet| sheet.focus)
             && Some(focus) != source_focus
         {
             tx.scroll_into_view(format!("sources-{focus:?}"));
+            scrolls = true;
         }
         if selected != self.screen.selected_lane()
             && self.screen.timeline().is_some()
             && let Some(i) = guide_view::lane::index(self.screen.selected_lane())
         {
             tx.scroll_into_view(format!("timeline-group-{i}"));
+            scrolls = true;
         }
         changed |= self.poll_fling(clock, tx);
         if self.form != FormFactor::Desktop {
@@ -418,8 +424,9 @@ impl Guide {
             return changed;
         }
         if !presented && self.band.presented {
-            tx.animated();
+            self.band.arrival = Some(((), clock + guide_view::ARRIVAL_SECONDS));
         }
+        changed |= due(&mut self.band.arrival, clock, tx).is_some();
         if self.activation != activation {
             self.viewports(tx.scale());
         }
@@ -432,6 +439,7 @@ impl Guide {
             {
                 self.rollover = Rollover::at(&self.screen, self.now, now)
                     .map(|roll| (roll, clock + Rollover::SECONDS));
+                self.minute_turn = self.rollover.is_none().then_some(((), clock + 0.6));
                 self.now = now;
                 self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
@@ -442,6 +450,9 @@ impl Guide {
         changed |= self.poll_band(clock, tx);
         self.tick_count(clock, tx);
         changed |= due(&mut self.rollover, clock, tx).is_some();
+        changed |= due(&mut self.minute_turn, clock, tx).is_some();
+        let rows = !self.screen.families().is_empty();
+        self.band.slide.poll(rows, clock, tx);
         if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
             self.screen.prefetch(ticket);
             self.dispatch_reads();
@@ -453,6 +464,11 @@ impl Guide {
         }
         if let Some(wait) = self.icons.admit(&self.catalog, &self.sender) {
             tx.wake_at(clock + wait.as_secs_f64());
+        }
+        // Rune lands a change no input caused. The player answers a moment after the
+        // press, and its changes should still move. Scrolls jump, as they do on keys.
+        if changed && !scrolls {
+            tx.animated();
         }
         changed
     }

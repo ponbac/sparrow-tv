@@ -158,6 +158,7 @@ impl Guide {
     }
 
     fn search_input(&mut self, effect: SearchEffect, tx: &mut Tx) {
+        tx.instant();
         tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
         if self.search.flow.state().view() == SearchView::Closed {
             tx.blur();

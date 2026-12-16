@@ -1,6 +1,6 @@
 use super::{ACCENT, Layout, ON_ACCENT, SAIRA};
 use chrono::{DateTime, FixedOffset, Timelike};
-use rune::{Beat, Color, Easing, El, LoopSpec, Sequence, el};
+use rune::{Beat, Color, Curve, Easing, El, LoopSpec, Sequence, Transition, el};
 use sparrow_core::ChannelId;
 use sparrow_tv_guide::{guide_screen::GuideScreen, time::programme_at};
 
@@ -44,6 +44,16 @@ impl Rollover {
     }
 }
 
+/// A progress fill, which glides only when the minute turns. A fill that changes
+/// because its card shows another programme lands at once.
+pub(super) fn meter(s: &crate::Guide, fill: El) -> El {
+    if s.minute_turn.is_none() {
+        return fill;
+    }
+    fill.animated_changes()
+        .frame_motion(Curve::tween(0.6, Easing::cubic(0.215, 0.61, 0.355, 1.)))
+}
+
 pub(super) fn badge(l: Layout, focused: bool, index: usize) -> El {
     const FADE: &[Beat] = &[
         Beat::new(0.).opacity(0.),
@@ -85,12 +95,24 @@ pub(super) fn sweep(l: Layout, focused: bool, index: usize) -> El {
         .loop_times(1)
 }
 
+/// The toolbar clock. Digits that change roll up.
 pub(super) fn clock(s: &crate::Guide, l: Layout) -> El {
-    l.text(
-        s.now.format("%H:%M").to_string(),
-        super::SAIRA_CLOCK,
-        30.,
-        40.,
-        600.,
-    )
+    let curve = Curve::tween(0.45, Easing::cubic(0.215, 0.61, 0.355, 1.));
+    let travel = l.px(34.);
+    let mut clock = el().key("clock").animated_changes().mount_whole();
+    for (i, digit) in s.now.format("%H:%M").to_string().chars().enumerate() {
+        let label = l
+            .text(digit, super::SAIRA_CLOCK, 30., 40., 600.)
+            .key(format!("clock-{i}-{digit}"))
+            .transition(
+                Transition::asymmetric(
+                    Transition::offset(0., travel),
+                    Transition::offset(0., -travel),
+                )
+                .combined(Transition::opacity()),
+            )
+            .transition_motion(curve, curve);
+        clock = clock.child(el().key(format!("clock-{i}")).clip_soft(0.).child(label));
+    }
+    clock
 }

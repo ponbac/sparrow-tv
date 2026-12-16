@@ -28,15 +28,22 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let selected = s.screen.selected_lane() == target;
         let focused = focus == ScreenFocus::GroupLane(target);
         let name = group.map_or("All", |g| group_name(g.name()));
-        let mut row = el().w_full().h(l.px(PITCH));
+        let mut row = el()
+            .w_full()
+            .h(l.px(PITCH))
+            .paint_order(if selected { -1 } else { 0 });
         let rect = || {
             l.rect(INSET, 0., WIDTH - 2. * INSET, HEIGHT)
                 .radius(l.px(HEIGHT / 2.))
-                .frame_motion(motion())
         };
-        if selected {
-            row = row.child(rect().key("timeline-selection").fill(Color::srgb(WASH)));
-        }
+        row = row.child(lane::ink(
+            s,
+            selected.then(|| {
+                rect()
+                    .key(format!("timeline-ink-{i}"))
+                    .fill(Color::srgb(WASH))
+            }),
+        ));
         let mut pill = button(
             rect()
                 .key(format!("timeline-group-{i}"))

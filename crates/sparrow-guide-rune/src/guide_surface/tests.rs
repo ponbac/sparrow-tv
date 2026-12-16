@@ -163,6 +163,40 @@ fn minute_deadline_advances_the_visible_meter() {
     assert!(width(&rt) > before);
 }
 
+/// Rune animates every change a key causes unless the view opts out.
+#[test]
+fn moving_around_the_guide_lands_at_once() {
+    let (mut rt, _dir) = open();
+    rt.frame(1.);
+    rt.frame(1.);
+    let keys = [
+        Key::Down,
+        Key::Right,
+        Key::PageDown,
+        Key::Text("/".into()),
+        Key::Escape,
+        Key::Up,
+    ];
+    for pressed in keys {
+        let name = format!("{pressed:?}");
+        key(&mut rt, pressed);
+        assert!(!rt.animating(), "{name} animates");
+    }
+}
+
+#[test]
+fn choosing_a_group_flies_the_ink_to_its_pill() {
+    let (mut rt, _dir) = open();
+    rt.frame(1.);
+    rt.frame(1.);
+    let left = |rt: &Runtime<Guide>, i| rt.presented(&format!("lane-{i}")).unwrap().0[0];
+    let (all, third) = (left(&rt, 0), left(&rt, 3));
+    click_target(&mut rt, "lane-3");
+    rt.frame(0.1);
+    let ink = rt.presented("ink-3").unwrap().0[0];
+    assert!(all < ink && ink < third, "{all} < {ink} < {third}");
+}
+
 #[test]
 fn idle_board_has_no_animation_or_view_commits_before_the_minute() {
     let (mut rt, _dir) = open();
@@ -588,6 +622,34 @@ mod player {
     }
 
     #[test]
+    fn the_picture_flies_to_fullscreen_and_back_without_remounting_the_guide() {
+        let (mut rt, _dir) = open();
+        rt.frame(1.);
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        rt.settle_all();
+        rt.frame(1.);
+        let width = |rt: &Runtime<Guide>| rt.presented("picture").unwrap().0[2];
+        let docked = width(&rt);
+        // The player's answer arrives on its own, not inside a key press.
+        for full in [true, false] {
+            state.controls.fullscreen = full;
+            publish(&mut rt, &state);
+            rt.frame(0.1);
+            let between = width(&rt);
+            assert!(
+                docked * 1.05 < between && between < SIZE.0 * 0.98,
+                "{between}"
+            );
+            for _ in 0..30 {
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(width(&rt), if full { SIZE.0 } else { docked });
+        }
+        assert_eq!(rt.presented("card-0").unwrap().1, 1.);
+    }
+
+    #[test]
     fn stopping_keeps_the_last_station_until_idle() {
         let (mut rt, _dir) = open();
         let mut state = snapshot(&rt, true);
@@ -930,7 +992,7 @@ mod timeline {
     }
 
     #[test]
-    fn keyboard_pan_animates_between_commits_and_enter_tunes() {
+    fn keyboard_pan_lands_at_once_and_enter_tunes() {
         let (mut rt, _dir) = timeline();
         let before = start(&rt);
         for _ in 0..7 {
@@ -940,11 +1002,7 @@ mod timeline {
             }
         }
         assert!(start(&rt) > before);
-        let commits = rt.present_view_commits();
-        let x = rt.presented("programme-0-3").unwrap().0[0];
-        rt.frame(0.05);
-        assert!(rt.presented("programme-0-3").unwrap().0[0] < x);
-        assert_eq!(rt.present_view_commits(), commits);
+        assert!(!rt.animating());
         key(&mut rt, Key::Enter);
         assert_eq!(rt.state.playback.tune_revision, 1);
     }

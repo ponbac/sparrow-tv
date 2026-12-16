@@ -140,7 +140,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
             .color(l.guide_text()),
         );
     }
-    arrival::Section::Toolbar.enter(bar)
+    arrival::Section::Toolbar.enter(s, bar)
 }
 
 pub(super) fn hour_label(hour: Option<DateTime<Utc>>) -> String {
@@ -228,10 +228,12 @@ pub(super) fn channel(
             );
         }
         meter = meter.child(
-            l.rect(0., 0., w * fraction, 3.)
-                .key(format!("progress-{index}"))
-                .frame_motion(rune::Curve::tween(0.6, rune::Easing::EASE_OUT))
-                .fill(Color::srgb(tint.map_or(PROGRESS, |t| t.edge))),
+            minute::meter(
+                s,
+                l.rect(0., 0., w * fraction, 3.)
+                    .key(format!("progress-{index}")),
+            )
+            .fill(Color::srgb(tint.map_or(PROGRESS, |t| t.edge))),
         );
     }
     if let Some(t) = tint {

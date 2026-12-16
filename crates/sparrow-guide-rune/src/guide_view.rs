@@ -23,7 +23,7 @@ pub(crate) mod timeline;
 use crate::Guide;
 use chrono::{DateTime, Local, Utc};
 pub use layout::Layout;
-use rune::{Cx, El};
+use rune::{Anim, Cx, El, Spring};
 use sparrow_core::GuideProgramme;
 
 pub const INK: u32 = 0x100f1e;
@@ -47,6 +47,8 @@ pub const ON_ACCENT_DIM: u32 = ON_ACCENT << 8 | 0xcc;
 /// A control under the pointer on Desktop.
 pub const CELL_HOVER: u32 = 0x3c345d;
 pub const HOVER_EDGE: u32 = ACCENT << 8 | 0x47;
+
+pub(crate) const ARRIVAL_SECONDS: f64 = 0.8;
 
 pub const SAIRA: &str = "Sparrow Guide 92";
 pub const SAIRA_PREVIEW: &str = "Sparrow Guide 72";
@@ -90,14 +92,37 @@ pub(super) fn clock_time(instant: DateTime<Utc>) -> String {
     instant.with_timezone(&Local).format("%H:%M").to_string()
 }
 
+/// Rune fades and springs every change after a key or click. The Guide moves only
+/// where an element asks: a [`stage`] lets its children's transitions play.
+fn still(el: El) -> El {
+    el.instant_changes()
+        .motion(Spring::NONE)
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+}
+
+/// Keep this mounted from the first frame. An element inside it plays its own
+/// transition when it comes and goes, so mark the element itself with
+/// `instant_changes` to keep its contents still.
+fn stage(key: &'static str) -> El {
+    rune::el()
+        .key(key)
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .animated_changes()
+}
+
 pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     let l = s.layout;
     let searching = s.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
-    let still = s.source.sheet.is_some()
+    let calm = s.source.sheet.is_some()
         || searching
         || cx.is_reduced_motion()
         || s.screen.group_chooser().is_some();
-    let mut root = backdrop::render(s, l, still)
+    let [grown, _] = s.playback.growth.shown(cx.is_reduced_motion());
+    let uncovered = (1. - grown * 1.45).max(0.);
+    let mut root = rune::el()
+        .fill(rune::Color::srgb(INK))
         .key("guide")
         .w_full()
         .h_full()
@@ -105,6 +130,14 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
+    if s.band.arrival.is_none() {
+        root = still(root);
+    }
+    root = root.child(
+        stage("backdrop")
+            .opacity(uncovered)
+            .child(backdrop::render(s, l, calm)),
+    );
     if s.form == sparrow_guide_session::FormFactor::Handheld {
         let [top, right, bottom, left] = cx.safe_area();
         let insets = sparrow_guide_session::Insets {
@@ -138,49 +171,65 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         0.
     };
     if let Some(setup) = &s.setup {
-        return root.child(setup::render(s, setup, still, keyboard));
+        return root.child(setup::render(s, setup, calm, keyboard));
     }
     if !s.band.presented
         && s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
     {
         return root.child(arrival::loading(s, l));
     }
+    let mut ambient = stage("ambient").opacity(uncovered);
     if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light() {
-        root = s.playback.ambient.paint(root, l, s.playback.stage());
+        ambient = s.playback.ambient.paint(ambient, l, s.playback.stage());
     }
+    root = root.child(ambient);
     if l.pocket()
         .is_some_and(|p| p.mode == layout::PocketMode::Watch)
     {
         return playback::render(root, s, cx.is_reduced_motion());
     }
     let g = l.region(l.m.guide);
-    let mut content = rune::el().w_full().h_full();
+    let mut guide = rune::el()
+        .key("guide-content")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .opacity(uncovered);
     if g.compact_pocket() {
-        content = content.child(g.place(pocket::toolbar(s, g, still)));
+        guide = guide.child(g.place(pocket::toolbar(s, g, calm)));
         if s.playback.shown().is_none() {
-            content = content.child(playback::pocket::idle(l));
+            guide = guide.child(playback::pocket::idle(l));
         }
     } else {
-        content = content.child(g.place(band::render(s, g, still)));
+        guide = guide.child(g.place(band::render(s, g, calm)));
     }
     let board = match s.screen.timeline() {
         Some(axis) => timeline::render(s, axis),
         None => board::render(s),
-    };
-    let board = if s.screen.families().is_empty() {
-        board
-    } else {
-        s.band.slide.board(board)
     };
     let board = rune::el()
         .key("board-arrival")
         .w_full()
         .h_full()
         .child(board);
-    content = content
-        .child(g.place(arrival::Section::Lane.enter(lane::render(s, g).key("group-lane"))))
-        .child(g.place(arrival::Section::Board.enter(board)));
-    content = playback::render(content, s, cx.is_reduced_motion());
+    guide = guide
+        .child(
+            g.place(
+                lane::render(s, g)
+                    .key("group-lane")
+                    .instant_changes()
+                    .transition(rune::Transition::identity()),
+            ),
+        )
+        .child(
+            g.place(
+                board
+                    .instant_changes()
+                    .transition(rune::Transition::identity()),
+            ),
+        );
+    let content = rune::el().key("content").w_full().h_full().child(guide);
+    let mut content = playback::render(content, s, cx.is_reduced_motion());
     if s.source.sheet.is_some() || searching {
         content = content.inert();
     }

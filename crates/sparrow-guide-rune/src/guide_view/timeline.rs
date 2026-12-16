@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use chrono::TimeDelta;
-use rune::{Color, Curve, Easing, Phase, Tx, el};
+use rune::{Color, Phase, Tx, el};
 use sparrow_tv_guide::{
     guide_screen::ScreenFocus,
     time::{Timeline, timeline_day_label},
@@ -20,10 +20,6 @@ const RIGHT_FADE: f32 = 84.;
 
 pub(crate) fn track_width(l: Layout) -> f32 {
     (l.width - BOARD_X - CHANNEL_WIDTH - GUTTER).max(1.)
-}
-
-fn motion() -> Curve {
-    Curve::tween(0.14, Easing::EASE_OUT)
 }
 
 fn button(rect: El, focus: ScreenFocus) -> El {
@@ -60,9 +56,6 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
             } else {
                 (e.dx, e.dy)
             };
-            if !e.precise {
-                tx.animated();
-            }
             s.scroll_board(dx, dy, e.notch, tx)
         })
         .claims_drag_axis(true)
@@ -76,14 +69,17 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
     if s.form == sparrow_guide_session::FormFactor::Handheld {
         rows = rows.claims_drag_axis(false).on_drag(Guide::drag_board);
     }
+    let last = screen.visible_families(0).len().saturating_sub(1);
     for i in screen.visible_families(1) {
         let y = i as f32 * g.pitch - screen.scroll_offset();
         let target = focus.filter(|f| f.family() == Some(i));
         let row = l
             .rect(0., y, w, g.row_height)
-            .key(format!("timeline-row-{i}"))
-            .frame_motion(motion());
-        rows = rows.child(channel(row, s, l, i, target).child(cell::track(s, l, axis, i, target)));
+            .key(format!("timeline-row-{i}"));
+        let row = channel(row, s, l, i, target).child(cell::track(s, l, axis, i, target));
+        let place = (y.max(0.) / g.pitch) as usize;
+        let slot = s.band.slide.item(l, &format!("slide-{i}"), place, row);
+        rows = rows.child(arrival::card(s, slot, place, last, target.is_some()));
     }
     let height = (screen.families().len() as f32 * g.pitch - screen.scroll_offset())
         .min(h - g.row_top)
@@ -93,14 +89,15 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
         .map(|at| at as f32 * track);
     if let Some(x) = now_x {
         rows = rows.child(
-            l.rect(CHANNEL_WIDTH + x, 0., 28., height)
-                .key("playhead")
-                .frame_motion(motion())
-                .fill(Color::srgba(ACCENT << 8 | 0x1f))
-                .child(
-                    l.rect(0., 0., 2., height)
-                        .fill(Color::srgba(ACCENT << 8 | 0x99)),
-                ),
+            minute::meter(
+                s,
+                l.rect(CHANNEL_WIDTH + x, 0., 28., height).key("playhead"),
+            )
+            .fill(Color::srgba(ACCENT << 8 | 0x1f))
+            .child(
+                l.rect(0., 0., 2., height)
+                    .fill(Color::srgba(ACCENT << 8 | 0x99)),
+            ),
         );
     }
     if !l.translucent {
@@ -127,7 +124,6 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
         ticks = ticks.child(
             l.rect(at as f32 * track, 12., track / 4., 17.)
                 .key(format!("tick-{}", tick.timestamp()))
-                .frame_motion(motion())
                 .pl(l.px(7.))
                 .child(l.rect(0., 0., 1., 17.).fill(Color::srgba(FAINT)))
                 .child(
@@ -142,7 +138,6 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
                 .h(l.px(30.))
                 .px(l.px(10.))
                 .key("timeline-now")
-                .frame_motion(motion())
                 .radius(l.px(4.))
                 .fill(Color::srgb(ACCENT))
                 .center_y()

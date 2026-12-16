@@ -31,6 +31,7 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
     let mut panel = l
         .rect(x, y, w, h)
         .key("player-island")
+        .instant_changes()
         .fill(Color::srgb(INK).alpha(0.91))
         .clip_rounded(l.px(22.))
         .transition(Transition::opacity())
@@ -213,6 +214,7 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
         .min_w(0.)
         .h(l.px(86.))
         .clip_soft(0.)
+        .animated_changes()
         .child(zap::roll(block, p, l.px(86.)))
 }
 struct Entry<'a> {
@@ -419,6 +421,9 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
     }
     l.rect(0., 0., l.width, l.height)
         .key("player-dismiss")
+        .instant_changes()
+        .transition(Transition::identity())
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(|s: &mut Guide, tx: &mut Tx| {
             s.playback.menu = None;
             s.playback.reveal(tx.clock());
