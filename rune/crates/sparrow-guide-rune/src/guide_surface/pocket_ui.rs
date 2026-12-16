@@ -69,6 +69,7 @@ pub(super) struct Pocket {
     watch: bool,
     fling: Option<(f64, f32)>,
     pub(super) turned: bool,
+    pub(super) immersed: bool,
     pub(super) immersive: Option<Box<dyn Fn(bool)>>,
 }
 

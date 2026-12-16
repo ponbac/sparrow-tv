@@ -309,6 +309,7 @@ impl PlaybackUi {
             false
         };
         if !tv && self.control.is_some() {
+            self.idle = None;
             return landed;
         }
         if due(&mut self.idle, clock, tx).is_none() {

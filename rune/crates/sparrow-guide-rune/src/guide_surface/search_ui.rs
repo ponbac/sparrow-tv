@@ -64,19 +64,21 @@ impl Guide {
         text
     }
 
-    /// Rune reports a change only when a word is committed.
+    /// Rune reports committed text only, not a word being composed or deleted while composing.
     pub(super) fn poll_composition(&mut self, tx: &mut Tx) {
-        if self.search.editor.is_composing()
+        if !tx.text_focused() {
+            return;
+        }
+        if self.search.flow.state().view() != SearchView::Closed
             && self.typed(&self.search.editor) != self.search.flow.term()
         {
             self.search_changed(tx);
         }
         let filter = self.typed(&self.band.filter);
-        if self.band.filter.is_composing()
-            && self
-                .screen
-                .group_chooser()
-                .is_some_and(|c| c.filter() != filter)
+        if self
+            .screen
+            .group_chooser()
+            .is_some_and(|c| c.filter() != filter)
         {
             self.filter_changed(tx);
         }

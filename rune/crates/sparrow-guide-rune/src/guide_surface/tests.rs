@@ -954,7 +954,7 @@ fn television_search_follows_the_word_the_keyboard_is_composing() {
         key(&mut rt, k);
     }
     rt.frame(0.);
-    for word in ["o", "on", "on a"] {
+    for word in ["o", "", "on", "on a"] {
         rt.ime(rune::Ime::Preedit(word.into(), None, vec![]));
         rt.frame(0.);
         assert_eq!(rt.state.search.flow.term(), word);

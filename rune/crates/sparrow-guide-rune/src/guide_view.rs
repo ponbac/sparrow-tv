@@ -131,7 +131,8 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         }
         root = root.child(placement);
     }
-    let keyboard = if s.form == sparrow_guide_session::FormFactor::Television {
+    // Pocket layouts shrink to make room for the keyboard. It covers the others.
+    let keyboard = if l.pocket().is_none() {
         cx.keyboard_inset() / l.unit
     } else {
         0.

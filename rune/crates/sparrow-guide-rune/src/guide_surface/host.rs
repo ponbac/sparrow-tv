@@ -85,10 +85,12 @@ impl Guide {
                 notify(eligible);
             }
         }
-        if self.fullscreen() != was_fullscreen
+        // A new Activity can open on a player that is already fullscreen.
+        if self.fullscreen() != self.pocket.immersed
             && let Some(apply) = &self.pocket.immersive
         {
             apply(self.fullscreen());
+            self.pocket.immersed = self.fullscreen();
         }
         if self.form != sparrow_guide_session::FormFactor::Desktop {
             return;
