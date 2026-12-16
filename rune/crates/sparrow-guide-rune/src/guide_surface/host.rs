@@ -6,6 +6,7 @@ use sparrow_guide_session::UpdateSnapshot;
 pub(super) struct Host {
     update: Option<Box<dyn Fn(UpdateCommand)>>,
     startup: Deadline<()>,
+    last_eligible: Option<bool>,
     install_prompt: Option<Box<dyn Fn(bool)>>,
     pub(super) focused: bool,
 }
@@ -21,6 +22,7 @@ pub enum UpdateCommand {
 pub enum Event {
     Intent(Box<dyn FnOnce(&mut Guide) + Send>),
     Update(UpdateSnapshot),
+    RefreshInstallPrompt,
     Wake(bool),
     Quit,
 }
@@ -30,6 +32,7 @@ impl std::fmt::Debug for Event {
         f.write_str(match self {
             Self::Intent(_) => "Intent",
             Self::Update(_) => "Update",
+            Self::RefreshInstallPrompt => "RefreshInstallPrompt",
             Self::Wake(_) => "Wake",
             Self::Quit => "Quit",
         })
@@ -73,7 +76,11 @@ impl Guide {
             self.update_command(UpdateCommand::Check { manual: false });
         }
         if let Some(notify) = &self.host.install_prompt {
-            notify(self.activation.is_some() && self.setup.is_none() && !self.fullscreen());
+            let eligible = self.activation.is_some() && self.setup.is_none() && !self.fullscreen();
+            if self.host.last_eligible != Some(eligible) {
+                self.host.last_eligible = Some(eligible);
+                notify(eligible);
+            }
         }
         if self.fullscreen() != was_fullscreen
             && let Some(apply) = &self.pocket.immersive
@@ -97,6 +104,7 @@ impl Guide {
 
     pub(super) fn host_event(&mut self, event: Event, tx: &mut Tx) -> bool {
         match event {
+            Event::RefreshInstallPrompt => self.host.last_eligible = None,
             Event::Quit => tx.quit(),
             Event::Wake(active) => tx.set_keep_awake(active),
             Event::Update(update) => return self.set_update_snapshot(update),

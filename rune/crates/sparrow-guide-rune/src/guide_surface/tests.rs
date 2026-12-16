@@ -468,6 +468,34 @@ mod player {
     }
 
     #[test]
+    fn install_confirmation_waits_for_the_guide_and_rechecks_after_resume() {
+        let (mut rt, _dir) = open();
+        let (send, eligibility) = mpsc::channel();
+        rt.state
+            .on_install_prompt(move |value| send.send(value).unwrap());
+        let publish_host = rt.state.attach_host(Default::default(), |_| {});
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        assert_eq!(eligibility.try_recv(), Ok(false));
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        assert_eq!(eligibility.try_recv(), Ok(true));
+        rt.frame(0.);
+        assert!(eligibility.try_recv().is_err());
+        publish_host(crate::HostEvent::RefreshInstallPrompt);
+        rt.frame(0.);
+        assert_eq!(eligibility.try_recv(), Ok(true));
+
+        let (mut setup, _dir) = fresh();
+        let (send, eligibility) = mpsc::channel();
+        setup
+            .state
+            .on_install_prompt(move |value| send.send(value).unwrap());
+        setup.frame(0.);
+        assert_eq!(eligibility.try_recv(), Ok(false));
+    }
+
+    #[test]
     fn player_menu_survives_resizing_within_a_profile() {
         use playback_ui::{Control, PlayerMenu};
         let (mut rt, _dir) = open();
@@ -1410,6 +1438,54 @@ fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
     assert_eq!(rt.state.screen.focus(), focus);
     key(&mut rt, Key::Enter);
     assert!(matches!(commands.try_recv(), Ok(UpdateCommand::Start)));
+
+    let mut activate = |phase| {
+        publish(HostEvent::Update(UpdateSnapshot {
+            revision: rt.state.update.revision + 1,
+            current_version: Some("1".into()),
+            phase,
+        }));
+        rt.frame(0.);
+        key(&mut rt, Key::Enter);
+        commands.try_recv().ok()
+    };
+    assert!(matches!(
+        activate(UpdatePhase::Downloading {
+            version: "2".into(),
+            percent: Some(50),
+        }),
+        Some(UpdateCommand::Cancel)
+    ));
+    assert!(matches!(
+        activate(UpdatePhase::Failed {
+            version: Some("2".into()),
+            message: "Download failed",
+        }),
+        Some(UpdateCommand::Start)
+    ));
+    assert!(matches!(
+        activate(UpdatePhase::PermissionRequired {
+            version: "2".into(),
+            can_open_settings: true,
+        }),
+        Some(UpdateCommand::Finish)
+    ));
+    assert!(matches!(
+        activate(UpdatePhase::ReadyToInstall {
+            version: "2".into()
+        }),
+        Some(UpdateCommand::Finish)
+    ));
+    assert!(
+        activate(UpdatePhase::Installing {
+            version: "2".into()
+        })
+        .is_none()
+    );
+    assert!(matches!(
+        activate(UpdatePhase::UpToDate),
+        Some(UpdateCommand::Check { manual: true })
+    ));
     key(&mut rt, Key::Text("g".into()));
     assert!(rt.state.source.sheet.is_none());
     key(&mut rt, Key::Escape);
