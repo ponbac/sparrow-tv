@@ -77,13 +77,17 @@ fn open_guide() {
         }
     }
     guide.on_install_prompt(move |eligible| updater::set_prompt_eligible(id, eligible));
+    // Publish the route atomically with the initial snapshot so a completed download
+    // cannot land between reading the updater and subscribing the new Activity.
+    let mut events = EVENTS.lock().unwrap_or_else(PoisonError::into_inner);
     let send = guide.attach_host(updater::snapshot(), move |command| match command {
         UpdateCommand::Check { manual } => updater::check_for_update(manual),
         UpdateCommand::Start => updater::start_update(),
         UpdateCommand::Cancel => updater::cancel_update(),
         UpdateCommand::Finish => updater::finish_update(id),
     });
-    *EVENTS.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, Box::new(send)));
+    *events = Some((id, Box::new(send)));
+    drop(events);
     OPENED.fetch_add(1, Ordering::Relaxed);
     guide.app().transparent(true).run();
 }
@@ -194,6 +198,11 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeUpdat
     can_install: jboolean,
 ) {
     updater::on_activity_resumed(id as u64, can_install);
+    if let Some((owner, send)) = &*EVENTS.lock().unwrap_or_else(PoisonError::into_inner)
+        && *owner == id as u64
+    {
+        send(HostEvent::RefreshInstallPrompt);
+    }
 }
 
 #[unsafe(no_mangle)]

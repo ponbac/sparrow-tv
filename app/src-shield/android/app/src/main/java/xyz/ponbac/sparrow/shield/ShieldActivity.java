@@ -263,7 +263,7 @@ public final class ShieldActivity extends Activity {
             return false;
         }
         postForHost(id, () -> {
-            if (!activityResumed || isFinishing() || isDestroyed()) {
+            if (!activityResumed || isInPictureInPictureMode() || isFinishing() || isDestroyed()) {
                 return;
             }
             if (!nativeClaimPendingConfirmation(id, sessionId)) {
