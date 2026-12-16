@@ -91,9 +91,13 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
                 .opacity(0.4),
         );
     } else if matches!(p.stage(), Stage::Playing | Stage::Paused) {
-        picture = picture
-            .fill(Color::BLACK)
-            .pixels_fit(&s.picture, SurfaceFit::Fit);
+        picture = picture.fill(Color::BLACK);
+        picture = if s.form == sparrow_guide_session::FormFactor::Desktop {
+            picture.pixels_fit(&s.picture, SurfaceFit::Fit)
+        } else {
+            // Media3 owns the surface beneath the Guide.
+            picture.blend_mode(rune::BlendMode::DstOut)
+        };
     }
     if matches!(
         p.stage(),

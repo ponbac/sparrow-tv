@@ -1150,16 +1150,14 @@ fn failed_desk_read_retries_the_same_search() {
 
 #[test]
 fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
-    use crate::{DesktopEvent, UpdateCommand};
+    use crate::{HostEvent, UpdateCommand};
     use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
     let (mut rt, _dir) = open();
     let (send, commands) = mpsc::channel();
-    let publish = rt
-        .state
-        .attach_desktop(UpdateSnapshot::default(), move |cmd| {
-            send.send(cmd).unwrap();
-        });
-    publish(DesktopEvent::Update(UpdateSnapshot {
+    let publish = rt.state.attach_host(UpdateSnapshot::default(), move |cmd| {
+        send.send(cmd).unwrap();
+    });
+    publish(HostEvent::Update(UpdateSnapshot {
         revision: 1,
         current_version: Some("1".into()),
         phase: UpdatePhase::Available {
@@ -1232,4 +1230,34 @@ fn pocket_drag_scrolls_without_tuning_and_appearance_survives_resize() {
     );
     key(&mut rt, Key::Escape);
     assert!(rt.state.source.sheet.is_none());
+}
+
+#[test]
+fn television_relaunch_uses_the_new_activity_and_keeps_tv_geometry() {
+    let (first, _directory) = seeded(None);
+    let catalog = Arc::clone(&first.catalog);
+    drop(first);
+    for id in 2..=4 {
+        catalog.host_destroyed(id - 1, true);
+        catalog.set_active(id, true);
+        let mut guide = Guide::for_host(
+            Arc::clone(&catalog),
+            Pixels::new(),
+            SIZE,
+            id,
+            FormFactor::Television,
+        );
+        guide.prepare_snapshot().unwrap();
+        let mut rt = guide.app().headless_runtime((960., 540.), Env::default());
+        rt.frame(0.);
+        rt.settle_all();
+        assert_eq!(rt.state.layout.profile, Profile::Tv);
+        assert!(rt.state.layout.focus_visible);
+        let focus = rt.state.screen.focus();
+        key(&mut rt, Key::Right);
+        assert_ne!(rt.state.screen.focus(), focus);
+        key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.playback.tune_revision, 1);
+        assert_eq!(catalog.diagnostics().1, 1);
+    }
 }

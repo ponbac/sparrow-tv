@@ -3,9 +3,10 @@ use rune::Tx;
 use sparrow_guide_session::UpdateSnapshot;
 
 #[derive(Default)]
-pub(super) struct Desktop {
+pub(super) struct Host {
     update: Option<Box<dyn Fn(UpdateCommand)>>,
     startup: Deadline<()>,
+    install_prompt: Option<Box<dyn Fn(bool)>>,
     pub(super) focused: bool,
 }
 
@@ -36,49 +37,60 @@ impl std::fmt::Debug for Event {
 }
 
 impl Guide {
-    pub fn attach_desktop(
+    pub fn attach_host(
         &mut self,
         snapshot: UpdateSnapshot,
         update: impl Fn(UpdateCommand) + 'static,
     ) -> impl Fn(Event) + Send + 'static {
         self.set_update_snapshot(snapshot);
-        self.desktop.update = Some(Box::new(update));
+        self.host.update = Some(Box::new(update));
         let sender = self.sender.clone();
-        move |event| sender.send(Message::Desktop(event))
+        move |event| sender.send(Message::Host(event))
+    }
+
+    /// Android resets permission to show a pending install confirmation on each resume.
+    pub fn on_install_prompt(&mut self, notify: impl Fn(bool) + 'static) {
+        self.host.install_prompt = Some(Box::new(notify));
     }
 
     pub(super) fn schedule_update(&mut self, clock: f64) {
-        self.desktop.startup = self
+        self.host.startup = self
             .activation
             .filter(|_| self.update.enabled())
             .map(|_| ((), clock + 2.5));
     }
 
     pub(super) fn update_command(&self, command: UpdateCommand) -> bool {
-        let Some(send) = &self.desktop.update else {
+        let Some(send) = &self.host.update else {
             return false;
         };
         send(command);
         true
     }
 
-    pub(super) fn poll_desktop(&mut self, clock: f64, was_fullscreen: bool, tx: &mut Tx) {
-        if due(&mut self.desktop.startup, clock, tx).is_some() && self.update.enabled() {
+    pub(super) fn poll_host(&mut self, clock: f64, was_fullscreen: bool, tx: &mut Tx) {
+        if due(&mut self.host.startup, clock, tx).is_some() && self.update.enabled() {
             self.update_command(UpdateCommand::Check { manual: false });
+        }
+        if let Some(notify) = &self.host.install_prompt {
+            notify(self.activation.is_some() && self.setup.is_none() && !self.fullscreen());
+        }
+        if self.form != sparrow_guide_session::FormFactor::Desktop {
+            return;
         }
         if self.fullscreen() != was_fullscreen {
             tx.set_full_screen(self.fullscreen());
         }
         if self.fullscreen() || was_fullscreen {
             let hidden = self.fullscreen()
-                && self.desktop.focused
+                && self.host.focused
                 && tx.is_hovered("player-fullscreen")
                 && self.player_cursor_idle();
             tx.set_cursor(hidden.then_some(rune::Cursor::Hidden));
         }
     }
 
-    pub(super) fn desktop_event(&mut self, event: Event, tx: &mut Tx) -> bool {
+    pub(super) fn host_event(&mut self, event: Event, tx: &mut Tx) -> bool {
         match event {
             Event::Quit => tx.quit(),
             Event::Wake(active) => tx.set_keep_awake(active),

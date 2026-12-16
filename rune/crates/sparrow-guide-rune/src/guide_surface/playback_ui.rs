@@ -1,5 +1,5 @@
 use super::DiagnosticCopy;
-use super::{AbortOnDrop, Deadline, Guide, HOST, Message, PlayingMarker, due};
+use super::{AbortOnDrop, Deadline, Guide, Message, PlayingMarker, due};
 use chrono::{DateTime, Utc};
 use rune::{Key, KeyEvent, Pixels, Tx};
 use sparrow_core::{
@@ -380,7 +380,7 @@ impl Guide {
             let l = self.layout;
             let physical = |v| (l.px(v) * scale).round() as i32;
             host.set_picture_bounds(
-                HOST,
+                self.host_id,
                 Some(l.m.dock.map(physical)),
                 Some([0, 0, physical(l.width), physical(l.height)]),
             );
