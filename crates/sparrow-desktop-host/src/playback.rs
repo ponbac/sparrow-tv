@@ -51,7 +51,7 @@ impl PlaybackHost for DesktopPlayback {
             TvPlaybackRunner::spawn(core, manager, player.clone()),
         )?;
         player.connect(&runner);
-        or_report("a second playback runner", self.runner.set(runner.clone()))?;
+        self.runner.set(runner.clone()).ok()?;
         self.player.send_replace(Some(Arc::downgrade(&player)));
         Some(runner)
     }
