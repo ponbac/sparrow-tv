@@ -22,6 +22,7 @@ fn button(rect: El, focus: Focus, selected: bool, base: u32) -> El {
 
 fn filter(s: &Guide, l: Layout) -> El {
     l.text_field(&s.band.filter, "Find a group", 21., 28.)
+        .input_mode(rune::InputMode::Search)
         .key("group-filter")
         .grow(1.)
         .shrink()

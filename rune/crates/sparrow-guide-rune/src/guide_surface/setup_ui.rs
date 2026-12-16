@@ -24,6 +24,10 @@ impl Guide {
         let Some(setup) = &mut self.setup else {
             return false;
         };
+        let tv = self.form == sparrow_guide_session::FormFactor::Television;
+        if tv && draft.busy {
+            return true;
+        }
         let before = (setup.focus(), setup.step());
         let action = match key {
             Key::Escape if !tx.key_repeat() => setup.back(draft),
@@ -39,6 +43,14 @@ impl Guide {
                 setup.press(SetupKey::Arrow(direction), draft)
             }
         };
+        if tv && matches!(key, Key::Escape) {
+            // Let the Activity handle an unconsumed Back at the first step.
+            if matches!(action, SetupAction::Exit) {
+                return false;
+            }
+            self.setup_action(action, tx);
+            return true;
+        }
         let changed =
             before != (setup.focus(), setup.step()) || !matches!(action, SetupAction::None);
         if changed {

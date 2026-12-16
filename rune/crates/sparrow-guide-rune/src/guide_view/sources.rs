@@ -111,12 +111,12 @@ fn action(l: Layout, sheet: &Sheet, focus: SourceFocus, label: &'static str) -> 
     )
 }
 
-pub(super) fn render(s: &Guide, sheet: &Sheet) -> El {
+pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
     use SourceFocus::*;
     let l = s.layout.region(s.layout.m.sheet);
     let width = l.sheet_width();
     let w = width - 2. * PADDING;
-    let h = l.height - CONTENT_Y;
+    let h = (l.height - CONTENT_Y - keyboard).max(BUTTON_HEIGHT);
     let status = s.status.as_deref();
     let configured = status.map(|c| c.configuration().is_configured());
     let p = SourcePositions::new(sheet.diagnostics.as_deref());

@@ -131,8 +131,13 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         }
         root = root.child(placement);
     }
+    let keyboard = if s.form == sparrow_guide_session::FormFactor::Television {
+        cx.keyboard_inset() / l.unit
+    } else {
+        0.
+    };
     if let Some(setup) = &s.setup {
-        return root.child(setup::render(s, setup, still));
+        return root.child(setup::render(s, setup, still, keyboard));
     }
     if !s.band.presented
         && s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
@@ -174,7 +179,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     content = content
         .child(g.place(arrival::Section::Lane.enter(lane::render(s, g).key("group-lane"))))
         .child(g.place(arrival::Section::Board.enter(board)));
-    content = playback::render(content, s);
+    content = playback::render(content, s, cx.is_reduced_motion());
     if s.source.sheet.is_some() || searching {
         content = content.inert();
     }
@@ -196,7 +201,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         );
     }
     if let Some(sheet) = &s.source.sheet {
-        root.child(sources::render(s, sheet))
+        root.child(sources::render(s, sheet, keyboard))
     } else if searching {
         root.child(search_panel::render(s).key("search-layer"))
     } else {

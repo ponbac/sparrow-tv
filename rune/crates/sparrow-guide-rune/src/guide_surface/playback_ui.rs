@@ -11,7 +11,10 @@ use sparrow_guide_session::playback::{
 };
 use sparrow_installed_playback::{
     AudioTrack,
-    tv::{TvPlaybackCommand as Command, TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget},
+    tv::{
+        TvPlaybackCommand as Command, TvPlaybackPhase, TvPlaybackSnapshot, TvRecoveryFrame,
+        TvTuneTarget,
+    },
 };
 use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
 use std::{collections::VecDeque, sync::Arc};
@@ -27,6 +30,11 @@ pub(crate) struct PlaybackUi {
     subject_task: Option<AbortOnDrop>,
     subject_revision: u64,
     pub recovery: Option<Pixels>,
+    // Media3 moves its SurfaceView directly to the destination. Keep the last
+    // clean frame in Rune while the picture bounds animate there.
+    clean_frame: Option<Arc<TvRecoveryFrame>>,
+    pub flight: Deadline<Pixels>,
+    placed: Option<bool>,
     pub(super) tune_revision: u64,
     zap_keys: VecDeque<ChannelDirection>,
     zap_target: Option<TvTuneTarget>,
@@ -280,24 +288,41 @@ impl PlaybackUi {
     }
     fn arm(&mut self, clock: f64) {
         self.cursor_idle = false;
-        self.idle = (self.fullscreen()
-            && self.stage() == Stage::Playing
-            && self.menu.is_none()
-            && self.control.is_none())
-        .then_some(((), clock + if self.dial { 2. } else { 4. }));
+        self.idle = (self.fullscreen() && self.stage() == Stage::Playing && self.menu.is_none())
+            .then_some(((), clock + if self.dial { 2. } else { 4. }));
     }
-    pub(super) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        if due(&mut self.idle, clock, tx).is_none() {
-            return false;
+    pub(super) fn poll(&mut self, clock: f64, tx: &mut Tx, tv: bool) -> bool {
+        let landed = if let Some((_, end)) = &self.flight {
+            let release = if self.placed == Some(self.fullscreen()) {
+                *end
+            } else {
+                *end + 1.
+            };
+            if clock >= release {
+                self.flight = None;
+                true
+            } else {
+                tx.wake_at(release);
+                false
+            }
+        } else {
+            false
+        };
+        if !tv && self.control.is_some() {
+            return landed;
         }
-        if !self.dial && self.visible && tx.is_hovered("player-island") {
+        if due(&mut self.idle, clock, tx).is_none() {
+            return landed;
+        }
+        if !tv && !self.dial && self.visible && tx.is_hovered("player-island") {
             self.arm(clock);
             due(&mut self.idle, clock, tx);
-            return false;
+            return landed;
         }
+        self.control = None;
         self.cursor_idle = true;
         self.dial = false;
-        std::mem::take(&mut self.visible)
+        std::mem::take(&mut self.visible) || landed
     }
     pub fn pointer_move(&mut self, point: [f32; 2], clock: f64) {
         if self
@@ -334,7 +359,35 @@ impl PlaybackUi {
     }
 }
 
+fn still_pixels(frame: &TvRecoveryFrame) -> Pixels {
+    let mut pixels = frame.bgra.clone();
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Pixels::from_rgba(frame.width, frame.height, pixels)
+}
+
 impl Guide {
+    pub fn picture_placed(&mut self, fullscreen: bool) {
+        self.playback.placed = Some(fullscreen);
+    }
+
+    pub fn picture_sample(&mut self, frame: Arc<TvRecoveryFrame>) {
+        if self.activation.is_none()
+            || self.playback.state.pending_zap.is_some()
+            || self.playback.state.selected.is_none()
+            || !(1..=640).contains(&frame.width)
+            || !(1..=360).contains(&frame.height)
+            || frame.bgra.len() != (frame.width * frame.height * 4) as usize
+        {
+            return;
+        }
+        if !self.fullscreen() && self.ambient_light() {
+            self.playback.ambient.sample_frame(&frame);
+        }
+        self.playback.clean_frame = Some(frame);
+    }
+
     pub fn with_ambient(mut self, ambient: crate::guide_view::ambient::Ambient) -> Self {
         self.playback.ambient = ambient;
         self
@@ -450,6 +503,13 @@ impl Guide {
             || (audio && (p.menu.is_some() || self.layout.compact_pocket()));
         let subject_changed = p.shown().map(|t| &t.channel) != shown(&snapshot).map(|t| &t.channel);
         let reset = old.zap_revision != snapshot.zap_revision;
+        if old.selected != snapshot.selected
+            || snapshot.pending_zap.is_some()
+            || snapshot.recovery_frame.is_some()
+        {
+            p.clean_frame = None;
+            p.flight = None;
+        }
         p.state = snapshot;
         if reset {
             p.reset_zap();
@@ -458,16 +518,16 @@ impl Guide {
             return false;
         }
         if image {
-            p.recovery = p.state.recovery_frame.as_ref().map(|frame| {
-                let mut pixels = frame.bgra.clone();
-                for px in pixels.as_chunks_mut::<4>().0 {
-                    px.swap(0, 2);
-                }
-                Pixels::from_rgba(frame.width, frame.height, pixels)
-            });
+            p.recovery = p.state.recovery_frame.as_deref().map(still_pixels);
         }
         self.marker = PlayingMarker::new(p);
         let full = p.fullscreen();
+        if was_full != full
+            && let Some(frame) = &p.clean_frame
+        {
+            let duration = if full { 0.36 } else { 0.30 };
+            p.flight = Some((still_pixels(frame), clock + duration));
+        }
         if changed || was_full != full {
             p.copy = DiagnosticCopy::Ready;
         }
@@ -660,7 +720,8 @@ impl Guide {
         self.layout.focus_visible = true;
         if key == &Key::Escape {
             let Some(menu) = p.menu.take() else {
-                return self.toggle_fullscreen();
+                return self.toggle_fullscreen()
+                    || self.form == sparrow_guide_session::FormFactor::Television;
             };
             if (p.fullscreen() || self.form != sparrow_guide_session::FormFactor::Handheld)
                 && menu.control() != Control::More

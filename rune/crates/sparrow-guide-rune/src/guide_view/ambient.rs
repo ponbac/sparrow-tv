@@ -1,4 +1,4 @@
-//! mpv's three edge samples feed presentation bindings directly.
+//! The player's three edge samples feed presentation bindings directly.
 use super::Layout;
 use crate::guide_surface::playback_ui::Stage;
 use rune::{Color, Curve, Easing, El, Live};
@@ -11,6 +11,31 @@ impl Default for Ambient {
     }
 }
 impl Ambient {
+    pub(crate) fn sample_frame(&self, frame: &sparrow_installed_playback::tv::TvRecoveryFrame) {
+        let w = frame.width as usize;
+        let h = frame.height as usize;
+        let average = |cells: &[usize]| {
+            let mut rgb = 0;
+            for component in (0..3).rev() {
+                let sum: u32 = cells
+                    .iter()
+                    .map(|i| {
+                        let x = (2 * (i % 4) + 1) * w / 8;
+                        let y = (2 * (i / 4) + 1) * h / 6;
+                        u32::from(frame.bgra[4 * (y * w + x) + component])
+                    })
+                    .sum();
+                rgb = (rgb << 8) | (sum / cells.len() as u32);
+            }
+            rgb
+        };
+        self.sample([
+            average(&[0, 1, 4]),
+            average(&[2, 3, 7]),
+            average(&[5, 6, 9, 10]),
+        ]);
+    }
+
     pub fn sample(&self, colors: [u32; 3]) {
         for (live, rgb) in self.0.iter().zip(colors) {
             let [light, a, b, _] = Color::srgb(rgb).to_oklab();

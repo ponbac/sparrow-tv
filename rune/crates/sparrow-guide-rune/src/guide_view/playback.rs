@@ -45,7 +45,7 @@ struct Station<'a> {
     programme: Option<&'a str>,
     remaining: Option<String>,
 }
-pub(super) fn render(mut root: El, s: &Guide) -> El {
+pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let p = &s.playback;
     let Some(target) = p.shown() else { return root };
     let subject = p.station();
@@ -78,6 +78,15 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
             if full { 0.36 } else { 0.3 },
             Easing::EASE_OUT,
         ));
+    let android = s.form != sparrow_guide_session::FormFactor::Desktop;
+    let retained = android
+        && p.state.first_picture.is_some()
+        && p.state.pending_zap.is_none()
+        && matches!(
+            p.state.phase,
+            sparrow_installed_playback::tv::TvPlaybackPhase::Starting
+                | sparrow_installed_playback::tv::TvPlaybackPhase::ReplacingAudio
+        );
     if let Some(still) = p
         .recovery
         .as_ref()
@@ -90,19 +99,24 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
                 .grayscale(1.)
                 .opacity(0.4),
         );
-    } else if matches!(p.stage(), Stage::Playing | Stage::Paused) {
+    } else if retained || matches!(p.stage(), Stage::Playing | Stage::Paused) {
         picture = picture.fill(Color::BLACK);
         picture = if s.form == sparrow_guide_session::FormFactor::Desktop {
             picture.pixels_fit(&s.picture, SurfaceFit::Fit)
+        } else if let Some((still, _)) = &p.flight
+            && !reduced_motion
+        {
+            picture.pixels_fit(still, SurfaceFit::Fit)
         } else {
-            // Media3 owns the surface beneath the Guide.
             picture.blend_mode(rune::BlendMode::DstOut)
         };
     }
-    if matches!(
-        p.stage(),
-        Stage::Tuning | Stage::Reconnecting | Stage::Stopping
-    ) {
+    if !retained
+        && matches!(
+            p.stage(),
+            Stage::Tuning | Stage::Reconnecting | Stage::Stopping
+        )
+    {
         picture = picture.child(tune::field(l, p, w, h));
     }
     root = root.child(picture);

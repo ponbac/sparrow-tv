@@ -405,6 +405,69 @@ mod player {
     }
 
     #[test]
+    fn television_channel_keys_respect_panels_and_hold_repeats() {
+        let (mut rt, _dir) = television();
+        let state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        for k in [Key::Up, Key::Up, Key::Left] {
+            key(&mut rt, k);
+        }
+        rt.frame(0.);
+        assert_eq!(rt.state.catalog.guide_diagnostics().0.focus, "Dock");
+        for k in [Key::Right, Key::Right, Key::Enter] {
+            key(&mut rt, k);
+        }
+        rt.frame(0.);
+        assert!(rt.state.catalog.guide_diagnostics().1.sources_open);
+        let channel = Key::Media(rune::MediaKey::Next);
+        key(&mut rt, channel.clone());
+        assert_eq!(rt.state.playback.roll, None);
+        key(&mut rt, Key::Escape);
+        key(&mut rt, channel.clone());
+        assert_eq!(
+            rt.state.playback.roll,
+            Some(sparrow_core::ChannelDirection::Next)
+        );
+        rt.repeat_key(KeyEvent::from(channel));
+        rt.frame(0.);
+        assert_eq!(rt.state.playback.roll, None);
+    }
+
+    #[test]
+    fn television_lands_the_picture_and_hides_focused_controls_but_not_an_open_menu() {
+        use sparrow_installed_playback::tv::TvRecoveryFrame;
+        let (mut rt, _dir) = television();
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        rt.state.picture_sample(Arc::new(TvRecoveryFrame {
+            width: 4,
+            height: 3,
+            bgra: vec![180; 48],
+        }));
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.flight.is_some());
+        rt.frame(0.5);
+        assert!(rt.state.playback.flight.is_some());
+        rt.state.picture_placed(true);
+        rt.frame(0.);
+        assert!(rt.state.playback.flight.is_none());
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.playback.control.is_some());
+        rt.frame(4.1);
+        assert!(!rt.state.playback.visible);
+        assert!(rt.state.playback.control.is_none());
+        for k in [Key::Enter, Key::Right, Key::Enter] {
+            key(&mut rt, k);
+        }
+        rt.frame(5.);
+        assert!(rt.state.playback.menu.is_some());
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.playback.menu.is_none());
+        assert!(rt.state.fullscreen());
+    }
+
+    #[test]
     fn player_menu_survives_resizing_within_a_profile() {
         use playback_ui::{Control, PlayerMenu};
         let (mut rt, _dir) = open();
@@ -1462,4 +1525,60 @@ fn handheld_keyboard_keeps_secure_fields_in_the_visible_window() {
     });
     rt.frame(0.);
     keyboard(&mut rt, 915., 350.);
+}
+
+fn television() -> (Runtime<Guide>, tempfile::TempDir) {
+    let (first, dir) = seeded(None);
+    let catalog = Arc::clone(&first.catalog);
+    drop(first);
+    let mut guide = Guide::for_host(catalog, Pixels::new(), SIZE, HOST, FormFactor::Television);
+    guide.prepare_snapshot().unwrap();
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.frame(0.);
+    rt.settle_all();
+    (rt, dir)
+}
+
+#[test]
+fn television_held_center_does_not_submit_and_back_blurs_before_closing_search() {
+    use sparrow_tv_guide::search::SearchView;
+    let (mut rt, _dir) = television();
+    let catalog = Arc::clone(&rt.state.catalog);
+    for k in [Key::Up, Key::Up, Key::Enter] {
+        key(&mut rt, k);
+    }
+    rt.frame(0.);
+    rt.repeat_key(KeyEvent::from(Key::Enter));
+    rt.frame(0.);
+    assert!(catalog.guide_diagnostics().1.editor_open);
+    rt.ime(rune::Ime::Commit("fixture".into()));
+    rt.frame(0.);
+    key(&mut rt, Key::Escape);
+    rt.frame(0.);
+    assert!(!catalog.guide_diagnostics().1.editor_open);
+    assert_ne!(catalog.guide_diagnostics().1.search, SearchView::Closed);
+    key(&mut rt, Key::Escape);
+    rt.frame(0.);
+    assert_eq!(catalog.guide_diagnostics().1.search, SearchView::Closed);
+    assert_eq!(catalog.guide_diagnostics().0.focus, "Search");
+    key(&mut rt, Key::Escape);
+    assert_eq!(catalog.guide_diagnostics().0.focus, "Channel");
+}
+
+#[test]
+fn television_setup_keeps_the_secure_field_above_the_keyboard_and_commits_next() {
+    let (mut rt, _dir) = fresh();
+    rt.state.form = FormFactor::Television;
+    resize(&mut rt, (960., 540.));
+    key(&mut rt, Key::Enter);
+    rt.set_keyboard_inset(390.);
+    rt.frame(0.);
+    rt.settle_all();
+    let (_, y) = rt.find("source-editor").unwrap();
+    assert!(y > 0. && y < 150.);
+    key(&mut rt, Key::Text("private".into()));
+    key(&mut rt, Key::Tab);
+    assert!(rt.state.source.editor.is_none());
+    assert!(rt.state.source.draft().has_m3u);
+    assert!(!rt.accessibility_json().to_string().contains("private"));
 }

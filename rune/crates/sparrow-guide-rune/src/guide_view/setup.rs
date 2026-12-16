@@ -16,6 +16,7 @@ pub(super) fn address(
     {
         return l
             .text_field(edit, placeholder, size, size + 8.)
+            .autofill(rune::Autofill::Off)
             .key("source-editor")
             .w_full()
             .on_edit_opt(|s: &mut Guide| s.source.editor.as_mut().map(|(_, edit)| edit))
@@ -63,7 +64,7 @@ fn control(button: El, control: SetupControl, focused: bool) -> El {
         .on_press(move |s: &mut Guide, tx: &mut Tx| s.setup_click(control, tx))
 }
 
-pub(super) fn render(s: &Guide, setup: &Setup, still: bool) -> El {
+pub(super) fn render(s: &Guide, setup: &Setup, still: bool, keyboard: f32) -> El {
     let l = s.layout.region(s.layout.m.safe);
     let x = ((l.width - 1600.) / 2.).max(if l.pocket().is_some() { 27. } else { 80. });
     let w = l.width - 2. * x;
@@ -82,7 +83,9 @@ pub(super) fn render(s: &Guide, setup: &Setup, still: bool) -> El {
         _ => (0., 640.),
     };
     let lift = (bottom + 24. - l.height).max(0.);
-    let lift = if l.insets.ime > 0. && s.source.editor.is_some() {
+    let lift = if s.source.editor.is_some() && keyboard > 0. {
+        lift.max((394. + 24. + keyboard - l.height).min(298.))
+    } else if l.insets.ime > 0. && s.source.editor.is_some() {
         lift.min(298.)
     } else {
         lift

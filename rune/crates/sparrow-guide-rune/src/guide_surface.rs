@@ -337,11 +337,36 @@ impl Guide {
         self.sync(tx.clock());
     }
 
+    fn publish_diagnostics(&self, text_focused: bool) {
+        self.catalog.publish_guide(
+            &self.screen,
+            self.playback
+                .shown()
+                .filter(|_| self.playback.dock_focus)
+                .map(|target| target.number),
+            sparrow_guide_session::WorkflowDiagnostics {
+                search: self.search.flow.state().view(),
+                channel_results: self.search.flow.state().channels().len(),
+                programme_results: self.search.flow.state().programmes().len(),
+                hidden_groups: self.screen.exclusions().len(),
+                groups_open: self.screen.group_chooser().is_some(),
+                sources_open: self.source.sheet.is_some(),
+                editor_open: self.source.editor.is_some() || text_focused,
+                setup: self.setup.as_ref().map_or("None", |s| step_name(s.step())),
+                setup_focus: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |s| control_name(s.focus())),
+            },
+        );
+    }
+
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         let presented = self.band.presented;
         let activation = self.activation;
         let was_fullscreen = self.fullscreen();
+        let handoff = self.playback.state.still_handoff.clone();
         let search_focus = self.search.flow.focus();
         let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
         let selected = self.screen.selected_lane();
@@ -350,6 +375,19 @@ impl Guide {
                 Message::Host(event) => changed |= self.host_event(event, tx),
                 msg => changed |= self.apply(msg, clock),
             }
+        }
+        if self.form != FormFactor::Desktop
+            && self.playback.recovery.is_some()
+            && self.playback.state.pending_zap.is_none()
+            && handoff != self.playback.state.still_handoff
+            && let Some(next) = self.playback.state.still_handoff.clone()
+        {
+            tx.after_presented(move |_: &mut Guide, outcome, _| {
+                if matches!(outcome, rune::PresentedOutcome::Presented(_)) {
+                    next.painted();
+                }
+            });
+            changed = true;
         }
         if search_focus != self.search.flow.focus() {
             tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
@@ -366,7 +404,11 @@ impl Guide {
             tx.scroll_into_view(format!("timeline-group-{i}"));
         }
         changed |= self.poll_fling(clock, tx);
-        changed |= self.playback.poll(clock, tx);
+        let tv = self.form == FormFactor::Television;
+        if tv {
+            self.publish_diagnostics(tx.text_focused());
+        }
+        changed |= self.playback.poll(clock, tx, tv);
         self.poll_host(clock, was_fullscreen, tx);
         if self.activation.is_none() {
             return changed;
@@ -520,24 +562,9 @@ impl Guide {
                 self.screen.group_roster(),
             );
         }
-        self.catalog.publish_guide(
-            &self.screen,
-            None,
-            sparrow_guide_session::WorkflowDiagnostics {
-                search: self.search.flow.state().view(),
-                channel_results: self.search.flow.state().channels().len(),
-                programme_results: self.search.flow.state().programmes().len(),
-                hidden_groups: self.screen.exclusions().len(),
-                groups_open: self.screen.group_chooser().is_some(),
-                sources_open: self.source.sheet.is_some(),
-                editor_open: self.source.editor.is_some(),
-                setup: self.setup.as_ref().map_or("None", |s| step_name(s.step())),
-                setup_focus: self
-                    .setup
-                    .as_ref()
-                    .map_or("None", |s| control_name(s.focus())),
-            },
-        );
+        if self.form != FormFactor::Television {
+            self.publish_diagnostics(false);
+        }
         self.dispatch_reads();
         let ticket = self.screen.prefetch_ticket();
         if self.group_dwell.map(|(t, _)| t) != ticket {

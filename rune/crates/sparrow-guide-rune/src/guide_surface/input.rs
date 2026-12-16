@@ -56,6 +56,12 @@ impl Guide {
                 if self.hour_focus.take().is_some() {
                     return true;
                 }
+                if self.form == sparrow_guide_session::FormFactor::Television
+                    && (self.playback.dock_focus
+                        || self.screen.focus() != ScreenFocus::Toolbar(ToolbarFocus::Search))
+                {
+                    return false;
+                }
                 if !matches!(self.screen.focus(), ScreenFocus::Toolbar(_)) {
                     return false;
                 }
