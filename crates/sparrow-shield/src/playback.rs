@@ -2,12 +2,9 @@
 
 //! Process lifetime for Android TV playback and its Media3 bridge.
 
-use std::{
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::sync::{Arc, OnceLock};
 
-use sparrow_guide_ui::PlaybackHost;
+use sparrow_guide_session::PlaybackHost;
 use sparrow_installed_catalog::InstalledCatalog;
 use sparrow_installed_playback::{
     PlaybackManager,
@@ -17,7 +14,7 @@ use sparrow_installed_playback::{
 use sparrow_source_http::HttpPlaybackAccess;
 use tokio::runtime::Handle;
 
-use crate::android_player::{self, AndroidPlayer};
+use crate::android_player::AndroidPlayer;
 
 static PLAYBACK: OnceLock<Playback> = OnceLock::new();
 
@@ -35,10 +32,6 @@ impl PlaybackHost for ShieldPlayback {
     fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner> {
         start(catalog);
         get().map(|playback| playback.runner.clone())
-    }
-
-    fn picture_above_guide(&self) -> bool {
-        crate::picture_above_guide()
     }
 
     fn host_active(&self, id: u64, active: bool) {
@@ -72,19 +65,6 @@ impl PlaybackHost for ShieldPlayback {
             );
         }
     }
-
-    fn set_ambient_sampling(&self, id: u64, epoch: u64) {
-        android_player::set_ambient_sampling(id, epoch);
-    }
-
-    fn capture_flight_still(&self, id: u64, request: u64, size: [u32; 2]) -> bool {
-        android_player::capture_flight_still(id, request, size);
-        true
-    }
-
-    fn picture_reveal_duration(&self) -> Duration {
-        crate::picture_reveal_duration()
-    }
 }
 
 fn start(catalog: &InstalledCatalog) {
@@ -98,9 +78,13 @@ fn start(catalog: &InstalledCatalog) {
         core.clone(),
         access,
         catalog.private_root().to_path_buf(),
-        player.clone(),
+        Arc::<AndroidPlayer>::clone(&player),
     ));
-    let Ok(runner) = TvPlaybackRunner::spawn(core, manager.clone(), player.clone()) else {
+    let Ok(runner) = TvPlaybackRunner::spawn(
+        core,
+        Arc::<PlaybackManager>::clone(&manager),
+        Arc::<AndroidPlayer>::clone(&player),
+    ) else {
         log::warn!("Shield playback runner was unavailable");
         return;
     };

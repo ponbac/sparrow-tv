@@ -1,7 +1,5 @@
-# The Rune desktop app. A separate workspace because gpui-mobile (crates/sparrow-shield)
-# pins libc to a version Rune cannot use. Shared crates are path dependencies on ../crates.
 [workspace]
-members = ["crates/sparrow-guide-rune"]
+members = ["../crates/sparrow-shield", "crates/sparrow-guide-rune"]
 resolver = "3"
 
 # Rune only hot-patches files beneath the app manifest, including the Guide.

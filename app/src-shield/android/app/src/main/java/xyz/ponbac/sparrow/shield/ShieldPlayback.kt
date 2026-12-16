@@ -4,21 +4,18 @@ import android.graphics.Bitmap
 import android.view.PixelCopy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import android.animation.ValueAnimator
 import android.app.Activity
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.SurfaceControl
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.annotation.OptIn
+import androidx.core.view.OneShotPreDrawListener
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import xyz.ponbac.sparrow.NativePlaybackController
@@ -31,7 +28,6 @@ import xyz.ponbac.sparrow.NativePlaybackSignal
 import xyz.ponbac.sparrow.NativePlaybackViewport
 import xyz.ponbac.sparrow.PlaybackAudioFocus
 
-internal const val PICTURE_REVEAL_MS = 240L
 
 /** Per-Activity Media3 adapter. JNI submits work and gets its completion as an event. */
 @Keep
@@ -44,7 +40,9 @@ class ShieldPlayback(
 ) {
   private val main = Handler(Looper.getMainLooper())
   private val lifecycle = NativePlaybackLifecycleFence()
-  private val placement = ShieldPlaybackPlacement(root, guide, ::nativePictureAboveGuide) { nativePicturePlaced(hostId) }
+  private val placement = ShieldPlaybackPlacement(root, guide) { fullscreen ->
+    if (!destroyed) nativePicturePlaced(hostId, fullscreen)
+  }
   private val controller = NativePlaybackController(
     activity, placement, forceSilent = false,
     lifecycleFence = lifecycle,
@@ -86,10 +84,6 @@ class ShieldPlayback(
     controller.stopAll()
   }
 
-  fun supportsPictureInPicture(): Boolean = pictureInPicture?.supported == true
-
-  fun canEnterPictureInPicture(): Boolean = pictureInPicture?.canEnter() == true
-
   fun enterPictureInPicture(): Boolean = pictureInPicture?.enter() == true
 
   fun enterPictureInPictureOnBack(): Boolean = pictureInPicture?.enterOnBack() == true
@@ -99,11 +93,10 @@ class ShieldPlayback(
   }
 
   fun onPictureInPictureModeChanged(active: Boolean) {
-    // GPUI stops drawing while paused. Keep its last frame out of PiP.
+    // The Guide surface must not cover the picture while the Activity is paused.
     guide.visibility = if (active) View.INVISIBLE else View.VISIBLE
     controller.setPictureInPicture(active, retainPicture = retained != null)
-    // PiP raised the player over its cover. Restore the Guide before an
-    // editor can be attached, even if playback ended while in PiP.
+    // Restore the Guide even if playback ended in PiP.
     if (!active) guide.bringToFront()
   }
 
@@ -205,41 +198,9 @@ class ShieldPlayback(
     }
   }
 
-  private var ambientEpoch = 0L
   // Main thread only. Rust may abandon a slow capture, so decline new ones
   // until the pending PixelCopy calls back.
   private var capturing = false
-  private var lastAmbientAt = 0L
-  private var resumed = false
-
-  fun setAmbientSampling(epoch: Long) {
-    main.post {
-      ambientEpoch = epoch
-      lastAmbientAt = 0L
-    }
-  }
-
-  fun setAmbientResumed(value: Boolean) { resumed = value }
-
-  private fun publishAmbient(pixels: IntArray, width: Int, height: Int, epoch: Long) {
-    val now = android.os.SystemClock.elapsedRealtime()
-    if (!ValueAnimator.areAnimatorsEnabled() && lastAmbientAt != 0L && now - lastAmbientAt < 3000L) return
-    lastAmbientAt = now
-    // Sample the centres of a 4 × 3 grid from the rolling still's pixels.
-    val colors = IntArray(12) { i ->
-      val x = (2 * (i % 4) + 1) * width / 8
-      val y = (2 * (i / 4) + 1) * height / 6
-      pixels[y * width + x]
-    }
-    fun average(vararg positions: Int): Int {
-      fun channel(shift: Int) = positions.sumOf { (colors[it] ushr shift) and 255 } / positions.size
-      return (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
-    }
-    nativeAmbient(hostId, epoch, average(0, 1, 4), average(2, 3, 7), average(5, 6, 9, 10))
-  }
-
-  private external fun nativeAmbient(host: Long, epoch: Long, left: Int, right: Int, bottom: Int)
-
   fun capturePlaybackFrame(
     host: Long, generation: Long, request: Long, session: String, stream: String,
   ): Boolean {
@@ -258,16 +219,11 @@ class ShieldPlayback(
         complete(null)
         return@post
       }
-      val epoch = ambientEpoch
       capturing = true
       copyPicture(surface, 640, 360) { colors, width, height ->
         capturing = false
         if (colors == null) return@copyPicture complete(null)
         try {
-          if (epoch != 0L && epoch == ambientEpoch && resumed && !destroyed &&
-              binding?.presentation == presentation && placement.visiblePicture() === surface) {
-            publishAmbient(colors, width, height, epoch)
-          }
           complete(bgra(colors), width, height)
         } catch (_: RuntimeException) {
           complete(null)
@@ -276,22 +232,6 @@ class ShieldPlayback(
     }
   }
 
-  /** Copies the visible picture for Rust to fly between the dock and fullscreen. */
-  fun captureFlightStill(request: Long, maxWidth: Int, maxHeight: Int) {
-    main.post {
-      if (destroyed) return@post
-      val surface = placement.visiblePicture()
-      if (surface == null) {
-        nativeFlightStill(hostId, request, 0, 0, null)
-        return@post
-      }
-      copyPicture(surface, maxWidth, maxHeight) { colors, width, height ->
-        if (!destroyed) nativeFlightStill(hostId, request, width, height, colors?.let(::bgra))
-      }
-    }
-  }
-
-  /** Scales the surface's current frame into at most [maxWidth] × [maxHeight] ARGB pixels. */
   private fun copyPicture(
     surface: SurfaceView,
     maxWidth: Int,
@@ -534,11 +474,7 @@ class ShieldPlayback(
     host: Long, generation: Long, request: Long, width: Int, height: Int, pixels: ByteArray?,
   )
 
-  private external fun nativePictureAboveGuide(): Boolean
-  private external fun nativePicturePlaced(host: Long)
-  private external fun nativeFlightStill(
-    host: Long, request: Long, width: Int, height: Int, pixels: ByteArray?,
-  )
+  private external fun nativePicturePlaced(host: Long, fullscreen: Boolean)
   private external fun nativePlaybackSignal(host: Long, generation: Long, signal: Int)
 
   private external fun readNativePlayback(
@@ -552,43 +488,25 @@ class ShieldPlayback(
   ): Int
 }
 
-/** Only an opaque GL Guide needs Media3 in front. */
 @OptIn(UnstableApi::class)
 private class ShieldPlaybackPlacement(
   private val root: FrameLayout,
   private val guide: SurfaceView,
-  private val pictureAboveGuide: () -> Boolean,
-  private val picturePlaced: () -> Unit,
+  private val picturePlaced: (Boolean) -> Unit,
 ) : NativePlaybackPlacement {
   private var mountedPlayer: PlayerView? = null
 
   private var waitingForFrame = false
   private var pendingReveal: (() -> Unit)? = null
-  private var reported = false
-
-  private fun reportPlacement() {
-    val player = mountedPlayer
-    val visible = placed && !waitingForFrame && player != null && player.visibility == View.VISIBLE &&
-      player.translationX == 0f && player.height > 0
-    if (visible && !reported) picturePlaced()
-    reported = visible
-  }
-
   private var placed = false
-  private var fade: ValueAnimator? = null
 
   override val showBuffering = PlayerView.SHOW_BUFFERING_NEVER
 
   fun beginBinding(retainPicture: Boolean) {
     pendingReveal = null
     if (!retainPicture) {
-      fade?.cancel()
       waitingForFrame = true
     }
-  }
-
-  fun visiblePicture() = pictureSurface()?.takeIf {
-    placed && !waitingForFrame && it.isShown && it.holder.surface.isValid
   }
 
   fun pictureSurface() = mountedPlayer?.videoSurfaceView as? SurfaceView
@@ -601,29 +519,7 @@ private class ShieldPlaybackPlacement(
     }
     val player = mountedPlayer ?: return
     waitingForFrame = false
-    val surface = player.videoSurfaceView as SurfaceView
-    if (pictureAboveGuide() && Build.VERSION.SDK_INT >= 29 && surface.surfaceControl.isValid) {
-      // SurfaceView owns this independently composited platform layer. PlayerView alpha
-      // does not reach it, and replacing the Surface invalidates this control.
-      val control = surface.surfaceControl
-      SurfaceControl.Transaction().use { tx ->
-        tx.setAlpha(control, if (ValueAnimator.areAnimatorsEnabled()) 0f else 1f).apply()
-      }
-      if (ValueAnimator.areAnimatorsEnabled()) {
-        fade = ValueAnimator.ofFloat(0f, 1f).apply {
-          duration = PICTURE_REVEAL_MS
-          interpolator = DecelerateInterpolator()
-          addUpdateListener {
-            if (control.isValid) SurfaceControl.Transaction().use { tx ->
-              tx.setAlpha(control, it.animatedValue as Float).apply()
-            }
-          }
-          start()
-        }
-      }
-    }
     player.translationX = 0f
-    reportPlacement()
     report()
   }
 
@@ -632,11 +528,7 @@ private class ShieldPlaybackPlacement(
   override fun container(): ViewGroup = root
 
   override fun createPlayerView(activity: Activity): PlayerView = PlayerView(activity).apply {
-    if (pictureAboveGuide()) (videoSurfaceView as SurfaceView).setZOrderOnTop(true)
     visibility = View.INVISIBLE
-    addOnLayoutChangeListener { view, _, _, _, bottom, _, _, _, oldBottom ->
-      if (view === mountedPlayer && bottom != oldBottom) reportPlacement()
-    }
   }
 
   override fun mount(parent: ViewGroup, playerView: PlayerView) {
@@ -646,7 +538,6 @@ private class ShieldPlaybackPlacement(
 
   fun hideUntilPlaced() {
     placed = false
-    reportPlacement()
     moveOffscreen()
   }
 
@@ -676,7 +567,12 @@ private class ShieldPlaybackPlacement(
     pendingReveal?.also { pendingReveal = null }?.invoke()
     if (waitingForFrame) moveOffscreen() else playerView.translationX = 0f
     playerView.visibility = View.VISIBLE
-    reportPlacement()
+    OneShotPreDrawListener.add(playerView) {
+      if (mountedPlayer === playerView && placed && !waitingForFrame &&
+          playerView.width == viewport.width && playerView.height == viewport.height) {
+        picturePlaced(viewport.fullscreen)
+      }
+    }
   }
 
   override fun fillWindow(parent: ViewGroup, playerView: PlayerView) {
@@ -697,16 +593,13 @@ private class ShieldPlaybackPlacement(
 
   override fun unmount(parent: ViewGroup, playerView: PlayerView) {
     pendingReveal = null
-    fade?.cancel()
     if (mountedPlayer === playerView) {
       mountedPlayer = null
-      reportPlacement()
     }
     parent.removeView(playerView)
   }
 
   override fun revealContent(parent: ViewGroup, playerView: PlayerView) {
     playerView.visibility = View.INVISIBLE
-    reportPlacement()
   }
 }

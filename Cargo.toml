@@ -11,7 +11,6 @@ members = [
   "crates/sparrow-installed-playback",
   "crates/sparrow-mpv-player",
   "crates/sparrow-server",
-  "crates/sparrow-shield",
   "crates/sparrow-snapshot-store",
   "crates/sparrow-source-http",
   "crates/sparrow-tv-guide",
@@ -19,7 +18,7 @@ members = [
 ]
 resolver = "3"
 # The Rune desktop app is its own workspace: gpui-mobile pins a libc that Rune cannot use.
-exclude = ["rune", "spikes"]
+exclude = ["crates/sparrow-shield", "rune", "spikes"]
 
 [workspace.package]
 version = "0.0.0"

@@ -2,13 +2,14 @@
 
 //! Process-scoped self-updater worker for Android TV (Shield) and Android handhelds/tablets.
 
+use std::sync::PoisonError;
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, Once},
 };
 
-use sparrow_guide_ui::{HostEvent, UpdatePhase, UpdateSnapshot};
+use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
 use sparrow_updater::{
     AvailableRelease, InstallCallbackAction, InstallCallbackOutcome, InstallSessionTracker,
     ProductVersion, ReleaseAssetKind, UpdateClient, UpdateError, sha256_reader,
@@ -71,7 +72,7 @@ impl AndroidUpdater {
     }
 
     fn snapshot(&self) -> UpdateSnapshot {
-        snapshot_from(&self.inner.lock().unwrap())
+        snapshot_from(&self.inner.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn broadcast(&self, snapshot: UpdateSnapshot) {
@@ -119,7 +120,7 @@ pub(super) fn init_once(cache_dir: Option<PathBuf>, version_name: &str, release_
             .flatten();
         let enabled = client.is_some();
 
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.current = current;
         guard.cache_dir = updates_dir;
         guard.client = client;
@@ -137,7 +138,7 @@ pub(super) fn snapshot() -> UpdateSnapshot {
 
 pub(super) fn on_activity_resumed(host_id: u64, can_install: bool) {
     let broadcast = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.sessions.on_activity_resumed(host_id);
         if can_install && matches!(guard.phase, UpdatePhase::PermissionRequired { .. }) {
             if let Some(staged) = &guard.staged {
@@ -159,16 +160,13 @@ pub(super) fn on_activity_resumed(host_id: u64, can_install: bool) {
     if let Some(snapshot) = broadcast {
         UPDATER.broadcast(snapshot);
     }
-    // Always ask the resumed GuideSurface to re-publish its live prompt eligibility so
-    // resuming after a translucent overlay replays any waiting confirmation prompt.
-    crate::send_window_event(host_id, HostEvent::RefreshUpdateEligibility);
 }
 
 pub(super) fn on_activity_paused(host_id: u64) {
     UPDATER
         .inner
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .sessions
         .on_activity_paused(host_id);
 }
@@ -177,7 +175,7 @@ pub(super) fn set_prompt_eligible(host_id: u64, eligible: bool) {
     let replay_session = UPDATER
         .inner
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .sessions
         .set_prompt_eligible(host_id, eligible);
     if let Some(session_id) = replay_session {
@@ -190,7 +188,7 @@ pub(super) fn check_for_update(manual: bool) {
         return;
     };
     let (client, current, my_op_id) = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(
             guard.phase,
             UpdatePhase::Disabled
@@ -238,7 +236,7 @@ pub(super) fn check_for_update(manual: bool) {
             .check_latest(current, ReleaseAssetKind::AndroidApk)
             .await;
         let snapshot = {
-            let mut guard = inner.lock().unwrap();
+            let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.op_id != my_op_id {
                 return;
             }
@@ -293,7 +291,7 @@ pub(super) fn check_for_update(manual: bool) {
         };
         UPDATER.broadcast(snapshot);
     });
-    let mut guard = UPDATER.inner.lock().unwrap();
+    let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
     if guard.op_id != my_op_id {
         handle.abort();
     } else if guard.in_flight_check.is_some_and(|(id, _)| id == my_op_id) {
@@ -306,7 +304,7 @@ pub(super) fn start_update() {
         return;
     };
     {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(
             guard.phase,
             UpdatePhase::Disabled
@@ -335,7 +333,7 @@ pub(super) fn start_update() {
     }
 
     let (client, updates_dir, release, my_op_id) = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(
             guard.phase,
             UpdatePhase::Disabled
@@ -396,7 +394,7 @@ pub(super) fn start_update() {
         let temp = match client
             .download_verified(&release, &updates_dir, |progress| {
                 let snapshot = {
-                    let mut guard = inner.lock().unwrap();
+                    let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
                     if guard.op_id == my_op_id
                         && matches!(guard.phase, UpdatePhase::Downloading { .. })
                     {
@@ -426,7 +424,7 @@ pub(super) fn start_update() {
 
         // Synchronized commit point: cancellation and persistence are mutually exclusive.
         {
-            let mut guard = inner.lock().unwrap();
+            let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.op_id != my_op_id || !matches!(guard.phase, UpdatePhase::Downloading { .. }) {
                 drop(temp);
                 return;
@@ -453,7 +451,7 @@ pub(super) fn start_update() {
         .unwrap_or(Err(UpdateError::Storage));
 
         let (snapshot, auto_install_host) = {
-            let mut guard = inner.lock().unwrap();
+            let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.op_id != my_op_id {
                 if let Ok(path) = persisted {
                     fs::remove_file(path).ok();
@@ -494,7 +492,7 @@ pub(super) fn start_update() {
             begin_install_or_request_permission(host_id, false);
         }
     });
-    let mut guard = UPDATER.inner.lock().unwrap();
+    let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
     if guard.op_id != my_op_id {
         handle.abort();
     } else if matches!(guard.phase, UpdatePhase::Downloading { .. }) {
@@ -509,7 +507,7 @@ fn finish_android_download_error(
     message: &'static str,
 ) {
     let snapshot = {
-        let mut guard = inner.lock().unwrap();
+        let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.op_id != my_op_id {
             return;
         }
@@ -533,7 +531,7 @@ fn finish_android_download_error(
 
 pub(super) fn cancel_update() {
     let (snapshot, session_to_abandon) = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if !matches!(guard.phase, UpdatePhase::Downloading { .. }) {
             return;
         }
@@ -570,7 +568,7 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
         // Publish PermissionRequired BEFORE posting the settings launch so a fast
         // main-thread failure callback (`on_settings_launch_failed`) cannot race ahead of it.
         let snapshot = {
-            let mut guard = UPDATER.inner.lock().unwrap();
+            let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(version) = guard
                 .staged
                 .as_ref()
@@ -598,7 +596,7 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
     let pending_session = UPDATER
         .inner
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .sessions
         .pending_confirmation();
     if let Some(session_id) = pending_session {
@@ -611,7 +609,7 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
         let abandoned = UPDATER
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .sessions
             .abandon_unlaunched_pending(session_id);
         let Some(id) = abandoned else {
@@ -625,7 +623,7 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
     };
 
     let (apk_path, expected_sha, target_version) = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let has_staged = guard.staged.is_some();
         if !guard.sessions.begin_staging(has_staged) {
             return;
@@ -651,7 +649,7 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
     runtime.spawn_blocking(move || {
         if !verify_file_sha256(&apk_path, expected_sha) {
             let snapshot = {
-                let mut guard = UPDATER.inner.lock().unwrap();
+                let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.sessions.fail_staging();
                 guard.staged = None;
                 fs::remove_file(&apk_path).ok();
@@ -680,7 +678,7 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
         };
         if session_id <= 0 {
             let snapshot = {
-                let mut guard = UPDATER.inner.lock().unwrap();
+                let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.sessions.fail_staging();
                 set_phase(
                     &mut guard,
@@ -700,7 +698,7 @@ pub(super) fn register_install_session(session_id: i32) -> bool {
     UPDATER
         .inner
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .sessions
         .register_session(session_id)
 }
@@ -711,7 +709,7 @@ pub(super) fn claim_pending_confirmation(host_id: u64, session_id: i32) -> bool 
     UPDATER
         .inner
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .sessions
         .claim_pending_confirmation(host_id, session_id)
 }
@@ -719,7 +717,7 @@ pub(super) fn claim_pending_confirmation(host_id: u64, session_id: i32) -> bool 
 /// Called from Android's main thread once `startActivity(confirmIntent)` actually succeeds.
 pub(super) fn on_confirm_launched(session_id: i32) {
     let snapshot = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if !guard.sessions.is_committed(session_id) {
             return;
         }
@@ -735,7 +733,7 @@ pub(super) fn on_confirm_launched(session_id: i32) {
 /// Called from Android's main thread when `startActivity` fails AFTER claiming the session.
 pub(super) fn on_confirm_launch_failed(session_id: i32) {
     let (abandoned, snapshot) = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let abandoned = guard.sessions.fail_claimed_confirmation(session_id);
         if abandoned.is_none() {
             return;
@@ -757,7 +755,7 @@ pub(super) fn on_confirm_launch_failed(session_id: i32) {
 /// Called from Android's main thread when `openUnknownSourcesSettings` throws on launch.
 pub(super) fn on_settings_launch_failed() {
     let snapshot = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let UpdatePhase::PermissionRequired {
             version,
             can_open_settings: true,
@@ -789,7 +787,7 @@ pub(super) fn on_install_status(session_id: i32, outcome: i32, has_confirm_inten
     };
 
     let (launch, snapshot) = {
-        let mut guard = UPDATER.inner.lock().unwrap();
+        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         match guard.sessions.handle_callback(session_id, mapped) {
             InstallCallbackAction::Ignore => return,
             InstallCallbackAction::LaunchConfirmation {
@@ -861,7 +859,7 @@ pub(super) fn on_install_status(session_id: i32, outcome: i32, has_confirm_inten
 fn launch_or_recover_confirmation(host_id: u64, session_id: i32) {
     if !activity::launch_pending_update_confirmation(host_id, session_id) {
         let (abandoned, snapshot) = {
-            let mut guard = UPDATER.inner.lock().unwrap();
+            let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let abandoned = guard.sessions.abandon_unlaunched_pending(session_id);
             if abandoned.is_none() {
                 return;

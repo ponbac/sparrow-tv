@@ -114,3 +114,40 @@ jobs:
           just check-app
           just release-contract-check
           just hosted-shell-check
+
+  check-shield-host:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned repository tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          version: 2026.8.12
+          sha256: f2092b1e67f0abc8803d3be120dd2bc5b656dd99680ba3159f710e149da10d05
+          cache: false
+          install_args: bun just java
+
+      - name: Install pinned Rune toolchain
+        working-directory: rune
+        run: env -u RUSTUP_TOOLCHAIN rustup toolchain install --no-self-update
+
+      - name: Restore Android Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rune -> ../target
+          key: ubuntu-22.04-android-check
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Install Android packages
+        run: |
+          bun -e 'import { android } from "./release/toolchain.json"; console.log("ndk;" + android.ndk, "platforms;" + android.platform, "build-tools;" + android.buildTools)' \
+            | xargs "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+      - name: Check Android Rust and JVM host
+        run: just check-shield-host

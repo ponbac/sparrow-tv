@@ -53,6 +53,7 @@ fi
 
 if [[ "$mode" == native-release ]]; then
     : "${SPARROW_SHIELD_JNI_LIBS:?Set SPARROW_SHIELD_JNI_LIBS for native-release mode}"
+    SPARROW_SHIELD_JNI_LIBS=$(realpath -m -- "$SPARROW_SHIELD_JNI_LIBS")
     export SPARROW_SHIELD_JNI_LIBS
 elif [[ "$mode" == release && -n "$prebuilt_jni" ]]; then
     for abi in "${abis[@]}"; do
@@ -69,11 +70,12 @@ elif [[ "$mode" != check ]]; then
     trap 'rm -rf -- "$SPARROW_SHIELD_JNI_LIBS"' EXIT
 fi
 
+unset RUSTUP_TOOLCHAIN
+pushd rune >/dev/null
 for abi in "${abis[@]}"; do
     case "$abi" in
         arm64-v8a) target=aarch64-linux-android; clang_target=$target ;;
         armeabi-v7a) target=armv7-linux-androideabi; clang_target=armv7a-linux-androideabi ;;
-        x86) target=i686-linux-android; clang_target=$target ;;
         x86_64) target=x86_64-linux-android; clang_target=$target ;;
         *) echo "Unsupported Shield ABI: $abi" >&2; exit 2 ;;
     esac
@@ -91,9 +93,10 @@ for abi in "${abis[@]}"; do
             "$SPARROW_SHIELD_JNI_LIBS/$abi/libsparrow_shield.so"
     fi
 done
+popd >/dev/null
 
 if [[ "$mode" == check ]]; then
-    "${gradle[@]}" :app:compileDebugJavaWithJavac
+    "${gradle[@]}" :app:testDebugUnitTest
 elif [[ "$mode" != native-release ]]; then
     "${gradle[@]}" "$gradle_task"
 fi

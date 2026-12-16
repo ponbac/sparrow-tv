@@ -1,7 +1,15 @@
 # Shield development APK
 
-The GPUI backend requires Android API 26 for `libnativewindow`. Verify
-launcher icons at launcher size with circle, rounded-square, and themed masks.
+Verify launcher icons at launcher size with circle, rounded-square, and themed masks.
+
+## Build and check
+
+Set `ANDROID_HOME` and install the [pinned SDK packages](../../../release/toolchain.json).
+Run `just check-shield-host` to check Rust for Android and run the JVM tests.
+The build uses the Rust toolchain and lockfile under `rune/`. Gradle runs
+`cargo metadata --locked` there to locate Rune’s Kotlin sources and MIT licence.
+Even when assembling prebuilt native libraries, allow Cargo to fetch dependencies
+on the first run. The Guide requires Vulkan.
 
 ## Android TV emulator
 
@@ -31,5 +39,19 @@ Check that Home and return reattach the picture and that Back followed by
 relaunch reopens the Guide while the catalog process survives. In non-fixture
 builds, check that dumps omit Source locations, Search terms, and Channel names.
 
-Guide rendering and GPUI layout live in [sparrow-guide-ui](../../../crates/sparrow-guide-ui).
+Guide rendering lives in [sparrow-guide-rune](../../../rune/crates/sparrow-guide-rune).
 The Android host and JNI bridge live in [sparrow-shield](../../../crates/sparrow-shield).
+
+## Local update rehearsal
+
+Build two debug APKs with the same ABI and debug key. Set
+`SPARROW_SHIELD_VERSION_OVERRIDE` to increasing stable versions and save the
+first APK before building the second. For the first build set
+`SPARROW_SHIELD_LOOPBACK_UPDATE=1` and
+`SPARROW_LOOPBACK_UPDATE_BASE_URL=http://127.0.0.1:18109/releases`.
+Serve the release’s two-entry `SHA256SUMS` at `releases/latest/download/SHA256SUMS`
+and the APK at `releases/download/v<version>/Sparrow_<version>_universal.apk`.
+Use `adb reverse tcp:18109 tcp:18109` and install the first APK. Check for an
+update in Sources. Cancel a download, retry, allow installation in Android
+settings, and return to the Guide to confirm. Check the installed version and
+saved catalog after relaunch. Release builds exclude this transport.

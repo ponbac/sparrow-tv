@@ -32,7 +32,7 @@ def start(sdk, adb, port, gpu):
     with log.open("w") as output:
         process = subprocess.Popen([sdk / "emulator/emulator", "-avd", AVD, "-port", str(port),
                                     "-gpu", gpu, "-no-window", "-read-only", "-no-snapshot",
-                                    "-no-boot-anim"], stdout=output, stderr=subprocess.STDOUT,
+                                    "-memory", "2048", "-no-boot-anim"], stdout=output, stderr=subprocess.STDOUT,
                                    start_new_session=True)
     try:
         for _ in range(150):
@@ -79,7 +79,8 @@ def main():
     sub.add_parser("install").add_argument("apk", nargs="?", default=APK)
     key = sub.add_parser("key")
     key.add_argument("keys", nargs="+", choices=("UP", "DOWN", "LEFT", "RIGHT", "CENTER", "BACK",
-                                                "CHANNEL_UP", "CHANNEL_DOWN"))
+                                                "CHANNEL_UP", "CHANNEL_DOWN", "BUTTON_L1", "BUTTON_R1",
+                                                "MEDIA_PLAY", "MEDIA_PAUSE", "MEDIA_PLAY_PAUSE", "MEDIA_STOP"))
     key.add_argument("--delay", type=float, default=0.25,
                      help="seconds between keys, slept on the device in one shell session")
     sub.add_parser("shot").add_argument("png", type=Path)
@@ -107,8 +108,8 @@ def main():
                        input="no\n", text=True, check=True)
         return
     match = re.fullmatch(r"emulator-([0-9]{4})", args.serial or "")
-    if not match or int(match[1]) not in range(5554, 5586, 2):
-        parser.error("supply --serial emulator-NNNN with an even console port from 5554 to 5584")
+    if not match or int(match[1]) not in range(5554, 5684, 2):
+        parser.error("supply --serial emulator-NNNN with an even console port from 5554 to 5682")
     # Use the adb on PATH, like every other Shield command, so one client talks to the shared server.
     adb = ["adb", "-s", args.serial]
 
@@ -126,6 +127,16 @@ def main():
         for _ in range(60):
             state = dump(adb)
             if "seed=Complete" in state:
+                if "setup=None " not in state:
+                    # A first launch can already be in the first-run wizard.
+                    run("shell", "am", "start", "-S", "-W", "-n", ACTIVITY)
+                    for _ in range(60):
+                        state = dump(adb)
+                        if "setup=None " in state and "focus=Channel " in state:
+                            break
+                        time.sleep(1)
+                    else:
+                        raise SystemExit(f"Guide did not open. Last snapshot: {state}")
                 print(state)
                 return
             if "seed=Failed" in state:
@@ -135,7 +146,7 @@ def main():
     elif args.command == "dump":
         print(dump(adb) or "No Guide snapshot available")
     elif args.command == "key":
-        codes = [key if key.startswith("CHANNEL_") or key == "BACK" else f"DPAD_{key}"
+        codes = [key if key.startswith(("CHANNEL_", "BUTTON_", "MEDIA_")) or key == "BACK" else f"DPAD_{key}"
                  for key in args.keys]
         if args.delay > 0:
             script = f"; sleep {args.delay}; ".join(f"input keyevent {code}" for code in codes)

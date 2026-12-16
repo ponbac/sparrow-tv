@@ -83,7 +83,7 @@ const MANIFEST: CandidateManifest = {
     versionCode: 11_005,
     minSdk: 26,
     targetSdk: 36,
-    abis: ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+    abis: ["arm64-v8a", "armeabi-v7a", "x86_64"],
     certificateSha256: "9".repeat(64),
   },
 };
