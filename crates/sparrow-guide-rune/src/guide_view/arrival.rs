@@ -88,7 +88,8 @@ pub(super) fn loading(s: &Guide, l: Layout) -> El {
             l.rect((l.width - 360.) / 2., y - 60., 360., 120.)
                 .key("opening")
                 .pixels(&LOGO)
-                .looping(LoopSpec::opacity(1.1, 0., 0.7, 1.)),
+                // Start solid, where the Android launch screen leaves off.
+                .looping(LoopSpec::opacity(1.1, 0., 1., 0.7)),
         )
         .child(
             l.rect(0., y + 56., l.width, 36.).center().child(
