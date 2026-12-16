@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Guide's own loading screen draws the same mark in the same place. A TV is always 960dp wide. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/guide_ink" />
+    <item
+        android:width="180dp"
+        android:height="60dp"
+        android:bottom="165dp"
+        android:drawable="@drawable/zippa"
+        android:gravity="center" />
+</layer-list>

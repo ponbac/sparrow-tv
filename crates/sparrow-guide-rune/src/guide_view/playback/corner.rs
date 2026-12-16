@@ -201,21 +201,15 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
                 secondary.child(l.text(clock_time(s.now.to_utc()), SAIRA_CLOCK, 26., 32., 600.));
         }
     }
-    let block = col()
-        .w_full()
+    col()
+        .grow(1.)
+        .min_w(0.)
         .gap(l.px(4.))
-        .key(format!("identity-{}", station.identity))
         .child(
             l.text(title, SAIRA_TITLE, if small { 32. } else { 44. }, 50., 700.)
                 .truncate(),
         )
-        .child(secondary);
-    el().grow(1.)
-        .min_w(0.)
-        .h(l.px(86.))
-        .clip_soft(0.)
-        .animated_changes()
-        .child(zap::roll(block, p, l.px(86.)))
+        .child(secondary)
 }
 struct Entry<'a> {
     label: &'a str,

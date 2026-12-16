@@ -1311,6 +1311,14 @@ impl Owner {
             if fullscreen {
                 self.cancel_zap();
             }
+            // The last sample can be seconds old, and flying it would show an earlier scene.
+            if self.presentation.flies_captured_frame()
+                && let Some(key) = self
+                    .visible_picture_session()
+                    .and_then(|session| session.picture.clone())
+            {
+                self.capture_frame(key).await;
+            }
             let previous = self.current_viewport();
             self.snapshot.controls.fullscreen = fullscreen;
             if self.current_viewport() != previous {

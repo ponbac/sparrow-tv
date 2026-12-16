@@ -211,10 +211,10 @@ class ShieldPlayback(
       if (destroyed) return@post
       val surface = placement.pictureSurface()
       fun complete(pixels: ByteArray?, width: Int = 0, height: Int = 0) {
-        val valid = !destroyed && binding?.presentation == presentation
+        val valid = !destroyed && (binding ?: retained)?.presentation == presentation
         nativePlaybackFrame(host, generation, request, width, height, if (valid) pixels else null)
       }
-      if (capturing || binding?.presentation != presentation || surface == null ||
+      if (capturing || (binding ?: retained)?.presentation != presentation || surface == null ||
           surface.width <= 0 || surface.height <= 0) {
         complete(null)
         return@post

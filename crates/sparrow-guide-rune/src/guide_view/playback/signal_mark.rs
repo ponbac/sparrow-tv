@@ -42,22 +42,19 @@ pub(super) fn caption(l: Layout, p: &PlaybackUi, focused: bool, reduced_motion: 
         .rect(16., 7., 10., 10.)
         .radius(l.px(5.))
         .fill(stage.color());
-    let Some(since) = p.state.first_picture.filter(|_| stage == Stage::Playing) else {
+    if p.landing.is_none() {
         return mark.child(dot);
-    };
+    }
     for (i, arc) in ARCS.iter().enumerate() {
         mark = mark.child(
             l.rect(1., 2., 40., 20.)
-                .key(format!("land-{i}-{since:?}"))
+                .key(format!("land-{i}"))
                 .pixels(arc)
                 .pixels_tint(Color::srgb(ACCENT))
                 .sequence(Sequence::new(FOLD)),
         );
     }
-    mark.child(
-        dot.key(format!("land-{since:?}"))
-            .sequence(Sequence::new(PULSE)),
-    )
+    mark.child(dot.key("land").sequence(Sequence::new(PULSE)))
 }
 pub(super) fn waves(l: Layout, color: Color, scale: f32, animate: bool) -> El {
     let w = 48. * scale;

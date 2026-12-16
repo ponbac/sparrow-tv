@@ -546,8 +546,7 @@ impl Guide {
                 PageUpdate::Applied
             }
             Message::Tune(tune) => {
-                self.finish_tune(tune);
-                return false;
+                return self.finish_tune(tune, clock);
             }
             Message::Host(_) => return false,
             Message::Playback(activation, snapshot) => {

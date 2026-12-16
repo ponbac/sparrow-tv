@@ -151,11 +151,14 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
             .gap(l.px(8.))
             .center_y();
         let mut pill = if selected && !active {
-            // The ink passes behind the other labels.
-            pressed(rect, target).paint_order(-1)
+            pressed(rect, target)
         } else {
             control(rect, target, active)
         };
+        if selected {
+            // The ink passes behind the other labels.
+            pill = pill.paint_order(-1);
+        }
         pill = pill.child(ink(
             s,
             selected.then(|| {

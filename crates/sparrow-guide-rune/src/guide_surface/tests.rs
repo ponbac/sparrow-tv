@@ -485,16 +485,16 @@ mod player {
         assert!(rt.state.catalog.guide_diagnostics().1.sources_open);
         let channel = Key::Media(rune::MediaKey::Next);
         key(&mut rt, channel.clone());
-        assert_eq!(rt.state.playback.roll, None);
+        assert_eq!(rt.state.playback.turn, None);
         key(&mut rt, Key::Escape);
         key(&mut rt, channel.clone());
         assert_eq!(
-            rt.state.playback.roll,
+            rt.state.playback.turn,
             Some(sparrow_core::ChannelDirection::Next)
         );
         rt.repeat_key(KeyEvent::from(channel));
         rt.frame(0.);
-        assert_eq!(rt.state.playback.roll, None);
+        assert_eq!(rt.state.playback.turn, None);
     }
 
     #[test]
@@ -647,6 +647,59 @@ mod player {
             assert_eq!(width(&rt), if full { SIZE.0 } else { docked });
         }
         assert_eq!(rt.presented("card-0").unwrap().1, 1.);
+    }
+
+    #[test]
+    fn the_signal_lands_for_a_new_picture_but_not_on_resume_or_return() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, false);
+        state.phase = Phase::Starting;
+        publish(&mut rt, &state);
+        state.phase = Phase::Playing;
+        state.first_picture = Some(rune::time::now());
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.landing.is_some());
+        rt.frame(1.);
+        for full in [true, false] {
+            state.controls.fullscreen = full;
+            publish(&mut rt, &state);
+            assert!(rt.state.playback.landing.is_none());
+            rt.frame(1.);
+        }
+        state.phase = Phase::Paused(TvPauseCause::User);
+        publish(&mut rt, &state);
+        state.phase = Phase::Starting;
+        publish(&mut rt, &state);
+        assert_eq!(rt.state.playback.stage(), playback_ui::Stage::Paused);
+        rt.frame(0.6);
+        assert_eq!(rt.state.playback.stage(), playback_ui::Stage::Tuning);
+        state.phase = Phase::Playing;
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.landing.is_none());
+    }
+
+    #[test]
+    fn the_number_rolls_only_while_a_channel_step_changes_it() {
+        use sparrow_core::ChannelDirection::Next;
+        let (mut rt, _dir) = television();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        key(&mut rt, Key::Media(rune::MediaKey::Next));
+        assert!(rt.state.playback.roll.is_none());
+        let other = rt.state.screen.families()[1].variants()[0]
+            .channel()
+            .id()
+            .clone();
+        state.pending_zap = Some(TvTuneTarget::new(other, 2));
+        publish(&mut rt, &state);
+        assert_eq!(rt.state.playback.roll.map(|(d, _)| d), Some(Next));
+        state.selected = state.pending_zap.take();
+        publish(&mut rt, &state);
+        rt.frame(0.6);
+        assert!(rt.state.playback.roll.is_none());
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.roll.is_none());
     }
 
     #[test]

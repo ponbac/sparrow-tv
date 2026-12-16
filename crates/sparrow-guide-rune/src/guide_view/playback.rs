@@ -114,8 +114,14 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
             p.stage(),
             Stage::Tuning | Stage::Reconnecting | Stage::Stopping
         );
+    // The picture is a hole in the Guide, so the field has to fade from on top of it.
+    let mut cover = l
+        .rect(x, y, w, h)
+        .key("tuning-cover")
+        .clip_rounded(l.px(8. * (1. - grown)))
+        .animated_changes();
     if field {
-        picture = picture.child(tune::field(l, p, w, h));
+        cover = cover.child(tune::field(l, p, w, h));
     }
     if grown == 0.
         && !reduced_motion
@@ -123,7 +129,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     {
         root = root.child(lock);
     }
-    root = root.child(picture);
+    root = root.child(picture).child(cover);
     if chrome > 0. {
         let mut dock_chrome = el()
             .key("dock-chrome")

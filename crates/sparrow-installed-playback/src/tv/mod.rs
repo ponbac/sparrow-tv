@@ -54,6 +54,10 @@ pub trait TvPresentation: Send + Sync + 'static {
     /// Samples the currently bound visible surface. Callers may abandon the
     /// result; the host can finish sampling afterwards and must then drop it.
     fn capture_frame(&self, key: TvPresentationKey) -> TvPresentationFuture<Arc<TvRecoveryFrame>>;
+    /// Whether the Guide flies a captured frame while the host moves the picture.
+    fn flies_captured_frame(&self) -> bool {
+        false
+    }
     fn status(&self, key: TvPresentationKey) -> TvPresentationFuture<AndroidPlaybackStatus>;
     fn set_controls(
         &self,

@@ -86,14 +86,11 @@ pub(super) fn lock(l: Layout, p: &PlaybackUi) -> Option<El> {
             .opacity(0.)
             .easing(Easing::cubic(0.25, 0.46, 0.45, 0.94)),
     ];
-    let since = p
-        .state
-        .first_picture
-        .filter(|_| p.stage() == Stage::Playing)?;
+    p.landing.as_ref()?;
     let [x, y, w, h] = l.m.dock;
     Some(
         l.rect(x, y, w, h)
-            .key(format!("dock-lock-{since:?}"))
+            .key("dock-lock")
             .radius(l.px(8.))
             .fill(Color::srgb(INK))
             .shadow(0., l.px(44.), Color::srgb(ACCENT).alpha(0.43))

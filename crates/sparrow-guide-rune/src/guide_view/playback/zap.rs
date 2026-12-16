@@ -3,9 +3,9 @@ use sparrow_core::ChannelDirection;
 
 const OUT_QUINT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
 
-pub(super) fn roll(el: El, p: &PlaybackUi, distance: f32) -> El {
+fn roll(el: El, p: &PlaybackUi, distance: f32) -> El {
     let el = el.instant_changes();
-    let Some(direction) = p.roll else {
+    let Some((direction, _)) = p.roll else {
         return el
             .transition(Transition::identity())
             .transition_motion(Anim::INSTANT, Anim::INSTANT);
