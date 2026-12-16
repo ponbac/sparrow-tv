@@ -52,7 +52,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "1304df3bf5cbab59057a04cf640107cdbcba92fd" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "39e432d51d72268f463c3c4e73c6287411aefea3" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

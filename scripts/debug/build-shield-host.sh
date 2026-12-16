@@ -85,6 +85,8 @@ for abi in "${abis[@]}"; do
     if [[ "$mode" == check ]]; then
         cargo check "${build_args[@]}"
         bash scripts/clippy-rune.sh "${build_args[@]}"
+        # Covers the fixture and loopback-update code, which the Linux lint compiles out.
+        bash scripts/clippy-rune.sh --locked --package sparrow-shield --target "$target" --all-features
     else
         cargo build --release "${build_args[@]}"
         install -D -m 644 "$CARGO_TARGET_DIR/$target/release/libsparrow_shield.so" \
