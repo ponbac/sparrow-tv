@@ -15,7 +15,7 @@ pub(super) fn render(s: &Guide, station: &Station) -> El {
             }
             s.playback.pointer_move([event.x, event.y], tx.clock());
         })
-        .on_press(|s: &mut Guide, tx: &mut rune::Tx| {
+        .on_backdrop_press(|s: &mut Guide, tx: &mut rune::Tx| {
             if s.form == sparrow_guide_session::FormFactor::Handheld {
                 s.playback.tap_picture(tx.clock());
             } else {

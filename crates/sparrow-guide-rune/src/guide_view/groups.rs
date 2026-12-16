@@ -75,7 +75,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         .key("group-sheet")
         .fill(Color::srgb(PANEL))
         .clip_soft(0.)
-        .on_press(|_: &mut Guide| {})
+        .on_backdrop_press(|_: &mut Guide| {})
         .child(l.rect(30., 30., w - 130., 48.).child(l.text(
             "Channel groups",
             SAIRA_TITLE,
@@ -110,6 +110,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         .child(
             l.rect(30., 116., fw, 56.)
                 .pressable()
+                .cursor(rune::Cursor::Text)
                 .hover_border(Color::srgba(HOVER_EDGE))
                 .radius(l.px(28.))
                 .fill(Color::srgb(INK))
@@ -234,6 +235,6 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
     l.rect(0., 0., l.width, l.height)
         .key("groups")
         .fill(Color::srgba(SCRIM << 8 | 0xb3))
-        .on_press(|s: &mut Guide, tx: &mut Tx| s.choose(Intent::Close, tx))
+        .on_backdrop_press(|s: &mut Guide, tx: &mut Tx| s.choose(Intent::Close, tx))
         .child(sheet.child(list))
 }

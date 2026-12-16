@@ -374,6 +374,7 @@ fn replacement(
                 },
             )
             .hover_border(Color::srgb(ACCENT))
+            .cursor(rune::Cursor::Text)
             .child(setup::address(s, l, field, placeholder, 21.));
         contents = contents
             .child(

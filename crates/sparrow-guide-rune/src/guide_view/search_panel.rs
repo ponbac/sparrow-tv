@@ -1,7 +1,7 @@
 use super::layout::TOOLBAR_HEIGHT;
 use super::{
-    ACCENT, CELL, ControlStyle, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM, PANEL,
-    SAIRA, SCRIM, TEXT, WASH,
+    ACCENT, Backdrop, CELL, ControlStyle, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM,
+    PANEL, SAIRA, SCRIM, TEXT, WASH,
     board::quality_chip,
     channel_icon::{Plate, plate},
     clock_time, group_name, icons,
@@ -246,6 +246,7 @@ fn field(s: &Guide, l: Layout, rect: El, width: f32, desk: bool) -> El {
             },
         )
         .pressable()
+        .cursor(rune::Cursor::Text)
         .hover_border(Color::srgba(super::HOVER_EDGE))
         .on_press(|s: &mut Guide, tx: &mut rune::Tx| s.search_action(SearchFocus::Field, tx))
         .child(
@@ -499,7 +500,7 @@ pub(crate) fn render(s: &Guide) -> El {
     let mut overlay = l
         .rect(0., 0., l.width, l.height)
         .key("search-overlay")
-        .on_press(Guide::dismiss_search);
+        .on_backdrop_press(Guide::dismiss_search);
     if view == SearchView::Desk {
         return l.place(
             overlay
@@ -518,7 +519,7 @@ pub(crate) fn render(s: &Guide) -> El {
             .fill(Color::srgb(PANEL))
             .border(l.px(1.), Color::srgba(FAINT))
             .shadow(l.px(24.), l.px(60.), Color::srgba(0x00000073))
-            .on_press(|_: &mut Guide| {})
+            .on_backdrop_press(|_: &mut Guide| {})
             .scroll(rune::ScrollSpec {
                 stick_bottom: false,
             })
@@ -571,7 +572,7 @@ fn desk(s: &Guide, l: Layout) -> El {
         .key("search-desk")
         .fill(Color::srgb(PANEL))
         .shadow(0., l.px(60.), Color::srgba(0x00000066))
-        .on_press(|_: &mut Guide| {})
+        .on_backdrop_press(|_: &mut Guide| {})
         .child(
             l.text("Find a channel", DESK_TITLE, 40., 42., 700.)
                 .absolute(l.px(DESK_PADDING), l.px(30.)),

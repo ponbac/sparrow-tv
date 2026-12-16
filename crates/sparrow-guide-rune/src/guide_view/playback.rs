@@ -18,6 +18,8 @@ mod zap;
 const TALLY: u32 = 0xff5d5d;
 
 const AMBER: u32 = 0xffb45d;
+/// The docked player's outer corners.
+const DOCK_RADIUS: f32 = 8.;
 
 impl Stage {
     fn label(self) -> &'static str {
@@ -74,7 +76,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let mut picture = l
         .rect(x, y, w, h)
         .key("picture")
-        .clip_rounded(l.px(8. * (1. - grown)))
+        .clip_rounded(l.px(picture_radius(l) * (1. - grown)))
         .animated_changes()
         .transition(Transition::identity());
     let retained = s.picture.is_none()
@@ -118,7 +120,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let mut cover = l
         .rect(x, y, w, h)
         .key("tuning-cover")
-        .clip_rounded(l.px(8. * (1. - grown)))
+        .clip_rounded(l.px(picture_radius(l) * (1. - grown)))
         .animated_changes();
     if field {
         cover = cover.child(tune::field(l, p, w, h));
@@ -154,6 +156,11 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     }
     root.child(controls)
 }
+/// The docked picture's corners. Outside compact Pocket, the stripe above it and the
+/// caption under it make one player, so only the caption's bottom corners round.
+fn picture_radius(l: Layout) -> f32 {
+    if l.compact_pocket() { DOCK_RADIUS } else { 0. }
+}
 fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motion: bool) -> El {
     let [x, y, w, h] = l.m.dock;
     let focused = p.dock_focus && l.focus_visible;
@@ -166,7 +173,7 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motio
         .px(l.px(10.))
         .gap(l.px(10.))
         .fill(Color::srgb(if focused { ACCENT } else { PANEL }))
-        .radius(l.px(8.));
+        .corners([0., 0., l.px(DOCK_RADIUS), l.px(DOCK_RADIUS)]);
     if !focused {
         bar = bar.group_fill(Color::srgb(CELL_HOVER));
     }
