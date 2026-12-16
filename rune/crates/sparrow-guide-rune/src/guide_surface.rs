@@ -74,6 +74,7 @@ pub struct Guide {
     sender: Sender,
     observers: Vec<AbortOnDrop>,
     playback_updates: Option<AbortOnDrop>,
+    pocket: pocket_ui::Pocket,
     host: host::Host,
 }
 
@@ -207,6 +208,7 @@ impl Guide {
             sender: Sender(send, Arc::default()),
             observers: Vec::new(),
             playback_updates: None,
+            pocket: Default::default(),
             host: Default::default(),
         };
         state.observe();
@@ -303,7 +305,9 @@ impl Guide {
 
     pub(crate) fn resize(&mut self, size: (f32, f32), tx: &mut Tx) {
         let profile = Profile::select(self.form, size, Some(self.layout.profile));
-        let mut layout = Layout::placed(profile, size, self.layout.insets, Default::default());
+        self.turn(profile, size.1);
+        let mut layout =
+            Layout::placed(profile, size, self.layout.insets, self.pocket_mode(profile));
         layout.focus_visible = self.layout.focus_visible;
         let profile_changed = profile != self.layout.profile;
         self.layout = layout;
@@ -324,6 +328,11 @@ impl Guide {
             self.playback.menu = None;
         }
         self.screen.set_board_metrics(layout.m.board);
+        if layout.insets.ime > 0.
+            && let Some(sheet) = &self.source.sheet
+        {
+            tx.scroll_into_view(format!("sources-{:?}", sheet.focus));
+        }
         self.viewports(tx.scale());
         self.sync(tx.clock());
     }
@@ -356,6 +365,7 @@ impl Guide {
         {
             tx.scroll_into_view(format!("timeline-group-{i}"));
         }
+        changed |= self.poll_fling(clock, tx);
         changed |= self.playback.poll(clock, tx);
         self.poll_host(clock, was_fullscreen, tx);
         if self.activation.is_none() {

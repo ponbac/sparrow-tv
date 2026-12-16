@@ -113,6 +113,9 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         .gap(l.px(4.))
         .claims_drag_axis(true)
         .on_drag(|_: &mut Guide, d, tx| {
+            if d.phase == Phase::Up && d.touch() && !d.cancelled() {
+                tx.fling("lane", [d.velocity()[0], 0.]);
+            }
             let x = d.window_point()[0];
             if d.phase == Phase::Move {
                 let dx = d.data_xy()[0] - x;

@@ -47,6 +47,7 @@ impl Guide {
             .id()
             .clone();
         self.tune_channel(channel, chip.is_some());
+        self.show_watch();
     }
     pub(crate) fn tune_channel(&mut self, channel: ChannelId, prefer: bool) {
         let (Some(activation), Some(generation)) = (self.activation, self.screen.generation())

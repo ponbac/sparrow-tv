@@ -261,6 +261,140 @@ mod player {
         rt.pointer_up(x, y);
         rt.frame(0.);
     }
+    pub(super) fn phone() -> (Runtime<Guide>, tempfile::TempDir) {
+        let (mut rt, dir) = open();
+        rt.state.form = FormFactor::Handheld;
+        rt.set_safe_area([32., 0., 20., 0.]);
+        resize(&mut rt, (412., 915.));
+        (rt, dir)
+    }
+
+    #[test]
+    fn only_a_playing_watch_rotation_owns_fullscreen() {
+        use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
+        let (mut rt, _dir) = phone();
+        let portrait = rt.state.layout.profile;
+        let side = Profile::select(FormFactor::Handheld, (915., 412.), None);
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        assert!(rt.state.turn_command(side, 412.).is_none());
+        rt.state.show_watch();
+        assert!(matches!(
+            rt.state.turn_command(side, 412.),
+            Some(Command::Fullscreen)
+        ));
+        assert!(rt.state.turn_command(side, 135.).is_none());
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        assert!(rt.state.turn_command(side, 412.).is_none());
+        resize(&mut rt, (915., 412.));
+        assert!(rt.state.turn_command(portrait, 915.).is_none());
+        rt.state.pocket.turned = true;
+        assert!(matches!(
+            rt.state.turn_command(portrait, 915.),
+            Some(Command::ExitFullscreen)
+        ));
+        resize(&mut rt, (1280., 800.));
+        assert!(rt.find("watch").is_none());
+        assert_eq!(rt.state.playback.state.selected, state.selected);
+    }
+
+    #[test]
+    fn phone_watch_and_back_move_the_picture_and_keep_the_channel() {
+        let (mut rt, _dir) = phone();
+        let entered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = std::rc::Rc::clone(&entered);
+        rt.state.on_picture_in_picture(move || flag.set(true));
+        let state = snapshot(&rt, false);
+        click(&mut rt, "card-1");
+        publish(&mut rt, &state);
+        rt.settle_all();
+        assert!(rt.find("watch").is_some());
+        assert!(rt.find("board").is_none());
+        let layout = rt.state.layout;
+        assert_eq!(layout.insets.top, 32.);
+        assert_eq!(layout.m.dock, layout.pocket().unwrap().watch.unwrap().stage);
+        click(&mut rt, "player-Picture in picture");
+        assert!(entered.get());
+        key(&mut rt, Key::Escape);
+        rt.settle_all();
+        assert!(rt.find("board").is_some());
+        assert_ne!(rt.state.layout.m.dock, layout.m.dock);
+        click(&mut rt, "player-info");
+        rt.settle_all();
+        assert!(rt.find("watch").is_some());
+        click(&mut rt, "watch-guide");
+        rt.settle_all();
+        assert!(rt.find("board").is_some());
+        assert_eq!(rt.state.playback.state.selected, state.selected);
+    }
+
+    #[test]
+    fn phone_search_and_keyboard_follow_the_safe_area_without_a_resize() {
+        let (mut rt, _dir) = phone();
+        let state = snapshot(&rt, false);
+        rt.state.show_watch();
+        publish(&mut rt, &state);
+        rt.settle_all();
+        click(&mut rt, "watch-search");
+        rt.set_keyboard_inset(340.);
+        rt.frame(0.);
+        rt.settle_all();
+        let l = rt.state.layout;
+        assert!((l.px(l.m.safe[3]) - (915. - 340. - 32.)).abs() < 0.1);
+        assert!(rt.find("watch").is_none());
+        assert_ne!(
+            rt.state.search.flow.state().view(),
+            sparrow_tv_guide::search::SearchView::Closed
+        );
+        rt.set_keyboard_inset(0.);
+        rt.frame(0.);
+        rt.settle_all();
+        assert_eq!(rt.state.layout.insets.ime, 0.);
+    }
+
+    #[test]
+    fn handheld_drag_has_slop_then_coasts_without_tuning() {
+        use rune::TouchPhase::{Ended, Moved, Started};
+        let (mut rt, _dir) = phone();
+        let (x, y) = rt.find("card-3").unwrap();
+        rt.touch(1, Started, x, y, 0.);
+        rt.touch(1, Moved, x, y - 3., 0.01);
+        rt.frame(0.01);
+        assert_eq!(rt.state.screen.scroll_offset(), 0.);
+        for i in 1..=5 {
+            rt.touch(1, Moved, x, y - 20. * i as f32, 0.01 + i as f64 * 0.016);
+            rt.frame(0.016);
+        }
+        rt.touch(1, Ended, x, y - 100., 0.10);
+        let offset = rt.state.screen.scroll_offset();
+        assert!(offset > 0.);
+        rt.frame(0.04);
+        rt.frame(0.016);
+        assert!(rt.state.screen.scroll_offset() > offset);
+        assert_eq!(rt.state.playback.tune_revision, 0);
+    }
+
+    #[test]
+    fn phone_fullscreen_taps_toggle_controls_and_notify_the_window() {
+        let (mut rt, _dir) = phone();
+        let immersive = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = std::rc::Rc::clone(&immersive);
+        rt.state.on_immersive(move |full| flag.set(full));
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        assert!(immersive.get());
+        let visible = rt.state.playback.visible;
+        click(&mut rt, "player-fullscreen");
+        assert_ne!(rt.state.playback.visible, visible);
+        rt.frame(0.7);
+        click(&mut rt, "player-fullscreen");
+        assert_eq!(rt.state.playback.visible, visible);
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        assert!(!immersive.get());
+    }
+
     #[test]
     fn player_menu_survives_resizing_within_a_profile() {
         use playback_ui::{Control, PlayerMenu};
@@ -1260,4 +1394,34 @@ fn television_relaunch_uses_the_new_activity_and_keeps_tv_geometry() {
         assert_eq!(rt.state.playback.tune_revision, 1);
         assert_eq!(catalog.diagnostics().1, 1);
     }
+}
+
+#[test]
+fn handheld_keyboard_keeps_secure_fields_in_the_visible_window() {
+    fn keyboard(rt: &mut Runtime<Guide>, height: f32, ime: f32) {
+        assert!(rt.state.source.editor.is_some(), "before IME");
+        rt.set_keyboard_inset(ime);
+        rt.frame(0.);
+        rt.settle_all();
+        assert!(rt.state.source.editor.is_some(), "after IME");
+        let (_, y) = rt.find("source-editor").unwrap();
+        assert!((24. ..height - ime).contains(&y), "editor at {y}");
+        assert!(rt.state.source.editor.as_ref().unwrap().1.is_secure());
+    }
+    let (mut setup, _setup_dir) = fresh();
+    setup.state.form = FormFactor::Handheld;
+    setup.set_safe_area([24., 0., 20., 0.]);
+    resize(&mut setup, (915., 412.));
+    click_target(&mut setup, "setup-Field");
+    keyboard(&mut setup, 412., 235.);
+    let (mut rt, _dir) = player::phone();
+    rt.update(|s, _| s.open_sources());
+    rt.frame(0.);
+    rt.settle_all();
+    rt.update(|s, tx| {
+        s.source.sheet.as_mut().unwrap().focus = source_flow::SourceFocus::M3u;
+        s.source_edit(sparrow_tv_guide::setup::SetupField::M3u, tx);
+    });
+    rt.frame(0.);
+    keyboard(&mut rt, 915., 350.);
 }

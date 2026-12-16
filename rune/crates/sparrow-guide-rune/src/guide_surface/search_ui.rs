@@ -133,6 +133,7 @@ impl Guide {
             SearchEffect::Tune(tune) => {
                 if Some(tune.generation) == self.screen.generation() {
                     self.tune_channel(tune.channel, false);
+                    self.show_watch();
                 }
             }
             other => self.search_effect(other, tx.clock()),

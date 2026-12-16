@@ -73,6 +73,9 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
             }
         });
     let mut rows = l.rect(0., g.row_top, w, h - g.row_top).clip_soft(0.);
+    if s.form == sparrow_guide_session::FormFactor::Handheld {
+        rows = rows.claims_drag_axis(false).on_drag(Guide::drag_board);
+    }
     for i in screen.visible_families(1) {
         let y = i as f32 * g.pitch - screen.scroll_offset();
         let target = focus.filter(|f| f.family() == Some(i));

@@ -20,6 +20,7 @@ pub(crate) use tuning::{Tune, Zap};
 
 #[derive(Default)]
 pub(crate) struct PlaybackUi {
+    pub enter_pip: Option<Box<dyn Fn()>>,
     pub ambient: crate::guide_view::ambient::Ambient,
     pub state: TvPlaybackSnapshot,
     subject: Option<PlaybackSubject>,
@@ -51,6 +52,7 @@ pub(crate) struct SubjectResult {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Control {
+    PictureInPicture,
     Transport,
     Restart,
     More,
@@ -74,7 +76,7 @@ pub(crate) struct PlaybackSubject {
     id: ChannelId,
     pub title: String,
     pub family: ChannelFamily,
-    schedule: Option<Page<ProgrammeSummary>>,
+    pub schedule: Option<Page<ProgrammeSummary>>,
     pub reel: [Option<(u32, String)>; 2],
 }
 
@@ -221,6 +223,9 @@ impl PlaybackUi {
     pub fn more_actions(&self) -> Vec<Control> {
         let mut actions = vec![Control::Fullscreen];
         if matches!(self.stage(), Stage::Playing | Stage::Paused) {
+            if self.enter_pip.is_some() {
+                actions.push(Control::PictureInPicture);
+            }
             actions.push(Control::Mute);
             if self.selected_audio_track().is_some() {
                 actions.push(Control::AudioTrack);
@@ -305,6 +310,17 @@ impl PlaybackUi {
             self.arm(clock);
         }
     }
+    pub(crate) fn tap_picture(&mut self, clock: f64) {
+        if !self.dial && self.visible && self.menu.is_none() && self.stage() == Stage::Playing {
+            self.visible = false;
+            self.control = None;
+            self.idle = None;
+        } else {
+            self.menu = None;
+            self.reveal(clock);
+        }
+    }
+
     pub fn reveal(&mut self, clock: f64) {
         self.visible = true;
         self.dial = false;
@@ -334,7 +350,8 @@ impl Guide {
             self.playback.reveal(clock);
         }
     }
-    pub(crate) fn toggle_fullscreen(&self) -> bool {
+    pub(crate) fn toggle_fullscreen(&mut self) -> bool {
+        self.pocket.turned = false;
         self.playback.state.selected.is_some()
             && self.send_playback(if self.fullscreen() {
                 Command::ExitFullscreen
@@ -645,7 +662,9 @@ impl Guide {
             let Some(menu) = p.menu.take() else {
                 return self.toggle_fullscreen();
             };
-            if menu.control() != Control::More {
+            if (p.fullscreen() || self.form != sparrow_guide_session::FormFactor::Handheld)
+                && menu.control() != Control::More
+            {
                 p.menu = Some(PlayerMenu::More(menu.control()));
             }
         } else if let Some(menu) = p.menu {
@@ -745,6 +764,12 @@ impl Guide {
     pub(crate) fn activate_player(&mut self, c: Control, tx: &mut Tx) {
         let p = &mut self.playback;
         match c {
+            Control::PictureInPicture => {
+                p.menu = None;
+                if let Some(enter) = &p.enter_pip {
+                    enter();
+                }
+            }
             Control::Transport => {
                 self.toggle_pause();
             }

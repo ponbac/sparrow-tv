@@ -82,6 +82,11 @@ pub(super) fn render(s: &Guide, setup: &Setup, still: bool) -> El {
         _ => (0., 640.),
     };
     let lift = (bottom + 24. - l.height).max(0.);
+    let lift = if l.insets.ime > 0. && s.source.editor.is_some() {
+        lift.min(298.)
+    } else {
+        lift
+    };
     // Keep progress below the top edge when the error line needs extra space.
     let progress_shift = (lift - 57.).max(0.);
     let mut page = l

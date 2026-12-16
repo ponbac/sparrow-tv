@@ -105,6 +105,32 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
+    if s.form == sparrow_guide_session::FormFactor::Handheld {
+        let [top, right, bottom, left] = cx.safe_area();
+        let insets = sparrow_guide_session::Insets {
+            top,
+            right,
+            bottom,
+            left,
+            ime: cx.keyboard_inset(),
+        };
+        let size = cx.window_size();
+        // Keep the placement slot mounted so IME changes never move the
+        // focused editor to a different position in the element tree.
+        let mut placement = rune::el().absolute(0., 0.);
+        if l.insets != insets
+            || l.pocket()
+                .is_some_and(|p| p.mode != s.pocket_mode(l.profile))
+        {
+            placement = placement.child(rune::el().key("pocket-placement").on_mount(
+                move |s: &mut Guide, tx| {
+                    s.layout.geometry.insets = insets;
+                    s.resize(size, tx);
+                },
+            ));
+        }
+        root = root.child(placement);
+    }
     if let Some(setup) = &s.setup {
         return root.child(setup::render(s, setup, still));
     }
@@ -115,6 +141,11 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     }
     if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light() {
         root = s.playback.ambient.paint(root, l, s.playback.stage());
+    }
+    if l.pocket()
+        .is_some_and(|p| p.mode == layout::PocketMode::Watch)
+    {
+        return playback::render(root, s);
     }
     let g = l.region(l.m.guide);
     let mut content = rune::el().w_full().h_full();

@@ -1,6 +1,10 @@
-use super::Guide;
+use super::{Guide, playback_ui::Stage};
+use crate::guide_view::layout::{PocketClass, PocketMode, Profile};
+use sparrow_guide_session::FormFactor;
+
 use chrono::{DateTime, Local, Utc};
 use rune::Tx;
+use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
     guide_screen::{LaneFocus, ScreenFocus, ScreenKey},
     now_focus::Direction,
@@ -57,5 +61,134 @@ impl Guide {
             return true;
         }
         false
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pocket {
+    watch: bool,
+    fling: Option<(f64, f32)>,
+    pub(super) turned: bool,
+    pub(super) immersive: Option<Box<dyn Fn(bool)>>,
+}
+
+impl Guide {
+    pub fn on_immersive(&mut self, apply: impl Fn(bool) + 'static) {
+        self.pocket.immersive = Some(Box::new(apply));
+    }
+
+    pub fn on_picture_in_picture(&mut self, enter: impl Fn() + 'static) {
+        self.playback.enter_pip = Some(Box::new(enter));
+    }
+
+    pub(crate) fn portrait(&self, profile: Profile) -> bool {
+        self.form == FormFactor::Handheld
+            && matches!(profile, Profile::Pocket(PocketClass::Portrait, _))
+    }
+
+    pub(crate) fn press_pocket_picture(&mut self) {
+        if self.portrait(self.layout.profile)
+            && self.pocket_mode(self.layout.profile) == PocketMode::Guide
+        {
+            self.show_watch();
+        } else {
+            self.toggle_fullscreen();
+        }
+    }
+
+    pub(crate) fn show_watch(&mut self) {
+        if self.portrait(self.layout.profile) {
+            self.pocket.watch = true;
+            self.hour_focus = None;
+        }
+    }
+
+    pub(crate) fn leave_watch(&mut self) {
+        self.pocket.watch = false;
+        self.playback.menu = None;
+        self.screen
+            .restore_playback_focus(self.marker.as_ref().map(|m| &m.channel), false);
+    }
+
+    fn covered(&self) -> bool {
+        self.setup.is_some()
+            || self.source.sheet.is_some()
+            || self.screen.group_chooser().is_some()
+            || self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed
+    }
+
+    pub(crate) fn pocket_mode(&self, profile: Profile) -> PocketMode {
+        if self.pocket.watch
+            && self.portrait(profile)
+            && self.playback.state.selected.is_some()
+            && !self.covered()
+        {
+            PocketMode::Watch
+        } else {
+            PocketMode::Guide
+        }
+    }
+
+    pub(super) fn turn(&mut self, profile: Profile, height: f32) {
+        if let Some(command) = self.turn_command(profile, height) {
+            self.pocket.turned = matches!(command, Command::Fullscreen);
+            if !self.send_playback(command) {
+                self.pocket.turned = false;
+            }
+        }
+    }
+
+    pub(super) fn turn_command(&self, profile: Profile, height: f32) -> Option<Command> {
+        // A tiny landscape window is PiP, not a sideways phone.
+        if self.pocket_mode(self.layout.profile) == PocketMode::Watch
+            && matches!(profile, Profile::Pocket(PocketClass::ShortLandscape, _))
+            && height >= 320.
+            && self.playback.stage() == Stage::Playing
+            && !self.fullscreen()
+        {
+            Some(Command::Fullscreen)
+        } else if self.pocket.turned && self.portrait(profile) {
+            Some(Command::ExitFullscreen)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn drag_board(&mut self, drag: &mut rune::Drag, tx: &mut Tx) {
+        use rune::Phase;
+        self.pocket.fling = None;
+        match drag.phase {
+            Phase::Down => {}
+            Phase::Move => {
+                self.wheel(drag.dy - drag.data, tx);
+                drag.data = drag.dy;
+            }
+            Phase::Up if self.form == FormFactor::Handheld && drag.touch() && !drag.cancelled() => {
+                let speed = drag.velocity()[1];
+                if speed.abs() > 50. {
+                    self.pocket.fling = Some((tx.clock(), speed));
+                    tx.wake_at(tx.clock());
+                }
+            }
+            Phase::Up => {}
+        }
+    }
+
+    pub(super) fn poll_fling(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let Some((last, speed)) = self.pocket.fling.take() else {
+            return false;
+        };
+        if self.pocket_mode(self.layout.profile) == PocketMode::Watch || self.covered() {
+            return false;
+        }
+        let dt = (clock - last) as f32;
+        // Integrate exponential decay independently of the display refresh rate.
+        let next = speed * (-5. * dt).exp();
+        let moved = dt > 0. && self.wheel((speed - next) / 5., tx);
+        if (moved || dt <= 0.) && next.abs() > 12. {
+            self.pocket.fling = Some((clock, next));
+            tx.wake_at(clock + 1. / 120.);
+        }
+        moved
     }
 }

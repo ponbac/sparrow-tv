@@ -8,12 +8,24 @@ pub(super) fn render(root: El, s: &Guide, station: &Station) -> El {
         .on_pointer_move_local(|s: &mut Guide, event, tx| {
             s.layout.focus_visible = false;
             tx.set_cursor(None);
+            if s.form == sparrow_guide_session::FormFactor::Handheld {
+                return;
+            }
             s.playback.pointer_move([event.x, event.y], tx.clock());
         })
         .on_press(|s: &mut Guide, tx: &mut rune::Tx| {
-            s.playback.menu = None;
-            s.playback.reveal(tx.clock());
+            if s.form == sparrow_guide_session::FormFactor::Handheld {
+                s.playback.tap_picture(tx.clock());
+            } else {
+                s.playback.menu = None;
+                s.playback.reveal(tx.clock());
+            }
         });
+    if s.form == sparrow_guide_session::FormFactor::Handheld {
+        layer = layer.on_double_press(|s: &mut Guide| {
+            s.toggle_fullscreen();
+        });
+    }
     if p.visible {
         let (w, h) = s.picture.size();
         let aspect = if h == 0 {

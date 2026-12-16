@@ -75,6 +75,11 @@ impl Guide {
         if let Some(notify) = &self.host.install_prompt {
             notify(self.activation.is_some() && self.setup.is_none() && !self.fullscreen());
         }
+        if self.fullscreen() != was_fullscreen
+            && let Some(apply) = &self.pocket.immersive
+        {
+            apply(self.fullscreen());
+        }
         if self.form != sparrow_guide_session::FormFactor::Desktop {
             return;
         }
