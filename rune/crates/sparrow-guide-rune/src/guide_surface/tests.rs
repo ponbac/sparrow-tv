@@ -533,7 +533,11 @@ mod player {
     fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
         let (mut rt, _dir) = open();
         let state = snapshot(&rt, false);
-        rt.state.picture.replace(1, 1, vec![255, 0, 0, 255]);
+        rt.state
+            .picture
+            .as_ref()
+            .unwrap()
+            .replace(1, 1, vec![255, 0, 0, 255]);
         publish(&mut rt, &state);
         while rt.state.playback.shown_subject().is_none() {
             let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -544,7 +548,11 @@ mod player {
         assert!(rt.find("picture").is_some());
         rt.frame(1. / 60.);
         let commits = rt.present_view_commits();
-        rt.state.picture.replace(1, 1, vec![0, 0, 255, 255]);
+        rt.state
+            .picture
+            .as_ref()
+            .unwrap()
+            .replace(1, 1, vec![0, 0, 255, 255]);
         rt.frame(1. / 60.);
         assert_eq!(rt.present_view_commits(), commits);
     }
@@ -1551,13 +1559,8 @@ fn television_relaunch_uses_the_new_activity_and_keeps_tv_geometry() {
     for id in 2..=4 {
         catalog.host_destroyed(id - 1, true);
         catalog.set_active(id, true);
-        let mut guide = Guide::for_host(
-            Arc::clone(&catalog),
-            Pixels::new(),
-            SIZE,
-            id,
-            FormFactor::Television,
-        );
+        let mut guide =
+            Guide::for_host(Arc::clone(&catalog), None, SIZE, id, FormFactor::Television);
         guide.prepare_snapshot().unwrap();
         let mut rt = guide.app().headless_runtime((960., 540.), Env::default());
         rt.frame(0.);
@@ -1607,7 +1610,7 @@ fn television() -> (Runtime<Guide>, tempfile::TempDir) {
     let (first, dir) = seeded(None);
     let catalog = Arc::clone(&first.catalog);
     drop(first);
-    let mut guide = Guide::for_host(catalog, Pixels::new(), SIZE, HOST, FormFactor::Television);
+    let mut guide = Guide::for_host(catalog, None, SIZE, HOST, FormFactor::Television);
     guide.prepare_snapshot().unwrap();
     let mut rt = guide.app().headless_runtime(SIZE, Env::default());
     rt.frame(0.);

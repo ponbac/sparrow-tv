@@ -78,8 +78,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
             if full { 0.36 } else { 0.3 },
             Easing::EASE_OUT,
         ));
-    let android = s.form != sparrow_guide_session::FormFactor::Desktop;
-    let retained = android
+    let retained = s.picture.is_none()
         && p.state.first_picture.is_some()
         && p.state.pending_zap.is_none()
         && matches!(
@@ -101,8 +100,8 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
         );
     } else if retained || matches!(p.stage(), Stage::Playing | Stage::Paused) {
         picture = picture.fill(Color::BLACK);
-        picture = if s.form == sparrow_guide_session::FormFactor::Desktop {
-            picture.pixels_fit(&s.picture, SurfaceFit::Fit)
+        picture = if let Some(decoded) = &s.picture {
+            picture.pixels_fit(decoded, SurfaceFit::Fit)
         } else if let Some((still, _)) = &p.flight
             && !reduced_motion
         {

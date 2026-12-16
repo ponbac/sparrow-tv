@@ -27,7 +27,7 @@ pub(super) fn render(root: El, s: &Guide, station: &Station) -> El {
         });
     }
     if p.visible {
-        let (w, h) = s.picture.size();
+        let (w, h) = s.picture.as_ref().map_or((0, 0), Pixels::size);
         let aspect = if h == 0 {
             16. / 9.
         } else {

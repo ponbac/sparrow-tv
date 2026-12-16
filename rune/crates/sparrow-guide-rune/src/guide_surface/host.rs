@@ -76,7 +76,10 @@ impl Guide {
             self.update_command(UpdateCommand::Check { manual: false });
         }
         if let Some(notify) = &self.host.install_prompt {
-            let eligible = self.activation.is_some() && self.setup.is_none() && !self.fullscreen();
+            let watch = self.pocket_mode(self.layout.profile)
+                == crate::guide_view::layout::PocketMode::Watch;
+            let eligible =
+                self.activation.is_some() && self.setup.is_none() && !self.fullscreen() && !watch;
             if self.host.last_eligible != Some(eligible) {
                 self.host.last_eligible = Some(eligible);
                 notify(eligible);

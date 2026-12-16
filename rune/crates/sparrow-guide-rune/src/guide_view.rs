@@ -150,7 +150,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     if l.pocket()
         .is_some_and(|p| p.mode == layout::PocketMode::Watch)
     {
-        return playback::render(root, s);
+        return playback::render(root, s, cx.is_reduced_motion());
     }
     let g = l.region(l.m.guide);
     let mut content = rune::el().w_full().h_full();

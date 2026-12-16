@@ -61,7 +61,8 @@ pub struct Guide {
 
     pub(crate) hover: Option<NowFocus>,
     pub(crate) icons: ChannelIcons,
-    pub(crate) picture: Pixels,
+    /// The decoded picture, or `None` when the host shows video on its own surface below the Guide.
+    pub(crate) picture: Option<Pixels>,
     pub(crate) playback: playback_ui::PlaybackUi,
     pub(crate) marker: Option<PlayingMarker>,
     catalog: Arc<Catalog>,
@@ -158,12 +159,12 @@ impl std::fmt::Debug for Guide {
 
 impl Guide {
     pub fn new(catalog: Arc<Catalog>, picture: Pixels, size: (f32, f32)) -> Self {
-        Self::for_host(catalog, picture, size, HOST, FormFactor::Desktop)
+        Self::for_host(catalog, Some(picture), size, HOST, FormFactor::Desktop)
     }
 
     pub fn for_host(
         catalog: Arc<Catalog>,
-        picture: Pixels,
+        picture: Option<Pixels>,
         size: (f32, f32),
         host_id: u64,
         form: FormFactor,
