@@ -44,7 +44,7 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
                 s.playback.leave_island(tx.clock());
             }
         })
-        .on_press(|s: &mut Guide, tx: &mut Tx| s.playback.reveal(tx.clock()));
+        .on_backdrop_press(|s: &mut Guide, tx: &mut Tx| s.playback.reveal(tx.clock()));
     if stacked {
         for i in 0..2 {
             panel = panel.child(
@@ -418,7 +418,7 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
         .instant_changes()
         .transition(Transition::identity())
         .transition_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press(|s: &mut Guide, tx: &mut Tx| {
+        .on_backdrop_press(|s: &mut Guide, tx: &mut Tx| {
             s.playback.menu = None;
             s.playback.reveal(tx.clock());
         })

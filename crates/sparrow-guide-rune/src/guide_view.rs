@@ -112,7 +112,19 @@ fn stage(key: &'static str) -> El {
         .animated_changes()
 }
 
+/// A press on a backdrop, scrim or panel behind the controls. It keeps the arrow,
+/// since [`view`] gives everything else that takes a press the hand.
+pub(crate) trait Backdrop {
+    fn on_backdrop_press<M>(self, handler: impl rune::IntoPressHandler<M>) -> Self;
+}
+impl Backdrop for El {
+    fn on_backdrop_press<M>(self, handler: impl rune::IntoPressHandler<M>) -> Self {
+        self.cursor(rune::Cursor::Default).on_press(handler)
+    }
+}
+
 pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
+    cx.press_cursor(rune::Cursor::Pointer);
     let l = s.layout;
     let searching = s.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
     let calm = s.source.sheet.is_some()

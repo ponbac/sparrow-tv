@@ -91,7 +91,7 @@ pub(super) fn lock(l: Layout, p: &PlaybackUi) -> Option<El> {
     Some(
         l.rect(x, y, w, h)
             .key("dock-lock")
-            .radius(l.px(8.))
+            .radius(l.px(picture_radius(l)))
             .fill(Color::srgb(INK))
             .shadow(0., l.px(44.), Color::srgb(ACCENT).alpha(0.43))
             .sequence(Sequence::new(GLOW)),

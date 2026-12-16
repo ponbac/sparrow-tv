@@ -164,6 +164,7 @@ pub(super) fn render(s: &Guide, setup: &Setup, still: bool, keyboard: f32) -> El
             let mut input = l
                 .rect(x, 298., width, 96.)
                 .key("setup-Field")
+                .cursor(rune::Cursor::Text)
                 .radius(l.px(12.))
                 .fill(Color::srgb(CELL))
                 .border(

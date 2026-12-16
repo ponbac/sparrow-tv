@@ -721,6 +721,47 @@ mod player {
         assert!(rt.find("picture").is_none());
     }
     #[test]
+    fn the_pointer_shows_a_hand_over_what_takes_a_click_and_an_arrow_over_backdrops() {
+        use rune::Cursor::{Default as Arrow, Pointer as Hand, Text};
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        rt.settle_all();
+        let cursor = |rt: &mut Runtime<Guide>, (x, y): (f32, f32)| {
+            rt.pointer_move(x, y);
+            rt.frame(0.);
+            rt.cursor()
+        };
+        let rect = |rt: &Runtime<Guide>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+        for target in ["card-1", "lane-3", "player-dock"] {
+            let at = rt.find(target).unwrap();
+            assert_eq!(cursor(&mut rt, at), Hand, "{target}");
+        }
+        key(&mut rt, Key::Text("/".into()));
+        rt.settle_all();
+        // The field's padding, left of the editor, reads as text too.
+        let [x, y, _, h] = rect(&rt, "search-input");
+        assert_eq!(cursor(&mut rt, (x - 6., y + h / 2.)), Text);
+        let [x, y, w, _] = rect(&rt, "search-overlay");
+        assert_eq!(cursor(&mut rt, (x + w / 2., y + 300.)), Arrow);
+        key(&mut rt, Key::Escape);
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        rt.settle_all();
+        let at = rt.find("player-fullscreen").unwrap();
+        assert_eq!(cursor(&mut rt, at), Arrow);
+        let [x, y, w, _] = rect(&rt, "player-island");
+        assert_eq!(cursor(&mut rt, (x + w / 2., y + 6.)), Arrow);
+        let at = rt.find("player-Pause").unwrap();
+        assert_eq!(cursor(&mut rt, at), Hand);
+    }
+    #[test]
     fn reentry_and_small_motion_restart_cursor_timeout_without_revealing_the_island() {
         let (mut rt, _dir) = open();
         let mut state = snapshot(&rt, true);
