@@ -49,7 +49,7 @@ public final class ShieldActivity extends Activity {
         FrameLayout root = new FrameLayout(this) {
             @Override
             public boolean dispatchKeyEventPreIme(KeyEvent event) {
-                if (isTelevision && Build.VERSION.SDK_INT < 30
+                if (isTelevision && Build.VERSION.SDK_INT < 33
                         && event.getKeyCode() == KeyEvent.KEYCODE_BACK && guide.onCheckIsTextEditor()) {
                     if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
                         guideBack();
@@ -97,10 +97,10 @@ public final class ShieldActivity extends Activity {
                 root.removeView(cover);
                 return kotlin.Unit.INSTANCE;
             });
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (Build.VERSION.SDK_INT >= 33) {
                 root.setOnApplyWindowInsetsListener((view, insets) -> {
                     boolean visible = insets.isVisible(WindowInsets.Type.ime());
-                    // Back may be consumed by the IME without reaching the Activity.
+                    // The IME takes Back through its own callback here, so no key event arrives.
                     if (imeVisible && !visible && guide.onCheckIsTextEditor()) {
                         guideBack();
                     }
