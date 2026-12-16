@@ -14,6 +14,8 @@ import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.widget.FrameLayout;
 import dev.rune.RuneView;
 
@@ -50,7 +52,7 @@ public final class ShieldActivity extends Activity {
                 if (isTelevision && Build.VERSION.SDK_INT < 30
                         && event.getKeyCode() == KeyEvent.KEYCODE_BACK && guide.onCheckIsTextEditor()) {
                     if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-                        guide.handleBack();
+                        guideBack();
                     }
                     return true;
                 }
@@ -100,7 +102,7 @@ public final class ShieldActivity extends Activity {
                     boolean visible = insets.isVisible(WindowInsets.Type.ime());
                     // Back may be consumed by the IME without reaching the Activity.
                     if (imeVisible && !visible && guide.onCheckIsTextEditor()) {
-                        guide.handleBack();
+                        guideBack();
                     }
                     imeVisible = visible;
                     return insets;
@@ -206,9 +208,18 @@ public final class ShieldActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    /** Rune gives Back to the keyboard while a word is being composed, so commit the word first. */
+    private boolean guideBack() {
+        InputConnection input = guide.onCreateInputConnection(new EditorInfo());
+        if (input != null) {
+            input.finishComposingText();
+        }
+        return guide.handleBack();
+    }
+
     @Override
     public void onBackPressed() {
-        if (!guide.handleBack() && !playback.enterPictureInPictureOnBack()) {
+        if (!guideBack() && !playback.enterPictureInPictureOnBack()) {
             finish();
         }
     }
