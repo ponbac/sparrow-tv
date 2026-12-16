@@ -9,35 +9,23 @@ use tokio::{
     sync::Semaphore,
     task::{AbortHandle, spawn_blocking},
 };
-pub fn limits(form_factor: FormFactor) -> (CacheLimits, u64, u64) {
+pub fn limits(form_factor: FormFactor) -> CacheLimits {
     match form_factor {
-        FormFactor::Desktop => (
-            CacheLimits {
-                max_bytes: 128 << 20,
-                max_entries: 512,
-                max_desired: 128,
-            },
-            14,
-            30,
-        ),
-        FormFactor::Handheld => (
-            CacheLimits {
-                max_bytes: 64 << 20,
-                max_entries: 256,
-                max_desired: 96,
-            },
-            6,
-            16,
-        ),
-        FormFactor::Television => (
-            CacheLimits {
-                max_bytes: 32 << 20,
-                max_entries: 160,
-                max_desired: 64,
-            },
-            4,
-            12,
-        ),
+        FormFactor::Desktop => CacheLimits {
+            max_bytes: 128 << 20,
+            max_entries: 512,
+            max_desired: 128,
+        },
+        FormFactor::Handheld => CacheLimits {
+            max_bytes: 64 << 20,
+            max_entries: 256,
+            max_desired: 96,
+        },
+        FormFactor::Television => CacheLimits {
+            max_bytes: 32 << 20,
+            max_entries: 160,
+            max_desired: 64,
+        },
     }
 }
 pub struct AbortOnDrop(pub AbortHandle);

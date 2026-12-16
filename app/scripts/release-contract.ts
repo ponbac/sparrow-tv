@@ -437,7 +437,6 @@ async function staticCheck(): Promise<void> {
 
   for (const lockPath of [
     "Cargo.lock",
-    "rune/Cargo.lock",
     "app/bun.lockb",
     "mise.lock",
     "app/src-shield/android/buildscript-gradle.lockfile",
@@ -456,21 +455,14 @@ async function staticCheck(): Promise<void> {
     join(REPOSITORY_ROOT, "rust-toolchain.toml"),
     "utf8",
   );
-  const runeToolchain = await readFile(
-    join(REPOSITORY_ROOT, "rune/rust-toolchain.toml"),
-    "utf8",
-  );
-  if (!/^channel = "\d+\.\d+\.\d+"$/mu.test(runeToolchain)) {
-    throw new ContractFailure("the Rune Rust toolchain must pin an exact version");
-  }
   const androidTargets = [
     '"aarch64-linux-android"',
     '"armv7-linux-androideabi"',
     '"x86_64-linux-android"',
   ];
   if (
-    !rustToolchain.includes('channel = "1.98.0"') ||
-    androidTargets.some((target) => !runeToolchain.includes(target))
+    !rustToolchain.includes('channel = "1.99.1"') ||
+    androidTargets.some((target) => !rustToolchain.includes(target))
   ) {
     throw new ContractFailure("the Rust release toolchain is not fully pinned");
   }

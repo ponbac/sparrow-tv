@@ -46,7 +46,7 @@ fn loading_status(screen: &GuideScreen) -> String {
 pub(super) fn loading(s: &Guide, l: Layout) -> El {
     static LOGO: LazyLock<Pixels> = LazyLock::new(|| {
         let Some((w, h, rgba)) = rune::image::png_rgba_bytes(include_bytes!(
-            "../../../../../crates/sparrow-guide-session/assets/brand/drawable-nodpi/zippa.png"
+            "../../../sparrow-guide-session/assets/brand/drawable-nodpi/zippa.png"
         )) else {
             return Pixels::new();
         };

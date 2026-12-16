@@ -2,7 +2,7 @@
 //! operations, Channel targets, layout bounds and visibility.
 //!
 //! The owner holds the selected Channel, transport generation, timers and
-//! recovery budget. The GPUI view renders its snapshots and supplies measured
+//! recovery budget. The Guide renders its snapshots and supplies measured
 //! bounds; on Android, Kotlin applies player and surface changes on the UI
 //! thread. The tests here control time and fake the host, so a change to the
 //! Android host also needs a check with a real Media3 stream.
@@ -136,9 +136,6 @@ pub enum TvPlaybackCommand {
         started: bool,
         applied: oneshot::Sender<Result<(), TvPlaybackFailure>>,
     },
-    HostStarted(TvHostId),
-    HostStopped(TvHostId),
-    HostFinished(TvHostId),
     HostDestroyed {
         host: TvHostId,
         finishing: bool,
@@ -287,7 +284,6 @@ pub struct TvPlaybackSnapshot {
     pub audio: Option<TvPlaybackAudio>,
     pub transport_token: Option<TvTransportToken>,
     pub status: Option<AndroidPlaybackStatus>,
-    pub visible_host: Option<TvHostId>,
     pub still_handoff: Option<TvStillHandoff>,
     pub recovery_frame: Option<Arc<TvRecoveryFrame>>,
     pub recovery_attempts: u8,
@@ -307,7 +303,6 @@ impl Default for TvPlaybackSnapshot {
             audio: None,
             transport_token: None,
             status: None,
-            visible_host: None,
             recovery_frame: None,
             still_handoff: None,
             recovery_attempts: 0,

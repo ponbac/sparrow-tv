@@ -6,9 +6,8 @@ Verify launcher icons at launcher size with circle, rounded-square, and themed m
 
 Set `ANDROID_HOME` and install the [pinned SDK packages](../../../release/toolchain.json).
 Run `just check-shield-host` to check Rust for Android and run the JVM tests.
-The build uses the Rust toolchain and lockfile under `rune/`. Gradle runs
-`cargo metadata --locked` there to locate Rune’s Kotlin sources and MIT licence.
-Even when assembling prebuilt native libraries, allow Cargo to fetch dependencies
+Gradle runs `cargo metadata --locked` at the repository root to locate Rune’s
+Kotlin sources and MIT licence. Even when assembling prebuilt native libraries, allow Cargo to fetch dependencies
 on the first run. The Guide requires Vulkan.
 
 ## Android TV emulator
@@ -39,7 +38,7 @@ Check that Home and return reattach the picture and that Back followed by
 relaunch reopens the Guide while the catalog process survives. In non-fixture
 builds, check that dumps omit Source locations, Search terms, and Channel names.
 
-Guide rendering lives in [sparrow-guide-rune](../../../rune/crates/sparrow-guide-rune).
+Guide rendering lives in [sparrow-guide-rune](../../../crates/sparrow-guide-rune).
 The Android host and JNI bridge live in [sparrow-shield](../../../crates/sparrow-shield).
 
 ## Local update rehearsal

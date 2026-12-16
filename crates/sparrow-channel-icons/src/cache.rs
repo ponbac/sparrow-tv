@@ -86,7 +86,7 @@ enum DiskRead {
 }
 
 /// Keeps values and desired locations for one view. The host starts and aborts
-/// the tasks, and releases the renderer resources returned by eviction.
+/// the tasks.
 pub struct IconCache<V> {
     limits: CacheLimits,
     desired: Vec<IconKey>,
@@ -124,10 +124,6 @@ impl<V> IconCache<V> {
         self.quiet_until = Some(now + NAVIGATION_QUIET);
     }
 
-    pub fn notification_quiet_until(&self) -> Option<Instant> {
-        self.quiet_until.filter(|_| !self.pending.is_empty())
-    }
-
     /// Returns a wakeup only when navigation is delaying an eligible fetch.
     pub fn deferred_admission(&self, now: Instant) -> Option<Instant> {
         let when = self.quiet_until.filter(|&when| when > now)?;
@@ -137,27 +133,21 @@ impl<V> IconCache<V> {
     }
 
     /// Retires requests while preserving the successful images for a resume.
-    pub fn hide(&mut self) -> Vec<RequestId> {
+    pub fn hide(&mut self) {
         self.quiet_until = None;
-        self.forget_viewport()
+        self.forget_viewport();
     }
 
     /// A new catalog can retry failures, including at unchanged locations.
-    pub fn reset_generation(&mut self) -> Vec<RequestId> {
+    pub fn reset_generation(&mut self) {
         self.failed.clear();
-        self.forget_viewport()
+        self.forget_viewport();
     }
 
-    fn forget_viewport(&mut self) -> Vec<RequestId> {
+    fn forget_viewport(&mut self) {
         self.desired.clear();
-        self.pending
-            .drain()
-            .map(|(_, request)| request)
-            .chain(self.disk_reads.drain().filter_map(|(_, read)| match read {
-                DiskRead::Pending(id) => Some(id),
-                DiskRead::Miss => None,
-            }))
-            .collect()
+        self.pending.clear();
+        self.disk_reads.clear();
     }
 
     /// Accepts viewport order, de-duplicates locations, and returns superseded requests.
@@ -214,10 +204,6 @@ impl<V> IconCache<V> {
         self.ready.get(location).map(|entry| &entry.value)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.ready.is_empty()
-    }
-
     /// Locations eligible for a disk check, in viewport priority order.
     pub fn disk_candidates(&self) -> impl Iterator<Item = Arc<str>> + '_ {
         self.desired
@@ -228,10 +214,6 @@ impl<V> IconCache<V> {
                     && !self.pending.contains_key(*key)
             })
             .map(|key| Arc::clone(&key.0))
-    }
-
-    pub fn note_disk_miss(&mut self, location: Arc<str>) {
-        self.disk_reads.insert(IconKey(location), DiskRead::Miss);
     }
 
     /// Reserve a disk check independently of the HTTP request slots.
@@ -247,13 +229,13 @@ impl<V> IconCache<V> {
         id: RequestId,
         value: Option<((V, usize), bool)>,
         now: Instant,
-    ) -> (bool, Vec<V>) {
+    ) -> bool {
         let Some(key) = self
             .disk_reads
             .iter()
             .find_map(|(key, read)| (*read == DiskRead::Pending(id)).then(|| key.clone()))
         else {
-            return (false, Vec::new());
+            return false;
         };
         match value {
             Some((value, stale)) => {
@@ -262,22 +244,9 @@ impl<V> IconCache<V> {
             }
             None => {
                 self.disk_reads.insert(key, DiskRead::Miss);
-                (false, Vec::new())
+                false
             }
         }
-    }
-
-    pub fn insert_cached(
-        &mut self,
-        location: &str,
-        value: (V, usize),
-        stale: bool,
-        now: Instant,
-    ) -> (bool, Vec<V>) {
-        let Some(key) = self.desired.iter().find(|key| key.0.as_ref() == location) else {
-            return (false, Vec::new());
-        };
-        self.insert(key.clone(), value, stale, now)
     }
 
     pub fn admit(&mut self, now: Instant) -> Vec<IconRequest> {
@@ -309,27 +278,22 @@ impl<V> IconCache<V> {
             && self.failed.get(key).is_none_or(|&expires| expires <= now)
     }
 
-    /// Reports a visible change and any values evicted. Ignore results for
+    /// Reports a visible change. Ignore results for
     /// forgotten requests, even when the same location is visible again.
-    pub fn complete(
-        &mut self,
-        id: RequestId,
-        value: Option<(V, usize)>,
-        now: Instant,
-    ) -> (bool, Vec<V>) {
+    pub fn complete(&mut self, id: RequestId, value: Option<(V, usize)>, now: Instant) -> bool {
         let Some(key) = self
             .pending
             .iter()
             .find_map(|(key, request)| (*request == id).then(|| key.clone()))
         else {
-            return (false, Vec::new());
+            return false;
         };
         self.pending.remove(&key);
         if let Some(value) = value {
             return self.insert(key, value, false, now);
         }
         self.note_failure(key, now);
-        (false, Vec::new())
+        false
     }
 
     fn insert(
@@ -338,11 +302,11 @@ impl<V> IconCache<V> {
         (value, bytes): (V, usize),
         stale: bool,
         now: Instant,
-    ) -> (bool, Vec<V>) {
+    ) -> bool {
         let bytes = bytes.saturating_add(key.0.len());
         if bytes > self.limits.max_bytes || self.limits.max_entries == 0 {
             self.note_failure(key, now);
-            return (false, vec![value]);
+            return false;
         }
         if !stale {
             self.failed.remove(&key);
@@ -356,18 +320,16 @@ impl<V> IconCache<V> {
                 stale,
             },
         );
-        let mut evicted = Vec::new();
         if let Some(old) = old {
             self.bytes -= old.bytes;
-            evicted.push(old.value);
         }
         self.bytes += bytes;
-        evicted.extend(self.evict());
+        self.evict();
         let retained = self.ready.contains_key(&key);
         if !retained {
             self.note_failure(key, now);
         }
-        (retained, evicted)
+        retained
     }
 
     fn note_failure(&mut self, key: IconKey, now: Instant) {
@@ -383,8 +345,7 @@ impl<V> IconCache<V> {
         self.failed.insert(key, now + NEGATIVE_TTL);
     }
 
-    fn evict(&mut self) -> Vec<V> {
-        let mut values = Vec::new();
+    fn evict(&mut self) {
         while self.bytes > self.limits.max_bytes || self.ready.len() > self.limits.max_entries {
             let Some(key) = self
                 .ready
@@ -403,9 +364,7 @@ impl<V> IconCache<V> {
             };
             if let Some(entry) = self.ready.remove(&key) {
                 self.bytes -= entry.bytes;
-                values.push(entry.value);
             }
         }
-        values
     }
 }

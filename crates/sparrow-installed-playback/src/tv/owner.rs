@@ -257,15 +257,6 @@ impl Owner {
                 };
                 applied.send(result).ok();
             }
-            Command::HostStarted(host) => {
-                self.host_started(host).await.ok();
-            }
-            Command::HostStopped(host) => {
-                self.host_stopped(host, false, false).await.ok();
-            }
-            Command::HostFinished(host) => {
-                self.host_stopped(host, true, true).await.ok();
-            }
             Command::HostDestroyed { host, finishing } => {
                 self.host_stopped(host, finishing, true).await.ok();
             }
@@ -412,7 +403,7 @@ impl Owner {
             return false;
         }
         let Some(viewport) = self.current_viewport() else {
-            if self.snapshot.visible_host.is_some() && self.start_by.is_none() {
+            if self.visible_host().is_some() && self.start_by.is_none() {
                 self.start_by = Some(Instant::now() + START_TIMEOUT);
             }
             return false;
@@ -494,7 +485,7 @@ impl Owner {
     }
 
     async fn present(&mut self, viewport: AndroidPlaybackViewport) {
-        let Some(host) = self.snapshot.visible_host else {
+        let Some(host) = self.visible_host() else {
             return;
         };
         let Some(session) = &mut self.session else {
@@ -702,13 +693,16 @@ impl Owner {
         }
     }
 
+    fn visible_host(&self) -> Option<TvHostId> {
+        self.started_hosts.last().copied()
+    }
+
     async fn host_started(&mut self, host: TvHostId) -> Result<(), Failure> {
         if self.started_hosts.contains(&host) {
             return Ok(());
         }
-        let previous = self.snapshot.visible_host;
+        let previous = self.visible_host();
         self.started_hosts.push(host);
-        self.snapshot.visible_host = Some(host);
         self.last_host = Some(host);
         if previous.is_none() {
             if self
@@ -718,7 +712,6 @@ impl Owner {
                 .is_err()
             {
                 self.started_hosts.retain(|id| *id != host);
-                self.snapshot.visible_host = previous;
                 return Err(Failure::PlayerUnavailable);
             }
             if let Some(catalog) = &self.catalog {
@@ -740,11 +733,10 @@ impl Owner {
         finishing: bool,
         destroyed: bool,
     ) -> Result<(), Failure> {
-        let previous = self.snapshot.visible_host;
+        let previous = self.visible_host();
         let owns_session =
             previous == Some(host) || (previous.is_none() && self.last_host == Some(host));
         self.started_hosts.retain(|id| *id != host);
-        self.snapshot.visible_host = self.started_hosts.last().copied();
         if destroyed {
             self.pending_viewports.slots.lock().unwrap().remove(&host);
             self.viewports.remove(&host);
@@ -757,12 +749,12 @@ impl Owner {
             self.cancel_zap();
             self.set_idle();
         }
-        if previous == self.snapshot.visible_host
-            && (self.snapshot.visible_host.is_some() || !self.reported_visible)
+        if previous == self.visible_host()
+            && (self.visible_host().is_some() || !self.reported_visible)
         {
             return Ok(());
         }
-        if let Some(next) = self.snapshot.visible_host {
+        if let Some(next) = self.visible_host() {
             self.last_host = Some(next);
             return self.handoff_picture().await;
         }
@@ -983,7 +975,7 @@ impl Owner {
                 self.cleanup_unconfirmed();
                 return;
             }
-            if self.snapshot.visible_host.is_none() {
+            if self.visible_host().is_none() {
                 self.snapshot.phase = Phase::Paused(TvPauseCause::Visibility);
                 return;
             }
@@ -1219,7 +1211,7 @@ impl Owner {
     }
 
     fn ready_to_resume(&mut self) {
-        self.snapshot.phase = if self.snapshot.visible_host.is_some() {
+        self.snapshot.phase = if self.visible_host().is_some() {
             Phase::Starting
         } else {
             Phase::Paused(TvPauseCause::Visibility)
@@ -1228,14 +1220,12 @@ impl Owner {
 
     fn set_idle(&mut self) {
         let controls = self.snapshot.controls;
-        let visible_host = self.snapshot.visible_host;
         let last_played = self.snapshot.last_played.take();
         self.snapshot = Snapshot {
             controls: super::TvPlaybackControls {
                 fullscreen: false,
                 ..controls
             },
-            visible_host,
             last_played,
             zap_revision: self.snapshot.zap_revision,
             ..Snapshot::default()
@@ -1294,12 +1284,12 @@ impl Owner {
     fn visible_picture_session(&self) -> Option<&Session> {
         let session = self.session.as_ref()?;
         let key = session.picture.as_ref()?;
-        (self.snapshot.visible_host == Some(key.host) && self.same_channel(&session.target))
+        (self.visible_host() == Some(key.host) && self.same_channel(&session.target))
             .then_some(session)
     }
 
     fn current_viewport(&self) -> Option<AndroidPlaybackViewport> {
-        let viewports = self.viewports.get(&self.snapshot.visible_host?)?;
+        let viewports = self.viewports.get(&self.visible_host()?)?;
         if self.snapshot.controls.fullscreen {
             viewports.fullscreen
         } else {

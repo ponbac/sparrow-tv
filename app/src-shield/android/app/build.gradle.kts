@@ -7,10 +7,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val cargoManifest = rootProject.file("../../../rune/Cargo.toml")
+val cargoManifest = rootProject.file("../../../Cargo.toml")
 val cargoMetadata = providers.exec {
     workingDir = cargoManifest.parentFile
-    environment = environment - "RUSTUP_TOOLCHAIN"
     commandLine(
         "cargo", "metadata", "--locked", "--format-version", "1",
         "--filter-platform", "aarch64-linux-android", "--manifest-path", cargoManifest.absolutePath,

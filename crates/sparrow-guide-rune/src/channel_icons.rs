@@ -61,7 +61,7 @@ pub(crate) struct ChannelIcons {
 impl ChannelIcons {
     pub fn new(form: FormFactor) -> Self {
         Self {
-            cache: IconCache::with_limits(channel_icons::limits(form).0),
+            cache: IconCache::with_limits(channel_icons::limits(form)),
             requests: HashMap::new(),
         }
     }
@@ -152,13 +152,12 @@ impl ChannelIcons {
         match result {
             Completion::Network(id, image) => {
                 self.requests.remove(&id);
-                self.cache.complete(id, image.map(IconImage::charged), at).0
+                self.cache.complete(id, image.map(IconImage::charged), at)
             }
             Completion::Disk(id, hit) => {
                 self.requests.remove(&id);
                 self.cache
                     .complete_disk_read(id, hit.map(|(i, stale)| (i.charged(), stale)), at)
-                    .0
             }
         }
     }

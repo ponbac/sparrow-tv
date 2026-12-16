@@ -22,7 +22,7 @@ const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10] as const;
 export const ANDROID_APPLICATION_ID = "xyz.ponbac.sparrow";
 /** The minimum Android API accepted by the release contract. */
 export const ANDROID_MIN_SDK = 26;
-/** The API floor of signed Android releases before the GPUI cutover. */
+/** The API floor of signed Android releases before the API 26 cutover. */
 export const PRE_CUTOVER_ANDROID_MIN_SDK = 24;
 /** The Android API targeted by the release contract. */
 export const ANDROID_TARGET_SDK = 36;

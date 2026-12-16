@@ -122,7 +122,6 @@ struct State {
     playback: Option<Arc<dyn PlaybackHost>>,
     runner: OnceLock<TvPlaybackRunner>,
     publication: watch::Sender<Publication>,
-    group_revision: watch::Sender<u64>,
     next_group_write: AtomicU64,
     searches: BoundedBlocking,
     variant_preferences: watch::Sender<Arc<VariantPreferences>>,
@@ -145,7 +144,6 @@ enum PreferenceWrite {
         completed: oneshot::Sender<bool>,
     },
     Group {
-        sequence: u64,
         change: GuidePreferenceChange,
         completed: oneshot::Sender<bool>,
     },
@@ -248,7 +246,6 @@ impl Catalog {
                 open_state: Mutex::new(OpenState::Uninitialized),
                 playback,
                 runner: OnceLock::new(),
-                group_revision: watch::channel(0).0,
                 next_group_write: AtomicU64::new(0),
                 searches: BoundedBlocking::serial(),
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
@@ -668,10 +665,6 @@ impl Catalog {
         )
     }
 
-    pub fn subscribe_group_writes(&self) -> watch::Receiver<u64> {
-        self.state.group_revision.subscribe()
-    }
-
     pub fn backdrop(&self) -> sparrow_installed_catalog::GuideBackdrop {
         self.state
             .catalog
@@ -702,11 +695,7 @@ impl Catalog {
         let (completed, result) = oneshot::channel();
         worker
             .preference_changes
-            .try_send(PreferenceWrite::Group {
-                sequence,
-                change,
-                completed,
-            })
+            .try_send(PreferenceWrite::Group { change, completed })
             .ok()?;
         Some((sequence, result))
     }
@@ -1051,13 +1040,8 @@ impl State {
                         .is_ok();
                     completed.send(saved).ok();
                 }
-                PreferenceWrite::Group {
-                    sequence,
-                    change,
-                    completed,
-                } => {
+                PreferenceWrite::Group { change, completed } => {
                     let saved = catalog.update_guide_preferences(vec![change]).await.is_ok();
-                    self.group_revision.send_replace(sequence);
                     completed.send(saved).ok();
                 }
                 PreferenceWrite::Variant { change, completed } => {
