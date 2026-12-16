@@ -31,6 +31,7 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
     let mut panel = l
         .rect(x, y, w, h)
         .key("player-island")
+        .instant_changes()
         .fill(Color::srgb(INK).alpha(0.91))
         .clip_rounded(l.px(22.))
         .transition(Transition::opacity())
@@ -200,20 +201,15 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
                 secondary.child(l.text(clock_time(s.now.to_utc()), SAIRA_CLOCK, 26., 32., 600.));
         }
     }
-    let block = col()
-        .w_full()
+    col()
+        .grow(1.)
+        .min_w(0.)
         .gap(l.px(4.))
-        .key(format!("identity-{}", station.identity))
         .child(
             l.text(title, SAIRA_TITLE, if small { 32. } else { 44. }, 50., 700.)
                 .truncate(),
         )
-        .child(secondary);
-    el().grow(1.)
-        .min_w(0.)
-        .h(l.px(86.))
-        .clip_soft(0.)
-        .child(zap::roll(block, p, l.px(86.)))
+        .child(secondary)
 }
 struct Entry<'a> {
     label: &'a str,
@@ -419,6 +415,9 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
     }
     l.rect(0., 0., l.width, l.height)
         .key("player-dismiss")
+        .instant_changes()
+        .transition(Transition::identity())
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(|s: &mut Guide, tx: &mut Tx| {
             s.playback.menu = None;
             s.playback.reveal(tx.clock());

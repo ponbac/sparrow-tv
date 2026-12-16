@@ -90,7 +90,7 @@ public final class ShieldActivity extends Activity {
         CatalogRefreshScheduler.reconcileSchedule(this);
         if (isTelevision) {
             View cover = new View(this);
-            cover.setBackgroundColor(getColor(R.color.guide_ink));
+            cover.setBackgroundResource(R.drawable.opening);
             root.addView(cover);
             guide.setOnFirstFrame(() -> {
                 root.removeView(cover);

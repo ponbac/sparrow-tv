@@ -163,6 +163,40 @@ fn minute_deadline_advances_the_visible_meter() {
     assert!(width(&rt) > before);
 }
 
+/// Rune animates every change a key causes unless the view opts out.
+#[test]
+fn moving_around_the_guide_lands_at_once() {
+    let (mut rt, _dir) = open();
+    rt.frame(1.);
+    rt.frame(1.);
+    let keys = [
+        Key::Down,
+        Key::Right,
+        Key::PageDown,
+        Key::Text("/".into()),
+        Key::Escape,
+        Key::Up,
+    ];
+    for pressed in keys {
+        let name = format!("{pressed:?}");
+        key(&mut rt, pressed);
+        assert!(!rt.animating(), "{name} animates");
+    }
+}
+
+#[test]
+fn choosing_a_group_flies_the_ink_to_its_pill() {
+    let (mut rt, _dir) = open();
+    rt.frame(1.);
+    rt.frame(1.);
+    let left = |rt: &Runtime<Guide>, i| rt.presented(&format!("lane-{i}")).unwrap().0[0];
+    let (all, third) = (left(&rt, 0), left(&rt, 3));
+    click_target(&mut rt, "lane-3");
+    rt.frame(0.1);
+    let ink = rt.presented("ink-3").unwrap().0[0];
+    assert!(all < ink && ink < third, "{all} < {ink} < {third}");
+}
+
 #[test]
 fn idle_board_has_no_animation_or_view_commits_before_the_minute() {
     let (mut rt, _dir) = open();
@@ -451,16 +485,16 @@ mod player {
         assert!(rt.state.catalog.guide_diagnostics().1.sources_open);
         let channel = Key::Media(rune::MediaKey::Next);
         key(&mut rt, channel.clone());
-        assert_eq!(rt.state.playback.roll, None);
+        assert_eq!(rt.state.playback.turn, None);
         key(&mut rt, Key::Escape);
         key(&mut rt, channel.clone());
         assert_eq!(
-            rt.state.playback.roll,
+            rt.state.playback.turn,
             Some(sparrow_core::ChannelDirection::Next)
         );
         rt.repeat_key(KeyEvent::from(channel));
         rt.frame(0.);
-        assert_eq!(rt.state.playback.roll, None);
+        assert_eq!(rt.state.playback.turn, None);
     }
 
     #[test]
@@ -585,6 +619,87 @@ mod player {
             .replace(1, 1, vec![0, 0, 255, 255]);
         rt.frame(1. / 60.);
         assert_eq!(rt.present_view_commits(), commits);
+    }
+
+    #[test]
+    fn the_picture_flies_to_fullscreen_and_back_without_remounting_the_guide() {
+        let (mut rt, _dir) = open();
+        rt.frame(1.);
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        rt.settle_all();
+        rt.frame(1.);
+        let width = |rt: &Runtime<Guide>| rt.presented("picture").unwrap().0[2];
+        let docked = width(&rt);
+        // The player's answer arrives on its own, not inside a key press.
+        for full in [true, false] {
+            state.controls.fullscreen = full;
+            publish(&mut rt, &state);
+            rt.frame(0.1);
+            let between = width(&rt);
+            assert!(
+                docked * 1.05 < between && between < SIZE.0 * 0.98,
+                "{between}"
+            );
+            for _ in 0..30 {
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(width(&rt), if full { SIZE.0 } else { docked });
+        }
+        assert_eq!(rt.presented("card-0").unwrap().1, 1.);
+    }
+
+    #[test]
+    fn the_signal_lands_for_a_new_picture_but_not_on_resume_or_return() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, false);
+        state.phase = Phase::Starting;
+        publish(&mut rt, &state);
+        state.phase = Phase::Playing;
+        state.first_picture = Some(rune::time::now());
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.landing.is_some());
+        rt.frame(1.);
+        for full in [true, false] {
+            state.controls.fullscreen = full;
+            publish(&mut rt, &state);
+            assert!(rt.state.playback.landing.is_none());
+            rt.frame(1.);
+        }
+        state.phase = Phase::Paused(TvPauseCause::User);
+        publish(&mut rt, &state);
+        state.phase = Phase::Starting;
+        publish(&mut rt, &state);
+        assert_eq!(rt.state.playback.stage(), playback_ui::Stage::Paused);
+        rt.frame(0.6);
+        assert_eq!(rt.state.playback.stage(), playback_ui::Stage::Tuning);
+        state.phase = Phase::Playing;
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.landing.is_none());
+    }
+
+    #[test]
+    fn the_number_rolls_only_while_a_channel_step_changes_it() {
+        use sparrow_core::ChannelDirection::Next;
+        let (mut rt, _dir) = television();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        key(&mut rt, Key::Media(rune::MediaKey::Next));
+        assert!(rt.state.playback.roll.is_none());
+        let other = rt.state.screen.families()[1].variants()[0]
+            .channel()
+            .id()
+            .clone();
+        state.pending_zap = Some(TvTuneTarget::new(other, 2));
+        publish(&mut rt, &state);
+        assert_eq!(rt.state.playback.roll.map(|(d, _)| d), Some(Next));
+        state.selected = state.pending_zap.take();
+        publish(&mut rt, &state);
+        rt.frame(0.6);
+        assert!(rt.state.playback.roll.is_none());
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.roll.is_none());
     }
 
     #[test]
@@ -930,7 +1045,7 @@ mod timeline {
     }
 
     #[test]
-    fn keyboard_pan_animates_between_commits_and_enter_tunes() {
+    fn keyboard_pan_lands_at_once_and_enter_tunes() {
         let (mut rt, _dir) = timeline();
         let before = start(&rt);
         for _ in 0..7 {
@@ -940,11 +1055,7 @@ mod timeline {
             }
         }
         assert!(start(&rt) > before);
-        let commits = rt.present_view_commits();
-        let x = rt.presented("programme-0-3").unwrap().0[0];
-        rt.frame(0.05);
-        assert!(rt.presented("programme-0-3").unwrap().0[0] < x);
-        assert_eq!(rt.present_view_commits(), commits);
+        assert!(!rt.animating());
         key(&mut rt, Key::Enter);
         assert_eq!(rt.state.playback.tune_revision, 1);
     }

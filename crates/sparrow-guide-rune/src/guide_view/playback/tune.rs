@@ -24,6 +24,7 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
     let mut field = l
         .rect(0., 0., w, h)
         .key("tuning")
+        .instant_changes()
         .center()
         .transition(Transition::asymmetric(
             Transition::identity(),
@@ -74,5 +75,25 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
                     .truncate()
                     .max_w(l.px(w)),
             ),
+    )
+}
+
+/// The dock glows once when its first picture arrives.
+pub(super) fn lock(l: Layout, p: &PlaybackUi) -> Option<El> {
+    const GLOW: &[Beat] = &[
+        Beat::new(0.),
+        Beat::new(0.8)
+            .opacity(0.)
+            .easing(Easing::cubic(0.25, 0.46, 0.45, 0.94)),
+    ];
+    p.landing.as_ref()?;
+    let [x, y, w, h] = l.m.dock;
+    Some(
+        l.rect(x, y, w, h)
+            .key("dock-lock")
+            .radius(l.px(8.))
+            .fill(Color::srgb(INK))
+            .shadow(0., l.px(44.), Color::srgb(ACCENT).alpha(0.43))
+            .sequence(Sequence::new(GLOW)),
     )
 }

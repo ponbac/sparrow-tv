@@ -95,9 +95,6 @@ impl Guide {
         if self.form != sparrow_guide_session::FormFactor::Desktop {
             return;
         }
-        if self.fullscreen() != was_fullscreen {
-            tx.set_full_screen(self.fullscreen());
-        }
         if self.fullscreen() || was_fullscreen {
             let hidden = self.fullscreen()
                 && self.host.focused

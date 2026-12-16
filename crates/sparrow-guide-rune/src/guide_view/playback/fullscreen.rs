@@ -1,10 +1,12 @@
 use super::*;
-pub(super) fn render(root: El, s: &Guide, station: &Station) -> El {
+pub(super) fn render(s: &Guide, station: &Station) -> El {
     let l = s.layout;
     let p = &s.playback;
     let mut layer = l
         .rect(0., 0., l.width, l.height)
         .key("player-fullscreen")
+        .transition(Transition::opacity())
+        .transition_motion(Anim::INSTANT, Curve::tween(0.3, Easing::EASE_OUT))
         .on_pointer_move_local(|s: &mut Guide, event, tx| {
             s.layout.focus_visible = false;
             tx.set_cursor(None);
@@ -37,5 +39,5 @@ pub(super) fn render(root: El, s: &Guide, station: &Station) -> El {
             layer = layer.child(corner::menu(l, p, menu, bounds));
         }
     }
-    root.child(layer)
+    layer
 }

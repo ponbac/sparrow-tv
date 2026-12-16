@@ -1,8 +1,15 @@
 use super::*;
 use sparrow_core::ChannelDirection;
 
-pub(super) fn roll(el: El, p: &PlaybackUi, distance: f32) -> El {
-    let Some(direction) = p.roll else { return el };
+const OUT_QUINT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
+
+fn roll(el: El, p: &PlaybackUi, distance: f32) -> El {
+    let el = el.instant_changes();
+    let Some((direction, _)) = p.roll else {
+        return el
+            .transition(Transition::identity())
+            .transition_motion(Anim::INSTANT, Anim::INSTANT);
+    };
     let y = if direction == ChannelDirection::Next {
         distance
     } else {
@@ -12,10 +19,7 @@ pub(super) fn roll(el: El, p: &PlaybackUi, distance: f32) -> El {
         Transition::asymmetric(Transition::offset(0., y), Transition::offset(0., -y))
             .combined(Transition::opacity()),
     )
-    .transition_motion(
-        Curve::tween(0.34, Easing::EASE_OUT),
-        Curve::tween(0.34, Easing::EASE_OUT),
-    )
+    .transition_motion(Curve::tween(0.34, OUT_QUINT), Curve::tween(0.34, OUT_QUINT))
 }
 pub(super) fn number(l: Layout, p: &PlaybackUi, n: u32, font: f32, h: f32, ink: Color) -> El {
     let value = n.to_string();
@@ -25,9 +29,12 @@ pub(super) fn number(l: Layout, p: &PlaybackUi, n: u32, font: f32, h: f32, ink: 
         .color(ink)
         .key(format!("station-{n}"))
         .truncate();
-    el().size(l.px(width), l.px(h))
+    // The caption gains and loses its mark. Without a key the number would roll again.
+    el().key("station-number")
+        .size(l.px(width), l.px(h))
         .center()
         .clip_soft(0.)
+        .animated_changes()
         .child(roll(label, p, l.px(h)))
 }
 pub(super) fn neighbour(l: Layout, p: &PlaybackUi, i: usize) -> El {

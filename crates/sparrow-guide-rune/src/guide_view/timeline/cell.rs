@@ -57,7 +57,6 @@ pub(super) fn track(
         let mut tile = button(
             l.rect(x, 4., w, h)
                 .key(format!("programme-{family}-{cell}"))
-                .frame_motion(motion())
                 .label(programme_title(p))
                 .radius(l.px(8.))
                 .clip_rounded(l.px(8.)),
@@ -88,11 +87,13 @@ pub(super) fn track(
                 l.surface(WASH)
             };
             tile = tile.child(
-                l.rect(0., 0., elapsed, h)
-                    .key(format!("elapsed-{family}-{cell}"))
-                    .frame_motion(motion())
-                    .clip_soft(0.)
-                    .child(fill(color)),
+                minute::meter(
+                    s,
+                    l.rect(0., 0., elapsed, h)
+                        .key(format!("elapsed-{family}-{cell}")),
+                )
+                .clip_soft(0.)
+                .child(fill(color)),
             );
         }
         let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::Guide;
 use chrono::{DateTime, Utc};
-use rune::{Color, Curve, Easing, El, Tx, el};
+use rune::{Color, El, Tx, el};
 use sparrow_core::{ChannelQuality, GuideProgramme};
 use sparrow_tv_guide::{
     PageStatus,
@@ -116,19 +116,23 @@ pub(crate) fn render(s: &Guide) -> El {
         _ => None,
     };
     let retry = focus == Some(NowFocus::Retry);
+    let columns = l.columns();
+    let last = (screen.visible_families(0).len().div_ceil(columns) + columns).saturating_sub(2);
     for i in screen.visible_families(1) {
         let [x, y, cw, ch] = card_bounds(l, i, screen.scroll_offset());
-        let rect = l
-            .rect(x - left, y - top, cw, ch)
-            .key(format!("card-{i}"))
-            .frame_motion(Curve::tween(0.14, Easing::EASE_OUT));
-        board = board.child(card(
+        let rect = l.rect(x - left, y - top, cw, ch).key(format!("card-{i}"));
+        let card = card(
             s,
             l,
             i,
             rect,
             focus.filter(|target| target.family() == Some(i)),
-        ));
+        );
+        let row = (y - top).max(0.) / l.m.board.now.pitch;
+        let row = row as usize;
+        let slot = s.band.slide.item(l, &format!("slide-{i}"), row, card);
+        let focused = focus.is_some_and(|target| target.family() == Some(i));
+        board = board.child(arrival::card(s, slot, row + i % columns, last, focused));
     }
     finish(board, s, w, h, retry)
 }
@@ -256,10 +260,12 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     if let Some(p) = live.filter(|_| viewing.is_none()) {
         let width = l.column_width() * elapsed_fraction(p, instant) as f32;
         card = card.child(
-            l.rect(0., 0., width, height)
-                .key(format!("progress-{index}"))
-                .frame_motion(Curve::tween(0.6, Easing::EASE_OUT))
-                .fill(l.surface(meter)),
+            minute::meter(
+                s,
+                l.rect(0., 0., width, height)
+                    .key(format!("progress-{index}")),
+            )
+            .fill(l.surface(meter)),
         );
     }
     if focused && let Some(t) = tint {

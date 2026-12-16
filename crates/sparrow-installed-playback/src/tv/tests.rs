@@ -41,6 +41,7 @@ struct Engine {
     fail_release: bool,
     fail_capture: bool,
     stall_capture: bool,
+    flies_captured_frame: bool,
     controls_unavailable: bool,
     viewport_unavailable: bool,
 }
@@ -209,6 +210,10 @@ impl TvPresentation for Fixture {
             }
             Ok(())
         })
+    }
+
+    fn flies_captured_frame(&self) -> bool {
+        self.0.lock().unwrap().flies_captured_frame
     }
 
     fn status(
@@ -682,6 +687,25 @@ async fn pause_and_host_suspension_reject_zaps_from_a_cancelled_sequence() {
             })
             .await;
         assert_eq!(owner.snapshot.pending_zap, Some(target(2)));
+    }
+}
+
+#[tokio::test]
+async fn a_moving_picture_is_captured_before_it_leaves_its_place() {
+    let (fixture, mut owner) = setup();
+    fixture.0.lock().unwrap().flies_captured_frame = true;
+    visible(&mut owner, 1).await;
+    let key = tune(&mut owner, target(1)).await;
+    for (command, full) in [
+        (Command::Fullscreen, true),
+        (Command::ExitFullscreen, false),
+    ] {
+        owner.command(command).await;
+        assert!(
+            fixture
+                .calls()
+                .ends_with(&[Call::Capture, Call::Viewport(key.clone(), Some(full))])
+        );
     }
 }
 

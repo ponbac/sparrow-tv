@@ -14,6 +14,8 @@ pub(crate) struct Band {
     pub filter: TextEdit,
     pub description: Option<String>,
     pub presented: bool,
+    /// The Guide's entrance, while it plays.
+    pub arrival: Deadline<()>,
     pub tint: Option<f32>,
     pub error: Deadline<()>,
     pub slide: guide_view::group_slide::Slide,

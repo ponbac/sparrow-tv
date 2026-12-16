@@ -3,7 +3,10 @@ use crate::{
     Guide,
     guide_surface::playback_ui::{Control, PlaybackUi, PlayerMenu, Stage},
 };
-use rune::{Color, Curve, Easing, El, LoopSpec, Pixels, SurfaceFit, Transition, el, row};
+use rune::{
+    Anim, Beat, Color, Curve, Easing, El, LoopSpec, Pixels, Sequence, SurfaceFit, Transition, el,
+    row,
+};
 use sparrow_guide_session::playback::quality_name;
 use std::sync::LazyLock;
 mod corner;
@@ -65,19 +68,15 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     };
     let l = s.layout;
     let full = p.fullscreen();
-    let [x, y, w, h] = if full {
-        [0., 0., l.width, l.height]
-    } else {
-        l.m.dock
-    };
+    let [grown, chrome] = p.growth.shown(reduced_motion);
+    let screen = [0., 0., l.width, l.height];
+    let [x, y, w, h] = std::array::from_fn(|i| l.m.dock[i] + (screen[i] - l.m.dock[i]) * grown);
     let mut picture = l
         .rect(x, y, w, h)
         .key("picture")
-        .clip_rounded(if full { 0. } else { l.px(8.) })
-        .frame_motion(Curve::tween(
-            if full { 0.36 } else { 0.3 },
-            Easing::EASE_OUT,
-        ));
+        .clip_rounded(l.px(8. * (1. - grown)))
+        .animated_changes()
+        .transition(Transition::identity());
     let retained = s.picture.is_none()
         && p.state.first_picture.is_some()
         && p.state.pending_zap.is_none()
@@ -110,24 +109,52 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
             picture.blend_mode(rune::BlendMode::DstOut)
         };
     }
-    if !retained
+    let field = !retained
         && matches!(
             p.stage(),
             Stage::Tuning | Stage::Reconnecting | Stage::Stopping
-        )
+        );
+    // The picture is a hole in the Guide, so the field has to fade from on top of it.
+    let mut cover = l
+        .rect(x, y, w, h)
+        .key("tuning-cover")
+        .clip_rounded(l.px(8. * (1. - grown)))
+        .animated_changes();
+    if field {
+        cover = cover.child(tune::field(l, p, w, h));
+    }
+    if grown == 0.
+        && !reduced_motion
+        && let Some(lock) = tune::lock(l, p)
     {
-        picture = picture.child(tune::field(l, p, w, h));
+        root = root.child(lock);
     }
-    root = root.child(picture);
+    root = root.child(picture).child(cover);
+    if chrome > 0. {
+        let mut dock_chrome = el()
+            .key("dock-chrome")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .opacity(chrome);
+        dock_chrome = if l.compact_pocket() {
+            pocket::render(dock_chrome, s, &station)
+        } else {
+            dock_chrome.child(dock(l, p, &station, field, reduced_motion))
+        };
+        root = root.child(if full {
+            dock_chrome.inert()
+        } else {
+            dock_chrome
+        });
+    }
+    let mut controls = stage("player-controls");
     if full {
-        fullscreen::render(root, s, &station)
-    } else if l.compact_pocket() {
-        pocket::render(root, s, &station)
-    } else {
-        root.child(dock(l, p, &station))
+        controls = controls.child(fullscreen::render(s, &station));
     }
+    root.child(controls)
 }
-fn dock(l: Layout, p: &PlaybackUi, station: &Station) -> El {
+fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motion: bool) -> El {
     let [x, y, w, h] = l.m.dock;
     let focused = p.dock_focus && l.focus_visible;
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
@@ -143,8 +170,8 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station) -> El {
     if !focused {
         bar = bar.group_fill(Color::srgb(CELL_HOVER));
     }
-    if matches!(stage, Stage::Playing | Stage::Paused | Stage::Failed) {
-        bar = bar.child(signal_mark::dot(l, stage.color()));
+    if !field {
+        bar = bar.child(signal_mark::caption(l, p, focused, reduced_motion));
     }
     bar = bar
         .child(zap::number(l, p, station.number, 20., 22., ink))

@@ -85,7 +85,7 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
                     .shrink(),
             ),
         );
-        band = band.child(arrival::Section::Poster.enter(poster));
+        band = band.child(arrival::Section::Poster.enter(s, poster));
     }
     let Some(f) = family else { return band };
     let dim = l.secondary(DIM);
@@ -160,10 +160,12 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
                         .fill(Color::srgba(FAINT))
                         .clip_rounded(l.px(3.))
                         .child(
-                            l.rect(0., 0., 264. * elapsed_fraction(p, now) as f32, 6.)
-                                .key("preview-progress")
-                                .fill(Color::srgb(PROGRESS))
-                                .frame_motion(rune::Curve::tween(0.32, rune::Easing::EASE_OUT)),
+                            minute::meter(
+                                s,
+                                l.rect(0., 0., 264. * elapsed_fraction(p, now) as f32, 6.)
+                                    .key("preview-progress"),
+                            )
+                            .fill(Color::srgb(PROGRESS)),
                         ),
                 )
                 .child(detail(end))
@@ -229,7 +231,7 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
     } else {
         meter = meter.child(detail("No guide data. The channel still plays.".into()));
     }
-    band.child(arrival::Section::Preview.enter(preview.child(meter)))
+    band.child(arrival::Section::Preview.enter(s, preview.child(meter)))
 }
 
 pub(crate) fn toolbar_action(target: ToolbarFocus) -> &'static str {
@@ -336,7 +338,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
                 .fill(Color::srgb(if active { ON_ACCENT } else { ACCENT })),
         );
     }
-    arrival::Section::Toolbar.enter(bar.child(sources).child(minute::clock(s, l)))
+    arrival::Section::Toolbar.enter(s, bar.child(sources).child(minute::clock(s, l)))
 }
 fn duration(minutes: i64) -> String {
     match (minutes / 60, minutes % 60) {

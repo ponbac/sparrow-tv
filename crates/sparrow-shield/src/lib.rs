@@ -63,7 +63,12 @@ fn open_guide() {
     let Some((id, form, supports_pip)) = NEXT_HOST.take() else {
         return;
     };
-    let mut guide = Guide::for_host(Arc::clone(&CATALOG), None, (1280., 720.), id, form);
+    // Rune reports the real size only after the first frames. A TV is always 960dp wide.
+    let size = match form {
+        FormFactor::Television => (960., 540.),
+        _ => (1280., 720.),
+    };
+    let mut guide = Guide::for_host(Arc::clone(&CATALOG), None, size, id, form);
     if form == FormFactor::Handheld {
         guide.on_immersive(move |active| activity::set_immersive(id, active));
         if supports_pip {

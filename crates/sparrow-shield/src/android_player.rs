@@ -524,6 +524,10 @@ impl TvPresentation for AndroidPlayer {
         })
     }
 
+    fn flies_captured_frame(&self) -> bool {
+        true
+    }
+
     fn status(&self, key: TvPresentationKey) -> TvPresentationFuture<AndroidPlaybackStatus> {
         let bridge = Arc::clone(&self.inner);
         Box::pin(async move {

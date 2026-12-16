@@ -1,5 +1,5 @@
 use super::{INK, Layout};
-use rune::{Beat, Color, Curve, Easing, El, Sequence, Transition, el};
+use rune::{Beat, Color, Curve, Easing, El, Sequence, Spring, Transition, el};
 use sparrow_installed_catalog::GuideBackdrop;
 
 fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
@@ -12,9 +12,11 @@ fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
     Color::srgb_u8(channel(0.), channel(8.), channel(4.))
 }
 
+/// Crossfades when the viewer picks another backdrop. A new channel's tint flows
+/// through the same glows.
 pub(super) fn render(s: &crate::Guide, l: Layout, still: bool) -> El {
     let choice = s.backdrop();
-    let root = el().fill(Color::srgb(INK));
+    let root = el().absolute(0., 0.).w_full().h_full();
     if choice == GuideBackdrop::Flat {
         return root;
     }
@@ -37,14 +39,15 @@ pub(super) fn render(s: &crate::Guide, l: Layout, still: bool) -> El {
     };
     let mut layer = l
         .rect(0., 0., l.width, l.height)
-        .key(format!("wash-{choice:?}-{tint:?}"))
+        .key(format!("wash-{choice:?}"))
+        .fill(Color::srgb(INK))
         .linear_gradient(
             165_f32.to_radians(),
             [(0., Color::srgb(0x221e38)), (1., Color::srgb(0x0d0b19))],
         );
     if !still {
         layer = layer.transition(Transition::opacity()).transition_motion(
-            Curve::tween(if tint.is_some() { 1. } else { 0.32 }, Easing::EASE_IN_OUT),
+            Curve::tween(0.32, Easing::EASE_OUT),
             Curve::tween(0.32, Easing::EASE_OUT),
         );
     }
@@ -94,6 +97,9 @@ pub(super) fn render(s: &crate::Guide, l: Layout, still: bool) -> El {
                     (1., color.alpha(0.)),
                 ],
             );
+        if !still {
+            glow = glow.motion(Spring::new(1., 0.));
+        }
         if drift {
             glow = glow.sequence(Sequence::new(beats).repeating().fps(10.));
         }

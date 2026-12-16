@@ -17,9 +17,16 @@ use sparrow_installed_playback::{
     },
 };
 use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, sync::Arc, time::Instant};
+mod growth;
 mod tuning;
+pub(crate) use growth::Growth;
 pub(crate) use tuning::{Tune, Zap};
+
+/// Long enough for the number to finish rolling when its first frame is late.
+const ROLL: f64 = 0.5;
+const LANDING: f64 = 0.8;
+const RESUME_GRACE: f64 = 0.5;
 
 #[derive(Default)]
 pub(crate) struct PlaybackUi {
@@ -34,13 +41,26 @@ pub(crate) struct PlaybackUi {
     // clean frame in Rune while the picture bounds animate there.
     clean_frame: Option<Arc<TvRecoveryFrame>>,
     pub flight: Deadline<Pixels>,
+    pub growth: Growth,
+    /// The system already animates a phone's rotation.
+    pub(super) cut: bool,
     placed: Option<bool>,
     pub(super) tune_revision: u64,
     zap_keys: VecDeque<ChannelDirection>,
     zap_target: Option<TvTuneTarget>,
     zap_running: bool,
     last_zap: Option<f64>,
-    pub roll: Option<ChannelDirection>,
+    /// A single channel step that has not changed the shown number yet.
+    pub(super) turn: Option<ChannelDirection>,
+    /// The number rolls only while a step changes it, not whenever it is mounted.
+    pub roll: Deadline<ChannelDirection>,
+    /// The signal lands once for each picture, not whenever the dock comes back.
+    pub landing: Deadline<()>,
+    landed: Option<Instant>,
+    /// Resuming usually takes a moment. Show it as tuning only once it takes longer.
+    resuming: Deadline<()>,
+    /// A direct tune covers the old picture before the player clears it.
+    retuning: Deadline<TvTuneTarget>,
     pub dock_focus: bool,
     pub visible: bool,
     pub dial: bool,
@@ -140,7 +160,10 @@ impl PlaybackUi {
         self.state.controls.fullscreen && self.state.selected.is_some()
     }
     pub fn shown(&self) -> Option<&TvTuneTarget> {
-        shown(&self.state)
+        match &self.retuning {
+            Some((target, _)) => Some(target),
+            None => shown(&self.state),
+        }
     }
 
     fn subject_for(&self, target: &TvTuneTarget) -> Option<&PlaybackSubject> {
@@ -176,7 +199,7 @@ impl PlaybackUi {
         self.reset_zap();
     }
     fn reset_zap(&mut self) {
-        self.roll = None;
+        self.turn = None;
         self.last_zap = None;
         self.zap_keys.clear();
         self.zap_target = None;
@@ -184,9 +207,13 @@ impl PlaybackUi {
     }
     pub fn stage(&self) -> Stage {
         if self.state.pending_zap.is_some()
+            || self.retuning.is_some()
             || (self.state.phase == TvPlaybackPhase::Stopping && self.state.selected.is_some())
         {
             return Stage::Tuning;
+        }
+        if self.resuming.is_some() {
+            return Stage::Paused;
         }
         match self.state.phase {
             TvPlaybackPhase::Idle | TvPlaybackPhase::Starting | TvPlaybackPhase::ReplacingAudio => {
@@ -292,22 +319,31 @@ impl PlaybackUi {
             .then_some(((), clock + if self.dial { 2. } else { 4. }));
     }
     pub(super) fn poll(&mut self, clock: f64, tx: &mut Tx, tv: bool) -> bool {
-        let landed = if let Some((_, end)) = &self.flight {
-            let release = if self.placed == Some(self.fullscreen()) {
-                *end
+        let growth = self.growth;
+        if self.growth.advance(clock) {
+            tx.wake_at(clock);
+        }
+        let landed = (growth != self.growth)
+            | due(&mut self.roll, clock, tx).is_some()
+            | due(&mut self.landing, clock, tx).is_some()
+            | due(&mut self.resuming, clock, tx).is_some()
+            | due(&mut self.retuning, clock, tx).is_some()
+            | if let Some((_, end)) = &self.flight {
+                let release = if self.placed == Some(self.fullscreen()) {
+                    *end
+                } else {
+                    *end + 1.
+                };
+                if clock >= release && self.growth.landed() {
+                    self.flight = None;
+                    true
+                } else {
+                    tx.wake_at(release);
+                    false
+                }
             } else {
-                *end + 1.
-            };
-            if clock >= release {
-                self.flight = None;
-                true
-            } else {
-                tx.wake_at(release);
                 false
-            }
-        } else {
-            false
-        };
+            };
         if !tv && self.control.is_some() {
             self.idle = None;
             return landed;
@@ -486,6 +522,9 @@ impl Guide {
     pub(super) fn playback_update(&mut self, snapshot: TvPlaybackSnapshot, clock: f64) -> bool {
         let p = &mut self.playback;
         let was_full = p.fullscreen();
+        let outgoing = p.stage();
+        let number = p.shown().map(|t| p.shown_number(t));
+        let retuned = p.retuning.take().is_some();
         let old = &p.state;
         let changed = old.phase != snapshot.phase || old.selected != snapshot.selected;
         let zap = old.pending_zap != snapshot.pending_zap;
@@ -496,13 +535,17 @@ impl Guide {
             _ => true,
         };
         let redraw = changed
+            || retuned
             || zap
             || image
             || old.controls != snapshot.controls
             || old.recovery_attempts != snapshot.recovery_attempts
             || old.quality_fallback != snapshot.quality_fallback
             || (audio && (p.menu.is_some() || self.layout.compact_pocket()));
-        let subject_changed = p.shown().map(|t| &t.channel) != shown(&snapshot).map(|t| &t.channel);
+        let resumes =
+            snapshot.phase == TvPlaybackPhase::Starting && old.selected == snapshot.selected;
+        let subject_changed =
+            shown(old).map(|t| &t.channel) != shown(&snapshot).map(|t| &t.channel);
         let reset = old.zap_revision != snapshot.zap_revision;
         if old.selected != snapshot.selected
             || snapshot.pending_zap.is_some()
@@ -515,6 +558,22 @@ impl Guide {
         if reset {
             p.reset_zap();
         }
+        if !resumes {
+            p.resuming = None;
+        } else if p.resuming.is_none() && outgoing == Stage::Paused {
+            p.resuming = Some(((), clock + RESUME_GRACE));
+        }
+        if p.shown().map(|t| p.shown_number(t)) != number
+            && let Some(direction) = p.turn.take()
+        {
+            p.roll = Some((direction, clock + ROLL));
+        }
+        if p.stage() != Stage::Playing {
+            p.landing = None;
+        } else if outgoing == Stage::Reconnecting || p.state.first_picture != p.landed {
+            p.landed = p.state.first_picture;
+            p.landing = Some(((), clock + LANDING));
+        }
         if !redraw {
             return false;
         }
@@ -526,8 +585,7 @@ impl Guide {
         if was_full != full
             && let Some(frame) = &p.clean_frame
         {
-            let duration = if full { 0.36 } else { 0.30 };
-            p.flight = Some((still_pixels(frame), clock + duration));
+            p.flight = Some((still_pixels(frame), clock + Growth::seconds(full)));
         }
         if changed || was_full != full {
             p.copy = DiagnosticCopy::Ready;
@@ -535,6 +593,8 @@ impl Guide {
         if full || p.state.selected.is_none() {
             p.dock_focus = false;
         }
+        let cut = std::mem::take(&mut p.cut) || p.state.selected.is_none();
+        p.growth.retarget(full, cut, clock);
         let had_menu = p.menu.is_some();
         if was_full != full || p.shown().is_none() {
             p.pointer = None;

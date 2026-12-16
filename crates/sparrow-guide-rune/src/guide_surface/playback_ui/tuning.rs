@@ -79,21 +79,30 @@ impl Guide {
         self.deliver(async move { query.await.ok()??.map(Message::Tune) });
     }
 
-    pub(in super::super) fn finish_tune(&self, tune: Tune) {
+    pub(in super::super) fn finish_tune(&mut self, tune: Tune, clock: f64) -> bool {
         if self.activation != Some(tune.activation)
             || self.playback.tune_revision != tune.revision
             || self.screen.generation() != Some(tune.generation)
+            || !self.send_playback(Command::Tune {
+                target: tune.target.clone(),
+                repeat: false,
+            })
         {
-            return;
+            return false;
         }
-        let quality = tune.target.quality;
-        if self.send_playback(Command::Tune {
-            target: tune.target,
-            repeat: false,
-        }) && let (Some((group, title)), Some(quality)) = (tune.preference, quality)
-        {
+        if let (Some((group, title)), Some(quality)) = (tune.preference, tune.target.quality) {
             self.catalog.prefer_variant(group, title, quality);
         }
+        let p = &mut self.playback;
+        let retunes = p
+            .state
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.channel != tune.target.channel);
+        if retunes {
+            p.retuning = Some((tune.target, clock + 1.));
+        }
+        retunes
     }
     pub(crate) fn zap(&mut self, direction: ChannelDirection, repeat: bool, clock: f64) -> bool {
         let p = &mut self.playback;
@@ -101,7 +110,7 @@ impl Guide {
             return false;
         }
         let last = p.last_zap.replace(clock);
-        p.roll = (!repeat && !p.zap_running && last.is_none_or(|t| clock - t >= 0.24))
+        p.turn = (!repeat && !p.zap_running && last.is_none_or(|t| clock - t >= 0.24))
             .then_some(direction);
         p.zap_keys.push_back(direction);
         self.advance_zap();
@@ -159,6 +168,9 @@ impl Guide {
         {
             self.playback.cancel_zap();
             return;
+        }
+        if zap.target.is_none() {
+            self.playback.turn = None;
         }
         if let Some(target) = zap.target
             && self.send_playback(Command::Zap {
