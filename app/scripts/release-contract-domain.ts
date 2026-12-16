@@ -32,6 +32,7 @@ export const ANDROID_ABIS = [
   "armeabi-v7a",
   "x86_64",
 ] as const;
+const PRE_RUNE_ANDROID_ABIS = [...ANDROID_ABIS, "x86"] as const;
 
 /** A boundary result that carries either parsed domain data or a safe reason. */
 export type ParseResult<Value> =
@@ -89,7 +90,7 @@ export interface ApkPackageIdentity {
   readonly versionCode: number;
   readonly minSdk: typeof ANDROID_MIN_SDK | typeof PRE_CUTOVER_ANDROID_MIN_SDK;
   readonly targetSdk: typeof ANDROID_TARGET_SDK;
-  readonly abis: typeof ANDROID_ABIS;
+  readonly abis: typeof ANDROID_ABIS | typeof PRE_RUNE_ANDROID_ABIS;
   readonly debuggable: false;
 }
 
@@ -406,7 +407,7 @@ export function parseCertificateSha256(input: unknown): ParseResult<string> {
   return accept(normalized);
 }
 
-/** Requires a non-debuggable universal APK, allowing the old API floor only for continuity. */
+/** Requires a non-debuggable universal APK, allowing historical API and ABI sets only for continuity. */
 export function parseApkBadging(
   output: unknown,
   productVersion: ProductVersion,
@@ -438,7 +439,11 @@ export function parseApkBadging(
     (match) => match[1],
   );
   const sortedAbis = [...abis].sort();
-  const expectedAbis = [...ANDROID_ABIS].sort();
+  const requiredAbis =
+    role === "predecessor" && abis.includes("x86")
+      ? PRE_RUNE_ANDROID_ABIS
+      : ANDROID_ABIS;
+  const expectedAbis = [...requiredAbis].sort();
   if (
     applicationId !== ANDROID_APPLICATION_ID ||
     versionName !== productVersion.text ||
@@ -460,7 +465,7 @@ export function parseApkBadging(
     versionCode: productVersion.androidVersionCode,
     minSdk,
     targetSdk: ANDROID_TARGET_SDK,
-    abis: ANDROID_ABIS,
+    abis: requiredAbis,
     debuggable: false,
   });
 }

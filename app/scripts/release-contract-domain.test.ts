@@ -194,6 +194,23 @@ describe("release contract", () => {
     );
   });
 
+  it("accepts the four-ABI GPUI APK only as a continuity predecessor", () => {
+    const version = successfulVersion("0.11.4");
+    const badging = [
+      "package: name='xyz.ponbac.sparrow' versionCode='11004' versionName='0.11.4'",
+      "minSdkVersion:'26'",
+      "targetSdkVersion:'36'",
+      "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'",
+    ].join("\n");
+    expect(parseApkBadging(badging, version).ok).toBe(false);
+    expect(parseApkBadging(badging, version, "predecessor")).toMatchObject({
+      ok: true,
+      value: { abis: expect.arrayContaining(["x86"]) },
+    });
+    const incomplete = badging.replace(" 'x86_64'", "");
+    expect(parseApkBadging(incomplete, version, "predecessor").ok).toBe(false);
+  });
+
   it("accepts the old API floor only for a signed continuity predecessor", () => {
     const version = successfulVersion("0.11.4");
     const badging = [

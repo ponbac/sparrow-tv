@@ -456,12 +456,12 @@ async function staticCheck(): Promise<void> {
     join(REPOSITORY_ROOT, "rust-toolchain.toml"),
     "utf8",
   );
-  const desktopToolchain = await readFile(
+  const runeToolchain = await readFile(
     join(REPOSITORY_ROOT, "rune/rust-toolchain.toml"),
     "utf8",
   );
-  if (!/^channel = "\d+\.\d+\.\d+"$/mu.test(desktopToolchain)) {
-    throw new ContractFailure("the desktop Rust toolchain must pin an exact version");
+  if (!/^channel = "\d+\.\d+\.\d+"$/mu.test(runeToolchain)) {
+    throw new ContractFailure("the Rune Rust toolchain must pin an exact version");
   }
   const androidTargets = [
     '"aarch64-linux-android"',
@@ -470,7 +470,7 @@ async function staticCheck(): Promise<void> {
   ];
   if (
     !rustToolchain.includes('channel = "1.98.0"') ||
-    androidTargets.some((target) => !desktopToolchain.includes(target))
+    androidTargets.some((target) => !runeToolchain.includes(target))
   ) {
     throw new ContractFailure("the Rust release toolchain is not fully pinned");
   }
@@ -985,7 +985,10 @@ async function verifyApkFile(
       ["-Z1", artifact],
       "list APK native libraries",
     ).stdout.split("\n");
-    for (const abi of ANDROID_ABIS) {
+    if (role === "candidate" && !entries.includes("assets/licenses/LICENSE-Rune.txt")) {
+      throw new ContractFailure("the APK must include the Rune licence");
+    }
+    for (const abi of identity.value.abis) {
       const library = `lib/${abi}/libsparrow_shield.so`;
       if (entries.filter((entry) => entry === library).length !== 1) {
         throw new ContractFailure(`the APK must contain one Zippa native library for ${abi}`);

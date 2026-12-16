@@ -236,12 +236,17 @@ jobs:
           cache: false
           install_args: bun
 
+      - name: Install pinned Rune toolchain
+        working-directory: rune
+        run: env -u RUSTUP_TOOLCHAIN rustup toolchain install --no-self-update
+
       - name: Set up sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Restore Cargo dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: rune -> ../target
           key: ubuntu-22.04-android-${{ matrix.abi }}
           cache-bin: false
 
@@ -341,6 +346,10 @@ jobs:
           echo "$ANDROID_HOME/cmdline-tools/19.0/bin" >> "$GITHUB_PATH"
           just release-verify-android-toolchain
 
+      - name: Install pinned Rune toolchain
+        working-directory: rune
+        run: env -u RUSTUP_TOOLCHAIN rustup toolchain install --no-self-update
+
       - name: Download prebuilt Android native libraries
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -354,9 +363,13 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ubuntu-22.04-gradle-${{ hashFiles('app/src-shield/android/**/*.lockfile', 'app/src-shield/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ubuntu-22.04-gradle-${{ hashFiles('app/src-shield/android/gradle/verification-metadata.xml', 'app/src-shield/android/**/*.lockfile', 'app/src-shield/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ubuntu-22.04-gradle-
+
+      - name: Resolve locked Rune sources and licences before signing
+        working-directory: app/src-shield/android
+        run: ./gradlew --no-daemon --max-workers=2 :app:stageGuideAssets
 
       - name: Restore protected key and build one signed universal APK
         env:

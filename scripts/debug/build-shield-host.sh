@@ -96,7 +96,7 @@ done
 popd >/dev/null
 
 if [[ "$mode" == check ]]; then
-    "${gradle[@]}" :app:compileDebugJavaWithJavac
+    "${gradle[@]}" :app:testDebugUnitTest
 elif [[ "$mode" != native-release ]]; then
     "${gradle[@]}" "$gradle_task"
 fi

@@ -64,9 +64,13 @@ val guideAssets = rootProject.file("../../../crates/sparrow-guide-session/assets
 val guideAssetsDir = layout.buildDirectory.dir("generated/guide-assets")
 val stageGuideAssets = tasks.register<Sync>("stageGuideAssets") {
     val licenses = listOf("fonts/OFL-Saira.txt", "icons/LICENSE-Lucide.txt").map(guideAssets::resolve)
-    from(licenses) { into("licenses") }
+    val runeLicense = runeDir.resolve("../../LICENSE")
+    from(licenses + runeLicense) {
+        into("licenses")
+        rename("^LICENSE$", "LICENSE-Rune.txt")
+    }
     into(guideAssetsDir)
-    doFirst { licenses.forEach { check(it.isFile) { "Missing $it" } } } // Sync skips missing files.
+    doFirst { (licenses + runeLicense).forEach { check(it.isFile) { "Missing $it" } } } // Sync skips missing files.
 }
 
 android {
