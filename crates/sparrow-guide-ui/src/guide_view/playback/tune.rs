@@ -1,14 +1,13 @@
-use std::time::{Duration, Instant};
+use sparrow_guide_session::icons::TUNE_RING as RING;
+use std::time::Duration;
 
 use super::super::CELL_ELAPSED;
 use super::PlaybackStage;
 use super::{ACCENT, FAINT, INK, Layout, SAIRA, signal_mark};
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Div, StyledImage, Transformation, div,
-    linear_color_stop, linear_gradient, percentage, prelude::*, rgb, rgba, svg,
+    Animation, AnimationExt, Div, StyledImage, Transformation, div, linear_color_stop,
+    linear_gradient, percentage, prelude::*, rgb, rgba, svg,
 };
-
-pub(super) const LOCK: Duration = Duration::from_millis(800);
 
 pub(super) enum FieldPlacement {
     Docked,
@@ -73,14 +72,11 @@ pub(super) fn field(
             });
         let turn = (phase * 3.).fract();
         let mid = (0.46 + (phase * std::f32::consts::TAU).sin() * 0.12) * h;
-        let mark_layout = Layout {
-            unit: layout.unit
-                * if hold {
-                    if fullscreen { 3.4 } else { 2.6 }
-                } else {
-                    scale
-                },
-            ..layout
+        let mut mark_layout = layout;
+        mark_layout.geometry.unit *= if hold {
+            if fullscreen { 3.4 } else { 2.6 }
+        } else {
+            scale
         };
         let mark = div()
             .relative()
@@ -210,34 +206,4 @@ pub(super) fn field(
         };
         frame.child(field.with_animation("tuning-field", animation, draw))
     }
-}
-
-const RING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 136"><path d="M68 1.5 A66.5 66.5 0 0 1 134.5 68" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round"/></svg>"#;
-
-pub(super) fn lock(layout: Layout, bounds: [f32; 4], since: Instant) -> AnyElement {
-    let [x, y, w, h] = bounds;
-    layout
-        .rect(x, y, w, h)
-        .rounded(layout.px(8.))
-        .bg(rgb(INK))
-        .with_animation(
-            gpui::ElementId::Name(format!("dock-lock-{since:?}").into()),
-            Animation::new(LOCK),
-            move |frame, delta| {
-                let t = (since.elapsed().as_secs_f32() / LOCK.as_secs_f32()).min(1.);
-                let alpha = if delta >= 1. {
-                    0
-                } else {
-                    ((1. - t).powi(2) * 110.) as u32
-                };
-                frame.shadow(vec![BoxShadow {
-                    color: rgba(ACCENT << 8 | alpha).into(),
-                    offset: Default::default(),
-                    blur_radius: layout.px(36.),
-                    spread_radius: layout.px(6.),
-                    inset: false,
-                }])
-            },
-        )
-        .into_any_element()
 }

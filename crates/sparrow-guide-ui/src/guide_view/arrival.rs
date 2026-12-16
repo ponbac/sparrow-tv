@@ -159,7 +159,7 @@ fn lockup(layout: Layout, status: &str, pulse_since: Option<Instant>) -> Div {
         std::sync::LazyLock::new(|| {
             // Decode synchronously so Android's opening view and the first Guide frame match.
             let mut pixels = image::load_from_memory(include_bytes!(
-                "../../assets/brand/drawable-nodpi/zippa.png"
+                "../../../sparrow-guide-session/assets/brand/drawable-nodpi/zippa.png"
             ))
             .expect("bundled Zippa logo")
             .into_rgba8();

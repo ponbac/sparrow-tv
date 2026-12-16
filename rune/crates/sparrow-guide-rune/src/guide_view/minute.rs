@@ -1,0 +1,96 @@
+use super::{ACCENT, Layout, ON_ACCENT, SAIRA};
+use chrono::{DateTime, FixedOffset, Timelike};
+use rune::{Beat, Color, Easing, El, LoopSpec, Sequence, el};
+use sparrow_core::ChannelId;
+use sparrow_tv_guide::{guide_screen::GuideScreen, time::programme_at};
+
+pub(crate) fn until_boundary(now: DateTime<FixedOffset>) -> f64 {
+    f64::from(60 - now.second()) - f64::from(now.nanosecond()) / 1e9
+}
+
+pub(crate) struct Rollover {
+    channels: Vec<ChannelId>,
+}
+
+impl Rollover {
+    pub const SECONDS: f64 = 4.46;
+
+    pub fn at(
+        screen: &GuideScreen,
+        previous: DateTime<FixedOffset>,
+        now: DateTime<FixedOffset>,
+    ) -> Option<Self> {
+        if now <= previous
+            || now - previous > chrono::TimeDelta::seconds(90)
+            || now.offset() != previous.offset()
+            || screen.viewing_instant().is_some()
+        {
+            return None;
+        }
+        let channels: Vec<_> = screen.families()[screen.visible_families(0)]
+            .iter()
+            .filter_map(|family| {
+                let (_, source) = family.preferred_with_schedule(screen.variant_preferences());
+                let current = programme_at(source.programmes(), now.to_utc())?;
+                (programme_at(source.programmes(), previous.to_utc()) != Some(current))
+                    .then(|| source.channel().id().clone())
+            })
+            .collect();
+        (!channels.is_empty()).then_some(Self { channels })
+    }
+
+    pub fn includes(&self, id: &ChannelId) -> bool {
+        self.channels.contains(id)
+    }
+}
+
+pub(super) fn badge(l: Layout, focused: bool, index: usize) -> El {
+    const FADE: &[Beat] = &[
+        Beat::new(0.).opacity(0.),
+        Beat::new(0.16).opacity(0.),
+        Beat::new(0.4),
+        Beat::new(4.2),
+        Beat::new(4.46).opacity(0.),
+    ];
+    let ink = if focused {
+        Color::srgb(ON_ACCENT)
+    } else {
+        Color::srgba(ACCENT << 8 | 0xdd)
+    };
+    el().key(format!("starting-{index}"))
+        .center_y()
+        .gap(l.px(6.))
+        .sequence(Sequence::new(FADE))
+        .child(el().size(l.px(7.), l.px(7.)).radius(l.px(3.5)).fill(ink))
+        .child(l.text("Starting now", SAIRA, 15., 22., 600.).color(ink))
+}
+
+pub(super) fn sweep(l: Layout, focused: bool, index: usize) -> El {
+    let ink = Color::srgba(if focused {
+        0xffffff20
+    } else {
+        ACCENT << 8 | 0x18
+    });
+    let clear = ink.alpha(0.);
+    l.rect(0., 0., 180., l.m.board.now.row_height)
+        .key(format!("sweep-{index}"))
+        .linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [(0., clear), (0.5, ink), (1., clear)],
+        )
+        .looping(
+            LoopSpec::slide(0.8, [-1., 0.], [l.column_width() / 180., 0.])
+                .easing(Easing::EASE_IN_OUT),
+        )
+        .loop_times(1)
+}
+
+pub(super) fn clock(s: &crate::Guide, l: Layout) -> El {
+    l.text(
+        s.now.format("%H:%M").to_string(),
+        super::SAIRA_CLOCK,
+        30.,
+        40.,
+        600.,
+    )
+}

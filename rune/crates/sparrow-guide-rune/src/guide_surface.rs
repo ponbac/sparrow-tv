@@ -1,0 +1,567 @@
+use crate::{
+    channel_icons::{ChannelIcons, Completion},
+    guide_view::{
+        self,
+        layout::{Layout, Profile},
+        minute::Rollover,
+        playing_marker::PlayingMarker,
+    },
+};
+use chrono::{DateTime, FixedOffset, Local, Timelike};
+use rune::{AppSpec, Pixels, Tx, Waker};
+use sparrow_core::{CatalogStatus, ChannelGroupView, CoreError, GuideWindowChannel, Page};
+use sparrow_guide_session::{
+    FormFactor,
+    catalog::{Catalog, Phase},
+    channel_icons::AbortOnDrop,
+};
+use sparrow_guide_session::{control_name, step_name};
+use sparrow_tv_guide::{
+    GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
+    guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
+    now_focus::NowFocus,
+    setup::{Setup, SetupGate},
+};
+use std::{
+    sync::{Arc, OnceLock, mpsc},
+    time::Duration,
+};
+mod band;
+pub(crate) mod desktop;
+mod input;
+pub(crate) mod playback_ui;
+mod pocket_ui;
+mod search_ui;
+mod setup_ui;
+mod shortcuts;
+pub(crate) mod source_flow;
+use playback_ui::Tune;
+
+pub const HOST: u64 = 1;
+const SIZE: (f32, f32) = (1280., 720.);
+
+pub struct Guide {
+    pub(crate) search: search_ui::Search,
+    pub(crate) band: band::Band,
+    setup_gate: SetupGate,
+    pub(crate) count_text: rune::LiveText,
+    count: Deadline<(u64, f64)>,
+    pub(crate) setup: Option<Setup>,
+    pub(crate) source: source_flow::SourceFlow,
+    pub(crate) update: sparrow_guide_session::UpdateSnapshot,
+    pub(crate) status: Option<Arc<CatalogStatus>>,
+    pub(crate) screen: GuideScreen,
+    pub(crate) layout: Layout,
+    pub(crate) now: DateTime<FixedOffset>,
+    /// Fraction of a half-hour accumulated from horizontal mouse wheel notches.
+    pub(crate) hour_focus: Option<usize>,
+    wheel_pan: f32,
+
+    pub(crate) hover: Option<NowFocus>,
+    pub(crate) icons: ChannelIcons,
+    pub(crate) picture: Pixels,
+    pub(crate) playback: playback_ui::PlaybackUi,
+    pub(crate) marker: Option<PlayingMarker>,
+    catalog: Arc<Catalog>,
+    activation: Option<u64>,
+    status_revision: Option<u64>,
+    group_dwell: Deadline<GroupPrefetchTicket>,
+    minute: Deadline<()>,
+    pub(crate) rollover: Deadline<Rollover>,
+    inbox: mpsc::Receiver<Message>,
+    sender: Sender,
+    observers: Vec<AbortOnDrop>,
+    playback_updates: Option<AbortOnDrop>,
+    desktop: desktop::Desktop,
+}
+
+/// Work to do at a time on Rune's clock. Clearing it cancels the work.
+type Deadline<T> = Option<(T, f64)>;
+
+/// Take a deadline that is due, or arm the window to wake when it will be.
+/// Every deadline must pass through here in `poll`, after anything that can set it.
+fn due<T>(deadline: &mut Deadline<T>, clock: f64, tx: &mut Tx) -> Option<T> {
+    let at = deadline.as_ref()?.1;
+    if clock >= at {
+        return deadline.take().map(|(work, _)| work);
+    }
+    tx.wake_at(at);
+    None
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum DiagnosticCopy {
+    #[default]
+    Ready,
+    Pending(u64),
+    Copied,
+    Failed,
+}
+
+impl DiagnosticCopy {
+    pub(crate) fn label(self, copied: &'static str) -> &'static str {
+        match self {
+            Self::Ready => "Copy diagnostics",
+            Self::Pending(_) => "Copying…",
+            Self::Copied => copied,
+            Self::Failed => "Clipboard unavailable",
+        }
+    }
+}
+
+pub(crate) enum Message {
+    Catalog {
+        activation: Option<u64>,
+        refreshing: bool,
+        phase: Phase,
+        revision: u64,
+        status: Option<Arc<CatalogStatus>>,
+    },
+    Description(u64, Option<String>),
+    GroupSaved(u64, bool),
+    Variants(Arc<VariantPreferences>),
+    Groups(GroupPageRequest, Result<Page<ChannelGroupView>, CoreError>),
+    Guide(
+        GuidePageRequest,
+        Result<Page<GuideWindowChannel>, CoreError>,
+    ),
+    Icon(Completion),
+    Search(sparrow_tv_guide::search::SearchCompletion),
+    Source(u64, source_flow::SourceResult),
+    Tune(Tune),
+    Desktop(desktop::Event),
+    Playback(u64, Box<sparrow_installed_playback::tv::TvPlaybackSnapshot>),
+    Subject(Box<playback_ui::SubjectResult>),
+    Zap(playback_ui::Zap),
+}
+
+#[derive(Clone)]
+pub(crate) struct Sender(mpsc::Sender<Message>, Arc<OnceLock<Waker>>);
+impl Sender {
+    pub(crate) fn send(&self, msg: Message) {
+        if self.0.send(msg).is_ok()
+            && let Some(wake) = self.1.get()
+        {
+            wake();
+        }
+    }
+}
+
+impl std::fmt::Debug for Guide {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Guide").finish_non_exhaustive()
+    }
+}
+
+impl Guide {
+    pub fn new(catalog: Arc<Catalog>, picture: Pixels, size: (f32, f32)) -> Self {
+        let now = Local::now().fixed_offset();
+        let mut screen = GuideScreen::new(now.to_utc(), *now.offset(), Default::default());
+        let profile = Profile::select(FormFactor::Desktop, size, None);
+        let mut layout = Layout::placed(profile, size, Default::default(), Default::default());
+        layout.focus_visible = false;
+        screen.set_board_metrics(layout.m.board);
+        let (send, inbox) = mpsc::channel();
+        let mut state = Self {
+            search: search_ui::Search::new(),
+            band: Default::default(),
+            setup_gate: Default::default(),
+            setup: None,
+            source: Default::default(),
+            update: Default::default(),
+            status: None,
+            count_text: rune::LiveText::new("0"),
+            count: None,
+            screen,
+            layout,
+            now,
+            hour_focus: None,
+            wheel_pan: 0.,
+
+            hover: None,
+            icons: ChannelIcons::new(),
+            picture,
+            playback: Default::default(),
+            marker: None,
+            catalog,
+            activation: None,
+            status_revision: None,
+            group_dwell: None,
+            minute: None,
+            rollover: None,
+            inbox,
+            sender: Sender(send, Arc::default()),
+            observers: Vec::new(),
+            playback_updates: None,
+            desktop: Default::default(),
+        };
+        state.observe();
+        state
+    }
+
+    pub fn app(self) -> rune::App<Self> {
+        AppSpec {
+            fonts: sparrow_guide_session::fonts::FONTS,
+            families: (guide_view::SAIRA, "ui-monospace"),
+            min_size: Some((480., 360.)),
+            setup: Some(|s: &mut Guide, wake| {
+                s.sender.1.get_or_init(|| wake);
+            }),
+            poll: Some(Self::poll),
+            on_key: Some(Self::key),
+            ..AppSpec::without_init("Zippa", SIZE, guide_view::view)
+        }
+        .with_state(self)
+        .media_keys()
+        .on_key_capture(Self::shortcut)
+        .on_focus(|s, focused, tx| {
+            s.desktop.focused = focused;
+            if !focused {
+                tx.set_cursor(None);
+            }
+        })
+    }
+
+    fn observe(&mut self) {
+        let Some(rt) = self.catalog.runtime() else {
+            self.screen.catalog_open_failed();
+            return;
+        };
+
+        let mut updates = self.catalog.subscribe();
+        let sender = self.sender.clone();
+        self.observers.push(AbortOnDrop(
+            rt.spawn(async move {
+                loop {
+                    {
+                        let p = updates.borrow_and_update();
+                        sender.send(Message::Catalog {
+                            activation: p.activation(HOST),
+                            phase: p.phase(),
+                            refreshing: p.refreshing(),
+                            revision: p.status_revision,
+                            status: p.status.clone(),
+                        });
+                    }
+                    if updates.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .abort_handle(),
+        ));
+        let mut variants = self.catalog.variant_preferences();
+        let sender = self.sender.clone();
+        self.observers.push(AbortOnDrop(
+            rt.spawn(async move {
+                loop {
+                    sender.send(Message::Variants(variants.borrow_and_update().clone()));
+                    if variants.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .abort_handle(),
+        ));
+    }
+
+    /// Headless frames advance virtual time without waiting for real I/O.
+    pub fn prepare_snapshot(&mut self) -> Result<(), &'static str> {
+        // XMLTV fixtures are generated relative to the current whole minute.
+        self.now -= chrono::TimeDelta::seconds(self.now.second().into())
+            + chrono::TimeDelta::nanoseconds(self.now.nanosecond().into());
+        let deadline = rune::time::now() + Duration::from_secs(30);
+        while self.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
+            || self.screen.group_roster_status() == Some(sparrow_tv_guide::PageStatus::Loading)
+            || self.icons.pending()
+            || self.source.draft().busy
+        {
+            let msg = self
+                .inbox
+                .recv_timeout(deadline.saturating_duration_since(rune::time::now()))
+                .map_err(|_| "Timed out preparing the guide snapshot.")?;
+            self.apply(msg, 0.);
+            self.icons.admit(&self.catalog, &self.sender);
+        }
+        self.prepare_description(deadline)
+    }
+
+    pub(crate) fn resize(&mut self, size: (f32, f32), tx: &mut Tx) {
+        let profile = Profile::select(FormFactor::Desktop, size, Some(self.layout.profile));
+        let mut layout = Layout::placed(profile, size, self.layout.insets, Default::default());
+        layout.focus_visible = self.layout.focus_visible;
+        let profile_changed = profile != self.layout.profile;
+        self.layout = layout;
+        if layout.time_chips() {
+            self.screen
+                .leave_timeline(self.now.to_utc(), *self.now.offset());
+        } else {
+            self.hour_focus = None;
+            self.screen.set_viewing_instant(None, self.now.to_utc());
+        }
+        if profile_changed
+            && !matches!(
+                profile,
+                Profile::Pocket(guide_view::layout::PocketClass::ShortLandscape, _)
+            )
+            && !self.fullscreen()
+        {
+            self.playback.menu = None;
+        }
+        self.screen.set_board_metrics(layout.m.board);
+        self.viewports(tx.scale());
+        self.sync(tx.clock());
+    }
+
+    fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        let presented = self.band.presented;
+        let activation = self.activation;
+        let was_fullscreen = self.fullscreen();
+        let search_focus = self.search.flow.focus();
+        let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
+        let selected = self.screen.selected_lane();
+        while let Ok(msg) = self.inbox.try_recv() {
+            match msg {
+                Message::Desktop(event) => changed |= self.desktop_event(event, tx),
+                msg => changed |= self.apply(msg, clock),
+            }
+        }
+        if search_focus != self.search.flow.focus() {
+            tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
+        }
+        if let Some(focus) = self.source.sheet.as_ref().map(|sheet| sheet.focus)
+            && Some(focus) != source_focus
+        {
+            tx.scroll_into_view(format!("sources-{focus:?}"));
+        }
+        if selected != self.screen.selected_lane()
+            && self.screen.timeline().is_some()
+            && let Some(i) = guide_view::lane::index(self.screen.selected_lane())
+        {
+            tx.scroll_into_view(format!("timeline-group-{i}"));
+        }
+        changed |= self.playback.poll(clock, tx);
+        self.poll_desktop(clock, was_fullscreen, tx);
+        if self.activation.is_none() {
+            return changed;
+        }
+        if !presented && self.band.presented {
+            tx.animated();
+        }
+        if self.activation != activation {
+            self.viewports(tx.scale());
+        }
+        // The next minute is set here, so check again to arm it.
+        while due(&mut self.minute, clock, tx).is_some() {
+            let now = DateTime::<Local>::from(tx.wall_time()).fixed_offset();
+            self.minute = Some(((), clock + guide_view::minute::until_boundary(now)));
+            if self.now.timestamp().div_euclid(60) != now.timestamp().div_euclid(60)
+                || self.now.offset() != now.offset()
+            {
+                self.rollover = Rollover::at(&self.screen, self.now, now)
+                    .map(|roll| (roll, clock + Rollover::SECONDS));
+                self.now = now;
+                self.refresh_playback_subject();
+                self.screen.set_clock(now.to_utc(), *now.offset());
+                self.sync(clock);
+                changed = true;
+            }
+        }
+        changed |= self.poll_band(clock, tx);
+        self.tick_count(clock, tx);
+        changed |= due(&mut self.rollover, clock, tx).is_some();
+        if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
+            self.screen.prefetch(ticket);
+            self.dispatch_reads();
+        }
+        if let Some(ticket) = due(&mut self.search.dwell, clock, tx)
+            && let Some(read) = self.search.flow.finish_debounce(ticket)
+        {
+            self.query_search(read);
+        }
+        if let Some(wait) = self.icons.admit(&self.catalog, &self.sender) {
+            tx.wake_at(clock + wait.as_secs_f64());
+        }
+        changed
+    }
+
+    fn apply(&mut self, msg: Message, clock: f64) -> bool {
+        let update = match msg {
+            Message::Catalog {
+                activation,
+                phase,
+                refreshing,
+                revision,
+                status,
+            } => {
+                self.band.refresh = refreshing;
+                let resumed = self.activation != activation;
+                if resumed {
+                    self.activation = activation;
+                    self.schedule_update(clock);
+                    self.minute = activation.map(|_| ((), clock));
+                    self.rollover = None;
+                    self.group_dwell = None;
+                    self.band.cancel_preview();
+                    self.icons.hide();
+                }
+                if phase == Phase::StartupFailed {
+                    self.screen.catalog_open_failed();
+                    return true;
+                }
+                if activation.is_none() || (!resumed && self.status_revision == Some(revision)) {
+                    return false;
+                }
+                let Some(status) = status else { return false };
+                if self.status_revision.is_none()
+                    && let Some(groups) = self.catalog.group_exclusions()
+                {
+                    self.screen.set_group_exclusions(groups);
+                }
+                self.status_revision = Some(revision);
+                let previous = self.screen.generation();
+                self.screen.catalog_status(&status);
+                self.sync_search(clock);
+                self.setup_catalog(&status);
+                self.status = Some(status);
+                if previous != self.screen.generation() {
+                    self.icons.reset();
+                    self.refresh_playback_subject();
+                }
+                if resumed {
+                    self.observe_playback();
+                }
+                PageUpdate::Applied
+            }
+            Message::Description(revision, description) => {
+                return self.band.complete(revision, description);
+            }
+            Message::GroupSaved(revision, saved) => {
+                return self.group_saved(revision, saved, clock);
+            }
+            Message::Groups(request, result) => self.screen.groups_completed(request, result),
+            Message::Guide(request, result) => self.screen.guide_completed(request, result),
+            Message::Variants(preferences) => {
+                if self.screen.variant_preferences() == &preferences {
+                    return false;
+                }
+                self.screen.set_variant_preferences(preferences);
+                self.sync_search(clock);
+                PageUpdate::Applied
+            }
+            Message::Icon(completion) => return self.icons.apply(completion),
+            Message::Search(result) => self.finish_search(result, clock),
+            Message::Source(session, result) => {
+                if !self.source_result(session, result) {
+                    return false;
+                }
+                PageUpdate::Applied
+            }
+            Message::Tune(tune) => {
+                self.finish_tune(tune);
+                return false;
+            }
+            Message::Desktop(_) => return false,
+            Message::Playback(activation, snapshot) => {
+                return self.activation == Some(activation)
+                    && self.playback_update(*snapshot, clock);
+            }
+            Message::Subject(result) => return self.apply_subject(*result, clock),
+            Message::Zap(zap) => {
+                self.finish_zap(zap);
+                return false;
+            }
+        };
+        if update == PageUpdate::Superseded || self.activation.is_none() {
+            return false;
+        }
+        self.sync(clock);
+        true
+    }
+
+    fn sync(&mut self, clock: f64) {
+        if self.activation.is_none() {
+            return;
+        }
+        if self.screen.timeline().is_none() {
+            self.wheel_pan = 0.;
+        }
+        self.sync_band(clock);
+        if let Some(setup) = &mut self.setup {
+            setup.roster(
+                self.screen.generation(),
+                self.screen.group_roster_status(),
+                self.screen.group_roster(),
+            );
+        }
+        self.catalog.publish_guide(
+            &self.screen,
+            None,
+            sparrow_guide_session::WorkflowDiagnostics {
+                search: self.search.flow.state().view(),
+                channel_results: self.search.flow.state().channels().len(),
+                programme_results: self.search.flow.state().programmes().len(),
+                hidden_groups: self.screen.exclusions().len(),
+                groups_open: self.screen.group_chooser().is_some(),
+                sources_open: self.source.sheet.is_some(),
+                editor_open: self.source.editor.is_some(),
+                setup: self.setup.as_ref().map_or("None", |s| step_name(s.step())),
+                setup_focus: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |s| control_name(s.focus())),
+            },
+        );
+        self.dispatch_reads();
+        let ticket = self.screen.prefetch_ticket();
+        if self.group_dwell.map(|(t, _)| t) != ticket {
+            self.group_dwell = ticket.map(|t| (t, clock + GROUP_PREFETCH_DELAY.as_secs_f64()));
+        }
+        self.reconcile_icons();
+    }
+
+    pub(crate) fn reconcile_icons(&mut self) {
+        let search_icons =
+            guide_view::search_panel::visible_icons(&self.search.flow, self.search.visible.clone());
+        self.icons
+            .reconcile(&self.screen, search_icons, &self.catalog, &self.sender);
+    }
+
+    /// Run `work` off the UI thread and put its message in the inbox.
+    fn deliver(&self, work: impl Future<Output = Option<Message>> + Send + 'static) {
+        if let Some(rt) = self.catalog.runtime() {
+            let sender = self.sender.clone();
+            rt.spawn(async move {
+                if let Some(message) = work.await {
+                    sender.send(message);
+                }
+            });
+        }
+    }
+
+    fn dispatch_reads(&mut self) {
+        for read in self.screen.take_reads() {
+            let task = match read {
+                GuideRead::Status => {
+                    self.catalog.reconcile_status();
+                    continue;
+                }
+                GuideRead::Groups(request) => self.catalog.read(move |core| {
+                    let result = core.list_groups(request.query().clone());
+                    Message::Groups(request, result)
+                }),
+                GuideRead::Guide(request) => self.catalog.read(move |core| {
+                    let result = core.guide_window(request.query().clone());
+                    Message::Guide(request, result)
+                }),
+            };
+            if let Some(task) = task {
+                self.deliver(async { task.await.ok() });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

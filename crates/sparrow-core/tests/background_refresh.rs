@@ -222,7 +222,7 @@ impl SourceAccess for QueuedSource {
                 started,
                 release,
             } => {
-                let _ = started.send(());
+                started.send(()).ok();
                 let body: SourceByteStream = Box::pin(stream::unfold(
                     (Some(first_chunk), Some(release)),
                     |(first, release)| async move {
@@ -944,7 +944,9 @@ async fn deferred_epg_restore_cancelled_before_foreground_retries_and_launches_a
             "foreground retry of cancelled deferred EPG restore timed out; status={:?}",
             core.status().epg()
         );
-        let _ = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+        tokio::time::timeout(Duration::from_millis(200), events.recv())
+            .await
+            .ok();
     }
 }
 
@@ -1341,7 +1343,7 @@ async fn mixed_source_m3u_completed_epg_playback_skipped_carries_recheck_floor_a
     // Let background refresh attach to the in-flight M3U flight and skip EPG on playback
     // before releasing M3U to complete Updated.
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let _ = m3u_release_tx.send(Bytes::new());
+    m3u_release_tx.send(Bytes::new()).ok();
 
     let fg_report = fg.await.unwrap();
     assert!(matches!(fg_report.m3u(), RefreshOutcome::Updated { .. }));
@@ -1460,7 +1462,7 @@ async fn background_waiter_does_not_detach_on_manual_flight_during_playback() {
         "background waiter must wait for joined Manual flight instead of detaching"
     );
 
-    let _ = release_tx.send(Bytes::new());
+    release_tx.send(Bytes::new()).ok();
     let fg_report = fg.await.unwrap();
     assert!(matches!(fg_report.m3u(), RefreshOutcome::Updated { .. }));
     let bg_res = bg.await.unwrap();

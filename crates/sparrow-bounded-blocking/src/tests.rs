@@ -230,9 +230,10 @@ async fn handoff_timeout_is_finite() {
 #[tokio::test]
 #[should_panic(expected = "blocking defect")]
 async fn blocking_panics_resume_on_the_waiter() {
-    let _ = BoundedBlocking::serial()
+    BoundedBlocking::serial()
         .run(|_| -> () { panic!("blocking defect") })
-        .await;
+        .await
+        .ok();
 }
 
 fn handoff_executor() -> BoundedBlocking {

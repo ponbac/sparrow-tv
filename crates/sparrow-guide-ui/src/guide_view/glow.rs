@@ -114,7 +114,7 @@ impl Glow {
                         {
                             let mask = match cache.take() {
                                 Some(old) => {
-                                    let _ = window.drop_image(old.image);
+                                    window.drop_image(old.image).ok();
                                     if old.shape == shape {
                                         old.mask
                                     } else {
@@ -140,14 +140,9 @@ impl Glow {
                             clip.origin - point(pad_x, pad_y),
                             clip.size + size(pad_x * 2., pad_y * 2.),
                         );
-                        let _ = window.paint_image(
-                            clip,
-                            padded,
-                            Default::default(),
-                            image.clone(),
-                            0,
-                            false,
-                        );
+                        window
+                            .paint_image(clip, padded, Default::default(), image.clone(), 0, false)
+                            .ok();
                     },
                 )
                 .size_full(),

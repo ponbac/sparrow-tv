@@ -96,8 +96,9 @@ pub(super) fn plate(
             };
             // GPUI intersects the destination with the plate bounds and applies
             // the corner radii to that clipped sprite.
-            let _ =
-                window.paint_image(bounds, image_bounds, Corners::all(rounded), image, 0, false);
+            window
+                .paint_image(bounds, image_bounds, Corners::all(rounded), image, 0, false)
+                .ok();
         },
     )
     .absolute()

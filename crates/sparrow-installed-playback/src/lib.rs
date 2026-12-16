@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Installed Playback Session transport shared by the device shells.
 //!
 //! `PlaybackManager` serializes transport ownership, selects the requested

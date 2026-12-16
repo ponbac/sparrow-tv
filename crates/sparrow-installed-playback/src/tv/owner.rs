@@ -216,7 +216,7 @@ impl Owner {
                 () = released(self.source_change.as_mut()) => self.source_change = None,
             }
         }
-        let _ = self.stop_session().await;
+        self.stop_session().await.ok();
     }
 
     fn publish(&self) {
@@ -255,19 +255,19 @@ impl Owner {
                 } else {
                     self.host_stopped(host, false, false).await
                 };
-                let _ = applied.send(result);
+                applied.send(result).ok();
             }
             Command::HostStarted(host) => {
-                let _ = self.host_started(host).await;
+                self.host_started(host).await.ok();
             }
             Command::HostStopped(host) => {
-                let _ = self.host_stopped(host, false, false).await;
+                self.host_stopped(host, false, false).await.ok();
             }
             Command::HostFinished(host) => {
-                let _ = self.host_stopped(host, true, true).await;
+                self.host_stopped(host, true, true).await.ok();
             }
             Command::HostDestroyed { host, finishing } => {
-                let _ = self.host_stopped(host, finishing, true).await;
+                self.host_stopped(host, finishing, true).await.ok();
             }
             Command::SetViewports {
                 host,
@@ -329,7 +329,7 @@ impl Owner {
                     } else {
                         Err(Failure::CleanupUnconfirmed)
                     };
-                    let _ = stopped.send(result);
+                    stopped.send(result).ok();
                 }
             }
             Command::SelectAudio { token, track } => {
@@ -354,7 +354,7 @@ impl Owner {
             }
             Command::StopForSourceChange { released, resume } => {
                 if self.source_change.is_some() {
-                    let _ = released.send(Err(Failure::CleanupUnconfirmed));
+                    released.send(Err(Failure::CleanupUnconfirmed)).ok();
                     return;
                 }
                 self.cancel_zap();
@@ -366,7 +366,7 @@ impl Owner {
                 } else {
                     self.cleanup_unconfirmed();
                 }
-                let _ = released.send(result);
+                released.send(result).ok();
             }
         }
     }
@@ -1397,7 +1397,7 @@ async fn deadline_elapsed(deadline: Option<Instant>) {
 async fn released(receiver: Option<&mut oneshot::Receiver<()>>) {
     match receiver {
         Some(receiver) => {
-            let _ = receiver.await;
+            receiver.await.ok();
         }
         None => pending().await,
     }

@@ -33,7 +33,7 @@ def icon(radius=None, foreground=True):
 render(res / "drawable-xhdpi/tv_banner.png", banner, 320)
 banner.remove(background)
 banner.set("viewBox", "40 50 240 80")
-render(root / "crates/sparrow-guide-ui/assets/brand/drawable-nodpi/zippa.png", banner, 960)
+render(root / "crates/sparrow-guide-session/assets/brand/drawable-nodpi/zippa.png", banner, 960)
 contract = root / "release/appimage.json"
 package = json.loads(contract.read_text())
 desktop = root / "release" / package["icon"]["path"]

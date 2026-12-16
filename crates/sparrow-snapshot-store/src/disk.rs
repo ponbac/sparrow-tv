@@ -338,7 +338,8 @@ impl DiskStore {
             // now owns cleanup of those temps so cancelled runs never leak files.
             let discarded = !self.registry().contains_key(&token);
             if discarded {
-                let _ = self.remove_stage_transients(token, metadata.source.kind);
+                self.remove_stage_transients(token, metadata.source.kind)
+                    .ok();
             }
         }
         outcome
@@ -1008,7 +1009,7 @@ impl DiskStore {
                 .map_err(map_io)?;
             sync_directory(&self.layout.source_dir(kind))
         })();
-        let _ = remove_file_if_present(&temp);
+        remove_file_if_present(&temp).ok();
         result?;
         Ok(DiskCandidate {
             slot: candidate.slot,
@@ -1057,7 +1058,7 @@ impl DiskStore {
                 .map_err(map_io)?;
             fs::rename(&temp, self.layout.manifest(kind, candidate.slot)).map_err(map_io)
         })();
-        let _ = remove_file_if_present(&temp);
+        remove_file_if_present(&temp).ok();
         installation?;
 
         // As with activation, the rename is the in-process linearization
@@ -1333,7 +1334,7 @@ fn sample_fs_timestamp(root: &Path) -> Option<FileTimestamp> {
             Ok(file) => {
                 let ts = file.metadata().ok().and_then(|meta| file_mtime_key(&meta));
                 drop(file);
-                let _ = fs::remove_file(&probe);
+                fs::remove_file(&probe).ok();
                 return ts;
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1468,7 +1469,7 @@ fn write_synced_temp(
         file.sync_all().map_err(map_io)
     })();
     if result.is_err() {
-        let _ = fs::remove_file(path);
+        fs::remove_file(path).ok();
     }
     result
 }

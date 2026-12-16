@@ -31,3 +31,6 @@ sparrow-source-http = { path = "../sparrow-source-http" }
 sparrow-tv-guide = { path = "../sparrow-tv-guide" }
 sparrow-updater = { path = "../sparrow-updater" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

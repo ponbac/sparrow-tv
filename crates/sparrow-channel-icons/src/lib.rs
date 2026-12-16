@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Anonymous Channel Icon transport and bounded raster decoding for native clients.
 
 pub mod cache;

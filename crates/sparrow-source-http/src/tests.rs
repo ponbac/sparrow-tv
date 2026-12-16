@@ -406,7 +406,7 @@ async fn resetting_read_timeout_interrupts_a_stalled_body() {
             .await
             .expect("write first body byte");
         sleep(Duration::from_millis(200)).await;
-        let _ = connection.write_all(b"y").await;
+        connection.write_all(b"y").await.ok();
     });
     let adapter = HttpSourceAccess {
         client: production_client_builder()
@@ -449,8 +449,8 @@ async fn returns_from_non_success_headers_without_consuming_the_body() {
             )
             .await
             .expect("write error headers");
-        let _ = released_body.await;
-        let _ = connection.write_all(b"private-body").await;
+        released_body.await.ok();
+        connection.write_all(b"private-body").await.ok();
     });
 
     let result = timeout(
@@ -461,7 +461,7 @@ async fn returns_from_non_success_headers_without_consuming_the_body() {
     .expect("adapter returns from error headers");
     let failure = expect_failure(result);
     assert_eq!(failure.reason, SourceAccessError::Unavailable);
-    let _ = release_body.send(());
+    release_body.send(()).ok();
 }
 
 fn expect_failure(result: Result<HttpFetch, HttpFailure>) -> HttpFailure {
@@ -552,9 +552,9 @@ impl TestServer {
                     .write_all(&response)
                     .await
                     .expect("write response");
-                let _ = connection.shutdown().await;
+                connection.shutdown().await.ok();
             }
-            let _ = requests_tx.send(received);
+            requests_tx.send(received).ok();
         });
 
         Self {
@@ -622,8 +622,8 @@ impl RedirectLoopServer {
                 };
                 task_requests.fetch_add(1, Ordering::SeqCst);
                 let _ = read_request(&mut connection).await;
-                let _ = connection.write_all(&redirect_response("/loop")).await;
-                let _ = connection.shutdown().await;
+                connection.write_all(&redirect_response("/loop")).await.ok();
+                connection.shutdown().await.ok();
             }
         });
         Self {

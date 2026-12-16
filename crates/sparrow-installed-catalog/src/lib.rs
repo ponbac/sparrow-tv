@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Shared composition for Zippa's on-device catalog and private storage.
 
 mod config_store;

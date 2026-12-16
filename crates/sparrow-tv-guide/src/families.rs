@@ -3,7 +3,9 @@ use std::{
     sync::Arc,
 };
 
-use sparrow_core::{ChannelQuality, GuideProgramme, GuideWindowChannel};
+use sparrow_core::{
+    ChannelFamily, ChannelQuality, ChannelSummary, GuideProgramme, GuideWindowChannel,
+};
 use unicode_normalization::UnicodeNormalization;
 
 /// One Channel row and its adjacent Quality Variants in catalog order.
@@ -38,21 +40,9 @@ impl GuideFamily {
 
     /// Selects the viewer's available Quality Variant or the highest quality.
     pub fn preferred_variant(&self, preferences: &VariantPreferences) -> &GuideWindowChannel {
-        let mut best = &self.variants[0];
-        if self.variants.len() == 1 {
-            return best;
-        }
-        let wanted = preferences.quality(self.group(), self.title());
-        for variant in self.variants.iter() {
-            let quality = variant_quality(variant);
-            if quality.is_some() && quality == wanted {
-                return variant;
-            }
-            if quality > variant_quality(best) {
-                best = variant;
-            }
-        }
-        best
+        preferences
+            .preferred(&self.variants, GuideWindowChannel::channel)
+            .unwrap_or(&self.variants[0])
     }
 
     pub fn quality_variants(&self) -> impl Iterator<Item = &GuideWindowChannel> {
@@ -89,6 +79,30 @@ impl GuideFamily {
 pub struct VariantPreferences(HashMap<String, HashMap<String, ChannelQuality>>);
 
 impl VariantPreferences {
+    pub fn preferred_channel<'a>(&self, family: &'a ChannelFamily) -> Option<&'a ChannelSummary> {
+        self.preferred(family.variants(), |channel| channel)
+    }
+
+    fn preferred<'a, T>(
+        &self,
+        variants: &'a [T],
+        channel: impl Fn(&T) -> &ChannelSummary,
+    ) -> Option<&'a T> {
+        let first = channel(variants.first()?);
+        if variants.len() == 1 {
+            return variants.first();
+        }
+        let title = first
+            .variant()
+            .map_or_else(|| first.name(), |v| v.base_name());
+        let wanted = self.quality(first.group(), title);
+        // Equal qualities keep catalog order for both Enter and channel changes.
+        variants.iter().min_by_key(|row| {
+            let quality = channel(row).variant().map(|variant| variant.quality());
+            std::cmp::Reverse((quality.is_some() && quality == wanted, quality))
+        })
+    }
+
     pub fn from_normalized(
         choices: impl IntoIterator<Item = (String, String, ChannelQuality)>,
     ) -> Self {

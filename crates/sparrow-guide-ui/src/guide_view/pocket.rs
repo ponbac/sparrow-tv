@@ -1,6 +1,7 @@
 //! The compact Pocket Guide's toolbar and its idle picture band.
 
 use gpui::{Div, div, linear_color_stop, linear_gradient, prelude::*, rgb, rgba};
+use sparrow_guide_session::icons::APPEARANCE;
 use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
 
 use super::{
@@ -16,8 +17,6 @@ const GAP: f32 = 12.;
 const CLOCK_WIDTH: f32 = 80.;
 /// Room the toolbar keeps right of the Search pill.
 pub(super) const TRAILING_WIDTH: f32 = 3. * (BUTTON + GAP) + GAP + CLOCK_WIDTH;
-
-const APPEARANCE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2a10 10 0 0 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.3A5.7 5.7 0 0 0 22 9.7C22 5.4 17.5 2 12 2z"/></svg>"#;
 
 /// A compact toolbar control.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,7 +62,6 @@ pub(crate) fn toolbar_hit(layout: Layout, [x, y]: [f32; 2]) -> Option<PocketTool
 pub(crate) fn toolbar(
     layout: Layout,
     focus: ScreenFocus,
-    hover: Option<ToolbarFocus>,
     minute: super::MinuteFrame<'_>,
     inline_search: bool,
     update_badge: bool,
@@ -83,17 +81,13 @@ pub(crate) fn toolbar(
                 .when(search_focus, |search| {
                     search.border(layout.px(3.)).border_color(rgb(ACCENT))
                 })
-                .when(
-                    !search_focus && hover == Some(ToolbarFocus::Search),
-                    |search| search.child(super::hover_rim(layout, height / 2.)),
-                )
                 .flex()
                 .items_center()
                 .pl(layout.px(20.))
                 .pr(layout.px(8.))
                 .gap(layout.px(12.))
                 .child(layout.icon(
-                    include_bytes!("../../assets/icons/search.svg"),
+                    sparrow_guide_session::icons::SEARCH,
                     24.,
                     layout.secondary(DIM),
                 ))
@@ -116,11 +110,7 @@ pub(crate) fn toolbar(
         };
         let icon = match tool {
             PocketTool::Groups => layout
-                .icon(
-                    include_bytes!("../../assets/icons/choose-groups.svg"),
-                    26.,
-                    ink,
-                )
+                .icon(sparrow_guide_session::icons::CHOOSE_GROUPS, 26., ink)
                 .into_any_element(),
             PocketTool::Appearance => layout.icon(APPEARANCE, 26., ink).into_any_element(),
             PocketTool::Sources | PocketTool::Search => {
@@ -140,10 +130,6 @@ pub(crate) fn toolbar(
             } else {
                 layout.surface(CELL_ELAPSED)
             })
-            .when(
-                !focused && tool == PocketTool::Sources && hover == Some(ToolbarFocus::Sources),
-                |button| button.child(super::hover_rim(layout, BUTTON / 2.)),
-            )
             .child(icon)
             .when(update_badge && tool == PocketTool::Sources, |button| {
                 button.child(
@@ -253,7 +239,7 @@ mod tests {
             super::super::Profile::Tv,
             gpui::size(gpui::px(1920.), gpui::px(1080.)),
         );
-        layout.width = width;
+        layout.geometry.width = width;
         layout
     }
 

@@ -1,0 +1,229 @@
+use super::*;
+use rune::TextEdit;
+use sparrow_core::GuideProgramme;
+use sparrow_installed_catalog::{GuideBackdrop, GuidePreferenceChange};
+use sparrow_tv_guide::{
+    group_chooser::{GroupChooserFocus, GroupChooserIntent},
+    guide_screen::{GroupVisibilityChange, ScreenAction, ScreenFocus, ScreenNotice},
+    preview::{DescriptionPage, PreviewProgramme, select_programme},
+};
+
+#[derive(Default)]
+pub(crate) struct Band {
+    pub refresh: bool,
+    pub filter: TextEdit,
+    pub description: Option<String>,
+    pub presented: bool,
+    pub tint: Option<f32>,
+    pub error: Deadline<()>,
+    pub slide: guide_view::group_slide::Slide,
+    pending_write: Option<u64>,
+    programme: Option<PreviewProgramme>,
+    dwell: Deadline<()>,
+    read: Option<AbortOnDrop>,
+    revision: u64,
+    tint_target: Option<u32>,
+    tint_dwell: Deadline<()>,
+}
+
+impl Guide {
+    pub(crate) fn programme(&self) -> Option<(&GuideWindowChannel, &GuideProgramme)> {
+        select_programme(
+            self.screen.preview_family()?,
+            self.screen.variant_preferences(),
+            self.screen.preview_cell(),
+            self.now.to_utc(),
+        )
+    }
+
+    pub(super) fn sync_update_toolbar(&mut self) {
+        self.screen.set_update_toolbar_visible(
+            self.update.shows_indicator() && guide_view::band::fits_update(self),
+        );
+    }
+    pub(super) fn sync_band(&mut self, clock: f64) {
+        self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;
+        self.sync_update_toolbar();
+        self.band.presented |= self.screen.notice() != Some(ScreenNotice::Loading);
+        let programme = self.screen.generation().and_then(|generation| {
+            let (row, p) = self.programme()?;
+            PreviewProgramme::for_row(generation, row, p)
+        });
+        if programme != self.band.programme {
+            self.band.cancel_preview();
+            self.band.dwell = programme.as_ref().map(|_| ((), clock + 0.3));
+            self.band.programme = programme;
+        }
+        if self.screen.group_chooser().is_none() && !self.band.filter.text.is_empty() {
+            self.band.filter = TextEdit::default();
+        }
+    }
+
+    pub(super) fn poll_band(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        if due(&mut self.band.dwell, clock, tx).is_some() {
+            self.read_description();
+        }
+        let mut changed = due(&mut self.band.error, clock, tx).is_some();
+        if self.backdrop() == GuideBackdrop::ChannelTint {
+            let family = match &self.marker {
+                Some(marker) => self.screen.families().iter().find(|f| marker.matches(f)),
+                None => self.screen.preview_family(),
+            };
+            let target = family.map(|f| f.number());
+            if target != self.band.tint_target {
+                self.band.tint_target = target;
+                self.band.tint_dwell = self.marker.is_none().then_some(((), clock + 0.38));
+            }
+            due(&mut self.band.tint_dwell, clock, tx);
+            if self.band.tint_dwell.is_none() {
+                let tint = family
+                    .and_then(guide_view::channel_icon::family_icon)
+                    .and_then(|i| self.icons.get(i))
+                    .and_then(|i| i.tint);
+                changed |= self.band.tint != tint;
+                self.band.tint = tint;
+            }
+        }
+        changed
+    }
+
+    fn read_description(&mut self) {
+        let Some(key) = self.band.programme.clone() else {
+            return;
+        };
+        let Some(rt) = self.catalog.runtime() else {
+            return;
+        };
+        let catalog = Arc::clone(&self.catalog);
+        let start = self.screen.displayed_window().starts_at();
+        let revision = self.band.revision;
+        let sender = self.sender.clone();
+        self.band.read = Some(AbortOnDrop(
+            rt.spawn(async move {
+                let mut lookup = key.description(start);
+                let description = loop {
+                    let query = lookup.query();
+                    let Some(read) = catalog.read(move |core| core.schedule(query)) else {
+                        break None;
+                    };
+                    let _cancel = AbortOnDrop(read.abort_handle());
+                    let Ok(Ok(page)) = read.await else { break None };
+                    match lookup.accept(&page) {
+                        DescriptionPage::Next(next) => lookup = next,
+                        DescriptionPage::Finished(description) => {
+                            break description;
+                        }
+                    }
+                };
+                sender.send(Message::Description(revision, description));
+            })
+            .abort_handle(),
+        ));
+    }
+
+    pub(super) fn prepare_description(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> Result<(), &'static str> {
+        while self.band.dwell.take().is_some() {
+            self.read_description();
+            while self.band.read.is_some() {
+                let msg = self
+                    .inbox
+                    .recv_timeout(deadline.saturating_duration_since(rune::time::now()))
+                    .map_err(|_| "Timed out preparing the preview.")?;
+                self.apply(msg, 0.);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn activate_control(&mut self, focus: ScreenFocus, tx: &mut Tx) {
+        if self.activation.is_some() && self.screen.set_focus(focus) {
+            self.hour_focus = None;
+            self.playback.dock_focus = false;
+            self.layout.focus_visible = false;
+            self.press(sparrow_tv_guide::guide_screen::ScreenKey::Activate, tx);
+        }
+    }
+
+    pub(crate) fn choose(&mut self, intent: GroupChooserIntent, tx: &mut Tx) {
+        let previous = (self.screen.mode(), self.screen.selected_lane());
+        let action = self.screen.group_chooser_intent(intent);
+        self.band.slide.change(previous, &self.screen, tx);
+        self.group_action(action, tx);
+        self.sync(tx.clock());
+    }
+
+    pub(super) fn group_action(&mut self, action: ScreenAction, tx: &mut Tx) {
+        match action {
+            ScreenAction::EditGroupFilter => tx.focus("group-filter", true),
+            ScreenAction::GroupVisibilityChanged(change) => {
+                self.sync_search(tx.clock());
+                self.refresh_playback_subject();
+                let update = match change {
+                    GroupVisibilityChange::Set { name, hidden } => {
+                        GuidePreferenceChange::SetGroupVisibility { name, hidden }
+                    }
+                    GroupVisibilityChange::ShowAll => GuidePreferenceChange::ShowAllGroups,
+                };
+                if let Some((revision, saved)) = self.catalog.save_group_visibility(update) {
+                    self.band.pending_write = Some(revision);
+                    self.deliver(async move {
+                        Some(Message::GroupSaved(revision, saved.await.unwrap_or(false)))
+                    });
+                } else {
+                    self.restore_groups(false, tx.clock());
+                }
+            }
+            _ => {}
+        }
+        if let Some(chooser) = self.screen.group_chooser() {
+            if let Some(row) = chooser.focus().row() {
+                tx.scroll_into_view(format!("group-row-{row}"));
+            } else if chooser.focus() == GroupChooserFocus::Filter {
+                tx.scroll_to_y("group-list", 0.);
+            }
+        }
+    }
+
+    fn restore_groups(&mut self, saved: bool, clock: f64) -> bool {
+        let cleared = self.band.error.is_some();
+        self.band.error = (!saved).then_some(((), clock + 3.));
+        let changed = self
+            .catalog
+            .group_exclusions()
+            .is_some_and(|groups| self.screen.set_group_exclusions(groups));
+        if changed {
+            self.sync_search(clock);
+            self.refresh_playback_subject();
+            self.sync(clock);
+        }
+        changed || !saved || cleared
+    }
+
+    pub(super) fn group_saved(&mut self, revision: u64, saved: bool, clock: f64) -> bool {
+        if self.band.pending_write != Some(revision) {
+            return false;
+        }
+        self.band.pending_write = None;
+        self.restore_groups(saved, clock)
+    }
+}
+impl Band {
+    pub(super) fn cancel_preview(&mut self) {
+        self.read = None;
+        self.dwell = None;
+        self.programme = None;
+        self.description = None;
+        self.revision = self.revision.wrapping_add(1);
+    }
+    pub(super) fn complete(&mut self, revision: u64, description: Option<String>) -> bool {
+        if self.revision != revision {
+            return false;
+        }
+        self.read = None;
+        self.description = description;
+        self.description.is_some()
+    }
+}

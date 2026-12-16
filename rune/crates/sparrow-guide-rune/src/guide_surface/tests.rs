@@ -1,0 +1,1235 @@
+use super::*;
+use chrono::{TimeDelta, Timelike};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus};
+use std::fmt::Write;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+};
+
+pub(super) fn seeded(
+    host: Option<Arc<dyn sparrow_guide_session::PlaybackHost>>,
+) -> (Guide, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let catalog = Arc::new(Catalog::new(host));
+    catalog.start(directory.path().to_owned());
+    let worker = catalog.runtime().unwrap();
+    let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut channels = String::from("#EXTM3U\n");
+    for i in 1usize..=160 {
+        writeln!(
+            channels,
+            "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"Local {:02}\",Channel {i}\n{origin}/{i}.ts",
+            i.div_ceil(5)
+        )
+        .unwrap();
+    }
+    let now = Local::now()
+        .to_utc()
+        .with_second(0)
+        .unwrap()
+        .with_nanosecond(0)
+        .unwrap();
+    let stamp = |t: DateTime<chrono::Utc>| t.format("%Y%m%d%H%M%S +0000").to_string();
+    let mut epg = format!(
+        r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel><programme start="{}" stop="{}" channel="c1"><title>On air</title><desc>Åland today</desc></programme>"#,
+        stamp(now - TimeDelta::minutes(10)),
+        stamp(now + TimeDelta::minutes(10))
+    );
+    for i in 0..6 {
+        write!(epg, r#"<programme start="{}" stop="{}" channel="c1"><title>Åska över Öresund {i}</title></programme>"#,
+            stamp(now + TimeDelta::minutes(10+30*i)),
+            stamp(now + TimeDelta::minutes(40+30*i))).unwrap();
+    }
+    epg.push_str("</tv>");
+    worker.spawn(async move {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            let body = if request.contains("/guide.xml") {
+                &epg
+            } else {
+                &channels
+            };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(body.as_bytes()).await.unwrap();
+        }
+    });
+    let ready = catalog
+        .seed_fixture(
+            format!("{origin}/catalog.m3u"),
+            format!("{origin}/guide.xml"),
+        )
+        .unwrap();
+    assert!(ready.blocking_recv().unwrap());
+    catalog.set_active(HOST, true);
+    (Guide::new(catalog, Pixels::new(), SIZE), directory)
+}
+
+fn open() -> (Runtime<Guide>, tempfile::TempDir) {
+    let (mut guide, directory) = seeded(None);
+    let now = guide
+        .now
+        .with_second(0)
+        .unwrap()
+        .with_nanosecond(0)
+        .unwrap();
+    guide.prepare_snapshot().unwrap();
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.set_wall_time(now.into());
+    rt.frame(0.);
+    rt.settle_all();
+    (rt, directory)
+}
+
+fn key(rt: &mut Runtime<Guide>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::NONE,
+    });
+    rt.frame(1. / 60.);
+}
+
+#[test]
+fn keyboard_reveals_channels_across_pages() {
+    let (mut rt, _dir) = open();
+    assert_eq!(rt.state.screen.families().len(), 40);
+    for _ in 0..30 {
+        key(&mut rt, Key::Down);
+        while rt.state.screen.page_status() == Some(PageStatus::Loading) {
+            let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+            rt.state.sender.send(msg);
+            rt.frame(0.);
+        }
+    }
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(90))
+    );
+    assert!(rt.state.screen.first_visible_row() > 20);
+    assert!(rt.find("card-90").is_some());
+}
+
+#[test]
+fn stale_page_cannot_replace_the_new_window() {
+    let (mut rt, _dir) = open();
+    let mut stale = None;
+    rt.update(|s, tx| {
+        let later = s.now + TimeDelta::hours(1);
+        s.screen.set_clock(later.to_utc(), *later.offset());
+        let Some(GuideRead::Guide(request)) = s.screen.take_reads().pop() else {
+            panic!("expected a Guide read")
+        };
+        stale = Some(
+            s.catalog
+                .read(move |core| {
+                    let result = core.guide_window(request.query().clone());
+                    Message::Guide(request, result)
+                })
+                .unwrap(),
+        );
+        s.screen.set_clock(s.now.to_utc(), *s.now.offset());
+        s.sync(tx.clock());
+    });
+    let stale = rt
+        .state
+        .catalog
+        .runtime()
+        .unwrap()
+        .block_on(stale.unwrap())
+        .unwrap();
+    let window = rt.state.screen.displayed_window();
+    assert!(!rt.state.apply(stale, rt.clock()));
+    assert_eq!(rt.state.screen.displayed_window(), window);
+}
+
+#[test]
+fn minute_deadline_advances_the_visible_meter() {
+    let (mut rt, _dir) = open();
+    let width = |rt: &Runtime<Guide>| rt.presented("progress-0").unwrap().0[2];
+    let before = width(&rt);
+    rt.frame(61.);
+    rt.settle_all();
+    assert!(width(&rt) > before);
+}
+
+#[test]
+fn idle_board_has_no_animation_or_view_commits_before_the_minute() {
+    let (mut rt, _dir) = open();
+    rt.frame(0.);
+    let commits = rt.present_view_commits();
+    assert!(!rt.animating());
+    assert!(rt.next_wake().unwrap() > Duration::from_secs(55));
+    rt.frame(10.);
+    assert_eq!(rt.present_view_commits(), commits);
+    assert!(!rt.animating());
+}
+
+#[test]
+fn pointer_hover_hides_keyboard_focus_and_click_selects_the_card() {
+    let (mut rt, _dir) = open();
+    key(&mut rt, Key::Right);
+    assert!(rt.state.layout.focus_visible);
+    let (x, y) = rt.find("card-3").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.);
+    assert_eq!(rt.state.hover, Some(NowFocus::Channel(3)));
+    assert!(!rt.state.layout.focus_visible);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(3))
+    );
+}
+
+#[test]
+fn wheel_scrolls_the_board_without_moving_keyboard_focus() {
+    let (mut rt, _dir) = open();
+    let (x, y) = rt.find("card-0").unwrap();
+    let focus = rt.state.screen.focus();
+    rt.wheel_event(rune::WheelEvent::new(0., -150.).at(x, y));
+    rt.frame(1. / 60.);
+    assert!(rt.state.screen.scroll_offset() > 0.);
+    assert_eq!(rt.state.screen.focus(), focus);
+}
+
+#[test]
+fn held_enter_does_not_repeat_a_tune_but_held_arrows_move() {
+    let (mut rt, _dir) = open();
+    rt.repeat_key(KeyEvent {
+        key: Key::Right,
+        mods: Mods::NONE,
+    });
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(1))
+    );
+    key(&mut rt, Key::Enter);
+    let first = rt.state.playback.tune_revision;
+    assert!(first > 0);
+    rt.repeat_key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::NONE,
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.playback.tune_revision, first);
+}
+
+mod player {
+    use super::*;
+    use sparrow_installed_playback::tv::{
+        TvPauseCause, TvPlaybackFailure, TvPlaybackPhase as Phase, TvPlaybackSnapshot, TvTuneTarget,
+    };
+
+    fn snapshot(rt: &Runtime<Guide>, full: bool) -> TvPlaybackSnapshot {
+        let channel = rt.state.screen.families()[0].variants()[0]
+            .channel()
+            .id()
+            .clone();
+        let mut state = TvPlaybackSnapshot {
+            selected: Some(TvTuneTarget::new(channel, 1)),
+            phase: Phase::Playing,
+            ..Default::default()
+        };
+        state.controls.fullscreen = full;
+        state
+    }
+    fn publish(rt: &mut Runtime<Guide>, state: &TvPlaybackSnapshot) {
+        rt.state.sender.send(Message::Playback(
+            rt.state.activation.unwrap(),
+            Box::new(state.clone()),
+        ));
+        rt.frame(0.);
+    }
+    fn click(rt: &mut Runtime<Guide>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+    }
+    #[test]
+    fn player_menu_survives_resizing_within_a_profile() {
+        use playback_ui::{Control, PlayerMenu};
+        let (mut rt, _dir) = open();
+        let state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        let menu = PlayerMenu::More(Control::Fullscreen);
+        rt.state.playback.menu = Some(menu);
+        resize(&mut rt, (1290., 730.));
+        assert_eq!(rt.state.playback.menu, Some(menu));
+        resize(&mut rt, (480., 800.));
+        assert!(rt.state.playback.menu.is_none());
+    }
+
+    #[test]
+    fn pocket_resize_preserves_channel_focus_and_playback_and_retires_hidden_menus() {
+        let (mut rt, _dir) = open();
+        key(&mut rt, Key::Down);
+        let focus = rt.state.screen.focus();
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        resize(&mut rt, (840., 420.));
+        click(&mut rt, "player-More");
+        state.controls.volume = 0.5;
+        publish(&mut rt, &state);
+        assert!(rt.find("player-menu").is_some());
+        resize(&mut rt, (480., 800.));
+        assert!(rt.state.playback.menu.is_none());
+        assert!(rt.find("player-dock").is_some());
+        resize(&mut rt, SIZE);
+        assert_eq!(rt.state.screen.focus(), focus);
+        assert_eq!(rt.state.playback.shown(), state.selected.as_ref());
+    }
+
+    #[test]
+    fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
+        let (mut rt, _dir) = open();
+        let state = snapshot(&rt, false);
+        rt.state.picture.replace(1, 1, vec![255, 0, 0, 255]);
+        publish(&mut rt, &state);
+        while rt.state.playback.shown_subject().is_none() {
+            let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+            rt.state.sender.send(msg);
+            rt.frame(0.);
+        }
+        rt.settle_all();
+        assert!(rt.find("picture").is_some());
+        rt.frame(1. / 60.);
+        let commits = rt.present_view_commits();
+        rt.state.picture.replace(1, 1, vec![0, 0, 255, 255]);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.present_view_commits(), commits);
+    }
+
+    #[test]
+    fn stopping_keeps_the_last_station_until_idle() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        state.last_played = state.selected.take();
+        state.phase = Phase::Stopping;
+        publish(&mut rt, &state);
+        assert!(rt.find("picture").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Stopping"))
+        );
+        publish(&mut rt, &TvPlaybackSnapshot::default());
+        rt.settle_all();
+        assert!(rt.find("picture").is_none());
+    }
+    #[test]
+    fn reentry_and_small_motion_restart_cursor_timeout_without_revealing_the_island() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        rt.frame(3.9);
+        assert!(!rt.state.player_cursor_idle());
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        rt.frame(0.2);
+        assert!(!rt.state.player_cursor_idle());
+        rt.frame(4.);
+        assert!(rt.state.player_cursor_idle());
+        rt.pointer_move(500., 500.);
+        rt.frame(0.);
+        assert!(rt.state.playback.visible);
+        rt.frame(4.1);
+        assert!(!rt.state.playback.visible);
+        rt.pointer_move(501., 500.);
+        rt.frame(0.);
+        assert!(!rt.state.playback.visible);
+        assert!(!rt.state.player_cursor_idle());
+        rt.frame(4.1);
+        assert!(rt.state.player_cursor_idle());
+    }
+    #[test]
+    fn hover_pause_and_keyboard_focus_hold_controls_until_released() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        rt.pointer_move(400., 200.);
+        rt.frame(0.);
+        rt.settle_all();
+        let (x, y) = rt.find("player-Pause").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.);
+        rt.frame(5.);
+        assert!(rt.state.playback.visible);
+        rt.pointer_leave();
+        rt.frame(0.);
+        rt.frame(4.1);
+        assert!(!rt.state.playback.visible);
+        state.phase = Phase::Paused(TvPauseCause::User);
+        publish(&mut rt, &state);
+        rt.settle_all();
+        rt.frame(5.);
+        assert!(rt.find("player-Resume").is_some());
+        assert!(!rt.animating());
+        assert!(!rt.state.player_cursor_idle());
+        let commits = rt.present_view_commits();
+        rt.frame(1.);
+        assert_eq!(rt.present_view_commits(), commits);
+        state.phase = Phase::Playing;
+        publish(&mut rt, &state);
+        rt.frame(4.1);
+        assert!(!rt.state.playback.visible);
+        key(&mut rt, Key::Right);
+        rt.frame(5.);
+        assert!(rt.state.playback.visible);
+        key(&mut rt, Key::Up);
+        assert!(!rt.state.playback.visible);
+    }
+    #[test]
+    fn slider_press_keeps_more_open_and_failure_promotes_retry() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        key(&mut rt, Key::Right);
+        key(&mut rt, Key::Right);
+        key(&mut rt, Key::Enter);
+        rt.settle_all();
+        click(&mut rt, "player-volume");
+        rt.frame(5.);
+        assert!(rt.state.playback.menu.is_some());
+        assert!(!rt.state.player_cursor_idle());
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.playback.menu.is_none());
+        state.phase = Phase::Failed {
+            failure: TvPlaybackFailure::SourceRejected,
+            can_restart: true,
+        };
+        publish(&mut rt, &state);
+        assert!(rt.find("player-Retry").is_some());
+        assert_eq!(
+            rt.state.playback.control,
+            Some(playback_ui::Control::Restart)
+        );
+        assert!(rt.state.marker.is_none());
+    }
+    #[test]
+    fn accepted_zap_shows_the_dial_until_idle_or_explicit_focus() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        let channel = rt.state.screen.families()[1].variants()[0]
+            .channel()
+            .id()
+            .clone();
+        state.pending_zap = Some(TvTuneTarget::new(channel, 2));
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.dial);
+        assert_eq!(
+            rt.state.marker.as_ref().unwrap().channel,
+            state.pending_zap.as_ref().unwrap().channel
+        );
+        state.selected = state.pending_zap.take();
+        publish(&mut rt, &state);
+        rt.frame(1.9);
+        assert!(rt.state.playback.dial);
+        rt.frame(0.2);
+        assert!(!rt.state.playback.visible);
+        key(&mut rt, Key::Right);
+        assert!(rt.find("player-Pause").is_some());
+    }
+}
+
+#[test]
+fn desktop_paging_and_region_shortcuts_follow_board_focus() {
+    let (mut rt, _dir) = open();
+    key(&mut rt, Key::PageDown);
+    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(NowFocus::Channel(i)) if i > 3));
+    key(&mut rt, Key::PageUp);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(0))
+    );
+    key(&mut rt, Key::End);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(39))
+    );
+    key(&mut rt, Key::Home);
+    assert_eq!(rt.state.screen.first_visible_row(), 0);
+    key(&mut rt, Key::Tab);
+    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Toolbar(_)));
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    });
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(0))
+    );
+}
+
+#[test]
+fn search_shortcuts_leave_plain_letters_and_modified_arrows_alone() {
+    use sparrow_tv_guide::guide_screen::ToolbarFocus;
+    let (mut rt, _dir) = open();
+    let board = rt.state.screen.focus();
+    key(&mut rt, Key::Text("k".into()));
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.screen.focus(), board);
+    for shortcut in [Key::Text("/".into()), Key::Command('f'), Key::Command('k')] {
+        let control = matches!(shortcut, Key::Command(_));
+        rt.key(KeyEvent {
+            key: shortcut,
+            mods: Mods {
+                ctrl: control,
+                cmd: control,
+                ..Mods::NONE
+            },
+        });
+        rt.frame(0.);
+        assert_eq!(
+            rt.state.screen.focus(),
+            ScreenFocus::Toolbar(ToolbarFocus::Search)
+        );
+        key(&mut rt, Key::Escape);
+        assert_eq!(
+            rt.state.search.flow.state().view(),
+            sparrow_tv_guide::search::SearchView::Closed
+        );
+        key(&mut rt, Key::Escape);
+        assert_eq!(rt.state.screen.focus(), board);
+    }
+}
+
+mod timeline {
+    use super::*;
+    use rune::WheelEvent;
+    use sparrow_tv_guide::{guide_screen::LaneFocus, timeline_focus::TimelineFocus};
+
+    fn timeline() -> (Runtime<Guide>, tempfile::TempDir) {
+        let (mut rt, dir) = open();
+        rt.update(|s, tx| s.activate_control(ScreenFocus::GroupLane(LaneFocus::Phase), tx));
+        rt.frame(0.);
+        while rt.state.screen.page_status() == Some(PageStatus::Loading) {
+            let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+            rt.state.sender.send(msg);
+            rt.frame(0.);
+        }
+        rt.settle_all();
+        rt.frame(0.);
+        (rt, dir)
+    }
+
+    fn start(rt: &Runtime<Guide>) -> DateTime<chrono::Utc> {
+        rt.state.screen.timeline().unwrap().starts_at()
+    }
+
+    fn click(rt: &mut Runtime<Guide>, id: &str) {
+        let (x, y) = rt.find(id).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+    }
+
+    #[test]
+    fn drag_from_a_programme_pans_without_tuning_and_a_click_tunes() {
+        let (mut rt, _dir) = timeline();
+        let before = start(&rt);
+        let (x, y) = rt.find("programme-0-1").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 40., y);
+        rt.pointer_move(x - 80., y);
+        rt.pointer_up(x - 80., y);
+        rt.frame(0.);
+        assert!(start(&rt) > before);
+        assert_eq!(rt.state.playback.tune_revision, 0);
+        rt.settle_all();
+        click(&mut rt, "programme-0-1");
+        assert_eq!(
+            rt.state.screen.focus(),
+            ScreenFocus::TimelineBoard(TimelineFocus::Programme { family: 0, cell: 1 })
+        );
+        assert_eq!(rt.state.playback.tune_revision, 1);
+        click(&mut rt, "timeline-channel-1");
+        assert_eq!(
+            rt.state.screen.focus(),
+            ScreenFocus::TimelineBoard(TimelineFocus::Channel(1))
+        );
+        assert_eq!(rt.state.playback.tune_revision, 2);
+    }
+
+    #[test]
+    fn wheel_axes_pan_and_scroll_independently() {
+        let (mut rt, _dir) = timeline();
+        let (x, y) = rt.find("programme-0-1").unwrap();
+        let before = start(&rt);
+        let mut shift = WheelEvent::new(0., -80.).at(x, y);
+        shift.mods.shift = true;
+        rt.wheel_event(shift);
+        rt.frame(0.);
+        assert!(start(&rt) > before);
+        assert_eq!(rt.state.screen.scroll_offset(), 0.);
+        rt.wheel_event(WheelEvent::new(80., 0.).at(x, y));
+        rt.frame(0.);
+        assert_eq!(start(&rt), before);
+        rt.wheel_event(WheelEvent::new(0., -160.).at(x, y));
+        rt.frame(0.);
+        assert!(rt.state.screen.scroll_offset() > 0.);
+        assert_eq!(start(&rt), before);
+    }
+
+    #[test]
+    fn wheel_notches_accumulate_in_half_hour_steps() {
+        let (mut rt, _dir) = timeline();
+        let (x, y) = rt.find("programme-0-1").unwrap();
+        let before = start(&rt);
+        for _ in 0..3 {
+            rt.wheel_event(WheelEvent::new(-80., 0.).at(x, y).notch(true));
+            rt.frame(0.);
+        }
+        assert_eq!(start(&rt), before + TimeDelta::minutes(30));
+    }
+
+    #[test]
+    fn minute_moves_the_playhead_and_now_label_together() {
+        let (mut rt, _dir) = timeline();
+        let x = |rt: &Runtime<Guide>, key: &str| rt.presented(key).unwrap().0[0];
+        let before = x(&rt, "playhead");
+        rt.frame(61.);
+        rt.settle_all();
+        let after = x(&rt, "playhead");
+        assert_ne!(before, after);
+        assert!((after - x(&rt, "timeline-now")).abs() < 1.);
+    }
+
+    #[test]
+    fn keyboard_pan_animates_between_commits_and_enter_tunes() {
+        let (mut rt, _dir) = timeline();
+        let before = start(&rt);
+        for _ in 0..7 {
+            key(&mut rt, Key::Right);
+            if start(&rt) > before {
+                break;
+            }
+        }
+        assert!(start(&rt) > before);
+        let commits = rt.present_view_commits();
+        let x = rt.presented("programme-0-3").unwrap().0[0];
+        rt.frame(0.05);
+        assert!(rt.presented("programme-0-3").unwrap().0[0] < x);
+        assert_eq!(rt.present_view_commits(), commits);
+        key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.playback.tune_revision, 1);
+    }
+
+    #[test]
+    fn rail_wheel_stops_at_last_group_and_keyboard_reveals_focus() {
+        let (mut rt, _dir) = timeline();
+        let (x, y) = rt.find("timeline-group-1").unwrap();
+        rt.wheel_event(WheelEvent::new(0., -3000.).at(x, y));
+        rt.frame(0.);
+        rt.settle_all();
+        assert!(rt.find("timeline-group-32").is_some());
+        assert!(rt.scroll_offset_f64("timeline-groups").unwrap().1 > 0.);
+        assert_eq!(rt.state.screen.scroll_offset(), 0.);
+        key(&mut rt, Key::Down);
+        assert!(rt.find("timeline-group-0").is_some());
+        assert_eq!(rt.scroll_offset_f64("timeline-groups").unwrap().1, 0.);
+        click(&mut rt, "timeline-choose-groups");
+        assert!(rt.state.screen.group_chooser().is_some());
+    }
+}
+
+fn wait_for_search(rt: &mut Runtime<Guide>) {
+    use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus};
+    rt.frame(SEARCH_DEBOUNCE.as_secs_f64() + 0.01);
+    while rt.state.search.flow.state().status() == SearchStatus::Loading {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+}
+
+#[test]
+fn search_shortcuts_replace_composed_text_and_escape_restores_the_toolbar() {
+    use sparrow_tv_guide::{guide_screen::ToolbarFocus, search::SearchView};
+    let (mut rt, _dir) = open();
+    key(&mut rt, Key::Text("/".into()));
+    rt.ime(rune::Ime::Preedit("Å".into(), None, vec![]));
+    rt.frame(0.);
+    assert!(rt.state.search.flow.term().is_empty());
+    rt.ime(rune::Ime::Commit("Åska".into()));
+    rt.frame(0.);
+    assert_eq!(rt.state.search.flow.term(), "Åska");
+    for (shortcut, term) in [('a', "Ö"), ('k', "Ä"), ('f', "On air")] {
+        rt.key(KeyEvent {
+            key: Key::Command(shortcut),
+            mods: Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::NONE
+            },
+        });
+        rt.frame(0.);
+        rt.paste(term);
+        rt.frame(0.);
+        assert_eq!(rt.state.search.flow.term(), term);
+    }
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.state().programmes().len(), 1);
+    key(&mut rt, Key::Up);
+    assert_eq!(
+        rt.state.search.flow.focus(),
+        sparrow_guide_session::search_flow::SearchFocus::Programme(0)
+    );
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Toolbar(ToolbarFocus::Search)
+    );
+    key(&mut rt, Key::Escape);
+    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(_)));
+}
+
+#[test]
+fn search_desk_scroll_and_scrim_leave_the_board_in_place() {
+    use sparrow_guide_session::search_flow::SearchFocus;
+    use sparrow_tv_guide::search::SearchView;
+    let (mut rt, _dir) = open();
+    let (x, y) = rt.find("search-open").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    rt.paste("Channel");
+    rt.frame(0.);
+    wait_for_search(&mut rt);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.search.flow.focus(), SearchFocus::Desk);
+    key(&mut rt, Key::Enter);
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.state().view(), SearchView::Desk);
+    rt.settle_all();
+    let (x, y) = rt.find("search-Channel(1)").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -220.).at(x, y));
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 > 100.);
+    assert_eq!(rt.state.screen.scroll_offset(), 0.);
+    key(&mut rt, Key::Down);
+    assert!(rt.find("search-Channel(2)").is_some());
+    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 < 100.);
+    let count = rt.state.search.flow.state().channels().len();
+    assert!(rt.state.search.flow.state().has_more());
+    for _ in 0..count {
+        key(&mut rt, Key::Down);
+    }
+    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 > 100.);
+    while rt.state.search.flow.state().loading_more() {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+    assert!(rt.state.search.flow.state().channels().len() > count);
+    assert!(rt.state.search.visible.end > count);
+    rt.pointer_down(5., 5.);
+    rt.pointer_up(5., 5.);
+    rt.frame(0.);
+    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
+}
+
+#[test]
+fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
+    use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus, SearchView};
+    let (mut rt, _dir) = open();
+    rt.enable_key_warnings();
+    rt.key(KeyEvent {
+        key: Key::Command('f'),
+        mods: Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::NONE
+        },
+    });
+    rt.frame(0.);
+    rt.paste("Channel");
+    rt.frame(0.);
+    assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Loading);
+    let warnings = rt.key_warnings().unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    rt.settle_all();
+    let (x, y) = rt.find("search-Clear").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(SEARCH_DEBOUNCE.as_secs_f64());
+    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Idle);
+    assert!(rt.state.search.editor.text.is_empty());
+    rt.paste("nothing like this");
+    rt.frame(0.);
+    wait_for_search(&mut rt);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Nothing matches that search."))
+    );
+}
+fn click(rt: &mut Runtime<Guide>, name: &str) {
+    let (x, y) = rt.find(name).unwrap_or_else(|| panic!("missing {name}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    rt.settle_all();
+}
+
+#[test]
+fn dragging_the_lane_scrolls_without_picking_and_clicking_selects() {
+    let (mut rt, _dir) = open();
+    let (x, y) = rt.find("lane-5").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x - 20., y);
+    rt.frame(1. / 60.);
+    rt.pointer_move(x - 80., y);
+    rt.frame(1. / 60.);
+    assert!(rt.scroll_offset_f64("lane").unwrap().0 > 30.);
+    rt.pointer_up(x - 80., y);
+    rt.frame(0.);
+    assert!(rt.state.screen.selected_group().is_none());
+    click(&mut rt, "lane-5");
+    assert_eq!(
+        rt.state.screen.selected_group().unwrap().as_str(),
+        "Local 05"
+    );
+}
+
+#[test]
+fn chooser_filters_hides_and_restores_groups() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "choose-groups");
+    assert!(rt.scroll_max_f64("group-list").unwrap().1 > 0.);
+    click(&mut rt, "group-filter");
+    rt.paste("local 05");
+    rt.frame(0.);
+    assert_eq!(rt.state.screen.group_chooser().unwrap().matches().len(), 1);
+    key(&mut rt, Key::Escape);
+    click(&mut rt, "chooser-Toggle(1)");
+    assert!(rt.state.screen.exclusions().contains("Local 05"));
+    click(&mut rt, "chooser-ShowAll");
+    assert!(rt.state.screen.exclusions().is_empty());
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.screen.group_chooser().is_none());
+    click(&mut rt, "choose-groups");
+    assert!(rt.state.screen.group_chooser().unwrap().filter().is_empty());
+}
+
+#[test]
+fn moving_focus_drops_the_old_description_and_returning_waits_for_dwell() {
+    let (mut rt, _dir) = open();
+    assert_eq!(rt.state.band.description.as_deref(), Some("Åland today"));
+    key(&mut rt, Key::Right);
+    assert!(rt.state.band.description.is_none());
+    key(&mut rt, Key::Left);
+    rt.frame(0.2);
+    assert!(rt.state.band.description.is_none());
+    rt.frame(0.12);
+    while rt.state.band.description.is_none() {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+    assert_eq!(rt.state.band.description.as_deref(), Some("Åland today"));
+}
+
+#[test]
+fn keyboard_reveals_offscreen_groups_and_picking_from_the_sheet_moves_the_lane() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "choose-groups");
+    for _ in 0..21 {
+        key(&mut rt, Key::Down);
+    }
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("group-list").unwrap().1 > 0.);
+    key(&mut rt, Key::Enter);
+    rt.settle_all();
+    assert_eq!(
+        rt.state.screen.selected_group().unwrap().as_str(),
+        "Local 21"
+    );
+    assert!(rt.scroll_offset_f64("lane").unwrap().0 > 0.);
+    let (x, _) = rt.find("lane-21").unwrap();
+    assert!(x < rt.find("choose-groups").unwrap().0);
+}
+
+#[test]
+fn view_switch_toggles_the_screen_in_both_directions() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "view-switch");
+    assert!(rt.state.screen.timeline().is_some());
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.screen.timeline().is_none());
+}
+
+#[test]
+fn wheel_over_group_controls_does_not_scroll_the_board() {
+    let (mut rt, _dir) = open();
+    let (x, y) = rt.find("lane-3").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -180.).at(x, y));
+    rt.frame(0.1);
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("lane").unwrap().0 > 0.);
+    click(&mut rt, "choose-groups");
+    let (x, y) = rt.find("group-row-4").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -180.).at(x, y));
+    rt.frame(0.1);
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("group-list").unwrap().1 > 0.);
+    assert_eq!(rt.state.screen.scroll_offset(), 0.);
+}
+
+fn fresh() -> (Runtime<Guide>, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let catalog = Arc::new(Catalog::new(None));
+    catalog.start(directory.path().to_owned());
+    catalog.set_active(HOST, true);
+    let mut guide = Guide::new(catalog, Pixels::new(), SIZE);
+    guide.prepare_snapshot().unwrap();
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.frame(0.);
+    (rt, directory)
+}
+
+fn click_target(rt: &mut Runtime<Guide>, name: &str) {
+    let (x, y) = rt.find(name).expect("visible control");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+}
+
+#[test]
+fn setup_keeps_input_out_of_element_and_accessibility_trees_and_cancels_edits() {
+    use sparrow_tv_guide::setup::{SetupControl, SetupStep};
+    let (mut rt, _dir) = fresh();
+    click_target(&mut rt, "setup-Field");
+    let private = "http://127.0.0.1:18108/Ångström";
+    key(&mut rt, Key::Text(private.into()));
+    let (_, edit) = rt.state.source.editor.as_ref().unwrap();
+    assert!(edit.is_secure() && edit.text == private);
+    let check = |rt: &Runtime<Guide>| {
+        for tree in [
+            format!("{:?}", rt.elements()),
+            rt.accessibility_json().to_string(),
+        ] {
+            assert!(!tree.contains("127.0.0.1") && !tree.contains("Ångström"));
+        }
+    };
+    check(&rt);
+    key(&mut rt, Key::Enter);
+    check(&rt);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Address entered")
+    );
+    assert_eq!(rt.state.setup.as_ref().unwrap().focus(), SetupControl::Next);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.setup.as_ref().unwrap().step(), SetupStep::Guide);
+    click_target(&mut rt, "setup-Field");
+    key(&mut rt, Key::Text(private.into()));
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.source.draft().has_epg);
+    key(&mut rt, Key::Escape);
+    click_target(&mut rt, "setup-Clear");
+    assert!(!rt.state.source.draft().has_m3u);
+}
+
+#[test]
+fn skip_validates_the_channel_address_and_returns_to_the_field() {
+    use sparrow_tv_guide::setup::{SetupControl, SetupMessage};
+    let (mut rt, _dir) = fresh();
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Text("invalid".into()));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Enter);
+    click_target(&mut rt, "setup-Skip");
+    while rt.state.source.saving {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+    let setup = rt.state.setup.as_ref().unwrap();
+    assert_eq!(setup.message(), Some(SetupMessage::InvalidM3u));
+    assert_eq!(setup.focus(), SetupControl::Field);
+    assert!(rt.state.source.draft().has_m3u);
+}
+
+#[test]
+fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
+    use super::source_flow::SourceFocus::*;
+    let (mut rt, _dir) = open();
+    for k in [Key::Up, Key::Up, Key::Right, Key::Enter] {
+        key(&mut rt, k);
+    }
+    assert!(rt.find("sources").is_some());
+    let down = |rt: &mut Runtime<Guide>, expected| {
+        key(rt, Key::Down);
+        assert_eq!(rt.state.source.sheet.as_ref().unwrap().focus, expected);
+    };
+    for focus in [Backdrop, Ambient, Refresh, Diagnostics] {
+        down(&mut rt, focus);
+    }
+    key(&mut rt, Key::Enter);
+    assert!(
+        rt.state
+            .source
+            .sheet
+            .as_ref()
+            .unwrap()
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .starts_with("sparrow-safe-diagnostics/v1")
+    );
+    down(&mut rt, DiagnosticText);
+    down(&mut rt, CopyDiagnostics);
+    key(&mut rt, Key::Enter);
+    let write = rt.take_copy_request().unwrap();
+    let sheet = rt.state.source.sheet.as_ref().unwrap();
+    assert!(Some(write.content().text()) == sheet.diagnostics.as_deref());
+    assert!(rt.complete_copy(write.id().unwrap(), Ok(())));
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().copy.label("Copied"),
+        "Copied"
+    );
+    down(&mut rt, M3u);
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Text("invalid".into()));
+    assert!(rt.state.source.editor.is_some());
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.source.draft().has_m3u);
+    assert!(rt.state.source.sheet.is_some());
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.source.sheet.is_none());
+}
+
+#[test]
+fn sources_scroll_and_outside_click_do_not_reach_the_board() {
+    let (mut rt, _dir) = open();
+    rt.update(|s, _| s.open_sources());
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("sources-viewport").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -180.).at(x, y));
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("sources-viewport").unwrap().1 > 0.);
+    rt.pointer_down(90., 405.);
+    rt.pointer_up(90., 405.);
+    rt.frame(0.);
+    assert!(rt.state.source.sheet.is_none());
+    assert_eq!(rt.state.playback.tune_revision, 0);
+}
+
+#[test]
+fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
+    use super::source_flow::SourceFocus;
+    use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
+    let (mut rt, _dir) = open();
+    rt.update(|s, _| {
+        s.open_sources();
+        assert!(s.set_update_snapshot(UpdateSnapshot {
+            revision: 3,
+            current_version: Some("1".into()),
+            phase: UpdatePhase::Downloading {
+                version: "2".into(),
+                percent: Some(41)
+            }
+        }));
+        assert!(!s.set_update_snapshot(UpdateSnapshot {
+            revision: 2,
+            ..Default::default()
+        }));
+    });
+    rt.frame(0.);
+    for _ in 0..3 {
+        key(&mut rt, Key::Down);
+    }
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().focus,
+        SourceFocus::Update
+    );
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Cancel download") && tree.contains("41%"));
+    rt.update(|s, _| {
+        s.set_update_snapshot(UpdateSnapshot::default());
+    });
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().focus,
+        SourceFocus::Ambient
+    );
+}
+
+#[test]
+fn failed_first_page_retries_from_the_loading_screen() {
+    let (mut guide, _dir) = seeded(None);
+    let request = loop {
+        let msg = guide.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        if let Message::Guide(request, _) = msg {
+            break request;
+        }
+        guide.apply(msg, 0.);
+    };
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.frame(0.);
+    assert!(rt.find("opening").is_some());
+    rt.state
+        .sender
+        .send(Message::Guide(request, Err(CoreError::Cancelled)));
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(1.); // Let the staggered board entrance finish before clicking.
+    click(&mut rt, "retry");
+    while rt.state.screen.page_status() == Some(PageStatus::Loading) {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+    assert!(rt.find("card-0").is_some());
+}
+
+#[test]
+fn failed_desk_read_retries_the_same_search() {
+    use sparrow_tv_guide::search::SearchStatus;
+    let (mut rt, _dir) = open();
+    key(&mut rt, Key::Text("/".into()));
+    rt.paste("Channel");
+    rt.frame(0.);
+    wait_for_search(&mut rt);
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Enter);
+    let search = &mut rt.state.search;
+    let (ticket, _) = search.dwell.take().unwrap();
+    let read = search.flow.finish_debounce(ticket).unwrap();
+    rt.state.sender.send(Message::Search(read.unavailable()));
+    rt.frame(0.);
+    rt.settle_all();
+    assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Failed);
+    click(&mut rt, "search-Retry");
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.term(), "Channel");
+    assert!(rt.find("search-Channel(1)").is_some());
+}
+
+#[test]
+fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
+    use crate::{DesktopEvent, UpdateCommand};
+    use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
+    let (mut rt, _dir) = open();
+    let (send, commands) = mpsc::channel();
+    let publish = rt
+        .state
+        .attach_desktop(UpdateSnapshot::default(), move |cmd| {
+            send.send(cmd).unwrap();
+        });
+    publish(DesktopEvent::Update(UpdateSnapshot {
+        revision: 1,
+        current_version: Some("1".into()),
+        phase: UpdatePhase::Available {
+            version: "2".into(),
+        },
+    }));
+    rt.frame(0.);
+    rt.settle_all();
+    click(&mut rt, "update-open");
+    assert!(rt.accessibility_json().to_string().contains("Zippa 1"));
+    let focus = rt.state.screen.focus();
+    for keypress in [Key::Tab, Key::PageDown, Key::Text("/".into())] {
+        key(&mut rt, keypress);
+    }
+    assert_eq!(rt.state.screen.focus(), focus);
+    key(&mut rt, Key::Enter);
+    assert!(matches!(commands.try_recv(), Ok(UpdateCommand::Start)));
+    key(&mut rt, Key::Text("g".into()));
+    assert!(rt.state.source.sheet.is_none());
+    key(&mut rt, Key::Escape);
+    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(_)));
+}
+
+fn resize(rt: &mut Runtime<Guide>, size: (f32, f32)) {
+    rt.set_viewport(size, 1.);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.);
+}
+
+#[test]
+fn pocket_hours_replace_timeline_and_return_to_live_on_desktop() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "view-switch");
+    assert!(rt.state.screen.timeline().is_some());
+    resize(&mut rt, (480., 800.));
+    assert!(rt.state.screen.timeline().is_none());
+    click(&mut rt, "time-chip");
+    key(&mut rt, Key::Right);
+    key(&mut rt, Key::Enter);
+    let hour = rt.state.screen.viewing_instant().unwrap();
+    assert!(hour > rt.state.now.to_utc());
+    resize(&mut rt, (700., 900.));
+    assert_eq!(rt.state.screen.viewing_instant(), Some(hour));
+    click(&mut rt, "time-chip");
+    key(&mut rt, Key::Escape);
+    assert!(rt.find("lane-0").is_some());
+    resize(&mut rt, SIZE);
+    assert_eq!(rt.state.screen.viewing_instant(), None);
+    assert!(rt.find("view-switch").is_some());
+}
+
+#[test]
+fn pocket_drag_scrolls_without_tuning_and_appearance_survives_resize() {
+    let (mut rt, _dir) = open();
+    resize(&mut rt, (480., 800.));
+    let (x, y) = rt.find("card-3").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, y - 20.);
+    rt.pointer_move(x, y - 120.);
+    rt.pointer_up(x, y - 120.);
+    rt.frame(0.);
+    assert!(rt.state.screen.scroll_offset() > 0.);
+    assert_eq!(rt.state.playback.tune_revision, 0);
+    click(&mut rt, "appearance");
+    resize(&mut rt, SIZE);
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().focus,
+        source_flow::SourceFocus::Backdrop
+    );
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.source.sheet.is_none());
+}

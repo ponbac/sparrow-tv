@@ -176,7 +176,7 @@ impl CatalogCache {
             return;
         }
         drop(current);
-        let _ = write_stamp_file(&self.root, key, payload_digest, verified);
+        write_stamp_file(&self.root, key, payload_digest, verified).ok();
     }
 
     pub(crate) const fn accepts_payload_len(bytes_len: usize) -> bool {
@@ -245,11 +245,11 @@ impl CatalogCache {
             Ok(Some(mmap)) => {
                 // Best-effort atomic sidecar write while still holding `self.write`;
                 // if this fails, the next launch self-heals via `reverify_raw`.
-                let _ = write_stamp_file(&self.root, key, digest.as_bytes(), verified_stamp);
+                write_stamp_file(&self.root, key, digest.as_bytes(), verified_stamp).ok();
                 Some(CatalogCacheMapping::new(MappedCatalogSlice { mmap }))
             }
             Ok(None) | Err(_) => {
-                let _ = fs::remove_file(&temporary);
+                fs::remove_file(&temporary).ok();
                 None
             }
         }
@@ -268,6 +268,7 @@ impl CatalogCache {
 /// - Cooperative single-writer immutability is therefore upheld by construction
 ///   (hostile same-UID external truncation of an active mapped inode is outside
 ///   POSIX `mmap`'s recoverability boundary).
+#[allow(unsafe_code, reason = "Map verified private snapshot files read-only")]
 fn map_readonly_file(file: &File, len: usize) -> Option<Mmap> {
     if len < HEADER_BYTES {
         return None;
@@ -319,7 +320,7 @@ fn write_stamp_file(
     })();
     drop(file);
     if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+        fs::remove_file(&temporary).ok();
     }
     result
 }
@@ -357,7 +358,7 @@ fn remove_abandoned_temps(root: &Path) {
         if name == LEGACY_TEMP_NAME
             || (name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX))
         {
-            let _ = fs::remove_file(entry.path());
+            fs::remove_file(entry.path()).ok();
         }
     }
 }
@@ -366,7 +367,7 @@ fn sync_parent_best_effort(root: &Path) {
     #[cfg(unix)]
     {
         if let Ok(dir) = File::open(root) {
-            let _ = dir.sync_all();
+            dir.sync_all().ok();
         }
     }
     #[cfg(not(unix))]

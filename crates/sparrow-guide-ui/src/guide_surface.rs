@@ -1,3 +1,4 @@
+use sparrow_guide_session::{control_name, step_name};
 use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
 use chrono::{DateTime, FixedOffset, Local, Timelike, Utc};
@@ -10,26 +11,26 @@ use sparrow_core::{
 };
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageStatus, PageUpdate,
-    group_chooser::{GroupChooserFocus, GroupChooserIntent},
+    group_chooser::GroupChooserIntent,
     guide_screen::{
         GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GroupVisibilityChange, GuideMode, GuideRead,
         GuideScreen, LaneFocus, ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus,
     },
-    now_focus::{Direction, NowFocus},
+    now_focus::Direction,
     preview::{DescriptionPage, PreviewProgramme},
     search::{SearchDebounce, SearchView},
-    setup::{Setup, SetupControl, SetupGate, SetupStep},
-    timeline_focus::TimelineFocus,
+    setup::{Setup, SetupGate},
 };
 use tokio::task::AbortHandle;
 
 use crate::{
-    Catalog, Edit, EditorKey, GuideHost, HostEvent, HostKey, Insets, Phase, PlaybackHost,
+    Catalog, Edit, GuideHost, HostEvent, HostKey, Insets, Phase, PlaybackHost,
     channel_icons::ChannelIcons,
     guide_view::{self, FormFactor, Profile},
     search_flow::{SearchEffect, SearchFlow},
 };
 
+use sparrow_guide_session::WorkflowDiagnostics;
 mod playback_ui;
 mod pocket_ui;
 mod pointer_ui;
@@ -45,71 +46,8 @@ const PREVIEW_DWELL: Duration = Duration::from_millis(300);
 const FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
 const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_millis(2500);
 
-#[derive(Clone, Copy)]
-pub struct GuideDiagnostics {
-    pub mode: GuideMode,
-    pub focus: &'static str,
-    pub channel: Option<u32>,
-    pub group_index: Option<usize>,
-    pub chip_index: Option<usize>,
-    pub programme_index: Option<usize>,
-    pub pan_minutes: Option<i64>,
-    pub first_row: usize,
-    pub scroll_offset_units: u32,
-    pub loaded_families: usize,
-    pub page_status: Option<PageStatus>,
-}
-
-#[derive(Clone, Copy)]
-pub struct WorkflowDiagnostics {
-    pub search: SearchView,
-    pub channel_results: usize,
-    pub programme_results: usize,
-    pub hidden_groups: usize,
-    pub groups_open: bool,
-    pub sources_open: bool,
-    pub editor_open: bool,
-    pub setup: &'static str,
-    pub setup_focus: &'static str,
-}
-
-impl Default for WorkflowDiagnostics {
-    fn default() -> Self {
-        Self {
-            search: SearchView::Closed,
-            channel_results: 0,
-            programme_results: 0,
-            hidden_groups: 0,
-            groups_open: false,
-            sources_open: false,
-            editor_open: false,
-            setup: "None",
-            setup_focus: "None",
-        }
-    }
-}
-
-impl Default for GuideDiagnostics {
-    fn default() -> Self {
-        Self {
-            mode: GuideMode::Now,
-            focus: "None",
-            channel: None,
-            group_index: None,
-            chip_index: None,
-            programme_index: None,
-            pan_minutes: None,
-            first_row: 0,
-            scroll_offset_units: 0,
-            loaded_families: 0,
-            page_status: None,
-        }
-    }
-}
-
 pub struct GuideSurface {
     host: Rc<dyn GuideHost>,
-    /// The last selected profile, kept for class hysteresis.
     profile: Profile,
     insets: Insets,
     catalog: Arc<Catalog>,
@@ -216,15 +154,6 @@ impl GuideSurface {
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |_, _| presenter.guide_painted());
         });
-        if catalog
-            .playback()
-            .is_some_and(PlaybackHost::embedded_picture)
-        {
-            cx.observe_window_visibility(window, |view, _, window, cx| {
-                view.update_playback_viewports(window, Default::default(), cx);
-            })
-            .detach();
-        }
         if host.form_factor() != FormFactor::Television {
             cx.observe_window_activation(window, |view, window, cx| {
                 view.set_window_active(window.is_window_active(), cx);
@@ -298,7 +227,7 @@ impl GuideSurface {
             }
         });
         let (icons, mut icon_updates, mut disk_updates) =
-            ChannelIcons::new(catalog.icon_cache.get().cloned(), host.form_factor());
+            ChannelIcons::new(catalog.icon_cache(), host.form_factor());
         let icon_updates = cx.spawn(async move |view, cx| {
             while let Some(batch) = icon_updates.next_batch(cx.background_executor()).await {
                 if view
@@ -398,7 +327,7 @@ impl GuideSurface {
             _icon_updates: [icon_updates, disk_updates],
             playback,
             pocket: Default::default(),
-            pointer: PointerState::new(window.is_window_hovered(), window.is_window_active()),
+            pointer: PointerState::default(),
             update,
             startup_update_checked: false,
             last_prompt_eligible: None,
@@ -456,12 +385,13 @@ impl GuideSurface {
                     cx.background_executor()
                         .timer(STARTUP_UPDATE_CHECK_DELAY)
                         .await;
-                    let _ = view.update(cx, |view, _| {
+                    view.update(cx, |view, _| {
                         if view.activation == Some(activation) && view.update.enabled() {
                             view.startup_update_checked = true;
                             view.host.check_for_update(false);
                         }
-                    });
+                    })
+                    .ok();
                 }));
             }
             let mut clock = self.now;
@@ -521,12 +451,13 @@ impl GuideSurface {
                     {
                         cx.background_executor().timer(delay).await;
                     }
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         if deadline == end {
                             view.minute_tick = None;
                         }
                         cx.notify();
-                    });
+                    })
+                    .ok();
                 }
             }));
         }
@@ -605,35 +536,6 @@ impl GuideSurface {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let editor_key = self.host.editor_key(event, cx);
-        if !matches!(editor_key, EditorKey::Ignored) {
-            cx.stop_propagation();
-            match editor_key {
-                EditorKey::Ignored | EditorKey::Handled => {}
-                EditorKey::QueryCancelled(generation) => {
-                    if self.query_edited(generation, Edit::Cancelled, cx).is_some() {
-                        self.close_top_layer(window, cx);
-                    }
-                }
-                EditorKey::QueryCommitted {
-                    generation,
-                    text,
-                    key,
-                } => match self.query_edited(generation, Edit::Committed(text), cx) {
-                    Some(TextTarget::Search) => {
-                        self.search_viewport.follow_focus();
-                        let effect = self.search.leave_editor(key);
-                        self.search_effect(effect, Some((window, false)), cx);
-                    }
-                    Some(TextTarget::GroupFilter) if matches!(key, ScreenKey::Arrow(_)) => {
-                        self.press(key, false, window, cx);
-                    }
-                    _ => {}
-                },
-            }
-            cx.notify();
-            return;
-        }
         self.cancel_arrival(cx);
         if self.shortcut(event, window, cx) {
             cx.stop_propagation();
@@ -678,9 +580,6 @@ impl GuideSurface {
                 cx.notify();
             }
             HostEvent::Source { session, update } => self.source_event(session, update, cx),
-            HostEvent::LivePicture(image) => {
-                self.playback.set_live_picture(image, window, cx);
-            }
             HostEvent::Update(snapshot) => {
                 if snapshot.revision > 0 && snapshot.revision < self.update.revision {
                     return;
@@ -743,23 +642,18 @@ impl GuideSurface {
                 }
             }
             HostEvent::Edited { generation, edit } => {
-                if self.query_edited(generation, edit, cx).is_some() {
-                    cx.notify();
-                }
+                self.query_edited(generation, edit, cx);
             }
         }
     }
 
-    fn query_edited(
-        &mut self,
-        generation: u64,
-        edit: Edit,
-        cx: &mut Context<Self>,
-    ) -> Option<TextTarget> {
-        let editor = self.active_editor?;
-        if editor.generation != generation {
-            return None;
-        }
+    fn query_edited(&mut self, generation: u64, edit: Edit, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .active_editor
+            .filter(|editor| editor.generation == generation)
+        else {
+            return;
+        };
         let target = editor.target;
         self.minute_tick = None;
         self.icons.note_navigation();
@@ -781,7 +675,7 @@ impl GuideSurface {
             Edit::Rejected => self.show_feedback(Some("Couldn’t open the keyboard."), cx),
             Edit::Cancelled => {}
         }
-        Some(target)
+        cx.notify();
     }
 
     fn press(&mut self, key: ScreenKey, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -960,10 +854,11 @@ impl GuideSurface {
             self.pending_exclusions = Some(sequence);
             cx.spawn(async move |view, cx| {
                 if !saved.await.unwrap_or(false) {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.show_feedback(Some("Couldn’t save channel groups."), cx);
                         cx.notify();
-                    });
+                    })
+                    .ok();
                 }
             })
             .detach();
@@ -981,10 +876,11 @@ impl GuideSurface {
         self.feedback_timeout = self.feedback.map(|_| {
             cx.spawn(async |view, cx| {
                 cx.background_executor().timer(FEEDBACK_DURATION).await;
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     view.feedback = None;
                     cx.notify();
-                });
+                })
+                .ok();
             })
         });
     }
@@ -1003,12 +899,13 @@ impl GuideSurface {
             self.group_dwell = next_ticket.map(|ticket| {
                 cx.spawn(async move |view, cx| {
                     cx.background_executor().timer(GROUP_PREFETCH_DELAY).await;
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         if view.activation == Some(activation) {
                             view.screen.prefetch(ticket);
                             view.dispatch_reads(cx);
                         }
-                    });
+                    })
+                    .ok();
                 })
             });
         }
@@ -1037,7 +934,7 @@ impl GuideSurface {
             };
             cx.spawn(async move |view, cx| {
                 if let Ok(result) = task.await {
-                    let _ = view.update(cx, |view, cx| view.apply_read(result, cx));
+                    view.update(cx, |view, cx| view.apply_read(result, cx)).ok();
                 }
             })
             .detach();
@@ -1102,7 +999,7 @@ impl GuideSurface {
         // GPUI runs the callback before drawing its next frame. Registering
         // during render lets the current focus update paint first.
         window.on_next_frame(move |_, cx| {
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if view.activation == activation
                     && view.preview_revision == revision
                     && view.preview_frame == PreviewFrame::Scheduled
@@ -1112,7 +1009,8 @@ impl GuideSurface {
                     view.publish_preview(selection, cx);
                     cx.notify();
                 }
-            });
+            })
+            .ok();
         });
     }
 
@@ -1147,12 +1045,13 @@ impl GuideSurface {
                     view.read_with(cx, |view, _| current(view)).unwrap_or(false)
                 })
                 .await;
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     if current(view) {
                         view.description = description;
                         cx.notify();
                     }
-                });
+                })
+                .ok();
             })
         });
     }
@@ -1193,86 +1092,6 @@ fn remote_navigation(key: HostKey, held: bool) -> Option<ScreenKey> {
         HostKey::Arrow(direction) => Some(ScreenKey::Arrow(direction)),
         HostKey::Activate if !held => Some(ScreenKey::Activate),
         _ => None,
-    }
-}
-
-const fn step_name(step: SetupStep) -> &'static str {
-    match step {
-        SetupStep::Channels => "Channels",
-        SetupStep::Guide => "Guide",
-        SetupStep::Loading => "Loading",
-        SetupStep::Failed(_) => "Failed",
-        SetupStep::Found => "Found",
-    }
-}
-
-const fn control_name(control: SetupControl) -> &'static str {
-    match control {
-        SetupControl::Field => "Field",
-        SetupControl::Clear => "Clear",
-        SetupControl::Next => "Next",
-        SetupControl::Skip => "Skip",
-        SetupControl::Load => "Load",
-        SetupControl::TryAgain => "TryAgain",
-        SetupControl::ChangeSources => "ChangeSources",
-        SetupControl::OpenGuide => "OpenGuide",
-    }
-}
-
-fn guide_diagnostics(screen: &GuideScreen, focused_dock: Option<u32>) -> GuideDiagnostics {
-    let chooser_focus = screen.group_chooser().map(|chooser| match chooser.focus() {
-        GroupChooserFocus::Close => ("GroupClose", None),
-        GroupChooserFocus::Filter => ("GroupFilter", None),
-        GroupChooserFocus::ShowAll => ("GroupShowAll", None),
-        GroupChooserFocus::Pick(row) => ("GroupPick", Some(row)),
-        GroupChooserFocus::Toggle(row) => ("GroupToggle", Some(row)),
-    });
-    let (focus, family, group_index, chip_index, programme_index) = match screen.focus() {
-        ScreenFocus::None => ("None", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::Phase) => ("Phase", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::All) => ("All", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::Group(index)) => ("Group", None, Some(index), None, None),
-        ScreenFocus::GroupLane(LaneFocus::ChooseGroups) => ("ChooseGroups", None, None, None, None),
-        ScreenFocus::Board(NowFocus::Channel(family))
-        | ScreenFocus::TimelineBoard(TimelineFocus::Channel(family)) => {
-            ("Channel", Some(family), None, None, None)
-        }
-        ScreenFocus::Board(NowFocus::Variant { family, chip })
-        | ScreenFocus::TimelineBoard(TimelineFocus::Variant { family, chip }) => {
-            ("Quality", Some(family), None, Some(chip), None)
-        }
-        ScreenFocus::TimelineBoard(TimelineFocus::Programme { family, cell }) => {
-            ("Programme", Some(family), None, None, Some(cell))
-        }
-        ScreenFocus::Board(NowFocus::Retry) | ScreenFocus::TimelineBoard(TimelineFocus::Retry) => {
-            ("Retry", None, None, None, None)
-        }
-    };
-    let channel = family
-        .and_then(|index| screen.families().get(index))
-        .map(|row| row.number());
-    let focused_control = focused_dock.map_or((focus, channel, group_index), |number| {
-        ("Dock", Some(number), None)
-    });
-    let (focus, channel, group_index) =
-        chooser_focus.map_or(focused_control, |(focus, row)| (focus, None, row));
-    GuideDiagnostics {
-        mode: screen.mode(),
-        focus,
-        channel,
-        group_index,
-        chip_index,
-        programme_index,
-        pan_minutes: screen.timeline().map(|timeline| {
-            (timeline.starts_at() - screen.displayed_window().starts_at()).num_minutes()
-        }),
-        first_row: screen.first_visible_row(),
-        scroll_offset_units: screen.scroll_offset().round() as u32,
-        loaded_families: screen.families().len(),
-        page_status: screen.page_status(),
     }
 }
 
@@ -1426,10 +1245,11 @@ impl GuideSurface {
                 cx.background_executor()
                     .timer(Duration::from_millis(380))
                     .await;
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     view.tint_dwell = None;
                     cx.notify();
-                });
+                })
+                .ok();
             }));
         }
     }
@@ -1502,7 +1322,7 @@ impl Render for GuideSurface {
         let profile = Profile::select(
             self.host.form_factor(),
             (f32::from(viewport.width), f32::from(viewport.height)),
-            Some(self.profile),
+            None,
         );
         if self.profile != profile {
             let previous = self.profile;
@@ -1541,7 +1361,7 @@ impl Render for GuideSurface {
             .is_some_and(|pocket| pocket.mode == guide_view::PocketMode::Watch);
         let guide_area = layout.region(layout.m.guide);
         let sheet_area = layout.region(layout.m.sheet);
-        // A Pocket region lays out from its own corner; TV and Desktop fill the window.
+        // A Pocket region lays out from its own corner; TV fills the window.
         let in_area = |area: guide_view::Layout, content: Div| {
             if pocket { area.place(content) } else { content }
         };
@@ -1553,29 +1373,28 @@ impl Render for GuideSurface {
         let picture = self.update_playback_viewports(window, picture, cx);
         self.sync_ambient(cx.reduce_motion());
         self.schedule_preview_frame(window, cx);
-        *self.catalog.guide.lock().unwrap() =
-            guide_diagnostics(&self.screen, self.playback.focused_dock_channel());
-        *self.catalog.workflows.lock().unwrap() = WorkflowDiagnostics {
-            search: self.search.state().view(),
-            channel_results: self.search.state().channels().len(),
-            programme_results: self.search.state().programmes().len(),
-            hidden_groups: self.screen.exclusions().len(),
-            groups_open: self.screen.group_chooser().is_some(),
-            sources_open: self.sources_sheet_open(),
-            editor_open: self.active_editor.is_some() || self.source_editor_open(),
-            setup: self
-                .setup
-                .as_ref()
-                .map_or("None", |setup| step_name(setup.step())),
-            setup_focus: self
-                .setup
-                .as_ref()
-                .map_or("None", |setup| control_name(setup.focus())),
-        };
-        let editor = self.host.editor_overlay(window);
-        if self.host.form_factor() != FormFactor::Television {
-            self.sync_window_hover(window.is_window_hovered(), cx);
-        }
+        self.catalog.publish_guide(
+            &self.screen,
+            self.playback.focused_dock_channel(),
+            WorkflowDiagnostics {
+                search: self.search.state().view(),
+                channel_results: self.search.state().channels().len(),
+                programme_results: self.search.state().programmes().len(),
+                hidden_groups: self.screen.exclusions().len(),
+                groups_open: self.screen.group_chooser().is_some(),
+                sources_open: self.sources_sheet_open(),
+                editor_open: self.active_editor.is_some() || self.source_editor_open(),
+                setup: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |setup| step_name(setup.step())),
+                setup_focus: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |setup| control_name(setup.focus())),
+            },
+        );
+
         let root = div()
             .id("sparrow-guide")
             .relative()
@@ -1584,34 +1403,21 @@ impl Render for GuideSurface {
             .on_key_down(cx.listener(Self::key))
             .when(self.host.form_factor() != FormFactor::Television, |root| {
                 let view = cx.weak_entity();
-                root.cursor(self.cursor())
-                    .on_mouse_move(cx.listener(Self::mouse_move))
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::mouse_down))
+                root.on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_scroll_wheel(cx.listener(Self::scroll_wheel))
-                    // Register exit at the window level so keyboard input cannot suppress it
-                    // via element hitbox hover filtering.
                     .child(
                         gpui::canvas(
                             |_, _, _| (),
                             move |_, (), window, _| {
                                 let view = view.clone();
-                                let exit_view = view.clone();
-                                window.on_mouse_event(
-                                    move |event: &gpui::MouseExitEvent, phase, window, cx| {
-                                        if phase == gpui::DispatchPhase::Bubble {
-                                            let _ = exit_view.update(cx, |view, cx| {
-                                                view.mouse_exit(event, window, cx);
-                                            });
-                                        }
-                                    },
-                                );
                                 // A press on a lane pill ends wherever it is released.
                                 window.on_mouse_event(
                                     move |event: &gpui::MouseUpEvent, phase, window, cx| {
                                         if phase == gpui::DispatchPhase::Bubble {
-                                            let _ = view.update(cx, |view, cx| {
+                                            view.update(cx, |view, cx| {
                                                 view.mouse_up(event, window, cx);
-                                            });
+                                            })
+                                            .ok();
                                         }
                                     },
                                 );
@@ -1626,8 +1432,7 @@ impl Render for GuideSurface {
             self.icons.hide();
             return root
                 .bg(rgb(guide_view::INK))
-                .child(in_area(layout.region(layout.m.safe), setup))
-                .children(editor);
+                .child(in_area(layout.region(layout.m.safe), setup));
         }
         let choice = self.backdrop();
         let marker = self.playback.playing_marker();
@@ -1651,15 +1456,10 @@ impl Render for GuideSurface {
             cx.reduce_motion(),
             frame,
             self.picture_reveal_duration(),
-            show_picture,
         );
         let root = root.relative().overflow_hidden();
-        let native = !layout.picture_above_guide
-            && show_picture
-            && self
-                .catalog
-                .playback()
-                .is_some_and(|host| !host.embedded_picture());
+        let native =
+            !layout.picture_above_guide && show_picture && self.catalog.playback().is_some();
         let hole = native.then(|| {
             guide_view::playback::picture_rect(layout, window.scale_factor(), picture)
                 .map(|px| px as f32 / window.scale_factor())
@@ -1755,10 +1555,6 @@ impl Render for GuideSurface {
                     } else {
                         layout.shown_focus(self.screen.focus())
                     },
-                    hover: match self.pointer.hover {
-                        Some(pointer_ui::HitTarget::Screen(focus)) => focus,
-                        _ => ScreenFocus::None,
-                    },
                     time_chips,
                     hours_open: time_chips && self.pocket.hours_open,
                     lane_scroll: self.now_lane.position(),
@@ -1838,7 +1634,6 @@ impl Render for GuideSurface {
                         )
                     }),
             )
-            .children(editor)
     }
 }
 
@@ -1934,7 +1729,7 @@ mod update_tests {
             current_version: Some("0.11.4".to_owned()),
             phase: UpdatePhase::Idle,
         };
-        let host = UpdateTestHost::new(FormFactor::Desktop, initial);
+        let host = UpdateTestHost::new(FormFactor::Handheld, initial);
         let catalog = Arc::new(Catalog::new(None));
         let host_trait: Rc<dyn GuideHost> = host.clone();
         let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
@@ -2051,7 +1846,7 @@ mod update_tests {
                 version: "0.12.0".to_owned(),
             },
         };
-        let host = UpdateTestHost::new(FormFactor::Desktop, initial);
+        let host = UpdateTestHost::new(FormFactor::Handheld, initial);
         let catalog = Arc::new(Catalog::new(None));
         let host_trait: Rc<dyn GuideHost> = host.clone();
         let window = cx.add_window(|window, cx| GuideSurface::new(host_trait, catalog, window, cx));
@@ -2066,7 +1861,7 @@ mod update_tests {
             })
             .unwrap();
 
-        // Resize below the compact Pocket threshold (900x520).
+        // Resize the tablet into a compact landscape layout.
         cx.simulate_window_resize(window.into(), size(px(800.), px(480.)));
         cx.run_until_parked();
 

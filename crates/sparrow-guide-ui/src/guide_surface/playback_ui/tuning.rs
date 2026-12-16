@@ -1,11 +1,11 @@
 //! Resolve exact Catalog families outside GPUI and send typed tune intents.
 
 use gpui::Context;
-use sparrow_core::{CatalogGeneration, ChannelDirection, ChannelFamily, ChannelId, ChannelSummary};
+use sparrow_core::{CatalogGeneration, ChannelDirection, ChannelId};
 use sparrow_installed_playback::tv::{TvPlaybackCommand as Command, TvTuneTarget};
 use sparrow_tv_guide::{
-    VariantPreferences, guide_screen::ScreenFocus, normalize_preference_title, now_focus::NowFocus,
-    search::SearchTune, timeline_focus::TimelineFocus,
+    guide_screen::ScreenFocus, normalize_preference_title, now_focus::NowFocus, search::SearchTune,
+    timeline_focus::TimelineFocus,
 };
 
 use super::{GuideSurface, channel_title};
@@ -90,7 +90,7 @@ impl GuideSurface {
         };
         cx.spawn(async move |view, cx| {
             let target = query.await.ok().flatten().flatten();
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if revision != view.playback.tune_revision
                     || view.screen.generation() != Some(generation)
                     || view.activation.is_none()
@@ -109,7 +109,8 @@ impl GuideSurface {
                 }
                 view.show_feedback(Some("Playback is unavailable."), cx);
                 cx.notify();
-            });
+            })
+            .ok();
         })
         .detach();
     }
@@ -129,10 +130,11 @@ impl GuideSurface {
         };
         cx.spawn(async move |view, cx| {
             if !write.await.unwrap_or(false) {
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     view.show_feedback(Some(message), cx);
                     cx.notify();
-                });
+                })
+                .ok();
             }
         })
         .detach();
@@ -189,7 +191,7 @@ impl GuideSurface {
             let family = core
                 .adjacent_channel_family(generation, number, direction, &excluded)
                 .ok()??;
-            let channel = preferred(&family, &preferences)?;
+            let channel = preferences.preferred_channel(&family)?;
             Some(TvTuneTarget::from_family(&family, channel))
         }) else {
             return;
@@ -200,7 +202,7 @@ impl GuideSurface {
         let activation = self.activation;
         cx.spawn(async move |view, cx| {
             let target = query.await.ok().flatten().flatten();
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if revision != view.playback.tune_revision
                     || zap_revision != view.playback.state.zap_revision
                 {
@@ -223,20 +225,9 @@ impl GuideSurface {
                     view.playback.zap_target = Some(target);
                 }
                 view.advance_zap(cx);
-            });
+            })
+            .ok();
         })
         .detach();
     }
-}
-
-fn preferred<'a>(
-    family: &'a ChannelFamily,
-    preferences: &VariantPreferences,
-) -> Option<&'a ChannelSummary> {
-    let first = family.variants().first()?;
-    let wanted = preferences.quality(first.group(), channel_title(first));
-    family.variants().iter().max_by_key(|channel| {
-        let quality = channel.variant().map(|variant| variant.quality());
-        (quality.is_some() && quality == wanted, quality)
-    })
 }

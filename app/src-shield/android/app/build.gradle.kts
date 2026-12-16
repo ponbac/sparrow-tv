@@ -57,12 +57,13 @@ val releaseSigningValues = mapOf(
 )
 val hasCompleteReleaseSigning = releaseSigningValues.values.all { !it.isNullOrBlank() }
 
+val guideAssets = rootProject.file("../../../crates/sparrow-guide-session/assets")
 val guideAssetsDir = layout.buildDirectory.dir("generated/guide-assets")
 val stageGuideAssets = tasks.register<Sync>("stageGuideAssets") {
-    val guideAssets = rootProject.file("../../../crates/sparrow-shield/assets")
-    from(guideAssets.resolve("fonts/OFL-Saira.txt")) { into("licenses") }
-    from(guideAssets.resolve("icons/LICENSE-Lucide.txt")) { into("licenses") }
+    val licenses = listOf("fonts/OFL-Saira.txt", "icons/LICENSE-Lucide.txt").map(guideAssets::resolve)
+    from(licenses) { into("licenses") }
     into(guideAssetsDir)
+    doFirst { licenses.forEach { check(it.isFile) { "Missing $it" } } } // Sync skips missing files.
 }
 
 android {
@@ -113,7 +114,7 @@ android {
     sourceSets.named("main") {
         java.srcDir(rootProject.file("../../android-playback/src/main/java"))
         assets.srcDir(guideAssetsDir)
-        res.srcDir(rootProject.file("../../../crates/sparrow-shield/assets/brand"))
+        res.srcDir(guideAssets.resolve("brand"))
         jniLibs.setSrcDirs(nativeLibraries.orNull?.let(::listOf).orEmpty())
     }
     sourceSets.named("test") {

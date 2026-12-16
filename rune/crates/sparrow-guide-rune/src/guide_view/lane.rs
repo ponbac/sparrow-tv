@@ -1,0 +1,230 @@
+use super::*;
+use rune::{Color, Curve, Easing, Phase, Tx, el};
+use sparrow_tv_guide::guide_screen::{GuideMode, LaneFocus, ScreenFocus};
+
+pub(crate) fn index(focus: LaneFocus) -> Option<usize> {
+    match focus {
+        LaneFocus::All => Some(0),
+        LaneFocus::Group(i) => Some(i + 1),
+        _ => None,
+    }
+}
+
+fn control(rect: El, target: LaneFocus, focused: bool) -> El {
+    let rect = rect
+        .on_press(move |s: &mut Guide, tx: &mut Tx| {
+            s.activate_control(ScreenFocus::GroupLane(target), tx);
+        })
+        .pressable();
+    if focused {
+        rect.fill(Color::srgb(ACCENT))
+    } else {
+        rect.control_hover()
+    }
+}
+
+pub(crate) fn view_switch(l: Layout, rect: El, mode: GuideMode, focused: bool) -> El {
+    let mut switch = control(
+        rect.key("view-switch")
+            .radius(l.px(25.))
+            .center()
+            .gap(l.px(2.)),
+        LaneFocus::Phase,
+        focused,
+    );
+    if !focused {
+        switch = switch
+            .border(l.px(1.5), Color::srgba(FAINT))
+            .hover_border(Color::srgba(HOVER_EDGE));
+    }
+    for (label, icon, active) in [
+        ("Now", &icons::NOW, mode == GuideMode::Now),
+        ("Timeline", &icons::TIMELINE, mode == GuideMode::Timeline),
+    ] {
+        let ink = match (focused, active) {
+            (true, true) => Color::srgb(ACCENT),
+            (true, false) => Color::srgb(ON_ACCENT),
+            (false, true) => l.guide_text(),
+            _ => l.secondary(DIM),
+        };
+        let mut segment = el()
+            .h(l.px(42.))
+            .px(l.px(14.))
+            .gap(l.px(8.))
+            .center()
+            .radius(l.px(21.))
+            .child(l.icon(icon, 18., ink))
+            .child(l.text(label, SAIRA, 18., 26., 600.).color(ink));
+        if mode == GuideMode::Timeline {
+            segment = segment.grow(1.);
+        }
+        if active {
+            segment = segment.fill(if focused {
+                Color::srgb(ON_ACCENT)
+            } else {
+                l.surface(CELL_ELAPSED)
+            });
+        }
+        switch = switch.child(segment);
+    }
+    switch
+}
+
+pub(crate) fn choose_groups(l: Layout, rect: El, focused: bool) -> El {
+    let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
+    control(
+        rect.key("choose-groups")
+            .radius(l.px(25.))
+            .center()
+            .gap(l.px(9.)),
+        LaneFocus::ChooseGroups,
+        focused,
+    )
+    .child(l.icon(&icons::CHOOSE_GROUPS, 21., ink))
+    .child(l.text("Choose groups", SAIRA, 20., 28., 600.).color(ink))
+}
+
+pub(super) fn render(s: &Guide, l: Layout) -> El {
+    let screen = &s.screen;
+    let focused = |target| l.shown_focus(screen.focus()) == ScreenFocus::GroupLane(target);
+    let gutter = l.lane_gutter();
+    if screen.mode() == GuideMode::Timeline {
+        return view_switch(
+            l,
+            l.rect(gutter, l.band_bottom() + 6., 270., 50.),
+            GuideMode::Timeline,
+            focused(LaneFocus::Phase),
+        );
+    }
+    let y = (l.lane_height() - 50.) / 2.;
+    if let Some(i) = s.hour_focus {
+        return pocket::hours(s, l, i);
+    }
+    let right = l.width - gutter - if l.compact_pocket() { 0. } else { 215. };
+    let start = gutter + if l.time_chips() { 175. } else { 245. };
+    let available = (right - start).max(0.);
+    let mut strip = l
+        .rect(start, 0., available, l.lane_height())
+        .key("lane")
+        .scroll_x()
+        .scroll_x_wheel(true)
+        .center_y()
+        .clip_soft(0.)
+        .gap(l.px(4.))
+        .claims_drag_axis(true)
+        .on_drag(|_: &mut Guide, d, tx| {
+            let x = d.window_point()[0];
+            if d.phase == Phase::Move {
+                let dx = d.data_xy()[0] - x;
+                tx.read_scroll_offset("lane", move |_: &mut Guide, pos, tx| {
+                    if let Some(pos) = pos {
+                        tx.scroll_to_instant("lane", pos.offset[0] + dx, 0.);
+                    }
+                });
+            }
+            d.set_data_xy([x, 0.]);
+        });
+    for (i, group) in std::iter::once(None)
+        .chain(screen.groups().iter().map(Some))
+        .enumerate()
+    {
+        let target = i.checked_sub(1).map_or(LaneFocus::All, LaneFocus::Group);
+        let selected = screen.selected_lane() == target;
+        let active = focused(target);
+        let label = group.map_or("All", |g| group_name(g.name()));
+        let mut pill = control(
+            el().key(format!("lane-{i}"))
+                .h(l.px(50.))
+                .max_w(l.px(available))
+                .radius(l.px(25.))
+                .px(l.px(14.))
+                .gap(l.px(8.))
+                .center_y(),
+            target,
+            active,
+        );
+        if selected {
+            pill = pill.child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .radius(l.px(25.))
+                    .key(format!("ink-{i}"))
+                    .matched("lane-selected-ink")
+                    .matched_in_place()
+                    .matched_motion(Curve::tween(0.35, Easing::EASE_OUT))
+                    .fill(Color::srgb(if active { ACCENT } else { WASH })),
+            );
+        }
+        let ink = if active {
+            Color::srgb(ON_ACCENT)
+        } else if selected {
+            l.guide_text()
+        } else {
+            l.secondary(DIM)
+        };
+        pill = pill.child(
+            l.text(label, SAIRA, 20., 28., 600.)
+                .color(ink)
+                .shrink()
+                .truncate(),
+        );
+        if let Some(group) = group {
+            let ink = if active {
+                Color::srgba(ON_ACCENT_DIM)
+            } else if selected {
+                l.secondary(DIM)
+            } else {
+                l.secondary(MUTE)
+            };
+            pill = pill.child(
+                l.text(group.channel_count().to_string(), SAIRA, 15., 22., 500.)
+                    .color(ink),
+            );
+        }
+        strip = strip.child(pill);
+    }
+    let phase = focused(LaneFocus::Phase);
+    let switch = if l.time_chips() {
+        let chip = control(
+            l.rect(gutter, y, 150., 50.)
+                .key("time-chip")
+                .center()
+                .gap(l.px(8.))
+                .radius(l.px(25.))
+                .border(l.px(1.5), Color::srgba(FAINT)),
+            LaneFocus::Phase,
+            phase,
+        );
+        let ink = if phase {
+            Color::srgb(ON_ACCENT)
+        } else {
+            l.guide_text()
+        };
+        chip.child(
+            l.text(
+                pocket::hour_label(screen.viewing_instant()),
+                SAIRA,
+                20.,
+                28.,
+                600.,
+            )
+            .color(ink),
+        )
+        .child(l.icon(&icons::CHEVRON_DOWN, 16., ink))
+    } else {
+        view_switch(l, l.rect(gutter, y, 219., 50.), screen.mode(), phase)
+    };
+    let lane = l
+        .rect(0., l.band_bottom(), l.width, l.lane_height())
+        .child(switch)
+        .child(strip);
+    if l.compact_pocket() {
+        return lane;
+    }
+    lane.child(choose_groups(
+        l,
+        l.rect(right + 25., y, 190., 50.),
+        focused(LaneFocus::ChooseGroups),
+    ))
+}

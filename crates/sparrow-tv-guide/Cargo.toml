@@ -15,3 +15,6 @@ chrono-tz = "0.10"
 sparrow-installed-catalog = { path = "../sparrow-installed-catalog" }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+
+[lints]
+workspace = true

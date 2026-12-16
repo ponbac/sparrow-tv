@@ -191,7 +191,7 @@ pub(crate) fn activate_private_file(
     remove_abandoned_pending(&pending)?;
     let result = write_and_activate(&root.join(active_name), &pending, root, bytes);
     if result.is_err() {
-        let _ = fs::remove_file(&pending);
+        fs::remove_file(&pending).ok();
     }
     result
 }

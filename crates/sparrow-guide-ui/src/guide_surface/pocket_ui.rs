@@ -220,7 +220,8 @@ mod tests {
     use gpui::{px, size};
 
     use super::*;
-    use crate::guide_view::{Layout, Pointer};
+    use crate::guide_view::Layout;
+    use sparrow_guide_session::layout::Pointer;
 
     const PORTRAIT: Profile = Profile::Pocket(PocketClass::Portrait, Pointer::Coarse);
     const LANDSCAPE: Profile = Profile::Pocket(PocketClass::ShortLandscape, Pointer::Coarse);
@@ -251,17 +252,12 @@ mod tests {
     }
 
     #[test]
-    fn desktop_and_tablet_tunes_stay_in_the_guide() {
+    fn tablet_tunes_stay_in_the_guide() {
         let mut pocket = PocketState::default();
-        let small_window = Profile::Pocket(PocketClass::Portrait, Pointer::Fine);
-        pocket.tuned(FormFactor::Desktop, small_window);
         pocket.tuned(HANDHELD, TABLET);
         assert_eq!(pocket.mode(HANDHELD, PORTRAIT, true), PocketMode::Guide);
         pocket.show_watch();
-        assert_eq!(
-            pocket.mode(FormFactor::Desktop, small_window, true),
-            PocketMode::Guide
-        );
+        assert_eq!(pocket.mode(HANDHELD, TABLET, true), PocketMode::Guide);
     }
 
     #[test]
@@ -320,18 +316,6 @@ mod tests {
         assert_eq!(turn(&mut pocket, PocketMode::Guide, true, false), None);
         assert_eq!(turn(&mut pocket, PocketMode::Watch, false, false), None);
         assert_eq!(turn(&mut pocket, PocketMode::Watch, true, true), None);
-        assert_eq!(
-            pocket.turn(
-                FormFactor::Desktop,
-                (PORTRAIT, LANDSCAPE),
-                PHONE_HEIGHT,
-                PocketMode::Watch,
-                true,
-                false
-            ),
-            None
-        );
-
         assert_eq!(
             turn(&mut pocket, PocketMode::Watch, true, false),
             Some(Turn::Enter)

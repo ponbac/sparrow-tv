@@ -19,11 +19,8 @@ use super::{
 
 const DOCK_CAPTION: f32 = 44.;
 const DOCK_STRIPE: f32 = 5.;
-const VOLUME_STEPS: usize = 20;
-const VOLUME_WIDTH: f32 = 180.;
 
 const FULLSCREEN_GUTTER: f32 = 56.;
-const FULLSCREEN_CONTROL_HEIGHT: f32 = 76.;
 
 const AMBER: u32 = 0xffb45d;
 const TALLY: u32 = 0xff5d5d;
@@ -76,7 +73,6 @@ pub(crate) enum PlayerClick {
     Pick(usize),
     Page(usize),
     Dismiss,
-    Volume(f32),
     /// Tunes one of the playing family's Quality Variants.
     Variant(usize),
     Zap(sparrow_core::ChannelDirection),
@@ -142,7 +138,6 @@ pub(crate) struct PlaybackOverlay<'a> {
     /// The runner's display message, filtered before reaching the view.
     pub(crate) feedback: Option<&'a str>,
     pub(crate) focus: Option<PlaybackControl>,
-    pub(crate) volume: f32,
     pub(crate) muted: bool,
     pub(crate) reveal_start: Option<Instant>,
 }
@@ -230,21 +225,6 @@ pub(crate) fn picker(
                         .child(name)
                 }),
         )
-}
-
-pub(crate) fn dock_lock(
-    layout: Layout,
-    playback: &PlaybackOverlay<'_>,
-    frame: FullscreenFrame,
-) -> Option<gpui::AnyElement> {
-    let since = playback.first_picture.filter(|since| {
-        frame.fullscreen == 0.
-            && playback.stage == PlaybackStage::Playing
-            && !playback.reduce_motion
-            && since.elapsed() < tune::LOCK
-    })?;
-    let [x, y, w, h] = layout.m.dock;
-    Some(tune::lock(layout, [x, y, w, h], since))
 }
 
 /// The docked picture with the stripe above it and the caption under it: what a
@@ -368,14 +348,16 @@ pub(crate) fn video_picture(
                     // Crop one source texel at each edge to keep linear sampling
                     // inside the atlas tile, even when the picture is upscaled.
                     let texel = fitted.size.width / image_size.width.0 as f32;
-                    let _ = window.paint_image(
-                        fitted.inset(texel),
-                        fitted,
-                        Default::default(),
-                        image,
-                        0,
-                        false,
-                    );
+                    window
+                        .paint_image(
+                            fitted.inset(texel),
+                            fitted,
+                            Default::default(),
+                            image,
+                            0,
+                            false,
+                        )
+                        .ok();
                 },
             )
             .absolute()
@@ -438,88 +420,6 @@ fn band_span(layout: Layout) -> (f32, f32) {
         }
         None => (FULLSCREEN_GUTTER, layout.width - 2. * FULLSCREEN_GUTTER),
     }
-}
-
-/// A track of equal steps, each setting its own level, so a press or a drag
-/// needs no element bounds.
-fn volume_slider(
-    layout: Layout,
-    playback: &PlaybackOverlay<'_>,
-    pointer: Option<&PlayerPointer>,
-) -> Div {
-    // Include the thumb's overhang at both ends. A press here must never reach Mute.
-    const PAD: f32 = 12.;
-    let level = playback.volume.clamp(0., 1.);
-    let fill = if playback.muted {
-        rgba(DIM)
-    } else {
-        rgb(ACCENT)
-    };
-    let step = VOLUME_WIDTH / VOLUME_STEPS as f32;
-    div()
-        .flex_none()
-        .rounded_full()
-        .bg(rgb(PANEL))
-        .relative()
-        .w(layout.px(VOLUME_WIDTH + PAD * 2.))
-        .h(layout.px(FULLSCREEN_CONTROL_HEIGHT))
-        .child(
-            layout
-                .rect(PAD, FULLSCREEN_CONTROL_HEIGHT / 2. - 3., VOLUME_WIDTH, 6.)
-                .rounded_full()
-                .bg(rgba(FAINT)),
-        )
-        .child(
-            layout
-                .rect(
-                    PAD,
-                    FULLSCREEN_CONTROL_HEIGHT / 2. - 3.,
-                    VOLUME_WIDTH * level,
-                    6.,
-                )
-                .rounded_full()
-                .bg(fill),
-        )
-        .child(
-            layout
-                .rect(
-                    PAD + VOLUME_WIDTH * level - 10.,
-                    FULLSCREEN_CONTROL_HEIGHT / 2. - 10.,
-                    20.,
-                    20.,
-                )
-                .rounded_full()
-                .bg(rgb(TEXT)),
-        )
-        .children(pointer.into_iter().flat_map(|pointer| {
-            (0..VOLUME_STEPS).map(move |index| {
-                let level = (index + 1) as f32 / VOLUME_STEPS as f32;
-                let edge = |i: usize| match i {
-                    0 => 0.,
-                    VOLUME_STEPS => VOLUME_WIDTH + PAD * 2.,
-                    _ => PAD + i as f32 * step,
-                };
-                let press = Rc::clone(pointer);
-                let drag = Rc::clone(pointer);
-                layout
-                    .rect(
-                        edge(index),
-                        0.,
-                        edge(index + 1) - edge(index),
-                        FULLSCREEN_CONTROL_HEIGHT,
-                    )
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
-                        press(PlayerClick::Volume(level), window, cx);
-                    })
-                    .on_mouse_move(move |event, window, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
-                            drag(PlayerClick::Volume(level), window, cx);
-                        }
-                    })
-            })
-        }))
 }
 
 fn status_tag(layout: Layout, stage: PlaybackStage) -> Div {
@@ -601,9 +501,7 @@ mod overlay_tests {
     #[test]
     fn fullscreen_controls_leave_the_picture_in_place() {
         for (form, width, height, bottom) in [
-            (FormFactor::Desktop, 1778., 2000., 0.),
             (FormFactor::Television, 1920., 1080., 0.),
-            (FormFactor::Desktop, 3440., 1440., 0.),
             (FormFactor::Handheld, 844., 390., 24.),
         ] {
             let layout = Layout::placed(

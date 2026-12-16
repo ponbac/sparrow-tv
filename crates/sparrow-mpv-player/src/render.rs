@@ -132,7 +132,7 @@ impl RenderWorker {
             })
             .map_err(|_| AndroidPlaybackError)?;
         if ready.recv().is_err() {
-            let _ = join.join();
+            join.join().ok();
             return Err(AndroidPlaybackError);
         }
         Ok(Self {
@@ -163,7 +163,7 @@ impl Drop for RenderWorker {
         if let Some(join) = self.join.take() {
             self.progress.stop.store(true, Ordering::Release);
             join.thread().unpark();
-            let _ = join.join();
+            join.join().ok();
         }
     }
 }

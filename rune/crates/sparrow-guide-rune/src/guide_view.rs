@@ -1,0 +1,174 @@
+pub mod ambient;
+mod arrival;
+mod backdrop;
+pub(crate) mod band;
+pub mod board;
+pub mod channel_icon;
+pub(crate) mod group_slide;
+mod groups;
+pub mod icons;
+pub(crate) mod lane;
+pub mod layout;
+pub mod minute;
+mod playback;
+pub mod playing_marker;
+mod pocket;
+pub(crate) mod search_panel;
+mod setup;
+mod sources;
+mod sources_mark;
+mod text_field;
+pub(crate) mod timeline;
+
+use crate::Guide;
+use chrono::{DateTime, Local, Utc};
+pub use layout::Layout;
+use rune::{Cx, El};
+use sparrow_core::GuideProgramme;
+
+pub const INK: u32 = 0x100f1e;
+pub const SCRIM: u32 = 0x090812;
+pub const PANEL: u32 = 0x171527;
+pub const CELL: u32 = 0x1c1b31;
+pub const WASH: u32 = 0x514380;
+pub const CARD_HOVER: u32 = 0x24223c;
+pub const CELL_ELAPSED: u32 = 0x2b2947;
+pub const PLATE: u32 = 0x383353;
+pub const FOCUSED_PLATE: u32 = 0x584c7a;
+pub const TEXT: u32 = 0xeef3f8;
+pub const DIM: u32 = TEXT << 8 | 0xb8;
+pub const MUTE: u32 = TEXT << 8 | 0x94;
+pub const FAINT: u32 = TEXT << 8 | 0x1f;
+pub const ACCENT: u32 = 0xd1c1ff;
+pub const PROGRESS: u32 = 0xff986a;
+pub const ACCENT_ELAPSED: u32 = 0xb29af4;
+pub const ON_ACCENT: u32 = 0x191332;
+pub const ON_ACCENT_DIM: u32 = ON_ACCENT << 8 | 0xcc;
+/// A control under the pointer on Desktop.
+pub const CELL_HOVER: u32 = 0x3c345d;
+pub const HOVER_EDGE: u32 = ACCENT << 8 | 0x47;
+
+pub const SAIRA: &str = "Sparrow Guide 92";
+pub const SAIRA_PREVIEW: &str = "Sparrow Guide 72";
+pub const SAIRA_TITLE: &str = "Sparrow Guide 80";
+pub const SAIRA_NOTICE: &str = "Sparrow Guide 84";
+pub const SAIRA_CLOCK: &str = "Sparrow Guide 100";
+pub const SAIRA_NUMBER: &str = "Sparrow Guide 110";
+
+fn group_name(source_name: &str) -> &str {
+    if source_name.is_empty() {
+        "Ungrouped"
+    } else {
+        source_name
+    }
+}
+
+const ERROR: u32 = 0xff8a75;
+
+trait ControlStyle {
+    fn pressable(self) -> Self;
+    fn control_hover(self) -> Self;
+}
+impl ControlStyle for El {
+    fn pressable(self) -> Self {
+        self.press_brightness(0.94)
+    }
+    fn control_hover(self) -> Self {
+        self.hover_fill(rune::Color::srgb(CELL_HOVER))
+    }
+}
+
+fn programme_title(programme: &GuideProgramme) -> String {
+    if programme.title_truncated() {
+        format!("{}…", programme.title())
+    } else {
+        programme.title().into()
+    }
+}
+
+pub(super) fn clock_time(instant: DateTime<Utc>) -> String {
+    instant.with_timezone(&Local).format("%H:%M").to_string()
+}
+
+pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
+    let l = s.layout;
+    let searching = s.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
+    let still = s.source.sheet.is_some()
+        || searching
+        || cx.is_reduced_motion()
+        || s.screen.group_chooser().is_some();
+    let mut root = backdrop::render(s, l, still)
+        .key("guide")
+        .w_full()
+        .h_full()
+        .clip_soft(0.)
+        .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
+            s.resize((w, h), tx);
+        });
+    if let Some(setup) = &s.setup {
+        return root.child(setup::render(s, setup, still));
+    }
+    if !s.band.presented
+        && s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
+    {
+        return root.child(arrival::loading(s, l));
+    }
+    if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light() {
+        root = s.playback.ambient.paint(root, l, s.playback.stage());
+    }
+    let g = l.region(l.m.guide);
+    let mut content = rune::el().w_full().h_full();
+    if g.compact_pocket() {
+        content = content.child(g.place(pocket::toolbar(s, g, still)));
+        if s.playback.shown().is_none() {
+            content = content.child(playback::pocket::idle(l));
+        }
+    } else {
+        content = content.child(g.place(band::render(s, g, still)));
+    }
+    let board = match s.screen.timeline() {
+        Some(axis) => timeline::render(s, axis),
+        None => board::render(s),
+    };
+    let board = if s.screen.families().is_empty() {
+        board
+    } else {
+        s.band.slide.board(board)
+    };
+    let board = rune::el()
+        .key("board-arrival")
+        .w_full()
+        .h_full()
+        .child(board);
+    content = content
+        .child(g.place(arrival::Section::Lane.enter(lane::render(s, g).key("group-lane"))))
+        .child(g.place(arrival::Section::Board.enter(board)));
+    content = playback::render(content, s);
+    if s.source.sheet.is_some() || searching {
+        content = content.inert();
+    }
+    if s.screen.group_chooser().is_some() {
+        let sheet = l.region(l.m.sheet);
+        root = root
+            .child(content.inert())
+            .child(sheet.place(groups::render(s, sheet)));
+    } else {
+        root = root.child(content);
+    }
+    if s.band.error.is_some() {
+        root = root.child(
+            l.rect(0., l.height - 88., l.width, 64.).center().child(
+                l.text("Couldn’t save channel groups.", SAIRA, 22., 32., 600.)
+                    .fill(rune::Color::srgb(PANEL))
+                    .px(l.px(18.)),
+            ),
+        );
+    }
+    if let Some(sheet) = &s.source.sheet {
+        root.child(sources::render(s, sheet))
+    } else if searching {
+        root.child(search_panel::render(s).key("search-layer"))
+    } else {
+        root
+    }
+}

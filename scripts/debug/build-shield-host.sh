@@ -92,6 +92,8 @@ for abi in "${abis[@]}"; do
     fi
 done
 
-if [[ "$mode" != check && "$mode" != native-release ]]; then
+if [[ "$mode" == check ]]; then
+    "${gradle[@]}" :app:compileDebugJavaWithJavac
+elif [[ "$mode" != native-release ]]; then
     "${gradle[@]}" "$gradle_task"
 fi

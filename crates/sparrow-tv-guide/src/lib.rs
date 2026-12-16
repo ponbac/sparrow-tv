@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! State and navigation for the Zippa Programme Guide.
 
 mod board_focus;

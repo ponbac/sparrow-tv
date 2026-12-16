@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Process-scoped self-updater worker for Android TV (Shield) and Android handhelds/tablets.
 
 use std::{
@@ -258,7 +260,7 @@ pub(super) fn check_for_update(manual: bool) {
                         if staged.version == release.version && staged.sha256 == release.sha256 {
                             guard.staged = Some(staged);
                         } else {
-                            let _ = fs::remove_file(&staged.path);
+                            fs::remove_file(&staged.path).ok();
                         }
                     }
                     guard.available = Some(release);
@@ -356,7 +358,7 @@ pub(super) fn start_update() {
         guard.op_id = guard.op_id.wrapping_add(1);
         let op_id = guard.op_id;
         if let Some(old) = guard.staged.take() {
-            let _ = fs::remove_file(&old.path);
+            fs::remove_file(&old.path).ok();
         }
         let snapshot = set_phase(
             &mut guard,
@@ -442,7 +444,7 @@ pub(super) fn start_update() {
 
         let dest = updates_dir.join(format!("sparrow-{}.apk", release.version));
         let persisted = tokio::task::spawn_blocking(move || {
-            let _ = fs::remove_file(&dest);
+            fs::remove_file(&dest).ok();
             temp.persist(&dest)
                 .map(|_| dest)
                 .map_err(|_| UpdateError::Storage)
@@ -454,7 +456,7 @@ pub(super) fn start_update() {
             let mut guard = inner.lock().unwrap();
             if guard.op_id != my_op_id {
                 if let Ok(path) = persisted {
-                    let _ = fs::remove_file(path);
+                    fs::remove_file(path).ok();
                 }
                 return;
             }
@@ -541,7 +543,7 @@ pub(super) fn cancel_update() {
         }
         let session = guard.sessions.cancel();
         if let Some(staged) = guard.staged.take() {
-            let _ = fs::remove_file(&staged.path);
+            fs::remove_file(&staged.path).ok();
         }
         let next_phase = match &guard.available {
             Some(release) => UpdatePhase::Available {
@@ -652,7 +654,7 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
                 let mut guard = UPDATER.inner.lock().unwrap();
                 guard.sessions.fail_staging();
                 guard.staged = None;
-                let _ = fs::remove_file(&apk_path);
+                fs::remove_file(&apk_path).ok();
                 let next_phase = match &guard.available {
                     Some(release) => UpdatePhase::Available {
                         version: release.version.to_string(),
@@ -805,7 +807,7 @@ pub(super) fn on_install_status(session_id: i32, outcome: i32, has_confirm_inten
             }
             InstallCallbackAction::Completed => {
                 if let Some(staged) = guard.staged.take() {
-                    let _ = fs::remove_file(&staged.path);
+                    fs::remove_file(&staged.path).ok();
                 }
                 guard.available = None;
                 (None, Some(set_phase(&mut guard, UpdatePhase::UpToDate)))
@@ -831,7 +833,7 @@ pub(super) fn on_install_status(session_id: i32, outcome: i32, has_confirm_inten
                     .map(|s| s.version.to_string())
                     .or_else(|| guard.available.as_ref().map(|a| a.version.to_string()));
                 if let Some(staged) = guard.staged.take() {
-                    let _ = fs::remove_file(&staged.path);
+                    fs::remove_file(&staged.path).ok();
                 }
                 (
                     None,

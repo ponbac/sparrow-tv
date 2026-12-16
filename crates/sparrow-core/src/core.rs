@@ -1204,7 +1204,7 @@ impl CoreRuntime {
         let runtime = Arc::clone(self);
         tokio::spawn(async move {
             let status = runtime.run_configuration_replacement(configuration).await;
-            let _ = completed.send(status);
+            completed.send(status).ok();
         });
         result
             .await
@@ -1310,10 +1310,12 @@ impl CoreRuntime {
             catalog: None,
             sources: PublishedSources::default(),
         }));
-        let _ = self.events.send(CoreEvent::CatalogStatusChanged {
-            occurred_at: self.adapters.clock().now(),
-            status,
-        });
+        self.events
+            .send(CoreEvent::CatalogStatusChanged {
+                occurred_at: self.adapters.clock().now(),
+                status,
+            })
+            .ok();
         drop(publication);
         drop(_admission);
         self.configuration_changed
@@ -1357,15 +1359,19 @@ impl CoreRuntime {
         let generation = status.generation();
         self.view.store(Arc::new(recovered.view));
         let occurred_at = self.adapters.clock().now();
-        let _ = self.events.send(CoreEvent::CatalogStatusChanged {
-            occurred_at,
-            status,
-        });
-        if let Some(generation) = generation {
-            let _ = self.events.send(CoreEvent::CatalogPublished {
+        self.events
+            .send(CoreEvent::CatalogStatusChanged {
                 occurred_at,
-                generation,
-            });
+                status,
+            })
+            .ok();
+        if let Some(generation) = generation {
+            self.events
+                .send(CoreEvent::CatalogPublished {
+                    occurred_at,
+                    generation,
+                })
+                .ok();
         }
         true
     }
@@ -1814,15 +1820,19 @@ impl CoreRuntime {
                 sources,
             }));
             let occurred_at = self.adapters.clock().now();
-            let _ = self.events.send(CoreEvent::CatalogStatusChanged {
-                occurred_at,
-                status,
-            });
-            if changed && let Some(generation) = generation {
-                let _ = self.events.send(CoreEvent::CatalogPublished {
+            self.events
+                .send(CoreEvent::CatalogStatusChanged {
                     occurred_at,
-                    generation,
-                });
+                    status,
+                })
+                .ok();
+            if changed && let Some(generation) = generation {
+                self.events
+                    .send(CoreEvent::CatalogPublished {
+                        occurred_at,
+                        generation,
+                    })
+                    .ok();
             }
             (changed, needs_cache_write)
         };
@@ -2690,11 +2700,11 @@ impl CoreRuntime {
                     self.reset_policy(flight.context.epoch, kind)
                 {
                     if cleared_retry {
-                        let _ = self
-                            .adapters
+                        self.adapters
                             .retry_policy_store()
                             .save(snapshot_source, None)
-                            .await;
+                            .await
+                            .ok();
                     }
                     RefreshFlightResult::Completed(outcome)
                 } else {
@@ -2709,11 +2719,11 @@ impl CoreRuntime {
                 if let Some((next_attempt_at, snapshot_source, retry_state)) =
                     self.record_failure(flight.context.epoch, kind, &failure)
                 {
-                    let _ = self
-                        .adapters
+                    self.adapters
                         .retry_policy_store()
                         .save(snapshot_source, Some(retry_state))
-                        .await;
+                        .await
+                        .ok();
                     RefreshFlightResult::Completed(RefreshOutcome::Failed {
                         failure,
                         next_attempt_at,
@@ -3024,15 +3034,19 @@ impl CoreRuntime {
             sources,
         }));
         let occurred_at = self.adapters.clock().now();
-        let _ = self.events.send(CoreEvent::CatalogStatusChanged {
-            occurred_at,
-            status,
-        });
-        if content_changed && let Some(generation) = generation {
-            let _ = self.events.send(CoreEvent::CatalogPublished {
+        self.events
+            .send(CoreEvent::CatalogStatusChanged {
                 occurred_at,
-                generation,
-            });
+                status,
+            })
+            .ok();
+        if content_changed && let Some(generation) = generation {
+            self.events
+                .send(CoreEvent::CatalogPublished {
+                    occurred_at,
+                    generation,
+                })
+                .ok();
         }
     }
 
@@ -3071,10 +3085,12 @@ impl CoreRuntime {
                 catalog: current.catalog.clone(),
                 sources,
             }));
-            let _ = self.events.send(CoreEvent::CatalogStatusChanged {
-                occurred_at: self.adapters.clock().now(),
-                status,
-            });
+            self.events
+                .send(CoreEvent::CatalogStatusChanged {
+                    occurred_at: self.adapters.clock().now(),
+                    status,
+                })
+                .ok();
             needs_cache_write
         };
         if needs_cache_write {
@@ -3109,10 +3125,12 @@ impl CoreRuntime {
             catalog: current.catalog.clone(),
             sources: current.sources.clone(),
         }));
-        let _ = self.events.send(CoreEvent::CatalogStatusChanged {
-            occurred_at: self.adapters.clock().now(),
-            status,
-        });
+        self.events
+            .send(CoreEvent::CatalogStatusChanged {
+                occurred_at: self.adapters.clock().now(),
+                status,
+            })
+            .ok();
         Some(previous)
     }
 
@@ -3156,10 +3174,12 @@ impl CoreRuntime {
             catalog: current.catalog.clone(),
             sources: current.sources.clone(),
         }));
-        let _ = self.events.send(CoreEvent::CatalogStatusChanged {
-            occurred_at: now,
-            status,
-        });
+        self.events
+            .send(CoreEvent::CatalogStatusChanged {
+                occurred_at: now,
+                status,
+            })
+            .ok();
     }
 
     /// Publishes while the caller still excludes the completed source flight.
@@ -3176,11 +3196,13 @@ impl CoreRuntime {
         if !self.epoch_is_current_ready(epoch) {
             return;
         }
-        let _ = self.events.send(CoreEvent::RefreshCompleted {
-            occurred_at: self.adapters.clock().now(),
-            kind,
-            outcome: outcome.clone(),
-        });
+        self.events
+            .send(CoreEvent::RefreshCompleted {
+                occurred_at: self.adapters.clock().now(),
+                kind,
+                outcome: outcome.clone(),
+            })
+            .ok();
     }
 
     fn current_validated_at(&self, kind: SourceKind) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -3321,10 +3343,12 @@ impl CoreRuntime {
             catalog: current.catalog.clone(),
             sources: current.sources.clone(),
         }));
-        let _ = self.events.send(CoreEvent::CatalogStatusChanged {
-            occurred_at: now,
-            status,
-        });
+        self.events
+            .send(CoreEvent::CatalogStatusChanged {
+                occurred_at: now,
+                status,
+            })
+            .ok();
         control.reschedule.notify_one();
         Some((next_attempt_at, snapshot_source, retry_state))
     }
@@ -4372,7 +4396,7 @@ async fn fetch_source<T: Send + 'static>(
             biased;
             _ = cancel.notified() => {
                 drop(batcher);
-                let _ = staged.discard_checked();
+                staged.discard_checked().ok();
                 return Err(FetchError::Cancelled);
             }
             next = body.next() => next,
@@ -4421,7 +4445,7 @@ async fn fetch_source<T: Send + 'static>(
     }
     if cancel.is_cancelled() {
         drop(batcher);
-        let _ = staged.discard_checked();
+        staged.discard_checked().ok();
         return Err(FetchError::Cancelled);
     }
 
@@ -4434,7 +4458,7 @@ async fn fetch_source<T: Send + 'static>(
     {
         drop(batcher);
         if cancel.is_cancelled() {
-            let _ = staged.discard_checked();
+            staged.discard_checked().ok();
             return Err(FetchError::Cancelled);
         }
         staged.discard_checked()?;
@@ -4461,7 +4485,7 @@ async fn fetch_source<T: Send + 'static>(
             .into());
     }
     if cancel.is_cancelled() {
-        let _ = staged.discard_checked();
+        staged.discard_checked().ok();
         return Err(FetchError::Cancelled);
     }
 
@@ -4490,7 +4514,7 @@ async fn fetch_source<T: Send + 'static>(
     let value = match parsed {
         Ok(value) => value,
         Err(ParseFailure::Cancelled) => {
-            let _ = staged.discard_checked();
+            staged.discard_checked().ok();
             return Err(FetchError::Cancelled);
         }
         Err(ParseFailure::Failed(failure)) => {
@@ -4498,7 +4522,7 @@ async fn fetch_source<T: Send + 'static>(
         }
     };
     if cancel.is_cancelled() {
-        let _ = staged.discard_checked();
+        staged.discard_checked().ok();
         return Err(FetchError::Cancelled);
     }
 
@@ -4774,7 +4798,7 @@ async fn revalidate_snapshot(
 impl Drop for StagedCandidate<'_> {
     fn drop(&mut self) {
         if let Some(stage) = self.stage.take() {
-            let _ = self.store.discard(stage);
+            self.store.discard(stage).ok();
         }
     }
 }
@@ -4808,7 +4832,7 @@ impl ValidatedCandidate<'_> {
 impl Drop for ValidatedCandidate<'_> {
     fn drop(&mut self) {
         if let Some(validated) = self.validated.take() {
-            let _ = self.store.discard(validated.into_stage());
+            self.store.discard(validated.into_stage()).ok();
         }
     }
 }

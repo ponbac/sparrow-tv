@@ -60,7 +60,7 @@ impl DiskCache {
                     io::Error::kind(&e),
                     io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
                 ) {
-                    let _ = fs::remove_file(path);
+                    fs::remove_file(path).ok();
                 }
                 None
             }

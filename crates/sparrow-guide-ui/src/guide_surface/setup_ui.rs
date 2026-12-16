@@ -136,7 +136,7 @@ impl GuideSurface {
         }
         cx.spawn(async move |view, cx| {
             let report = retry.await.ok();
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 let current = view.catalog.status();
                 let progress = report
                     .as_ref()
@@ -147,7 +147,8 @@ impl GuideSurface {
                     setup.retry_finished(progress);
                 }
                 view.sync_view(cx);
-            });
+            })
+            .ok();
         })
         .detach();
         None

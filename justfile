@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-check: check-rust check-app
+check: check-rust check-rune check-app
 
 check-rust: check-rust-lint check-rust-test
 
@@ -25,6 +25,14 @@ check-rust-test:
     cargo nextest run --workspace --all-targets --locked
     cargo test --doc --workspace --locked
 
+# The Rune desktop app is a separate Cargo workspace with its own toolchain.
+[working-directory: 'rune']
+check-rune:
+    env -u RUSTUP_TOOLCHAIN cargo fmt --all --check
+    env -u RUSTUP_TOOLCHAIN cargo clippy --workspace --all-targets --locked -- -D warnings
+    env -u RUSTUP_TOOLCHAIN cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    env -u RUSTUP_TOOLCHAIN cargo nextest run --workspace --all-targets --locked
+
 check-app:
     cd app && bun install --frozen-lockfile
     cd app && bun run lint
@@ -35,12 +43,23 @@ check-app:
     bun scripts/check-doc-references.ts
     cd app && bun run build
 
+[working-directory: 'rune']
+[positional-arguments]
+dev-desktop *args:
+    # Each dx patch loads another shared object with static thread-local storage.
+    env -u RUSTUP_TOOLCHAIN \
+        GLIBC_TUNABLES="glibc.rtld.optional_static_tls=1048576${GLIBC_TUNABLES:+:$GLIBC_TUNABLES}" \
+        SPARROW_DEV_PACKAGE_JSON="$(realpath ../app/package.json)" \
+        "${CARGO_HOME:-$HOME/.cargo}/bin/rune" dev "$@"
+
+[working-directory: 'rune']
 [positional-arguments]
 run-desktop *args:
-    cargo run --locked --package sparrow-desktop -- "$@"
+    env -u RUSTUP_TOOLCHAIN cargo run --locked --package sparrow-desktop -- "$@"
 
+[working-directory: 'rune']
 build-desktop:
-    cargo build --locked --release --package sparrow-desktop
+    env -u RUSTUP_TOOLCHAIN cargo build --locked --release --package sparrow-desktop
 
 # Drive a running installed Zippa. Requires SPARROW_AGENT_SOCKET and SPARROW_AGENT_TOKEN.
 # Pass CLI flags after `--`, e.g. `just -- agent --help` or `just agent ping`.
@@ -57,9 +76,10 @@ build-hosted:
     cd app && bun install --frozen-lockfile
     cd app && bun run build
 
+[working-directory: 'rune']
 build-appimage: build-desktop
-    cd app && bun install --frozen-lockfile
-    target_dir="$(realpath -m -- "${CARGO_TARGET_DIR:-target}")" && cd app && bun run release:contract package-appimage --target-dir "$target_dir"
+    cd ../app && bun install --frozen-lockfile
+    target_dir="$(realpath -m -- "${CARGO_TARGET_DIR:-target}")" && cd ../app && bun run release:contract package-appimage --target-dir "$target_dir"
 
 build-android-debug: build-shield-host
 

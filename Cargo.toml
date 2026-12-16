@@ -4,8 +4,9 @@ members = [
   "crates/sparrow-channel-icons",
   "crates/sparrow-client-contract",
   "crates/sparrow-core",
-  "crates/sparrow-desktop",
+  "crates/sparrow-desktop-host",
   "crates/sparrow-guide-ui",
+  "crates/sparrow-guide-session",
   "crates/sparrow-installed-catalog",
   "crates/sparrow-installed-playback",
   "crates/sparrow-mpv-player",
@@ -17,8 +18,23 @@ members = [
   "crates/sparrow-updater",
 ]
 resolver = "3"
+# The Rune desktop app is its own workspace: gpui-mobile pins a libc that Rune cannot use.
+exclude = ["rune", "spikes"]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
 publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+debug_assert_with_mut_call = "deny"
+let_underscore_must_use = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"

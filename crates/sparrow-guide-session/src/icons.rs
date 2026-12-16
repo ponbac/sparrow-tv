@@ -1,0 +1,19 @@
+//! SVG masks tinted by each renderer.
+pub const APPEARANCE: &[u8] = include_bytes!("../assets/icons/appearance.svg");
+pub const CHECK: &[u8] = include_bytes!("../assets/icons/check.svg");
+pub const CHEVRON_DOWN: &[u8] = include_bytes!("../assets/icons/chevron-down.svg");
+pub const CHEVRON_LEFT: &[u8] = include_bytes!("../assets/icons/chevron-left.svg");
+pub const CHOOSE_GROUPS: &[u8] = include_bytes!("../assets/icons/choose-groups.svg");
+pub const CLOSE: &[u8] = include_bytes!("../assets/icons/close.svg");
+pub const NOW: &[u8] = include_bytes!("../assets/icons/now.svg");
+pub const SEARCH_AGAIN: &[u8] = include_bytes!("../assets/icons/search-again.svg");
+pub const SEARCH: &[u8] = include_bytes!("../assets/icons/search.svg");
+pub const SIGNAL_INNER: &[u8] = include_bytes!("../assets/icons/signal-inner.svg");
+pub const SIGNAL_OUTER: &[u8] = include_bytes!("../assets/icons/signal-outer.svg");
+pub const SKIP_FORWARD: &[u8] = include_bytes!("../assets/icons/skip-forward.svg");
+pub const SOURCES_INNER: &[u8] = include_bytes!("../assets/icons/sources-inner.svg");
+pub const SOURCES_MAST: &[u8] = include_bytes!("../assets/icons/sources-mast.svg");
+pub const SOURCES_OUTER: &[u8] = include_bytes!("../assets/icons/sources-outer.svg");
+pub const TIMELINE: &[u8] = include_bytes!("../assets/icons/timeline.svg");
+pub const TUNE_RING: &[u8] = include_bytes!("../assets/icons/tune-ring.svg");
+pub const UPDATE: &[u8] = include_bytes!("../assets/icons/update.svg");

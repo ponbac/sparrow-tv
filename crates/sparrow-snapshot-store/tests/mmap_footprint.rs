@@ -29,6 +29,10 @@ static LIVE_ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 struct CountingAllocator;
 
+#[allow(
+    unsafe_code,
+    reason = "Count allocations by forwarding the GlobalAlloc contract to System"
+)]
 // SAFETY: Every operation delegates to `System` with the caller-provided layout and
 // updates only an independent atomic counter.
 unsafe impl GlobalAlloc for CountingAllocator {

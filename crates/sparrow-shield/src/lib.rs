@@ -1,5 +1,9 @@
 //! Android entry points for the Zippa Shield development host.
 #![cfg(target_os = "android")]
+#![allow(
+    unsafe_code,
+    reason = "Export JNI entry points and acquire Android native windows"
+)]
 
 mod activity;
 mod android_player;
@@ -47,13 +51,13 @@ enum ActivityUpdate {
 
 pub(crate) fn broadcast_update(snapshot: UpdateSnapshot) {
     if let Some(sender) = ACTIVITY_EVENTS.get() {
-        let _ = sender.send(ActivityUpdate::Update(snapshot));
+        sender.send(ActivityUpdate::Update(snapshot)).ok();
     }
 }
 
 pub(crate) fn send_window_event(id: u64, event: HostEvent) {
     if let Some(sender) = ACTIVITY_EVENTS.get() {
-        let _ = sender.send(ActivityUpdate::Window(id, event));
+        sender.send(ActivityUpdate::Window(id, event)).ok();
     }
 }
 
@@ -165,7 +169,7 @@ fn start_renderer() {
     START_RENDERER.get_or_init(|| {
         let (closed, mut destroyed) = mpsc::unbounded_channel();
         let (activity_events, mut activity_updates) = mpsc::unbounded_channel();
-        let _ = ACTIVITY_EVENTS.set(activity_events);
+        ACTIVITY_EVENTS.set(activity_events).ok();
         DIAGNOSTICS.lock().unwrap().started = Some(Instant::now());
         host::on_gpu_outcome(|outcome| {
             let mut diagnostics = DIAGNOSTICS.lock().unwrap();
@@ -200,7 +204,7 @@ fn start_renderer() {
                         // The Android backend removes its window on HostDestroyed.
                         // Separately close GPUI's window so it releases the root view.
                         if let Some(window) = cx.global_mut::<ActivityWindows>().0.remove(&id) {
-                            let _ = window.update(cx, |_, window, _| window.remove_window());
+                            drop(window.update(cx, |_, window, _| window.remove_window()));
                             DIAGNOSTICS.lock().unwrap().gpui_windows = cx.windows().len();
                         }
                     });
@@ -220,9 +224,9 @@ fn start_renderer() {
                                 .get(&id)
                                 .and_then(AnyWindowHandle::downcast::<GuideSurface>);
                             if let Some(window) = window {
-                                let _ = window.update(cx, |view, window, cx| {
+                                drop(window.update(cx, |view, window, cx| {
                                     view.host_event(event, window, cx);
-                                });
+                                }));
                             }
                         }),
                         ActivityUpdate::Update(snapshot) => cx.update(|cx| {
@@ -233,13 +237,13 @@ fn start_renderer() {
                                 .filter_map(AnyWindowHandle::downcast::<GuideSurface>)
                                 .collect();
                             for window in windows {
-                                let _ = window.update(cx, |view, window, cx| {
+                                drop(window.update(cx, |view, window, cx| {
                                     view.host_event(
                                         HostEvent::Update(snapshot.clone()),
                                         window,
                                         cx,
                                     );
-                                });
+                                }));
                             }
                         }),
                     }
@@ -461,11 +465,10 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSurfa
     surface: JObject<'local>,
     density: f32,
 ) {
-    // SAFETY: Java owns the live Surface reference during this call. NativeWindow
-    // acquires its own Android reference before passing it to the renderer.
-    if let Some(window) =
-        unsafe { NativeWindow::from_surface(env.as_raw() as _, surface.as_raw() as _) }
-    {
+    // SAFETY: JNI supplies this thread's environment and a live Surface for
+    // this call. NativeWindow acquires its own reference before we return.
+    let window = unsafe { NativeWindow::from_surface(env.as_raw() as _, surface.as_raw() as _) };
+    if let Some(window) = window {
         host::surface_created(id as u64, window, density);
     }
 }
@@ -509,7 +512,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeDestr
     activity::unregister(id);
     host::host_destroyed(id);
     if let Some(closed) = START_RENDERER.get() {
-        let _ = closed.send(id);
+        closed.send(id).ok();
     }
 }
 
@@ -524,7 +527,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativePictu
 
 fn enqueue_activity(id: i64, event: HostEvent) {
     if let Some(events) = ACTIVITY_EVENTS.get() {
-        let _ = events.send(ActivityUpdate::Window(id as u64, event));
+        events.send(ActivityUpdate::Window(id as u64, event)).ok();
     }
 }
 
@@ -544,7 +547,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeAnima
 ) {
     PICTURE_REVEAL_MS.store(millis as u32, std::sync::atomic::Ordering::Relaxed);
     if let Some(events) = ACTIVITY_EVENTS.get() {
-        let _ = events.send(ActivityUpdate::AnimatorScale(scale));
+        events.send(ActivityUpdate::AnimatorScale(scale)).ok();
     }
 }
 
@@ -821,10 +824,11 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
     {
         use std::fmt::Write as _;
         if let Some((channel_name, programme_title)) = CATALOG.fixture_proof_summary() {
-            let _ = write!(
+            write!(
                 &mut snapshot,
                 " fixture_channel={channel_name:?} fixture_programme={programme_title:?}"
-            );
+            )
+            .ok();
         }
     }
     env.with_env_no_catch(|env| Ok::<_, Error>(JString::from_str(env, snapshot)?.into_raw()))

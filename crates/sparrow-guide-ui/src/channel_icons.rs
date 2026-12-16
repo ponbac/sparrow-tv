@@ -1,3 +1,4 @@
+use sparrow_guide_session::channel_icons::{self, AbortOnDrop};
 use std::{
     collections::HashMap,
     future::pending,
@@ -8,15 +9,15 @@ use std::{
 use gpui::{App, BackgroundExecutor, RenderImage, Task, Window};
 use image::{Frame, RgbaImage};
 use sparrow_channel_icons::{
-    ChannelIconClient, DecodedChannelIcon,
-    cache::{CacheLimits, IconCache, REQUEST_LIMIT, RequestId},
+    DecodedChannelIcon,
+    cache::{IconCache, REQUEST_LIMIT, RequestId},
     disk::DiskCache,
 };
 use sparrow_core::{CatalogGeneration, ChannelIcon};
 use tokio::{
     runtime::{Builder, Runtime},
-    sync::{Semaphore, mpsc, watch},
-    task::{AbortHandle, spawn_blocking},
+    sync::{mpsc, watch},
+    task::spawn_blocking,
 };
 
 use crate::guide_view::FormFactor;
@@ -46,14 +47,6 @@ pub(super) struct IconUpdates {
 struct Wakeup {
     admission_at: Option<Instant>,
     notification_quiet_until: Option<Instant>,
-}
-
-struct AbortOnDrop(AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 pub(super) enum Completion {
@@ -92,7 +85,7 @@ impl IconImage {
         let (width, height, bgra) = decoded.into_bgra();
         // Charge the retained pixel storage plus the sprite's texel allocation.
         let charged_bytes = bgra.capacity() + bgra.len();
-        let tint = dominant_hue(&bgra);
+        let tint = sparrow_guide_session::channel_icons::dominant_hue(&bgra);
         let pixels = RgbaImage::from_raw(width, height, bgra)?;
         Some(Self {
             render_image: Arc::new(RenderImage::new([Frame::new(pixels)])),
@@ -113,70 +106,12 @@ impl IconImage {
     }
 }
 
-/// Alpha and chroma weight the hue histogram so transparent padding and white
-/// lettering cannot outvote the coloured part of a Channel Icon.
-fn dominant_hue(bgra: &[u8]) -> Option<f32> {
-    let mut bins = [(0_f32, 0_f32); 24];
-    let mut coverage = 0.;
-    let mut chroma_sum = 0.;
-    for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
-        let alpha = f32::from(a) / 255.;
-        coverage += alpha;
-        let chroma = f32::from(r.max(g).max(b) - r.min(g).min(b)) / 255.;
-        if alpha == 0. || chroma < 0.12 {
-            continue;
-        }
-        let color = gpui::Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b])));
-        if !(0.08..=0.92).contains(&color.l) {
-            continue;
-        }
-        let weight = alpha * chroma;
-        chroma_sum += weight;
-        let index = (color.h * bins.len() as f32) as usize % bins.len();
-        bins[index].0 += weight;
-        bins[index].1 += weight * color.h;
-    }
-    if coverage == 0. || chroma_sum < 0.12 * coverage {
-        return None;
-    }
-    let (weight, sum) = bins.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
-    Some(sum / weight)
-}
-
 impl ChannelIcons {
     pub(super) fn new(
         disk: Option<Arc<DiskCache>>,
         form_factor: FormFactor,
     ) -> (Self, IconUpdates, mpsc::Receiver<Completion>) {
-        let (limits, warm_ms, cold_ms) = match form_factor {
-            FormFactor::Desktop => (
-                CacheLimits {
-                    max_bytes: 128 << 20,
-                    max_entries: 512,
-                    max_desired: 128,
-                },
-                14,
-                30,
-            ),
-            FormFactor::Handheld => (
-                CacheLimits {
-                    max_bytes: 64 << 20,
-                    max_entries: 256,
-                    max_desired: 96,
-                },
-                6,
-                16,
-            ),
-            FormFactor::Television => (
-                CacheLimits {
-                    max_bytes: 32 << 20,
-                    max_entries: 160,
-                    max_desired: 64,
-                },
-                4,
-                12,
-            ),
-        };
+        let (limits, warm_ms, cold_ms) = channel_icons::limits(form_factor);
         let (completions, receiver) = mpsc::channel(REQUEST_LIMIT);
         let (disk_completions, disk_receiver) = mpsc::channel(limits.max_desired);
         let (wakeup, wakeups) = watch::channel(Wakeup::default());
@@ -288,7 +223,7 @@ impl ChannelIcons {
                     let load = spawn_blocking(move || IconImage::from_disk(&disk, &location));
                     let _cancel = AbortOnDrop(load.abort_handle());
                     let hit = load.await.ok().flatten();
-                    let _ = sender.send(Completion::Disk { request, hit }).await;
+                    sender.send(Completion::Disk { request, hit }).await.ok();
                 });
                 self.requests
                     .insert(request, AbortOnDrop(task.abort_handle()));
@@ -352,10 +287,11 @@ impl ChannelIcons {
             let sender = self.completions.clone();
             let disk = self.disk.clone();
             let task = worker.runtime.spawn(async move {
-                let image = worker.load(disk, request.location()).await;
-                let _ = sender
+                let image = channel_icons::load(IconImage::new, disk, request.location()).await;
+                sender
                     .send(Completion::Network { request: id, image })
-                    .await;
+                    .await
+                    .ok();
             });
             self.requests.insert(id, AbortOnDrop(task.abort_handle()));
         }
@@ -432,9 +368,6 @@ impl IconUpdates {
 
 struct IconWorker {
     runtime: Runtime,
-    client: OnceLock<Option<ChannelIconClient>>,
-    requests: Semaphore,
-    decoder: Semaphore,
 }
 
 impl IconWorker {
@@ -450,44 +383,9 @@ impl IconWorker {
                     .enable_all()
                     .build()
                     .ok()?;
-                Some(Self {
-                    runtime,
-                    client: OnceLock::new(),
-                    requests: Semaphore::new(REQUEST_LIMIT),
-                    decoder: Semaphore::new(1),
-                })
+                Some(Self { runtime })
             })
             .as_ref()
-    }
-
-    async fn load(
-        &'static self,
-        disk: Option<Arc<DiskCache>>,
-        location: &str,
-    ) -> Option<IconImage> {
-        let request = self.requests.acquire().await.ok()?;
-        let client = self
-            .client
-            .get_or_init(|| ChannelIconClient::new().ok())
-            .as_ref()?;
-        let encoded = client.fetch(location).await.ok()?;
-        let decoder = self.decoder.acquire().await.ok()?;
-        let location = location.to_owned();
-        let decode = spawn_blocking(move || {
-            // Cancellation stops the async task immediately. A started decode
-            // keeps both permits until it finishes and releases its buffers.
-            let permits = (request, decoder);
-            let decoded = encoded.decode().ok()?;
-            let sweep = disk.filter(|disk| disk.store(&location, &decoded).unwrap_or(false));
-            let image = IconImage::new(decoded);
-            drop(permits);
-            if let Some(disk) = sweep {
-                spawn_blocking(move || disk.trim());
-            }
-            image
-        });
-        let _cancel = AbortOnDrop(decode.abort_handle());
-        decode.await.ok().flatten()
     }
 }
 
@@ -501,6 +399,7 @@ mod tests {
     };
 
     use super::*;
+    use sparrow_channel_icons::ChannelIconClient;
 
     async fn seed_icons_with_size(
         root: &std::path::Path,
@@ -543,11 +442,7 @@ mod tests {
         let locations = ["a", "b", "c", "d", "e", "f", "g", "h"];
         let disk = runtime.block_on(seed_icons(root.path(), &locations));
 
-        for form in [
-            FormFactor::Desktop,
-            FormFactor::Handheld,
-            FormFactor::Television,
-        ] {
+        for form in [FormFactor::Handheld, FormFactor::Television] {
             let (mut icons, _, _) = ChannelIcons::new(Some(Arc::clone(&disk)), form);
             icons.note_navigation();
             cx.update(|cx| icons.reconcile(locations, None, cx));
@@ -567,7 +462,7 @@ mod tests {
         let locations = ["a", "b", "c", "d", "e", "f", "g", "h"];
         let disk = runtime.block_on(seed_icons(root.path(), &locations));
         let (mut icons, network, mut disk_updates) =
-            ChannelIcons::new(Some(disk), FormFactor::Desktop);
+            ChannelIcons::new(Some(disk), FormFactor::Handheld);
         icons.disk_budget = (Duration::ZERO, Duration::ZERO);
         icons.note_navigation();
         cx.update(|cx| icons.reconcile(locations, None, cx));
@@ -593,17 +488,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn desktop_limits_retain_a_full_viewport_of_fresh_disk_hits(cx: &mut TestAppContext) {
+    fn handheld_limits_retain_a_full_viewport_of_fresh_disk_hits(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let owned_locations: Vec<_> = (0..128).map(|index| format!("icon-{index}")).collect();
+        let owned_locations: Vec<_> = (0..96).map(|index| format!("icon-{index}")).collect();
         let locations: Vec<&str> = owned_locations.iter().map(String::as_str).collect();
-        // 128 x (512 x 256 x 4) = 64 MiB decoded, proving Desktop's real byte,
+        // 96 x (512 x 256 x 4) = 48 MiB decoded, proving the handheld's real byte,
         // entry, and desired-set budgets all retain the full viewport.
         let disk = runtime.block_on(seed_icons_with_size(root.path(), &locations, 512, 256));
 
         let (mut icons, _network, _disk_updates) =
-            ChannelIcons::new(Some(disk), FormFactor::Desktop);
+            ChannelIcons::new(Some(disk), FormFactor::Handheld);
         icons.disk_budget = (Duration::from_secs(5), Duration::from_secs(5));
         cx.update(|cx| icons.reconcile(locations.iter().copied(), None, cx));
 

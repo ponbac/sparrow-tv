@@ -494,13 +494,14 @@ impl PageCursor {
 
         let hex = blake3::Hash::from_bytes(query.0).to_hex();
         let mut encoded = String::with_capacity(PAGE_CURSOR_PREFIX.len() + 3 + 20 + 20 + hex.len());
-        let _ = write!(
+        write!(
             encoded,
             "{PAGE_CURSOR_PREFIX}.{}.{}.{}",
             generation.get(),
             offset,
             hex.as_str()
-        );
+        )
+        .ok();
         encoded
     }
 }

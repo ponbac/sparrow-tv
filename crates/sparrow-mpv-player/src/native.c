@@ -80,6 +80,8 @@ sparrow_mpv *sparrow_mpv_create(void *stream, mpv_stream_cb_read_fn read,
         if (mpv_set_option_string(mpv->player, options[i][0], options[i][1]) < 0)
             goto failed;
     }
+    // Automatic zimg parallelism spends more CPU on 4K scaling than four workers.
+    mpv_set_option_string(mpv->player, "zimg-threads", "4");
     if (mpv_initialize(mpv->player) < 0 ||
         mpv_stream_cb_add_ro(mpv->player, "sparrow", mpv, open_stream) < 0)
         goto failed;

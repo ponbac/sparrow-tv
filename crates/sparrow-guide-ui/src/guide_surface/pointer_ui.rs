@@ -1,10 +1,10 @@
-//! Pointer and Desktop keyboard input. One root listener hit-tests the same
+//! Pointer and keyboard input. One root listener hit-tests the same
 //! geometry the views draw, then takes the D-pad path: a click focuses its
 //! target without revealing focus, then activates it like Enter.
 
 use gpui::{
-    Context, CursorStyle, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, Window, px,
+    Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollWheelEvent, Window, px,
 };
 use sparrow_core::ChannelDirection;
 use sparrow_tv_guide::{
@@ -19,17 +19,12 @@ use sparrow_tv_guide::{
 use super::{GuideSurface, TextTarget};
 use crate::{
     FormFactor,
-    guide_view::{self, Layout, PocketMode, PocketTool, Pointer, SearchHit, SourceFocus},
+    guide_view::{self, Layout, PocketMode, PocketTool, SearchHit, SourceFocus},
     search_flow::SearchFocus,
 };
 
 /// Logical pixels per wheel line.
 const LINE: f32 = 44.;
-/// Pointer travel, in logical pixels, that counts as moving over the picture.
-const REVEAL_TRAVEL: f32 = 3.;
-/// Pointer travel, in logical pixels, that turns a press on a Channel Group
-/// pill into a drag of the lane.
-const LANE_DRAG_SLOP: f32 = 4.;
 
 fn search_shortcut(key: &str, control: bool) -> bool {
     key == "/" || (control && matches!(key, "f" | "k"))
@@ -59,41 +54,16 @@ pub(super) enum HitTarget {
 
 #[derive(Default)]
 pub(super) struct PointerState {
-    pub(super) hover: Option<HitTarget>,
-    window_hovered: bool,
-    window_active: bool,
-    position: Option<Point<Pixels>>,
     /// Wheel travel, in layout units, not yet spent on whole rows or half hours.
     rows: f32,
     pan: f32,
     /// What the last press landed on, so a double press needs both on one target.
     last_press: Option<HitTarget>,
-    /// A press on a Now lane pill, held until it is released or dragged.
-    lane_press: Option<LanePress>,
-}
-
-/// A press on a Channel Group pill. Released in place it selects the group;
-/// moved past the slop it drags the lane instead and selects nothing.
-#[derive(Clone, Copy)]
-enum LanePress {
-    /// Not yet past the slop. Released on `focus`, it selects that group.
-    Held {
-        focus: Option<ScreenFocus>,
-        origin: Point<Pixels>,
-    },
-    /// The lane follows the pointer; `x` is where it last followed it to.
-    Dragging { x: Pixels },
+    /// The Now lane pill under the initial press.
+    lane_press: Option<ScreenFocus>,
 }
 
 impl PointerState {
-    pub(super) fn new(window_hovered: bool, window_active: bool) -> Self {
-        Self {
-            window_hovered,
-            window_active,
-            ..Self::default()
-        }
-    }
-
     /// Records a press and returns whether it completes a double press on the
     /// same target. A double click on the dock lands its second press on the
     /// fullscreen picture the first one opened, and must not close it again.
@@ -109,70 +79,12 @@ impl GuideSurface {
         self.host.form_factor() != FormFactor::Television
     }
 
-    pub(super) fn pointer_holds_band(&self) -> bool {
-        self.playback.controls_visible() && self.pointer.hover == Some(HitTarget::Band)
-    }
-
-    pub(super) fn window_hovered(&self) -> bool {
-        self.pointer.window_hovered
-    }
-
-    pub(super) fn window_active(&self) -> bool {
-        self.pointer.window_active
-    }
-
     pub(super) fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        if self.pointer.window_active == active {
-            return;
-        }
-        self.pointer.window_active = active;
         if !active {
             self.pointer.lane_press = None;
         }
         if self.playback.fullscreen() {
             self.arm_fullscreen_idle(cx, false);
-        }
-    }
-
-    /// Reconciles GPUI's window-hover flag when the platform enters without
-    /// emitting `MouseMove` (such as X11 `XinputEnter`). Exits always deliver
-    /// `MouseExitEvent`, so a `false` read here is left alone (also keeping
-    /// headless `TestWindow`, whose `is_hovered()` is always `false`, faithful).
-    pub(super) fn sync_window_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if hovered {
-            self.set_window_hovered(true, cx);
-        }
-    }
-
-    pub(super) fn set_window_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) -> bool {
-        let changed = hovered != self.pointer.window_hovered
-            || (!hovered && (self.pointer.hover.is_some() || self.pointer.position.is_some()));
-        if !changed {
-            return false;
-        }
-        self.pointer.window_hovered = hovered;
-        if !hovered {
-            self.pointer.hover = None;
-            self.pointer.position = None;
-        }
-        if self.playback.fullscreen() {
-            self.arm_fullscreen_idle(cx, false);
-        }
-        true
-    }
-
-    pub(super) fn cursor(&self) -> CursorStyle {
-        match self.pointer.hover {
-            Some(
-                HitTarget::Search(SearchFocus::Field)
-                | HitTarget::Chooser(GroupChooserFocus::Filter)
-                | HitTarget::Source(SourceFocus::M3u | SourceFocus::Epg)
-                | HitTarget::Setup(SetupControl::Field),
-            ) => CursorStyle::IBeam,
-            None | Some(HitTarget::Picture | HitTarget::Band | HitTarget::Scrim) => {
-                CursorStyle::Arrow
-            }
-            Some(_) => CursorStyle::PointingHand,
         }
     }
 
@@ -327,81 +239,7 @@ impl GuideSurface {
         })
     }
 
-    pub(super) fn mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.profile.pointer() != Some(Pointer::Fine) {
-            return;
-        }
-        self.pointer.window_hovered = true;
-        let moved = self.pointer.position.is_none_or(|last| {
-            let delta = event.position - last;
-            f32::from(delta.x).abs() + f32::from(delta.y).abs() > REVEAL_TRAVEL
-        });
-        if moved {
-            self.pointer.position = Some(event.position);
-            if self.playback.fullscreen() {
-                self.reveal_player_controls(cx);
-            }
-        } else if self.playback.fullscreen() {
-            // Sub-threshold motion still causes the platform to restore a hidden cursor.
-            self.arm_fullscreen_idle(cx, false);
-        }
-        if self.pointer.lane_press.is_some() {
-            // A release the window could not see, or a layer or mode that
-            // took the lane away, ends the press.
-            if event.pressed_button != Some(MouseButton::Left)
-                || !self.guide_shown()
-                || self.screen.mode() != GuideMode::Now
-                || self.hours_shown(window)
-            {
-                self.pointer.lane_press = None;
-            } else if self.drag_lane(event.position, window) {
-                cx.notify();
-            }
-        }
-        let hover = self.hit_test(window, event.position);
-        if hover != self.pointer.hover {
-            self.pointer.hover = hover;
-            cx.notify();
-        }
-    }
-
-    /// Moves the Now lane with a held pointer. Returns whether it moved.
-    fn drag_lane(&mut self, position: Point<Pixels>, window: &Window) -> bool {
-        let last_x = match self.pointer.lane_press {
-            Some(LanePress::Held { origin, .. })
-                if (position - origin).magnitude() >= f64::from(LANE_DRAG_SLOP) =>
-            {
-                // The first step carries the slop too, so the pill stays under the pointer.
-                origin.x
-            }
-            Some(LanePress::Dragging { x }) => x,
-            _ => return false,
-        };
-        self.pointer.lane_press = Some(LanePress::Dragging { x: position.x });
-        let travel = f32::from(last_x - position.x);
-        if travel == 0. {
-            return false;
-        }
-        let before = self.now_lane.position();
-        let layout = self.layout(window);
-        let time_chips = self.time_chips_shown(window);
-        guide_view::lane::scroll_lane(
-            layout.region(layout.m.guide),
-            &self.screen,
-            &mut self.now_lane,
-            window,
-            time_chips,
-            travel / layout.unit,
-        );
-        self.now_lane.position() != before
-    }
-
-    /// Ends a press on a lane pill: one that never dragged selects its group.
+    /// Select the group only if the release hits the same pill.
     pub(super) fn mouse_up(
         &mut self,
         event: &MouseUpEvent,
@@ -411,23 +249,10 @@ impl GuideSurface {
         if event.button != MouseButton::Left {
             return;
         }
-        if let Some(LanePress::Held {
-            focus: Some(focus), ..
-        }) = self.pointer.lane_press.take()
+        if let Some(focus) = self.pointer.lane_press.take()
             && self.hit_test(window, event.position) == Some(HitTarget::Screen(focus))
         {
             self.activate_screen(focus, window, cx);
-        }
-    }
-
-    pub(super) fn mouse_exit(
-        &mut self,
-        _: &MouseExitEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.set_window_hovered(false, cx) {
-            cx.notify();
         }
     }
 
@@ -471,13 +296,6 @@ impl GuideSurface {
             }
         }
         let Some(target) = target else {
-            // Between the lane's pills a press can only drag.
-            if self.over_lane_groups(window, event.position) {
-                self.pointer.lane_press = Some(LanePress::Held {
-                    focus: None,
-                    origin: event.position,
-                });
-            }
             cx.notify();
             return;
         };
@@ -533,19 +351,14 @@ impl GuideSurface {
                 self.playback_set_fullscreen(false);
             }
             // A tap on a handheld's picture shows or hides the band.
-            HitTarget::Picture if self.profile.pointer() == Some(Pointer::Coarse) => {
+            HitTarget::Picture => {
                 self.toggle_player_controls(cx);
             }
-            HitTarget::Picture | HitTarget::Band => self.reveal_player_controls(cx),
-            // The Now lane scrolls sideways under a held pointer, so its pills
-            // wait for the release to tell a click from a drag.
+            HitTarget::Band => self.reveal_player_controls(cx),
             HitTarget::Screen(
                 focus @ ScreenFocus::GroupLane(LaneFocus::All | LaneFocus::Group(_)),
             ) if self.screen.mode() == GuideMode::Now => {
-                self.pointer.lane_press = Some(LanePress::Held {
-                    focus: Some(focus),
-                    origin: event.position,
-                });
+                self.pointer.lane_press = Some(focus);
             }
             HitTarget::Screen(focus) => {
                 if focus == ScreenFocus::Toolbar(ToolbarFocus::Update)
@@ -707,9 +520,6 @@ impl GuideSurface {
             _ => {}
         }
         if moved {
-            if layout.profile.pointer() == Some(Pointer::Fine) {
-                self.pointer.hover = self.hit_test(window, event.position);
-            }
             self.sync_view(cx);
         }
     }
@@ -748,7 +558,7 @@ impl GuideSurface {
         (rows != 0.).then_some(rows)
     }
 
-    /// Desktop keyboard shortcuts. Returns whether the key was taken.
+    /// Returns whether a keyboard shortcut handled the key.
     pub(super) fn shortcut(
         &mut self,
         event: &KeyDownEvent,
@@ -905,102 +715,19 @@ mod tests {
     use std::sync::Arc;
 
     use gpui::{
-        AppContext, Hsla, PlatformInput, Quad, TestAppContext, VisualTestContext, WindowHandle,
-        point, size,
+        AppContext, PlatformInput, TestAppContext, VisualTestContext, WindowHandle, point, size,
     };
 
     use super::*;
     use crate::{Catalog, guide_surface::playback_ui::tests::RecordingHost};
 
-    /// Opens a resting Guide and returns the quads painted with the pointer
-    /// away from, then over, the control at `position`.
-    fn hover_frames(
-        cx: &mut TestAppContext,
-        (width, height): (f32, f32),
-        position: Point<Pixels>,
-        target: ScreenFocus,
-    ) -> [Vec<Quad>; 2] {
-        cx.update(|cx| cx.set_reduce_motion(true));
-        let host = RecordingHost::new(FormFactor::Desktop);
-        let catalog = Arc::new(Catalog::new(None));
-        let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
-        cx.simulate_window_resize(window.into(), size(px(width), px(height)));
-        cx.run_until_parked();
-        window
-            .update(cx, |view, _, cx| {
-                view.activation = Some(1);
-                view.arrival.presented = true;
-                view.screen.catalog_open_failed();
-                cx.notify();
-            })
-            .unwrap();
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        let rest = cx.update(|window, _| window.painted_quads());
-        cx.update(|window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        });
-        cx.run_until_parked();
-        window
-            .update(&mut cx, |view, _, _| {
-                assert_eq!(view.pointer.hover, Some(HitTarget::Screen(target)));
-                assert_ne!(view.screen.focus(), target);
-            })
-            .unwrap();
-        [rest, cx.update(|window, _| window.painted_quads())]
-    }
-
-    #[gpui::test]
-    fn a_hovered_control_shows_one_outline_on_its_own_edge(cx: &mut TestAppContext) {
-        let search = ScreenFocus::Toolbar(ToolbarFocus::Search);
-        let phase = ScreenFocus::GroupLane(LaneFocus::Phase);
-        for (viewport, position, target, name) in [
-            ((1280., 720.), (900., 40.), search, "Desktop Search"),
-            ((1280., 720.), (130., 325.), phase, "view switch"),
-            ((480., 900.), (70., 180.), phase, "Pocket time chip"),
-        ] {
-            let position = point(px(position.0), px(position.1));
-            let [rest, hovered] = hover_frames(cx, viewport, position, target);
-            // The test window scales by two; nothing else paints over a resting control here.
-            let at = position.scale(2.);
-            let control = rest.iter().rfind(|quad| quad.bounds.contains(&at)).unwrap();
-            let edge = Hsla::from(gpui::rgba(guide_view::HOVER_EDGE));
-            // GPUI paints a large hollow border as masked copies of one quad.
-            let mut outlines = hovered
-                .iter()
-                .filter(|quad| quad.border_color == edge)
-                .map(|quad| quad.bounds)
-                .collect::<Vec<_>>();
-            outlines.dedup();
-            assert_eq!(outlines, [control.bounds], "{name}");
-            assert!(
-                hovered
-                    .iter()
-                    .filter(
-                        |quad| quad.bounds == control.bounds && !quad.border_color.is_transparent()
-                    )
-                    .all(|quad| quad.border_color == edge),
-                "{name} keeps its resting border"
-            );
-        }
-    }
-
     /// A presented Guide over a real catalog with more Channel Groups than the
     /// lane fits.
-    fn crowded_lane(
-        cx: &mut TestAppContext,
-        form_factor: FormFactor,
-        (width, height): (f32, f32),
-    ) -> (WindowHandle<GuideSurface>, tempfile::TempDir) {
+    fn crowded_lane(cx: &mut TestAppContext) -> (WindowHandle<GuideSurface>, tempfile::TempDir) {
         use std::io::{Read, Write};
         use std::time::{Duration, Instant};
 
+        let (width, height) = (412., 915.);
         cx.executor().allow_parking();
         cx.update(|cx| cx.set_reduce_motion(true));
         let mut m3u = String::from("#EXTM3U\n");
@@ -1014,12 +741,13 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 1024]);
-            let _ = write!(
+            assert!(stream.read(&mut [0; 1024]).unwrap() > 0);
+            write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m3u}",
                 m3u.len()
-            );
+            )
+            .ok();
         });
         let directory = tempfile::TempDir::new().unwrap();
         let catalog = Arc::new(Catalog::new(None));
@@ -1036,7 +764,7 @@ mod tests {
         assert!(catalog.runtime().unwrap().block_on(save).unwrap().is_ok());
         server.join().unwrap();
         catalog.set_active(1, true);
-        let host = RecordingHost::new(form_factor);
+        let host = RecordingHost::new(FormFactor::Handheld);
         let window = cx.add_window(|window, cx| GuideSurface::new(host, catalog, window, cx));
         cx.simulate_window_resize(window.into(), size(px(width), px(height)));
         window
@@ -1145,15 +873,10 @@ mod tests {
 
     /// Drags 40 pixels left from `at` one pixel at a time, and checks the
     /// lane is painted where the pointer took it before the release.
-    fn drag_left(
-        cx: &mut TestAppContext,
-        window: WindowHandle<GuideSurface>,
-        gesture: fn(Point<Pixels>, &[f32]) -> Vec<PlatformInput>,
-        at: Point<Pixels>,
-    ) {
+    fn drag_left(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>, at: Point<Pixels>) {
         let rest = ink(cx, window);
         let travel = (0..=40).map(|step| -step as f32).collect::<Vec<_>>();
-        let mut events = gesture(at, &[&travel[..], &[-40.]].concat());
+        let mut events = touches(at, &[&travel[..], &[-40.]].concat());
         let release = events.pop().unwrap();
         send(cx, window, events);
         if let (Some(rest), Some(now)) = (rest, ink(cx, window)) {
@@ -1188,46 +911,10 @@ mod tests {
             .collect()
     }
 
-    fn mouse_drag(at: Point<Pixels>, travel: &[f32]) -> Vec<PlatformInput> {
-        let to = |dx: f32| point(at.x + px(dx), at.y);
-        let last = travel.len() - 1;
-        travel
-            .iter()
-            .enumerate()
-            .map(|(index, dx)| match index {
-                0 => PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: to(*dx),
-                    modifiers: Default::default(),
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                index if index == last => PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position: to(*dx),
-                    modifiers: Default::default(),
-                    click_count: 1,
-                }),
-                _ => PlatformInput::MouseMove(MouseMoveEvent {
-                    position: to(*dx),
-                    pressed_button: Some(MouseButton::Left),
-                    modifiers: Default::default(),
-                }),
-            })
-            .collect()
-    }
-
-    /// A press on a pill that stays inside the slop selects its group. One
-    /// dragged further carries the lane with the pointer, painted while the
-    /// press is held, and selects nothing.
-    fn drag_and_press(
-        cx: &mut TestAppContext,
-        window: WindowHandle<GuideSurface>,
-        gesture: fn(Point<Pixels>, &[f32]) -> Vec<PlatformInput>,
-    ) {
+    fn drag_and_press(cx: &mut TestAppContext, window: WindowHandle<GuideSurface>) {
         // A pill on the right, so the drag below keeps its ink in view.
         let (at, pill) = pill_at(cx, window, 0.7, |_| true).expect("a Channel Group pill");
-        send(cx, window, gesture(at, &[0., -2., -2.]));
+        send(cx, window, touches(at, &[0., -2., -2.]));
         assert_eq!(selected(cx, window), pill);
 
         // Start on another pill, so a drag that selected would show, near
@@ -1236,7 +923,7 @@ mod tests {
         let (end, other) = pill_at(cx, window, 0.3, |focus| focus != pill).expect("another pill");
         let at = point(end.x - px(10.), end.y);
         assert_eq!(hit(cx, window, at), Some(HitTarget::Screen(other)));
-        drag_left(cx, window, gesture, at);
+        drag_left(cx, window, at);
         assert_eq!(
             hit(cx, window, point(at.x - px(40.), at.y)),
             Some(HitTarget::Screen(other))
@@ -1250,24 +937,18 @@ mod tests {
         let (at, _) = pill_at(cx, window, 0.3, |_| true).expect("a pill");
         let below = point(at.x, at.y + px(32. * unit));
         assert_eq!(hit(cx, window, below), None);
-        drag_left(cx, window, gesture, below);
+        drag_left(cx, window, below);
         assert_eq!(selected(cx, window), pill);
     }
 
     #[gpui::test]
-    fn a_mouse_drags_the_channel_group_lane_and_a_click_selects(cx: &mut TestAppContext) {
-        let (window, _directory) = crowded_lane(cx, FormFactor::Desktop, (900., 700.));
-        drag_and_press(cx, window, mouse_drag);
-    }
-
-    #[gpui::test]
     fn a_finger_drags_the_channel_group_lane_and_a_tap_selects(cx: &mut TestAppContext) {
-        let (window, _directory) = crowded_lane(cx, FormFactor::Handheld, (412., 915.));
-        drag_and_press(cx, window, touches);
+        let (window, _directory) = crowded_lane(cx);
+        drag_and_press(cx, window);
     }
 
     #[test]
-    fn desktop_search_shortcuts_require_control_for_letter_keys() {
+    fn search_shortcuts_require_control_for_letter_keys() {
         assert!(search_shortcut("/", false));
         for key in ["f", "k"] {
             assert!(search_shortcut(key, true));

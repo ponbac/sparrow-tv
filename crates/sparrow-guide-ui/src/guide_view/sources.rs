@@ -1,6 +1,7 @@
 use chrono::{DateTime, Local, Utc};
 use gpui::{Div, Styled, div, prelude::*, rgb, rgba};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
+use sparrow_guide_session::icons::{CHECK, CHEVRON_DOWN};
 
 use super::{
     ACCENT, CELL, CELL_ELAPSED, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, PANEL, SAIRA,
@@ -29,10 +30,8 @@ const FIELD_LABEL_HEIGHT: f32 = 30.;
 const FIELD_PADDING: f32 = 19.;
 const FOCUSED_FIELD_BORDER: f32 = 3.;
 const ERROR: u32 = 0xff8a75;
-const CHEVRON_DOWN: &[u8] = include_bytes!("../../assets/icons/chevron-down.svg");
 const CHEVRON_UP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>"#;
 const CLIPBOARD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>"#;
-const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m20 6-11 11-5-5"/></svg>"#;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in super::super) enum SourceFocus {

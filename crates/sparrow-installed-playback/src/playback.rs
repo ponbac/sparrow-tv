@@ -754,7 +754,10 @@ impl PlaybackActor {
                 ActorState::Idle => match self.next_command().await {
                     Some(ActorCommand::Control(command)) => self.control_idle(command),
                     Some(ActorCommand::Read(command)) => {
-                        let _ = command.reply.send(Err(PlaybackManagerError::Cancelled));
+                        command
+                            .reply
+                            .send(Err(PlaybackManagerError::Cancelled))
+                            .ok();
                         ActorState::Idle
                     }
                     None => return,
@@ -772,7 +775,7 @@ impl PlaybackActor {
                         result = &mut opening.pending => self.finish_open(opening, result),
                         read = self.reads.recv() => match read {
                             Some(read) => {
-                                let _ = read.reply.send(Err(PlaybackManagerError::Cancelled));
+                                read.reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                                 ActorState::Opening(opening)
                             }
                             None => return,
@@ -803,7 +806,7 @@ impl PlaybackActor {
                         result = &mut reading.pending => self.finish_read(reading, result),
                         read = self.reads.recv() => match read {
                             Some(read) => {
-                                let _ = read.reply.send(Err(PlaybackManagerError::Cancelled));
+                                read.reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                                 ActorState::Reading(reading)
                             }
                             None => return,
@@ -825,7 +828,7 @@ impl PlaybackActor {
                         } else {
                             Err(PlaybackManagerError::Cancelled)
                         };
-                        let _ = command.reply.send(result);
+                        command.reply.send(result).ok();
                         ActorState::Dormant(session)
                     }
                     None => return,
@@ -858,43 +861,43 @@ impl PlaybackActor {
             }
             ControlCommand::Suspend { session_id, reply } => {
                 self.remember_suspend(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Idle
             }
             ControlCommand::SuspendGeneration { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Idle
             }
             ControlCommand::ValidateActiveGeneration { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Idle
             }
             ControlCommand::Reopen { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Idle
             }
             ControlCommand::Restart { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Idle
             }
             ControlCommand::Stop {
                 session_id, reply, ..
             } => {
                 self.retire(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Idle
             }
             ControlCommand::SetActivity { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Idle
             }
             ControlCommand::Lifecycle { lifecycle, reply } => {
                 let result = self.update_lifecycle(None, lifecycle, false);
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Idle
             }
             ControlCommand::Shutdown { reply } => {
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Exited
             }
         }
@@ -912,7 +915,7 @@ impl PlaybackActor {
             ControlCommand::Start {
                 session_id, reply, ..
             } if self.tombstones.contains(&session_id) || session_id == opening.session.id => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::Start {
@@ -922,11 +925,12 @@ impl PlaybackActor {
             } => {
                 let old_id = opening.session.id.clone();
                 drop(opening.pending);
-                let _ = opening
+                opening
                     .reply
                     .take()
                     .expect("opening reply exists")
-                    .send(Err(PlaybackManagerError::Cancelled));
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 drop(opening.session);
                 self.retire(old_id);
                 self.begin_start(session_id, channel_id, reply)
@@ -934,17 +938,18 @@ impl PlaybackActor {
             ControlCommand::Suspend { session_id, reply } if session_id == opening.session.id => {
                 let activity = self.update_activity(&mut opening.session, session_id, false, false);
                 drop(opening.pending);
-                let _ = opening
+                opening
                     .reply
                     .take()
                     .expect("opening reply exists")
-                    .send(Err(PlaybackManagerError::Cancelled));
-                let _ = reply.send(activity);
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
+                reply.send(activity).ok();
                 Self::dormant(opening.session, DormantReason::Suspended)
             }
             ControlCommand::Suspend { session_id, reply } => {
                 self.remember_suspend(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::SuspendGeneration {
@@ -955,19 +960,20 @@ impl PlaybackActor {
                 && opening.session.last_stream_handle.as_ref() == Some(&expected_stream_handle) =>
             {
                 drop(opening.pending);
-                let _ = opening
+                opening
                     .reply
                     .take()
                     .expect("opening reply exists")
-                    .send(Err(PlaybackManagerError::Cancelled));
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 self.reply_with_dormant(reply, Ok(()), opening.session, DormantReason::Suspended)
             }
             ControlCommand::SuspendGeneration { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::ValidateActiveGeneration { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::Reopen { reply, .. } if reply.is_closed() => {
@@ -975,15 +981,16 @@ impl PlaybackActor {
             }
             ControlCommand::Reopen { session_id, reply } if session_id == opening.session.id => {
                 drop(opening.pending);
-                let _ = opening
+                opening
                     .reply
                     .take()
                     .expect("opening reply exists")
-                    .send(Err(PlaybackManagerError::Cancelled));
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 self.begin_reopen(opening.session, reply)
             }
             ControlCommand::Reopen { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::Restart { reply, .. } if reply.is_closed() => {
@@ -998,15 +1005,16 @@ impl PlaybackActor {
                 && opening.session.last_stream_handle.as_ref() == Some(&expected_stream_handle) =>
             {
                 drop(opening.pending);
-                let _ = opening
+                opening
                     .reply
                     .take()
                     .expect("opening reply exists")
-                    .send(Err(PlaybackManagerError::Cancelled));
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 self.begin_restart(opening.session, track_id, reply)
             }
             ControlCommand::Restart { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::Stop {
@@ -1017,33 +1025,35 @@ impl PlaybackActor {
                 && opening.session.last_stream_handle.as_ref() == stream_handle.as_ref() =>
             {
                 drop(opening.pending);
-                let _ = opening
+                opening
                     .reply
                     .take()
                     .expect("opening reply exists")
-                    .send(Err(PlaybackManagerError::Cancelled));
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 self.reply_with_stopped(reply, opening.session)
             }
             ControlCommand::Stop {
                 session_id, reply, ..
             } if session_id != opening.session.id => {
                 self.retire(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::Shutdown { reply } => {
                 drop(opening.pending);
-                let _ = opening
+                opening
                     .reply
                     .take()
                     .expect("opening reply exists")
-                    .send(Err(PlaybackManagerError::Cancelled));
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 drop(opening.session);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Exited
             }
             ControlCommand::Stop { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::SetActivity {
@@ -1052,7 +1062,7 @@ impl PlaybackActor {
                 reply,
             } => {
                 let result = self.update_activity(&mut opening.session, session_id, active, false);
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Opening(opening)
             }
             ControlCommand::Lifecycle {
@@ -1060,17 +1070,18 @@ impl PlaybackActor {
                 reply,
             } => {
                 drop(opening.pending);
-                let _ = opening
+                opening
                     .reply
                     .take()
                     .expect("opening reply exists")
-                    .send(Err(PlaybackManagerError::Cancelled));
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 let result = self.update_lifecycle(
                     Some(&mut opening.session),
                     PlaybackLifecycle::Suspended,
                     false,
                 );
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 Self::dormant(opening.session, DormantReason::Suspended)
             }
             ControlCommand::Lifecycle {
@@ -1082,7 +1093,7 @@ impl PlaybackActor {
                     PlaybackLifecycle::Resumed,
                     false,
                 );
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Opening(opening)
             }
         }
@@ -1100,7 +1111,7 @@ impl PlaybackActor {
             ControlCommand::Start {
                 session_id, reply, ..
             } if self.tombstones.contains(&session_id) || session_id == streaming.session.id => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::Start {
@@ -1118,12 +1129,12 @@ impl PlaybackActor {
                 let activity =
                     self.update_activity(&mut streaming.session, session_id, false, false);
                 drop(streaming.stream);
-                let _ = reply.send(activity);
+                reply.send(activity).ok();
                 Self::dormant(streaming.session, DormantReason::Suspended)
             }
             ControlCommand::Suspend { session_id, reply } => {
                 self.remember_suspend(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::SuspendGeneration {
@@ -1137,7 +1148,7 @@ impl PlaybackActor {
                 self.reply_with_dormant(reply, Ok(()), streaming.session, DormantReason::Suspended)
             }
             ControlCommand::SuspendGeneration { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::ValidateActiveGeneration {
@@ -1152,7 +1163,7 @@ impl PlaybackActor {
                 } else {
                     Err(PlaybackManagerError::Cancelled)
                 };
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::Reopen { reply, .. } if reply.is_closed() => {
@@ -1163,7 +1174,7 @@ impl PlaybackActor {
                 self.begin_reopen(streaming.session, reply)
             }
             ControlCommand::Reopen { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::Restart { reply, .. } if reply.is_closed() => {
@@ -1181,7 +1192,7 @@ impl PlaybackActor {
                 self.begin_restart(streaming.session, track_id, reply)
             }
             ControlCommand::Restart { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::Stop {
@@ -1198,17 +1209,17 @@ impl PlaybackActor {
                 session_id, reply, ..
             } if session_id != streaming.session.id => {
                 self.retire(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::Shutdown { reply } => {
                 drop(streaming.stream);
                 drop(streaming.session);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Exited
             }
             ControlCommand::Stop { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::SetActivity {
@@ -1218,7 +1229,7 @@ impl PlaybackActor {
             } => {
                 let result =
                     self.update_activity(&mut streaming.session, session_id, active, false);
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Streaming(streaming)
             }
             ControlCommand::Lifecycle {
@@ -1231,7 +1242,7 @@ impl PlaybackActor {
                     PlaybackLifecycle::Suspended,
                     false,
                 );
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 Self::dormant(streaming.session, DormantReason::Suspended)
             }
             ControlCommand::Lifecycle {
@@ -1243,7 +1254,7 @@ impl PlaybackActor {
                     PlaybackLifecycle::Resumed,
                     false,
                 );
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Streaming(streaming)
             }
         }
@@ -1261,7 +1272,7 @@ impl PlaybackActor {
             ControlCommand::Start {
                 session_id, reply, ..
             } if self.tombstones.contains(&session_id) || session_id == reading.session.id => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::Start {
@@ -1271,7 +1282,10 @@ impl PlaybackActor {
             } => {
                 let old_id = reading.session.id.clone();
                 drop(reading.pending);
-                let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
+                reading
+                    .reply
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 drop(reading.session);
                 self.retire(old_id);
                 self.begin_start(session_id, channel_id, reply)
@@ -1279,13 +1293,16 @@ impl PlaybackActor {
             ControlCommand::Suspend { session_id, reply } if session_id == reading.session.id => {
                 let activity = self.update_activity(&mut reading.session, session_id, false, false);
                 drop(reading.pending);
-                let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
-                let _ = reply.send(activity);
+                reading
+                    .reply
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
+                reply.send(activity).ok();
                 Self::dormant(reading.session, DormantReason::Suspended)
             }
             ControlCommand::Suspend { session_id, reply } => {
                 self.remember_suspend(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::SuspendGeneration {
@@ -1296,11 +1313,14 @@ impl PlaybackActor {
                 && reading.session.last_stream_handle.as_ref() == Some(&expected_stream_handle) =>
             {
                 drop(reading.pending);
-                let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
+                reading
+                    .reply
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 self.reply_with_dormant(reply, Ok(()), reading.session, DormantReason::Suspended)
             }
             ControlCommand::SuspendGeneration { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::ValidateActiveGeneration {
@@ -1315,7 +1335,7 @@ impl PlaybackActor {
                 } else {
                     Err(PlaybackManagerError::Cancelled)
                 };
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::Reopen { reply, .. } if reply.is_closed() => {
@@ -1323,11 +1343,14 @@ impl PlaybackActor {
             }
             ControlCommand::Reopen { session_id, reply } if session_id == reading.session.id => {
                 drop(reading.pending);
-                let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
+                reading
+                    .reply
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 self.begin_reopen(reading.session, reply)
             }
             ControlCommand::Reopen { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::Restart { reply, .. } if reply.is_closed() => {
@@ -1342,11 +1365,14 @@ impl PlaybackActor {
                 && reading.session.last_stream_handle.as_ref() == Some(&expected_stream_handle) =>
             {
                 drop(reading.pending);
-                let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
+                reading
+                    .reply
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 self.begin_restart(reading.session, track_id, reply)
             }
             ControlCommand::Restart { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::Stop {
@@ -1357,25 +1383,31 @@ impl PlaybackActor {
                 && reading.session.last_stream_handle.as_ref() == stream_handle.as_ref() =>
             {
                 drop(reading.pending);
-                let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
+                reading
+                    .reply
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 self.reply_with_stopped(reply, reading.session)
             }
             ControlCommand::Stop {
                 session_id, reply, ..
             } if session_id != reading.session.id => {
                 self.retire(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::Shutdown { reply } => {
                 drop(reading.pending);
-                let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
+                reading
+                    .reply
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 drop(reading.session);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Exited
             }
             ControlCommand::Stop { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::SetActivity {
@@ -1384,7 +1416,7 @@ impl PlaybackActor {
                 reply,
             } => {
                 let result = self.update_activity(&mut reading.session, session_id, active, false);
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Reading(reading)
             }
             ControlCommand::Lifecycle {
@@ -1392,13 +1424,16 @@ impl PlaybackActor {
                 reply,
             } => {
                 drop(reading.pending);
-                let _ = reading.reply.send(Err(PlaybackManagerError::Cancelled));
+                reading
+                    .reply
+                    .send(Err(PlaybackManagerError::Cancelled))
+                    .ok();
                 let result = self.update_lifecycle(
                     Some(&mut reading.session),
                     PlaybackLifecycle::Suspended,
                     false,
                 );
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 Self::dormant(reading.session, DormantReason::Suspended)
             }
             ControlCommand::Lifecycle {
@@ -1410,7 +1445,7 @@ impl PlaybackActor {
                     PlaybackLifecycle::Resumed,
                     false,
                 );
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Reading(reading)
             }
         }
@@ -1424,7 +1459,7 @@ impl PlaybackActor {
             ControlCommand::Start {
                 session_id, reply, ..
             } if self.tombstones.contains(&session_id) || session_id == session.id => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::Start {
@@ -1442,7 +1477,7 @@ impl PlaybackActor {
             }
             ControlCommand::Suspend { session_id, reply } => {
                 self.remember_suspend(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::SuspendGeneration {
@@ -1455,11 +1490,11 @@ impl PlaybackActor {
                 self.reply_with_dormant(reply, Ok(()), session, DormantReason::Suspended)
             }
             ControlCommand::SuspendGeneration { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::ValidateActiveGeneration { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::Reopen { reply, .. } if reply.is_closed() => {
@@ -1469,7 +1504,7 @@ impl PlaybackActor {
                 self.begin_reopen(session, reply)
             }
             ControlCommand::Reopen { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::Restart { reply, .. } if reply.is_closed() => {
@@ -1486,7 +1521,7 @@ impl PlaybackActor {
                 self.begin_restart(session, track_id, reply)
             }
             ControlCommand::Restart { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::Stop {
@@ -1502,16 +1537,16 @@ impl PlaybackActor {
                 session_id, reply, ..
             } if session_id != session.id => {
                 self.retire(session_id);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::Stop { reply, .. } => {
-                let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+                reply.send(Err(PlaybackManagerError::Cancelled)).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::Shutdown { reply } => {
                 drop(session);
-                let _ = reply.send(Ok(()));
+                reply.send(Ok(())).ok();
                 ActorState::Exited
             }
             ControlCommand::SetActivity {
@@ -1520,12 +1555,12 @@ impl PlaybackActor {
                 reply,
             } => {
                 let result = self.update_activity(&mut session, session_id, active, true);
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Dormant(session)
             }
             ControlCommand::Lifecycle { lifecycle, reply } => {
                 let result = self.update_lifecycle(Some(&mut session), lifecycle, true);
-                let _ = reply.send(result);
+                reply.send(result).ok();
                 ActorState::Dormant(session)
             }
         }
@@ -1538,7 +1573,7 @@ impl PlaybackActor {
         reply: DescriptorReply,
     ) -> ActorState {
         if self.tombstones.contains(&session_id) {
-            let _ = reply.send(Err(PlaybackManagerError::Cancelled));
+            reply.send(Err(PlaybackManagerError::Cancelled)).ok();
             return ActorState::Idle;
         }
 
@@ -1547,7 +1582,7 @@ impl PlaybackActor {
             Ok(source) => Arc::new(source),
             Err(error) => {
                 drop(activity);
-                let _ = reply.send(Err(PlaybackManagerError::Core(error)));
+                reply.send(Err(PlaybackManagerError::Core(error))).ok();
                 return ActorState::Idle;
             }
         };
@@ -1727,7 +1762,7 @@ impl PlaybackActor {
                         DormantReason::Failed,
                     )
                 } else {
-                    let _ = reply.send(Err(error));
+                    reply.send(Err(error)).ok();
                     self.drop_session(opening.session)
                 }
             }
@@ -1740,7 +1775,7 @@ impl PlaybackActor {
         }
         if read.session_id != streaming.session.id || read.stream_handle != streaming.stream.handle
         {
-            let _ = read.reply.send(Err(PlaybackManagerError::Cancelled));
+            read.reply.send(Err(PlaybackManagerError::Cancelled)).ok();
             return ActorState::Streaming(streaming);
         }
         ActorState::Reading(ReadingState {
@@ -1815,7 +1850,7 @@ impl PlaybackActor {
         let id = session.id.clone();
         drop(session);
         self.retire(id);
-        let _ = reply.send(Ok(()));
+        reply.send(Ok(())).ok();
         ActorState::Idle
     }
 
@@ -1951,7 +1986,7 @@ impl PlaybackActor {
             owned = true;
         }
         if owned {
-            let _ = self.dependencies.screen_wake.set_active(false);
+            self.dependencies.screen_wake.set_active(false).ok();
         }
     }
 

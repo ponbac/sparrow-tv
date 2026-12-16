@@ -500,7 +500,7 @@ mod tests {
                         .unwrap_or("/")
                         .to_owned();
                     let response = handler(path);
-                    let _ = stream.write_all(&response).await;
+                    stream.write_all(&response).await.ok();
                 });
             }
         });

@@ -25,7 +25,8 @@ device identifiers, and raw logs out of the evidence.
 ## 2. Exercise the exact AppImage on Arch/Hyprland
 
 - Make the downloaded AppImage executable if needed. Launch it in the target
-  session and verify the Guide opens. Enter the candidate version in the Linux form.
+  session and verify the Guide opens. In **Sources → App update**, confirm the
+  running version matches the candidate and enter it in the Linux form.
 - Configure the real Channel Catalog. Browse Channel Groups, scroll repeatedly
   and check for visible stalls, search for Channels and Programmes, and inspect
   the Guide. Restart offline and check Stale Source Snapshot status and manual refresh.

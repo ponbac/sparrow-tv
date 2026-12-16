@@ -1,6 +1,6 @@
 use gpui::{
-    Bounds, ContentMask, Div, PathBuilder, Pixels, Window, canvas, fill, point, prelude::*, px,
-    rgb, rgba, size,
+    Bounds, ContentMask, Div, PathBuilder, Pixels, Window, canvas, fill, point, prelude::*, rgb,
+    rgba, size,
 };
 use sparrow_core::GuideProgramme;
 use sparrow_tv_guide::{
@@ -9,8 +9,8 @@ use sparrow_tv_guide::{
 };
 
 use super::super::{
-    ACCENT, ACCENT_ELAPSED, CELL, CELL_ELAPSED, DIM, HOVER_EDGE, Layout, ON_ACCENT, ON_ACCENT_DIM,
-    SAIRA, TEXT, WASH, clock_time, programme_title,
+    ACCENT, ACCENT_ELAPSED, CELL, CELL_ELAPSED, DIM, Layout, ON_ACCENT, ON_ACCENT_DIM, SAIRA, TEXT,
+    WASH, clock_time, programme_title,
 };
 use super::{RIGHT_FADE_WIDTH, TimelineFrame};
 
@@ -91,7 +91,7 @@ pub(super) fn render(
                     )
                     .overflow_hidden()
                     .child(layout.icon(
-                        include_bytes!("../../../assets/icons/chevron-left.svg"),
+                        sparrow_guide_session::icons::CHEVRON_LEFT,
                         21.,
                         chevron_ink,
                     )),
@@ -130,41 +130,6 @@ pub(super) fn render(
 /// back into view. Bounds the painted shape even for very long programmes.
 fn paint_width(frame: TimelineFrame, left: f32, full_width: f32) -> f32 {
     full_width.min(frame.track - left + CORNER_RADIUS)
-}
-
-/// The rim on a resting cell under the pointer, following a cut cell's point.
-pub(super) fn hover_rim(
-    layout: Layout,
-    frame: TimelineFrame,
-    programme: &GuideProgramme,
-) -> Option<Div> {
-    let placement = frame.axis.placement(programme)?;
-    let [left, top, width, height] = bounds(placement, frame.track)?;
-    let rim = layout.rect(left, top, paint_width(frame, left, width), height);
-    Some(if placement.cut_at_start {
-        rim.child(cut_rim(layout))
-    } else {
-        rim.child(super::super::hover_rim(layout, CORNER_RADIUS))
-    })
-}
-
-fn cut_rim(layout: Layout) -> impl gpui::IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            // A stroke straddles its path, so half its width keeps it inside the cell.
-            let half = px(0.5);
-            if let Some(path) = left_cut(
-                PathBuilder::stroke(half * 2.),
-                bounds.inset(half),
-                layout.px(CLIP_POINT),
-                layout.px(CORNER_RADIUS),
-            ) {
-                window.paint_path(path, rgba(HOVER_EDGE));
-            }
-        },
-    )
-    .size_full()
 }
 
 fn cell_fill(

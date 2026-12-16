@@ -1,6 +1,6 @@
 //! Fullscreen station ID, channel dial and player menu.
 use super::{
-    super::{MinuteFrame, Pointer, contains},
+    super::{MinuteFrame, contains},
     PlaybackControl as Control, *,
 };
 
@@ -14,7 +14,7 @@ pub(crate) struct Corner {
 }
 
 impl Corner {
-    pub(crate) fn new(layout: Layout, aspect: Option<f32>, dial: bool) -> Self {
+    pub(crate) fn new(layout: Layout, dial: bool) -> Self {
         let [_, top, _, h] = layout.m.safe;
         let (left, span) = band_span(layout);
         let width = span.clamp(
@@ -27,7 +27,7 @@ impl Corner {
         );
         let margin = if layout.pocket().is_some() { 16. } else { 48. };
         // Android only supplies the native viewport, so assume a widescreen feed there.
-        let picture_bottom = (layout.height + layout.width / aspect.unwrap_or(16. / 9.)) / 2.;
+        let picture_bottom = (layout.height + layout.width / (16. / 9.)) / 2.;
         let y = if layout.picture_above_guide {
             band_top(layout)
         } else if picture_bottom + HEIGHT + 2. * margin <= top + h {
@@ -192,7 +192,6 @@ impl Corner {
     pub(crate) fn menu(
         &self,
         layout: Layout,
-        playback: &PlaybackOverlay<'_>,
         focused: usize,
         entries: &[MenuEntry<'_>],
         pointer: Option<&PlayerPointer>,
@@ -229,6 +228,7 @@ impl Corner {
                 },
             )
         };
+        use sparrow_guide_session::icons::CHEVRON_LEFT as PREVIOUS_PAGE;
         let page = |previous: bool| {
             let target = if previous {
                 start.checked_sub(1)
@@ -246,7 +246,7 @@ impl Corner {
                         .h(layout.px(ROW))
                         .child(layout.icon(
                             if previous {
-                                include_bytes!("../../../assets/icons/chevron-left.svg")
+                                PREVIOUS_PAGE
                             } else {
                                 super::NEXT_PAGE
                             },
@@ -271,9 +271,7 @@ impl Corner {
                     .flex()
                     .when(!strip, |list| list.flex_col())
                     .children(entries.iter().enumerate().take(end).skip(start).map(
-                        |(index, entry)| {
-                            entry.row(layout, playback, pointer, index, index == focused, strip)
-                        },
+                        |(index, entry)| entry.row(layout, pointer, index, index == focused, strip),
                     )),
             )
             .when(paged, |p| p.child(page(false)));
@@ -322,13 +320,6 @@ fn identity(
         .when(playback.muted, |row| {
             row.child(layout.icon(MUTED, 26., rgb(ACCENT)))
         })
-        .when(
-            !small
-                && layout.profile.pointer() == Some(Pointer::Fine)
-                && !playback.muted
-                && playback.volume < 1.,
-            |row| row.child(format!("{:.0}%", playback.volume * 100.)),
-        )
         .when_some(
             programme.filter(|_| !small && playback.feedback.is_none()),
             |row, p| {
@@ -434,15 +425,12 @@ impl<'a> MenuEntry<'a> {
     fn row(
         &self,
         layout: Layout,
-        playback: &PlaybackOverlay<'_>,
         pointer: Option<&PlayerPointer>,
         index: usize,
         focused: bool,
         strip: bool,
     ) -> Div {
         let ink = if focused { ON_ACCENT } else { TEXT };
-        let slider = matches!(self.action, Some(Control::SetMuted(_)))
-            && layout.profile.pointer() == Some(Pointer::Fine);
         clickable(
             layout.text(SAIRA, 28., 34., 600.),
             pointer,
@@ -477,13 +465,6 @@ impl<'a> MenuEntry<'a> {
                     .child(detail.to_owned()),
             )
         })
-        .when(slider, |item| {
-            item.group("player-volume").child(
-                volume_slider(layout, playback, pointer)
-                    .invisible()
-                    .group_hover("player-volume", |style| style.visible()),
-            )
-        })
     }
 }
 
@@ -515,7 +496,7 @@ mod tests {
             for opaque in [false, true] {
                 layout.picture_above_guide = opaque;
                 for dial in [false, true] {
-                    let corner = Corner::new(layout, None, dial);
+                    let corner = Corner::new(layout, dial);
                     let [x, y, width, height] = corner.bounds;
                     assert!(x >= left && x + width <= left + w);
                     assert!(y >= top && y + height <= top + h + 0.01);

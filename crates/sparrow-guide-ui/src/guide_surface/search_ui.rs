@@ -24,11 +24,12 @@ impl GuideSurface {
         if let Some(timer) = timer {
             self.search_dwell = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(SEARCH_DEBOUNCE).await;
-                let _ = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     if let Some(read) = view.search.finish_debounce(timer) {
                         view.query_search(read, cx);
                     }
-                });
+                })
+                .ok();
             }));
             cx.notify();
         }
@@ -45,7 +46,7 @@ impl GuideSurface {
         };
         cx.spawn(async move |view, cx| {
             let completion = query.await.unwrap_or(unavailable);
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 let (outcome, effect) = view.search.complete(completion);
                 if outcome == PageUpdate::ReconcileGeneration {
                     view.catalog.reconcile_status();
@@ -53,7 +54,8 @@ impl GuideSurface {
                 if outcome != PageUpdate::Superseded {
                     view.search_effect(effect, None, cx);
                 }
-            });
+            })
+            .ok();
         })
         .detach();
     }
