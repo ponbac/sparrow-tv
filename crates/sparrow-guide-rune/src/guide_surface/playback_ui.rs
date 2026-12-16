@@ -309,7 +309,7 @@ impl PlaybackUi {
                 } else {
                     *end + 1.
                 };
-                if clock >= release {
+                if clock >= release && self.growth.landed() {
                     self.flight = None;
                     true
                 } else {
