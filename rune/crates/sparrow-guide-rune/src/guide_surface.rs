@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 mod band;
-pub(crate) mod desktop;
+pub(crate) mod host;
 mod input;
 pub(crate) mod playback_ui;
 mod pocket_ui;
@@ -41,6 +41,8 @@ pub const HOST: u64 = 1;
 const SIZE: (f32, f32) = (1280., 720.);
 
 pub struct Guide {
+    pub(crate) form: FormFactor,
+    host_id: u64,
     pub(crate) search: search_ui::Search,
     pub(crate) band: band::Band,
     setup_gate: SetupGate,
@@ -59,7 +61,8 @@ pub struct Guide {
 
     pub(crate) hover: Option<NowFocus>,
     pub(crate) icons: ChannelIcons,
-    pub(crate) picture: Pixels,
+    /// The decoded picture, or `None` when the host shows video on its own surface below the Guide.
+    pub(crate) picture: Option<Pixels>,
     pub(crate) playback: playback_ui::PlaybackUi,
     pub(crate) marker: Option<PlayingMarker>,
     catalog: Arc<Catalog>,
@@ -72,7 +75,8 @@ pub struct Guide {
     sender: Sender,
     observers: Vec<AbortOnDrop>,
     playback_updates: Option<AbortOnDrop>,
-    desktop: desktop::Desktop,
+    pocket: pocket_ui::Pocket,
+    host: host::Host,
 }
 
 /// Work to do at a time on Rune's clock. Clearing it cancels the work.
@@ -129,7 +133,7 @@ pub(crate) enum Message {
     Search(sparrow_tv_guide::search::SearchCompletion),
     Source(u64, source_flow::SourceResult),
     Tune(Tune),
-    Desktop(desktop::Event),
+    Host(host::Event),
     Playback(u64, Box<sparrow_installed_playback::tv::TvPlaybackSnapshot>),
     Subject(Box<playback_ui::SubjectResult>),
     Zap(playback_ui::Zap),
@@ -155,11 +159,21 @@ impl std::fmt::Debug for Guide {
 
 impl Guide {
     pub fn new(catalog: Arc<Catalog>, picture: Pixels, size: (f32, f32)) -> Self {
+        Self::for_host(catalog, Some(picture), size, HOST, FormFactor::Desktop)
+    }
+
+    pub fn for_host(
+        catalog: Arc<Catalog>,
+        picture: Option<Pixels>,
+        size: (f32, f32),
+        host_id: u64,
+        form: FormFactor,
+    ) -> Self {
         let now = Local::now().fixed_offset();
         let mut screen = GuideScreen::new(now.to_utc(), *now.offset(), Default::default());
-        let profile = Profile::select(FormFactor::Desktop, size, None);
+        let profile = Profile::select(form, size, None);
         let mut layout = Layout::placed(profile, size, Default::default(), Default::default());
-        layout.focus_visible = false;
+        layout.focus_visible = form == FormFactor::Television;
         screen.set_board_metrics(layout.m.board);
         let (send, inbox) = mpsc::channel();
         let mut state = Self {
@@ -179,8 +193,10 @@ impl Guide {
             wheel_pan: 0.,
 
             hover: None,
-            icons: ChannelIcons::new(),
+            icons: ChannelIcons::new(form),
             picture,
+            form,
+            host_id,
             playback: Default::default(),
             marker: None,
             catalog,
@@ -193,7 +209,8 @@ impl Guide {
             sender: Sender(send, Arc::default()),
             observers: Vec::new(),
             playback_updates: None,
-            desktop: Default::default(),
+            pocket: Default::default(),
+            host: Default::default(),
         };
         state.observe();
         state
@@ -215,7 +232,7 @@ impl Guide {
         .media_keys()
         .on_key_capture(Self::shortcut)
         .on_focus(|s, focused, tx| {
-            s.desktop.focused = focused;
+            s.host.focused = focused;
             if !focused {
                 tx.set_cursor(None);
             }
@@ -228,6 +245,7 @@ impl Guide {
             return;
         };
 
+        let host_id = self.host_id;
         let mut updates = self.catalog.subscribe();
         let sender = self.sender.clone();
         self.observers.push(AbortOnDrop(
@@ -236,7 +254,7 @@ impl Guide {
                     {
                         let p = updates.borrow_and_update();
                         sender.send(Message::Catalog {
-                            activation: p.activation(HOST),
+                            activation: p.activation(host_id),
                             phase: p.phase(),
                             refreshing: p.refreshing(),
                             revision: p.status_revision,
@@ -287,8 +305,10 @@ impl Guide {
     }
 
     pub(crate) fn resize(&mut self, size: (f32, f32), tx: &mut Tx) {
-        let profile = Profile::select(FormFactor::Desktop, size, Some(self.layout.profile));
-        let mut layout = Layout::placed(profile, size, self.layout.insets, Default::default());
+        let profile = Profile::select(self.form, size, Some(self.layout.profile));
+        self.turn(profile, size.1);
+        let mut layout =
+            Layout::placed(profile, size, self.layout.insets, self.pocket_mode(profile));
         layout.focus_visible = self.layout.focus_visible;
         let profile_changed = profile != self.layout.profile;
         self.layout = layout;
@@ -309,8 +329,37 @@ impl Guide {
             self.playback.menu = None;
         }
         self.screen.set_board_metrics(layout.m.board);
+        if layout.insets.ime > 0.
+            && let Some(sheet) = &self.source.sheet
+        {
+            tx.scroll_into_view(format!("sources-{:?}", sheet.focus));
+        }
         self.viewports(tx.scale());
         self.sync(tx.clock());
+    }
+
+    fn publish_diagnostics(&self, text_focused: bool) {
+        self.catalog.publish_guide(
+            &self.screen,
+            self.playback
+                .shown()
+                .filter(|_| self.playback.dock_focus)
+                .map(|target| target.number),
+            sparrow_guide_session::WorkflowDiagnostics {
+                search: self.search.flow.state().view(),
+                channel_results: self.search.flow.state().channels().len(),
+                programme_results: self.search.flow.state().programmes().len(),
+                hidden_groups: self.screen.exclusions().len(),
+                groups_open: self.screen.group_chooser().is_some(),
+                sources_open: self.source.sheet.is_some(),
+                editor_open: self.source.editor.is_some() || text_focused,
+                setup: self.setup.as_ref().map_or("None", |s| step_name(s.step())),
+                setup_focus: self
+                    .setup
+                    .as_ref()
+                    .map_or("None", |s| control_name(s.focus())),
+            },
+        );
     }
 
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -318,14 +367,28 @@ impl Guide {
         let presented = self.band.presented;
         let activation = self.activation;
         let was_fullscreen = self.fullscreen();
+        let handoff = self.playback.state.still_handoff.clone();
         let search_focus = self.search.flow.focus();
         let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
         let selected = self.screen.selected_lane();
         while let Ok(msg) = self.inbox.try_recv() {
             match msg {
-                Message::Desktop(event) => changed |= self.desktop_event(event, tx),
+                Message::Host(event) => changed |= self.host_event(event, tx),
                 msg => changed |= self.apply(msg, clock),
             }
+        }
+        if self.form != FormFactor::Desktop
+            && self.playback.recovery.is_some()
+            && self.playback.state.pending_zap.is_none()
+            && handoff != self.playback.state.still_handoff
+            && let Some(next) = self.playback.state.still_handoff.clone()
+        {
+            tx.after_presented(move |_: &mut Guide, outcome, _| {
+                if matches!(outcome, rune::PresentedOutcome::Presented(_)) {
+                    next.painted();
+                }
+            });
+            changed = true;
         }
         if search_focus != self.search.flow.focus() {
             tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
@@ -341,8 +404,16 @@ impl Guide {
         {
             tx.scroll_into_view(format!("timeline-group-{i}"));
         }
-        changed |= self.playback.poll(clock, tx);
-        self.poll_desktop(clock, was_fullscreen, tx);
+        changed |= self.poll_fling(clock, tx);
+        if self.form != FormFactor::Desktop {
+            self.poll_composition(tx);
+        }
+        let tv = self.form == FormFactor::Television;
+        if tv {
+            self.publish_diagnostics(tx.text_focused());
+        }
+        changed |= self.playback.poll(clock, tx, tv);
+        self.poll_host(clock, was_fullscreen, tx);
         if self.activation.is_none() {
             return changed;
         }
@@ -462,7 +533,7 @@ impl Guide {
                 self.finish_tune(tune);
                 return false;
             }
-            Message::Desktop(_) => return false,
+            Message::Host(_) => return false,
             Message::Playback(activation, snapshot) => {
                 return self.activation == Some(activation)
                     && self.playback_update(*snapshot, clock);
@@ -495,24 +566,9 @@ impl Guide {
                 self.screen.group_roster(),
             );
         }
-        self.catalog.publish_guide(
-            &self.screen,
-            None,
-            sparrow_guide_session::WorkflowDiagnostics {
-                search: self.search.flow.state().view(),
-                channel_results: self.search.flow.state().channels().len(),
-                programme_results: self.search.flow.state().programmes().len(),
-                hidden_groups: self.screen.exclusions().len(),
-                groups_open: self.screen.group_chooser().is_some(),
-                sources_open: self.source.sheet.is_some(),
-                editor_open: self.source.editor.is_some(),
-                setup: self.setup.as_ref().map_or("None", |s| step_name(s.step())),
-                setup_focus: self
-                    .setup
-                    .as_ref()
-                    .map_or("None", |s| control_name(s.focus())),
-            },
-        );
+        if self.form != FormFactor::Television {
+            self.publish_diagnostics(false);
+        }
         self.dispatch_reads();
         let ticket = self.screen.prefetch_ticket();
         if self.group_dwell.map(|(t, _)| t) != ticket {

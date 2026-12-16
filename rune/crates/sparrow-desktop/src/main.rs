@@ -3,7 +3,7 @@
 compile_error!("the hot feature is for `just dev-desktop`; build releases without it");
 
 use sparrow_desktop_host::{DesktopPlayback, DesktopScreenWake, agent_control, updater};
-use sparrow_guide_rune::{DesktopEvent, Guide, HOST, UpdateCommand};
+use sparrow_guide_rune::{Guide, HOST, HostEvent, UpdateCommand};
 use sparrow_guide_session::catalog::Catalog;
 use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
 use tokio::sync::mpsc;
@@ -95,7 +95,7 @@ fn run() -> Result<(), &'static str> {
         quit,
         fixture.is_some() || options.headless(),
     );
-    let send = guide.attach_desktop(updater.snapshot(), move |command| match command {
+    let send = guide.attach_host(updater.snapshot(), move |command| match command {
         UpdateCommand::Check { manual } => updater.check_for_update(manual),
         UpdateCommand::Start => updater.start_update(),
         UpdateCommand::Cancel => updater.cancel_update(),
@@ -104,13 +104,13 @@ fn run() -> Result<(), &'static str> {
     let mut wake = wake.subscribe();
     if let Some(rt) = catalog.runtime() {
         rt.spawn(async move {
-            send(DesktopEvent::Wake(*wake.borrow_and_update()));
+            send(HostEvent::Wake(*wake.borrow_and_update()));
             loop {
                 send(tokio::select! {
-                    Some(intent) = intents.recv() => DesktopEvent::Intent(Box::new(move |guide| intent.commit(|command|guide.external_playback_intent(command)))),
-                    Some(update) = updates.recv() => DesktopEvent::Update(update),
-                    Some(()) = quitting.recv() => DesktopEvent::Quit,
-                    Ok(()) = wake.changed() => DesktopEvent::Wake(*wake.borrow_and_update()),
+                    Some(intent) = intents.recv() => HostEvent::Intent(Box::new(move |guide| intent.commit(|command|guide.external_playback_intent(command)))),
+                    Some(update) = updates.recv() => HostEvent::Update(update),
+                    Some(()) = quitting.recv() => HostEvent::Quit,
+                    Ok(()) = wake.changed() => HostEvent::Wake(*wake.borrow_and_update()),
                     else => break,
                 });
             }

@@ -16,6 +16,11 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
     } else {
         4.8
     };
+    let reveal = if l.profile == layout::Profile::Tv {
+        0.24
+    } else {
+        0.16
+    };
     let mut field = l
         .rect(0., 0., w, h)
         .key("tuning")
@@ -26,7 +31,7 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
         ))
         .transition_motion(
             Curve::tween(0.16, Easing::EASE_OUT),
-            Curve::tween(0.16, Easing::EASE_OUT),
+            Curve::tween(reveal, Easing::EASE_OUT),
         );
     if p.recovery.is_none() || p.state.pending_zap.is_some() {
         field = field.linear_gradient(

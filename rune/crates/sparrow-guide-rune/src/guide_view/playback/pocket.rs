@@ -46,15 +46,14 @@ pub(super) fn render(mut root: El, s: &Guide, station: &Station) -> El {
     let Some(info @ [ix, iy, iw, ih]) = pocket.info else {
         return root;
     };
+    let opens_watch = s.portrait(l.profile) && pocket.mode == layout::PocketMode::Guide;
     let mut dock = l
         .rect(x, y - 5., w, h + 5.)
         .key("player-dock")
         .role("button")
-        .label("Fullscreen")
+        .label(if opens_watch { "Watch" } else { "Fullscreen" })
         .pressable()
-        .on_press(|s: &mut Guide| {
-            s.toggle_fullscreen();
-        })
+        .on_press(Guide::press_pocket_picture)
         .child(l.rect(0., 0., w, 5.).fill(p.stage().color()));
     if p.dock_focus && l.focus_visible {
         dock = dock.border(l.px(3.), Color::srgb(ACCENT));
@@ -64,6 +63,11 @@ pub(super) fn render(mut root: El, s: &Guide, station: &Station) -> El {
             .hover_border(Color::srgb(ACCENT));
     }
     root = root.child(dock);
+    if pocket.mode == layout::PocketMode::Watch
+        && let Some(stage) = pocket.watch
+    {
+        return watch(root, s, station, stage);
+    }
     if pocket.class == PocketClass::Portrait {
         return root.child(portrait(s, station, info));
     }
@@ -114,9 +118,8 @@ fn portrait(s: &Guide, station: &Station, [x, y, w, h]: [f32; 4]) -> El {
     l.rect(x, y, w, h)
         .center_y()
         .clip_soft(0.)
-        .on_press(|s: &mut Guide| {
-            s.toggle_fullscreen();
-        })
+        .key("player-info")
+        .on_press(Guide::press_pocket_picture)
         .child(
             col()
                 .w_full()
@@ -286,7 +289,13 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
 }
 
 fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
-    let size = ((w - 50.) / 6.).clamp(24., 68.);
+    let actions = p.more_actions();
+    let pip = actions.contains(&Control::PictureInPicture);
+    let size = if pip {
+        ((w - 70.) / 7.).clamp(24., 68.)
+    } else {
+        ((w - 50.) / 6.).clamp(24., 68.)
+    };
     let button = |control, name: &'static str, icon: &Pixels| {
         let active = matches!(
             (control, p.menu),
@@ -318,7 +327,6 @@ fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
         b
     };
     let mut bar = l.rect(x, y, w, h).center_y().gap(l.px(10.));
-    let actions = p.more_actions();
     if p.actions().contains(&Control::Restart) {
         bar = bar.child(
             button(Control::Restart, "Retry", &RESTART)
@@ -348,18 +356,193 @@ fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
         .filter(|_| p.stage() == Stage::Playing)
         .or_else(|| p.selected_audio_track().map(|t| t.display_name()))
         .unwrap_or_default();
+    bar = bar.child(
+        l.text(feedback, SAIRA, 19., 24., 400.)
+            .grow(1.)
+            .min_w(0.)
+            .truncate()
+            .color(l.secondary(DIM)),
+    );
+    if pip {
+        bar = bar.child(button(
+            Control::PictureInPicture,
+            "Picture in picture",
+            &PIP,
+        ));
+    }
     bar = bar
-        .child(
-            l.text(feedback, SAIRA, 19., 24., 400.)
-                .grow(1.)
-                .min_w(0.)
-                .truncate()
-                .color(l.secondary(DIM)),
-        )
         .child(button(Control::Fullscreen, "Fullscreen", &EXPAND))
         .child(button(Control::More, "More", &MORE));
     if actions.contains(&Control::Stop) {
         bar = bar.child(button(Control::Stop, "Stop", &STOP));
     }
     bar
+}
+
+fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometry) -> El {
+    use sparrow_core::ChannelDirection::{Next, Previous};
+    let l = s.layout;
+    let p = &s.playback;
+    let inset = |[x, y, w, h]: [f32; 4]| {
+        [
+            x + layout::POCKET_GUTTER,
+            y,
+            w - 2. * layout::POCKET_GUTTER,
+            h,
+        ]
+    };
+    let [x, y, w, h] = inset(watch.masthead);
+    root = root.child(
+        l.rect(x, y, w, h)
+            .key("watch")
+            .center_y()
+            .gap(l.px(12.))
+            .child(signal_mark::waves(l, Color::srgb(ACCENT), 0.9, false))
+            .child(l.text("Zippa", SAIRA_TITLE, 32., 36., 700.).grow(1.))
+            .child(
+                el().key("watch-search")
+                    .role("button")
+                    .label("Search")
+                    .size(l.px(64.), l.px(64.))
+                    .radius(l.px(32.))
+                    .fill(l.surface(CELL))
+                    .center()
+                    .pressable()
+                    .on_press(|s: &mut Guide, tx: &mut Tx| {
+                        s.leave_watch();
+                        s.open_search(tx);
+                    })
+                    .child(l.icon(&icons::SEARCH, 26., l.guide_text())),
+            )
+            .child(l.text(
+                s.now.format("%H:%M").to_string(),
+                SAIRA_CLOCK,
+                28.,
+                36.,
+                600.,
+            )),
+    );
+    let controls = inset(watch.controls);
+    root = root
+        .child(details(s, station, inset(watch.lower_third)))
+        .child(bar(l, p, controls));
+    let [x, y, w, h] = inset(watch.details);
+    let mut list = col()
+        .absolute(l.px(x), l.px(y))
+        .size(l.px(w), l.px(h))
+        .key(format!("watch-details-{}", station.identity))
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .clip_soft(0.)
+        .gap(l.px(14.));
+    if let Some(sub) = p.station() {
+        let now = s.now.to_utc();
+        let current = sub.current(now);
+        if let Some(description) = current.and_then(|slot| slot.description()) {
+            list = list.child(l.text(description, SAIRA, 24., 34., 400.).w_full().wrap());
+        } else if current.is_none() {
+            list = list.child(
+                l.text(
+                    "No guide data. The channel still plays.",
+                    SAIRA,
+                    21.,
+                    32.,
+                    400.,
+                )
+                .color(l.secondary(DIM)),
+            );
+        }
+        let start = current.map_or(now, |slot| slot.ends_at());
+        for (i, slot) in sub
+            .schedule
+            .iter()
+            .flat_map(|page| page.items())
+            .filter(|slot| slot.starts_at() >= start)
+            .take(4)
+            .enumerate()
+        {
+            if i == 0 {
+                list = list.child(
+                    l.text("UP NEXT", SAIRA, 18., 24., 700.)
+                        .color(l.secondary(DIM)),
+                );
+            }
+            let minutes = (slot.ends_at() - slot.starts_at()).num_minutes();
+            list = list.child(
+                row()
+                    .center_y()
+                    .h(l.px(58.))
+                    .gap(l.px(16.))
+                    .child(
+                        l.text(clock_time(slot.starts_at()), SAIRA_CLOCK, 22., 32., 500.)
+                            .color(l.secondary(DIM)),
+                    )
+                    .child(
+                        l.text(slot.title(), SAIRA, 23., 32., 600.)
+                            .grow(1.)
+                            .truncate(),
+                    )
+                    .child(
+                        l.text(format!("{minutes} min"), SAIRA, 22., 28., 400.)
+                            .color(l.secondary(DIM)),
+                    ),
+            );
+        }
+    }
+    let neighbour = |i: usize, direction, fallback: &'static str| {
+        let title = p
+            .station()
+            .and_then(|sub| sub.reel[i].as_ref())
+            .map_or_else(|| fallback.to_owned(), |(n, title)| format!("{n}  {title}"));
+        let arrow = if i == 0 { "◀" } else { "▶" };
+        el().key(format!("watch-{fallback}"))
+            .role("button")
+            .label(fallback)
+            .grow(1.)
+            .min_w(0.)
+            .h(l.px(84.))
+            .px(l.px(12.))
+            .center_y()
+            .gap(l.px(8.))
+            .radius(l.px(14.))
+            .fill(l.surface(CELL_ELAPSED))
+            .pressable()
+            .on_press(move |s: &mut Guide, tx: &mut Tx| {
+                s.zap(direction, false, tx.clock());
+            })
+            .child(
+                l.text(arrow, SAIRA, 22., 28., 700.)
+                    .color(Color::srgb(ACCENT)),
+            )
+            .child(l.text(title, SAIRA, 22., 28., 600.).truncate().shrink())
+    };
+    let [x, y, w, h] = inset(watch.channel_bar);
+    root = root.child(list).child(
+        l.rect(x, y, w, h)
+            .center_y()
+            .gap(l.px(12.))
+            .child(neighbour(0, Previous, "Previous"))
+            .child(
+                el().key("watch-guide")
+                    .role("button")
+                    .label("Guide")
+                    .h(l.px(84.))
+                    .px(l.px(26.))
+                    .center()
+                    .radius(l.px(42.))
+                    .fill(Color::srgb(ACCENT))
+                    .pressable()
+                    .on_press(Guide::leave_watch)
+                    .child(
+                        l.text("Guide", SAIRA, 22., 28., 650.)
+                            .color(Color::srgb(ON_ACCENT)),
+                    ),
+            )
+            .child(neighbour(1, Next, "Next")),
+    );
+    if let Some(menu) = p.menu {
+        root = root.child(corner::menu(l, p, menu, controls));
+    }
+    root
 }

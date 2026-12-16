@@ -11,6 +11,33 @@ use sparrow_tv_guide::{
 
 impl Guide {
     pub(super) fn shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let tv = self.form == sparrow_guide_session::FormFactor::Television;
+        if tv {
+            // A held Center can start in the Guide and end in a newly focused editor.
+            if event.key == Key::Enter && tx.key_repeat() {
+                return true;
+            }
+            if tx.text_focused() {
+                if event.key == Key::Tab && !event.mods.shift && self.source.editor.is_some() {
+                    self.finish_edit(true, tx);
+                    return true;
+                }
+                if event.key == Key::Escape && self.source.editor.is_none() {
+                    tx.blur();
+                    return true;
+                }
+                return false;
+            }
+            if matches!(
+                event.key,
+                Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter
+            ) {
+                if !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
+                    self.key(event, tx);
+                }
+                return true;
+            }
+        }
         if self.setup.is_some() || self.source.editor.is_some() {
             return false;
         }
@@ -41,10 +68,28 @@ impl Guide {
             }
             return self.fullscreen() && self.toggle_fullscreen();
         }
-        if self.source.sheet.is_some() || searching || choosing || control {
-            return false;
-        }
+        let overlay = self.source.sheet.is_some() || searching || choosing;
         if let Key::Media(key) = event.key {
+            if tv {
+                if matches!(key, MediaKey::Next | MediaKey::Previous)
+                    && (overlay || self.playback.menu.is_some())
+                {
+                    return true;
+                }
+                if key == MediaKey::PlayPause && first {
+                    let paused = matches!(
+                        self.playback.state.phase,
+                        sparrow_installed_playback::tv::TvPlaybackPhase::Paused(_)
+                    );
+                    return self.send_playback(if paused {
+                        Command::Resume
+                    } else {
+                        Command::Pause
+                    });
+                }
+            } else if overlay || control {
+                return false;
+            }
             return match key {
                 MediaKey::Next => self.zap(ChannelDirection::Next, !first, tx.clock()),
                 MediaKey::Previous => self.zap(ChannelDirection::Previous, !first, tx.clock()),
@@ -54,6 +99,9 @@ impl Guide {
                 MediaKey::Stop if first => self.external_playback_intent(Command::Stop),
                 _ => false,
             };
+        }
+        if overlay || control {
+            return false;
         }
         if !text.is_empty() {
             let handled = match text {

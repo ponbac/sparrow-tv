@@ -109,15 +109,7 @@ pub(crate) fn render(s: &Guide) -> El {
         .clip_soft(0.)
         .on_wheel(|s: &mut Guide, event, tx| s.wheel(event.dy, tx));
     if l.pocket().is_some() {
-        board = board
-            .claims_drag_axis(false)
-            .on_drag(|s: &mut Guide, d, tx| {
-                let y = d.window_point()[1];
-                if d.phase == rune::Phase::Move {
-                    s.wheel(y - d.data_xy()[1], tx);
-                }
-                d.set_data_xy([0., y]);
-            });
+        board = board.claims_drag_axis(false).on_drag(Guide::drag_board);
     }
     let focus = match l.shown_focus(screen.focus()) {
         ScreenFocus::Board(target) => Some(target),

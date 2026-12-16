@@ -45,7 +45,7 @@ struct Station<'a> {
     programme: Option<&'a str>,
     remaining: Option<String>,
 }
-pub(super) fn render(mut root: El, s: &Guide) -> El {
+pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let p = &s.playback;
     let Some(target) = p.shown() else { return root };
     let subject = p.station();
@@ -78,6 +78,14 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
             if full { 0.36 } else { 0.3 },
             Easing::EASE_OUT,
         ));
+    let retained = s.picture.is_none()
+        && p.state.first_picture.is_some()
+        && p.state.pending_zap.is_none()
+        && matches!(
+            p.state.phase,
+            sparrow_installed_playback::tv::TvPlaybackPhase::Starting
+                | sparrow_installed_playback::tv::TvPlaybackPhase::ReplacingAudio
+        );
     if let Some(still) = p
         .recovery
         .as_ref()
@@ -90,15 +98,24 @@ pub(super) fn render(mut root: El, s: &Guide) -> El {
                 .grayscale(1.)
                 .opacity(0.4),
         );
-    } else if matches!(p.stage(), Stage::Playing | Stage::Paused) {
-        picture = picture
-            .fill(Color::BLACK)
-            .pixels_fit(&s.picture, SurfaceFit::Fit);
+    } else if retained || matches!(p.stage(), Stage::Playing | Stage::Paused) {
+        picture = picture.fill(Color::BLACK);
+        picture = if let Some(decoded) = &s.picture {
+            picture.pixels_fit(decoded, SurfaceFit::Fit)
+        } else if let Some((still, _)) = &p.flight
+            && !reduced_motion
+        {
+            picture.pixels_fit(still, SurfaceFit::Fit)
+        } else {
+            picture.blend_mode(rune::BlendMode::DstOut)
+        };
     }
-    if matches!(
-        p.stage(),
-        Stage::Tuning | Stage::Reconnecting | Stage::Stopping
-    ) {
+    if !retained
+        && matches!(
+            p.stage(),
+            Stage::Tuning | Stage::Reconnecting | Stage::Stopping
+        )
+    {
         picture = picture.child(tune::field(l, p, w, h));
     }
     root = root.child(picture);
@@ -200,4 +217,6 @@ static QUALITY: LazyLock<Pixels> = icon!(r#"<path d="M5 19v-4m7 4v-8m7 8V5"/>"#)
 pub(super) static CLIPBOARD: LazyLock<Pixels> = icon!(
     r#"<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#
 );
+static PIP: LazyLock<Pixels> =
+    icon!(r#"<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 11h7v6h-7z"/>"#);
 static STOP: LazyLock<Pixels> = icon!(r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#);

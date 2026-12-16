@@ -232,6 +232,7 @@ impl<'a> Entry<'a> {
     }
     fn action(c: Control, p: &'a PlaybackUi) -> Self {
         let (label, icon, detail) = match c {
+            Control::PictureInPicture => ("Picture in picture", &PIP, None),
             Control::Fullscreen if !p.fullscreen() => ("Fullscreen", &EXPAND, None),
             Control::Fullscreen => ("Back to Guide", &SHRINK, None),
             Control::Mute if p.state.controls.muted => ("Unmute", &MUTED, None),

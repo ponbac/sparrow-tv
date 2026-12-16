@@ -261,6 +261,240 @@ mod player {
         rt.pointer_up(x, y);
         rt.frame(0.);
     }
+    pub(super) fn phone() -> (Runtime<Guide>, tempfile::TempDir) {
+        let (mut rt, dir) = open();
+        rt.state.form = FormFactor::Handheld;
+        rt.set_safe_area([32., 0., 20., 0.]);
+        resize(&mut rt, (412., 915.));
+        (rt, dir)
+    }
+
+    #[test]
+    fn only_a_playing_watch_rotation_owns_fullscreen() {
+        use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
+        let (mut rt, _dir) = phone();
+        let portrait = rt.state.layout.profile;
+        let side = Profile::select(FormFactor::Handheld, (915., 412.), None);
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        assert!(rt.state.turn_command(side, 412.).is_none());
+        rt.state.show_watch();
+        assert!(matches!(
+            rt.state.turn_command(side, 412.),
+            Some(Command::Fullscreen)
+        ));
+        assert!(rt.state.turn_command(side, 135.).is_none());
+        state.phase = Phase::Paused(TvPauseCause::User);
+        publish(&mut rt, &state);
+        assert!(rt.state.turn_command(side, 412.).is_none());
+        state.phase = Phase::Playing;
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        assert!(rt.state.turn_command(side, 412.).is_none());
+        resize(&mut rt, (915., 412.));
+        assert!(rt.state.turn_command(portrait, 915.).is_none());
+        rt.state.pocket.turned = true;
+        assert!(matches!(
+            rt.state.turn_command(portrait, 915.),
+            Some(Command::ExitFullscreen)
+        ));
+        resize(&mut rt, (1280., 800.));
+        assert!(rt.find("watch").is_none());
+        assert_eq!(rt.state.playback.state.selected, state.selected);
+    }
+
+    #[test]
+    fn phone_watch_and_back_move_the_picture_and_keep_the_channel() {
+        let (mut rt, _dir) = phone();
+        let entered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = std::rc::Rc::clone(&entered);
+        rt.state.on_picture_in_picture(move || flag.set(true));
+        let state = snapshot(&rt, false);
+        click(&mut rt, "card-1");
+        publish(&mut rt, &state);
+        rt.settle_all();
+        assert!(rt.find("watch").is_some());
+        assert!(rt.find("board").is_none());
+        let layout = rt.state.layout;
+        assert_eq!(layout.insets.top, 32.);
+        assert_eq!(layout.m.dock, layout.pocket().unwrap().watch.unwrap().stage);
+        click(&mut rt, "player-Picture in picture");
+        assert!(entered.get());
+        key(&mut rt, Key::Escape);
+        rt.settle_all();
+        assert!(rt.find("board").is_some());
+        assert_ne!(rt.state.layout.m.dock, layout.m.dock);
+        click(&mut rt, "player-dock");
+        rt.settle_all();
+        assert!(rt.find("watch").is_some());
+        key(&mut rt, Key::Escape);
+        rt.settle_all();
+        click(&mut rt, "player-info");
+        rt.settle_all();
+        assert!(rt.find("watch").is_some());
+        click(&mut rt, "watch-guide");
+        rt.settle_all();
+        assert!(rt.find("board").is_some());
+        assert_eq!(rt.state.playback.state.selected, state.selected);
+    }
+
+    #[test]
+    fn phone_search_and_keyboard_follow_the_safe_area_without_a_resize() {
+        let (mut rt, _dir) = phone();
+        let state = snapshot(&rt, false);
+        rt.state.show_watch();
+        publish(&mut rt, &state);
+        rt.settle_all();
+        click(&mut rt, "watch-search");
+        rt.set_keyboard_inset(340.);
+        rt.frame(0.);
+        rt.settle_all();
+        let l = rt.state.layout;
+        assert!((l.px(l.m.safe[3]) - (915. - 340. - 32.)).abs() < 0.1);
+        assert!(rt.find("watch").is_none());
+        assert_ne!(
+            rt.state.search.flow.state().view(),
+            sparrow_tv_guide::search::SearchView::Closed
+        );
+        rt.set_keyboard_inset(0.);
+        rt.frame(0.);
+        rt.settle_all();
+        assert_eq!(rt.state.layout.insets.ime, 0.);
+    }
+
+    #[test]
+    fn handheld_drag_has_slop_then_coasts_without_tuning() {
+        use rune::TouchPhase::{Ended, Moved, Started};
+        let (mut rt, _dir) = phone();
+        let (x, y) = rt.find("card-3").unwrap();
+        rt.touch(1, Started, x, y, 0.);
+        rt.touch(1, Moved, x, y - 3., 0.01);
+        rt.frame(0.01);
+        assert_eq!(rt.state.screen.scroll_offset(), 0.);
+        for i in 1..=5 {
+            rt.touch(1, Moved, x, y - 20. * i as f32, 0.01 + i as f64 * 0.016);
+            rt.frame(0.016);
+        }
+        rt.touch(1, Ended, x, y - 100., 0.10);
+        let offset = rt.state.screen.scroll_offset();
+        assert!(offset > 0.);
+        rt.frame(0.04);
+        rt.frame(0.016);
+        assert!(rt.state.screen.scroll_offset() > offset);
+        assert_eq!(rt.state.playback.tune_revision, 0);
+    }
+
+    #[test]
+    fn phone_fullscreen_taps_toggle_controls_and_notify_the_window() {
+        let (mut rt, _dir) = phone();
+        let immersive = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = std::rc::Rc::clone(&immersive);
+        rt.state.on_immersive(move |full| flag.set(full));
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        assert!(immersive.get());
+        let visible = rt.state.playback.visible;
+        click(&mut rt, "player-fullscreen");
+        assert_ne!(rt.state.playback.visible, visible);
+        rt.frame(0.7);
+        click(&mut rt, "player-fullscreen");
+        assert_eq!(rt.state.playback.visible, visible);
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        assert!(!immersive.get());
+    }
+
+    #[test]
+    fn television_channel_keys_respect_panels_and_hold_repeats() {
+        let (mut rt, _dir) = television();
+        let state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        for k in [Key::Up, Key::Up, Key::Left] {
+            key(&mut rt, k);
+        }
+        rt.frame(0.);
+        assert_eq!(rt.state.catalog.guide_diagnostics().0.focus, "Dock");
+        for k in [Key::Right, Key::Right, Key::Enter] {
+            key(&mut rt, k);
+        }
+        rt.frame(0.);
+        assert!(rt.state.catalog.guide_diagnostics().1.sources_open);
+        let channel = Key::Media(rune::MediaKey::Next);
+        key(&mut rt, channel.clone());
+        assert_eq!(rt.state.playback.roll, None);
+        key(&mut rt, Key::Escape);
+        key(&mut rt, channel.clone());
+        assert_eq!(
+            rt.state.playback.roll,
+            Some(sparrow_core::ChannelDirection::Next)
+        );
+        rt.repeat_key(KeyEvent::from(channel));
+        rt.frame(0.);
+        assert_eq!(rt.state.playback.roll, None);
+    }
+
+    #[test]
+    fn television_lands_the_picture_and_hides_focused_controls_but_not_an_open_menu() {
+        use sparrow_installed_playback::tv::TvRecoveryFrame;
+        let (mut rt, _dir) = television();
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        rt.state.picture_sample(Arc::new(TvRecoveryFrame {
+            width: 4,
+            height: 3,
+            bgra: vec![180; 48],
+        }));
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.flight.is_some());
+        rt.frame(0.5);
+        assert!(rt.state.playback.flight.is_some());
+        rt.state.picture_placed(true);
+        rt.frame(0.);
+        assert!(rt.state.playback.flight.is_none());
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.playback.control.is_some());
+        rt.frame(4.1);
+        assert!(!rt.state.playback.visible);
+        assert!(rt.state.playback.control.is_none());
+        for k in [Key::Enter, Key::Right, Key::Enter] {
+            key(&mut rt, k);
+        }
+        rt.frame(5.);
+        assert!(rt.state.playback.menu.is_some());
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.playback.menu.is_none());
+        assert!(rt.state.fullscreen());
+    }
+
+    #[test]
+    fn install_confirmation_waits_for_the_guide_and_rechecks_after_resume() {
+        let (mut rt, _dir) = open();
+        let (send, eligibility) = mpsc::channel();
+        rt.state
+            .on_install_prompt(move |value| send.send(value).unwrap());
+        let publish_host = rt.state.attach_host(Default::default(), |_| {});
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        assert_eq!(eligibility.try_recv(), Ok(false));
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        assert_eq!(eligibility.try_recv(), Ok(true));
+        rt.frame(0.);
+        assert!(eligibility.try_recv().is_err());
+        publish_host(crate::HostEvent::RefreshInstallPrompt);
+        rt.frame(0.);
+        assert_eq!(eligibility.try_recv(), Ok(true));
+
+        let (mut setup, _dir) = fresh();
+        let (send, eligibility) = mpsc::channel();
+        setup
+            .state
+            .on_install_prompt(move |value| send.send(value).unwrap());
+        setup.frame(0.);
+        assert_eq!(eligibility.try_recv(), Ok(false));
+    }
+
     #[test]
     fn player_menu_survives_resizing_within_a_profile() {
         use playback_ui::{Control, PlayerMenu};
@@ -299,7 +533,11 @@ mod player {
     fn replacing_a_docked_frame_does_not_rebuild_the_guide() {
         let (mut rt, _dir) = open();
         let state = snapshot(&rt, false);
-        rt.state.picture.replace(1, 1, vec![255, 0, 0, 255]);
+        rt.state
+            .picture
+            .as_ref()
+            .unwrap()
+            .replace(1, 1, vec![255, 0, 0, 255]);
         publish(&mut rt, &state);
         while rt.state.playback.shown_subject().is_none() {
             let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -310,7 +548,11 @@ mod player {
         assert!(rt.find("picture").is_some());
         rt.frame(1. / 60.);
         let commits = rt.present_view_commits();
-        rt.state.picture.replace(1, 1, vec![0, 0, 255, 255]);
+        rt.state
+            .picture
+            .as_ref()
+            .unwrap()
+            .replace(1, 1, vec![0, 0, 255, 255]);
         rt.frame(1. / 60.);
         assert_eq!(rt.present_view_commits(), commits);
     }
@@ -557,6 +799,35 @@ mod timeline {
     }
 
     #[test]
+    fn tablet_touch_pans_or_scrolls_without_tuning_and_split_view_restores_now() {
+        use rune::TouchPhase::{Ended, Moved, Started};
+        let (mut rt, _dir) = timeline();
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (1280., 800.));
+        let before = start(&rt);
+        let (x, y) = rt.find("programme-0-1").unwrap();
+        rt.touch(1, Started, x, y, 0.);
+        rt.touch(1, Moved, x - 40., y, 0.02);
+        rt.touch(1, Moved, x - 80., y, 0.04);
+        rt.touch(1, Ended, x - 80., y, 0.06);
+        rt.frame(0.);
+        assert!(start(&rt) > before);
+        assert_eq!(rt.state.screen.scroll_offset(), 0.);
+        rt.settle_all();
+        let (x, y) = rt.find("timeline-channel-3").unwrap();
+        rt.touch(2, Started, x, y, 1.);
+        rt.touch(2, Moved, x, y - 40., 1.02);
+        rt.touch(2, Moved, x, y - 80., 1.04);
+        rt.touch(2, Ended, x, y - 80., 1.25);
+        rt.frame(0.);
+        assert!(rt.state.screen.scroll_offset() > 0.);
+        assert_eq!(rt.state.playback.tune_revision, 0);
+        resize(&mut rt, (480., 800.));
+        assert!(rt.state.screen.timeline().is_none());
+        assert!(rt.find("time-chip").is_some());
+    }
+
+    #[test]
     fn drag_from_a_programme_pans_without_tuning_and_a_click_tunes() {
         let (mut rt, _dir) = timeline();
         let before = start(&rt);
@@ -674,6 +945,25 @@ fn wait_for_search(rt: &mut Runtime<Guide>) {
         rt.state.sender.send(msg);
         rt.frame(0.);
     }
+}
+
+#[test]
+fn television_search_follows_the_word_the_keyboard_is_composing() {
+    let (mut rt, _dir) = television();
+    for k in [Key::Up, Key::Up, Key::Enter] {
+        key(&mut rt, k);
+    }
+    rt.frame(0.);
+    for word in ["o", "", "on", "on a"] {
+        rt.ime(rune::Ime::Preedit(word.into(), None, vec![]));
+        rt.frame(0.);
+        assert_eq!(rt.state.search.flow.term(), word);
+    }
+    rt.ime(rune::Ime::Commit("on air".into()));
+    rt.frame(0.);
+    assert_eq!(rt.state.search.flow.term(), "on air");
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.state().programmes().len(), 1);
 }
 
 #[test]
@@ -1150,16 +1440,14 @@ fn failed_desk_read_retries_the_same_search() {
 
 #[test]
 fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
-    use crate::{DesktopEvent, UpdateCommand};
+    use crate::{HostEvent, UpdateCommand};
     use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
     let (mut rt, _dir) = open();
     let (send, commands) = mpsc::channel();
-    let publish = rt
-        .state
-        .attach_desktop(UpdateSnapshot::default(), move |cmd| {
-            send.send(cmd).unwrap();
-        });
-    publish(DesktopEvent::Update(UpdateSnapshot {
+    let publish = rt.state.attach_host(UpdateSnapshot::default(), move |cmd| {
+        send.send(cmd).unwrap();
+    });
+    publish(HostEvent::Update(UpdateSnapshot {
         revision: 1,
         current_version: Some("1".into()),
         phase: UpdatePhase::Available {
@@ -1177,6 +1465,54 @@ fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
     assert_eq!(rt.state.screen.focus(), focus);
     key(&mut rt, Key::Enter);
     assert!(matches!(commands.try_recv(), Ok(UpdateCommand::Start)));
+
+    let mut activate = |phase| {
+        publish(HostEvent::Update(UpdateSnapshot {
+            revision: rt.state.update.revision + 1,
+            current_version: Some("1".into()),
+            phase,
+        }));
+        rt.frame(0.);
+        key(&mut rt, Key::Enter);
+        commands.try_recv().ok()
+    };
+    assert!(matches!(
+        activate(UpdatePhase::Downloading {
+            version: "2".into(),
+            percent: Some(50),
+        }),
+        Some(UpdateCommand::Cancel)
+    ));
+    assert!(matches!(
+        activate(UpdatePhase::Failed {
+            version: Some("2".into()),
+            message: "Download failed",
+        }),
+        Some(UpdateCommand::Start)
+    ));
+    assert!(matches!(
+        activate(UpdatePhase::PermissionRequired {
+            version: "2".into(),
+            can_open_settings: true,
+        }),
+        Some(UpdateCommand::Finish)
+    ));
+    assert!(matches!(
+        activate(UpdatePhase::ReadyToInstall {
+            version: "2".into()
+        }),
+        Some(UpdateCommand::Finish)
+    ));
+    assert!(
+        activate(UpdatePhase::Installing {
+            version: "2".into()
+        })
+        .is_none()
+    );
+    assert!(matches!(
+        activate(UpdatePhase::UpToDate),
+        Some(UpdateCommand::Check { manual: true })
+    ));
     key(&mut rt, Key::Text("g".into()));
     assert!(rt.state.source.sheet.is_none());
     key(&mut rt, Key::Escape);
@@ -1232,4 +1568,115 @@ fn pocket_drag_scrolls_without_tuning_and_appearance_survives_resize() {
     );
     key(&mut rt, Key::Escape);
     assert!(rt.state.source.sheet.is_none());
+}
+
+#[test]
+fn television_relaunch_uses_the_new_activity_and_keeps_tv_geometry() {
+    let (first, _directory) = seeded(None);
+    let catalog = Arc::clone(&first.catalog);
+    drop(first);
+    for id in 2..=4 {
+        catalog.host_destroyed(id - 1, true);
+        catalog.set_active(id, true);
+        let mut guide =
+            Guide::for_host(Arc::clone(&catalog), None, SIZE, id, FormFactor::Television);
+        guide.prepare_snapshot().unwrap();
+        let mut rt = guide.app().headless_runtime((960., 540.), Env::default());
+        rt.frame(0.);
+        rt.settle_all();
+        assert_eq!(rt.state.layout.profile, Profile::Tv);
+        assert!(rt.state.layout.focus_visible);
+        let focus = rt.state.screen.focus();
+        key(&mut rt, Key::Right);
+        assert_ne!(rt.state.screen.focus(), focus);
+        key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.playback.tune_revision, 1);
+        assert_eq!(catalog.diagnostics().1, 1);
+    }
+}
+
+#[test]
+fn handheld_keyboard_keeps_secure_fields_in_the_visible_window() {
+    fn keyboard(rt: &mut Runtime<Guide>, height: f32, ime: f32) {
+        assert!(rt.state.source.editor.is_some(), "before IME");
+        rt.set_keyboard_inset(ime);
+        rt.frame(0.);
+        rt.settle_all();
+        assert!(rt.state.source.editor.is_some(), "after IME");
+        let (_, y) = rt.find("source-editor").unwrap();
+        assert!((24. ..height - ime).contains(&y), "editor at {y}");
+        assert!(rt.state.source.editor.as_ref().unwrap().1.is_secure());
+    }
+    let (mut setup, _setup_dir) = fresh();
+    setup.state.form = FormFactor::Handheld;
+    setup.set_safe_area([24., 0., 20., 0.]);
+    resize(&mut setup, (915., 412.));
+    click_target(&mut setup, "setup-Field");
+    keyboard(&mut setup, 412., 235.);
+    let (mut rt, _dir) = player::phone();
+    rt.update(|s, _| s.open_sources());
+    rt.frame(0.);
+    rt.settle_all();
+    rt.update(|s, tx| {
+        s.source.sheet.as_mut().unwrap().focus = source_flow::SourceFocus::M3u;
+        s.source_edit(sparrow_tv_guide::setup::SetupField::M3u, tx);
+    });
+    rt.frame(0.);
+    keyboard(&mut rt, 915., 350.);
+}
+
+fn television() -> (Runtime<Guide>, tempfile::TempDir) {
+    let (first, dir) = seeded(None);
+    let catalog = Arc::clone(&first.catalog);
+    drop(first);
+    let mut guide = Guide::for_host(catalog, None, SIZE, HOST, FormFactor::Television);
+    guide.prepare_snapshot().unwrap();
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.frame(0.);
+    rt.settle_all();
+    (rt, dir)
+}
+
+#[test]
+fn television_held_center_does_not_submit_and_back_blurs_before_closing_search() {
+    use sparrow_tv_guide::search::SearchView;
+    let (mut rt, _dir) = television();
+    let catalog = Arc::clone(&rt.state.catalog);
+    for k in [Key::Up, Key::Up, Key::Enter] {
+        key(&mut rt, k);
+    }
+    rt.frame(0.);
+    rt.repeat_key(KeyEvent::from(Key::Enter));
+    rt.frame(0.);
+    assert!(catalog.guide_diagnostics().1.editor_open);
+    rt.ime(rune::Ime::Commit("fixture".into()));
+    rt.frame(0.);
+    key(&mut rt, Key::Escape);
+    rt.frame(0.);
+    assert!(!catalog.guide_diagnostics().1.editor_open);
+    assert_ne!(catalog.guide_diagnostics().1.search, SearchView::Closed);
+    key(&mut rt, Key::Escape);
+    rt.frame(0.);
+    assert_eq!(catalog.guide_diagnostics().1.search, SearchView::Closed);
+    assert_eq!(catalog.guide_diagnostics().0.focus, "Search");
+    key(&mut rt, Key::Escape);
+    assert_eq!(catalog.guide_diagnostics().0.focus, "Channel");
+}
+
+#[test]
+fn television_setup_keeps_the_secure_field_above_the_keyboard_and_commits_next() {
+    let (mut rt, _dir) = fresh();
+    rt.state.form = FormFactor::Television;
+    resize(&mut rt, (960., 540.));
+    key(&mut rt, Key::Enter);
+    rt.set_keyboard_inset(390.);
+    rt.frame(0.);
+    rt.settle_all();
+    let (_, y) = rt.find("source-editor").unwrap();
+    assert!(y > 0. && y < 150.);
+    key(&mut rt, Key::Text("private".into()));
+    key(&mut rt, Key::Tab);
+    assert!(rt.state.source.editor.is_none());
+    assert!(rt.state.source.draft().has_m3u);
+    assert!(!rt.accessibility_json().to_string().contains("private"));
 }

@@ -52,8 +52,48 @@ impl Guide {
         self.search_action(SearchFocus::Field, tx);
     }
 
+    /// Android keyboards compose every word, so the text typed so far includes it.
+    fn typed(&self, edit: &TextEdit) -> String {
+        let mut text = edit.text.clone();
+        if self.form != sparrow_guide_session::FormFactor::Desktop
+            && let Some((word, _)) = edit.preedit()
+        {
+            let (start, end) = (edit.anchor.min(edit.focus), edit.anchor.max(edit.focus));
+            text.replace_range(start..end, word);
+        }
+        text
+    }
+
+    /// Rune reports committed text only, not a word being composed or deleted while composing.
+    pub(super) fn poll_composition(&mut self, tx: &mut Tx) {
+        if !tx.text_focused() {
+            return;
+        }
+        if self.search.flow.state().view() != SearchView::Closed
+            && self.typed(&self.search.editor) != self.search.flow.term()
+        {
+            self.search_changed(tx);
+        }
+        let filter = self.typed(&self.band.filter);
+        if self
+            .screen
+            .group_chooser()
+            .is_some_and(|c| c.filter() != filter)
+        {
+            self.filter_changed(tx);
+        }
+    }
+
+    pub(crate) fn filter_changed(&mut self, tx: &mut Tx) {
+        let filter = self.typed(&self.band.filter);
+        self.choose(
+            sparrow_tv_guide::group_chooser::GroupChooserIntent::Filter(filter),
+            tx,
+        );
+    }
+
     pub(crate) fn search_changed(&mut self, tx: &mut Tx) {
-        let timer = self.search.flow.edit(self.search.editor.text.to_string());
+        let timer = self.search.flow.edit(self.typed(&self.search.editor));
         self.search.schedule(timer, tx.clock());
         tx.scroll_to_instant("search-desk-list", 0., 0.);
         tx.scroll_to_instant("search-results", 0., 0.);
@@ -133,6 +173,7 @@ impl Guide {
             SearchEffect::Tune(tune) => {
                 if Some(tune.generation) == self.screen.generation() {
                     self.tune_channel(tune.channel, false);
+                    self.show_watch();
                 }
             }
             other => self.search_effect(other, tx.clock()),

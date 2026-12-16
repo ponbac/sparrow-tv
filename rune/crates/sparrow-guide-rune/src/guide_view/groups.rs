@@ -22,6 +22,7 @@ fn button(rect: El, focus: Focus, selected: bool, base: u32) -> El {
 
 fn filter(s: &Guide, l: Layout) -> El {
     l.text_field(&s.band.filter, "Find a group", 21., 28.)
+        .input_mode(rune::InputMode::Search)
         .key("group-filter")
         .grow(1.)
         .shrink()
@@ -31,9 +32,7 @@ fn filter(s: &Guide, l: Layout) -> El {
                 s.choose(Intent::Activate(Focus::Filter), tx);
             }
         })
-        .on_input_change(|s: &mut Guide, tx| {
-            s.choose(Intent::Filter(s.band.filter.text.clone()), tx);
-        })
+        .on_input_change(Guide::filter_changed)
         .on_key_preview(|s: &mut Guide, event, tx| match event.key {
             Key::Enter | Key::Escape if !tx.key_repeat() => {
                 tx.blur();

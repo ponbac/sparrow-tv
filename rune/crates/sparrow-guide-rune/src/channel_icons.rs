@@ -59,9 +59,9 @@ pub(crate) struct ChannelIcons {
 }
 
 impl ChannelIcons {
-    pub fn new() -> Self {
+    pub fn new(form: FormFactor) -> Self {
         Self {
-            cache: IconCache::with_limits(channel_icons::limits(FormFactor::Desktop).0),
+            cache: IconCache::with_limits(channel_icons::limits(form).0),
             requests: HashMap::new(),
         }
     }

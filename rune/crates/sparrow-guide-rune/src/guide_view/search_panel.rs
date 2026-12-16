@@ -254,6 +254,7 @@ fn field(s: &Guide, l: Layout, rect: El, width: f32, desk: bool) -> El {
         )
         .child(
             l.text_field(&s.search.editor, label, if desk { 21. } else { 20. }, 28.)
+                .input_mode(rune::InputMode::Search)
                 .key("search-input")
                 .absolute(l.px(INLINE_TEXT_LEFT), l.px((height - 28.) / 2.))
                 .w(l.px(

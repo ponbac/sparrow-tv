@@ -1,5 +1,5 @@
 use super::DiagnosticCopy;
-use super::{AbortOnDrop, Deadline, Guide, HOST, Message, PlayingMarker, due};
+use super::{AbortOnDrop, Deadline, Guide, Message, PlayingMarker, due};
 use chrono::{DateTime, Utc};
 use rune::{Key, KeyEvent, Pixels, Tx};
 use sparrow_core::{
@@ -11,7 +11,10 @@ use sparrow_guide_session::playback::{
 };
 use sparrow_installed_playback::{
     AudioTrack,
-    tv::{TvPlaybackCommand as Command, TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget},
+    tv::{
+        TvPlaybackCommand as Command, TvPlaybackPhase, TvPlaybackSnapshot, TvRecoveryFrame,
+        TvTuneTarget,
+    },
 };
 use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
 use std::{collections::VecDeque, sync::Arc};
@@ -20,12 +23,18 @@ pub(crate) use tuning::{Tune, Zap};
 
 #[derive(Default)]
 pub(crate) struct PlaybackUi {
+    pub enter_pip: Option<Box<dyn Fn()>>,
     pub ambient: crate::guide_view::ambient::Ambient,
     pub state: TvPlaybackSnapshot,
     subject: Option<PlaybackSubject>,
     subject_task: Option<AbortOnDrop>,
     subject_revision: u64,
     pub recovery: Option<Pixels>,
+    // Media3 moves its SurfaceView directly to the destination. Keep the last
+    // clean frame in Rune while the picture bounds animate there.
+    clean_frame: Option<Arc<TvRecoveryFrame>>,
+    pub flight: Deadline<Pixels>,
+    placed: Option<bool>,
     pub(super) tune_revision: u64,
     zap_keys: VecDeque<ChannelDirection>,
     zap_target: Option<TvTuneTarget>,
@@ -51,6 +60,7 @@ pub(crate) struct SubjectResult {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Control {
+    PictureInPicture,
     Transport,
     Restart,
     More,
@@ -74,7 +84,7 @@ pub(crate) struct PlaybackSubject {
     id: ChannelId,
     pub title: String,
     pub family: ChannelFamily,
-    schedule: Option<Page<ProgrammeSummary>>,
+    pub schedule: Option<Page<ProgrammeSummary>>,
     pub reel: [Option<(u32, String)>; 2],
 }
 
@@ -221,6 +231,9 @@ impl PlaybackUi {
     pub fn more_actions(&self) -> Vec<Control> {
         let mut actions = vec![Control::Fullscreen];
         if matches!(self.stage(), Stage::Playing | Stage::Paused) {
+            if self.enter_pip.is_some() {
+                actions.push(Control::PictureInPicture);
+            }
             actions.push(Control::Mute);
             if self.selected_audio_track().is_some() {
                 actions.push(Control::AudioTrack);
@@ -275,24 +288,42 @@ impl PlaybackUi {
     }
     fn arm(&mut self, clock: f64) {
         self.cursor_idle = false;
-        self.idle = (self.fullscreen()
-            && self.stage() == Stage::Playing
-            && self.menu.is_none()
-            && self.control.is_none())
-        .then_some(((), clock + if self.dial { 2. } else { 4. }));
+        self.idle = (self.fullscreen() && self.stage() == Stage::Playing && self.menu.is_none())
+            .then_some(((), clock + if self.dial { 2. } else { 4. }));
     }
-    pub(super) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        if due(&mut self.idle, clock, tx).is_none() {
-            return false;
+    pub(super) fn poll(&mut self, clock: f64, tx: &mut Tx, tv: bool) -> bool {
+        let landed = if let Some((_, end)) = &self.flight {
+            let release = if self.placed == Some(self.fullscreen()) {
+                *end
+            } else {
+                *end + 1.
+            };
+            if clock >= release {
+                self.flight = None;
+                true
+            } else {
+                tx.wake_at(release);
+                false
+            }
+        } else {
+            false
+        };
+        if !tv && self.control.is_some() {
+            self.idle = None;
+            return landed;
         }
-        if !self.dial && self.visible && tx.is_hovered("player-island") {
+        if due(&mut self.idle, clock, tx).is_none() {
+            return landed;
+        }
+        if !tv && !self.dial && self.visible && tx.is_hovered("player-island") {
             self.arm(clock);
             due(&mut self.idle, clock, tx);
-            return false;
+            return landed;
         }
+        self.control = None;
         self.cursor_idle = true;
         self.dial = false;
-        std::mem::take(&mut self.visible)
+        std::mem::take(&mut self.visible) || landed
     }
     pub fn pointer_move(&mut self, point: [f32; 2], clock: f64) {
         if self
@@ -305,6 +336,17 @@ impl PlaybackUi {
             self.arm(clock);
         }
     }
+    pub(crate) fn tap_picture(&mut self, clock: f64) {
+        if !self.dial && self.visible && self.menu.is_none() && self.stage() == Stage::Playing {
+            self.visible = false;
+            self.control = None;
+            self.idle = None;
+        } else {
+            self.menu = None;
+            self.reveal(clock);
+        }
+    }
+
     pub fn reveal(&mut self, clock: f64) {
         self.visible = true;
         self.dial = false;
@@ -318,7 +360,35 @@ impl PlaybackUi {
     }
 }
 
+fn still_pixels(frame: &TvRecoveryFrame) -> Pixels {
+    let mut pixels = frame.bgra.clone();
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Pixels::from_rgba(frame.width, frame.height, pixels)
+}
+
 impl Guide {
+    pub fn picture_placed(&mut self, fullscreen: bool) {
+        self.playback.placed = Some(fullscreen);
+    }
+
+    pub fn picture_sample(&mut self, frame: Arc<TvRecoveryFrame>) {
+        if self.activation.is_none()
+            || self.playback.state.pending_zap.is_some()
+            || self.playback.state.selected.is_none()
+            || !(1..=640).contains(&frame.width)
+            || !(1..=360).contains(&frame.height)
+            || frame.bgra.len() != (frame.width * frame.height * 4) as usize
+        {
+            return;
+        }
+        if !self.fullscreen() && self.ambient_light() {
+            self.playback.ambient.sample_frame(&frame);
+        }
+        self.playback.clean_frame = Some(frame);
+    }
+
     pub fn with_ambient(mut self, ambient: crate::guide_view::ambient::Ambient) -> Self {
         self.playback.ambient = ambient;
         self
@@ -334,7 +404,8 @@ impl Guide {
             self.playback.reveal(clock);
         }
     }
-    pub(crate) fn toggle_fullscreen(&self) -> bool {
+    pub(crate) fn toggle_fullscreen(&mut self) -> bool {
+        self.pocket.turned = false;
         self.playback.state.selected.is_some()
             && self.send_playback(if self.fullscreen() {
                 Command::ExitFullscreen
@@ -380,7 +451,7 @@ impl Guide {
             let l = self.layout;
             let physical = |v| (l.px(v) * scale).round() as i32;
             host.set_picture_bounds(
-                HOST,
+                self.host_id,
                 Some(l.m.dock.map(physical)),
                 Some([0, 0, physical(l.width), physical(l.height)]),
             );
@@ -433,6 +504,13 @@ impl Guide {
             || (audio && (p.menu.is_some() || self.layout.compact_pocket()));
         let subject_changed = p.shown().map(|t| &t.channel) != shown(&snapshot).map(|t| &t.channel);
         let reset = old.zap_revision != snapshot.zap_revision;
+        if old.selected != snapshot.selected
+            || snapshot.pending_zap.is_some()
+            || snapshot.recovery_frame.is_some()
+        {
+            p.clean_frame = None;
+            p.flight = None;
+        }
         p.state = snapshot;
         if reset {
             p.reset_zap();
@@ -441,16 +519,16 @@ impl Guide {
             return false;
         }
         if image {
-            p.recovery = p.state.recovery_frame.as_ref().map(|frame| {
-                let mut pixels = frame.bgra.clone();
-                for px in pixels.as_chunks_mut::<4>().0 {
-                    px.swap(0, 2);
-                }
-                Pixels::from_rgba(frame.width, frame.height, pixels)
-            });
+            p.recovery = p.state.recovery_frame.as_deref().map(still_pixels);
         }
         self.marker = PlayingMarker::new(p);
         let full = p.fullscreen();
+        if was_full != full
+            && let Some(frame) = &p.clean_frame
+        {
+            let duration = if full { 0.36 } else { 0.30 };
+            p.flight = Some((still_pixels(frame), clock + duration));
+        }
         if changed || was_full != full {
             p.copy = DiagnosticCopy::Ready;
         }
@@ -643,9 +721,12 @@ impl Guide {
         self.layout.focus_visible = true;
         if key == &Key::Escape {
             let Some(menu) = p.menu.take() else {
-                return self.toggle_fullscreen();
+                return self.toggle_fullscreen()
+                    || self.form == sparrow_guide_session::FormFactor::Television;
             };
-            if menu.control() != Control::More {
+            if (p.fullscreen() || self.form != sparrow_guide_session::FormFactor::Handheld)
+                && menu.control() != Control::More
+            {
                 p.menu = Some(PlayerMenu::More(menu.control()));
             }
         } else if let Some(menu) = p.menu {
@@ -745,6 +826,12 @@ impl Guide {
     pub(crate) fn activate_player(&mut self, c: Control, tx: &mut Tx) {
         let p = &mut self.playback;
         match c {
+            Control::PictureInPicture => {
+                p.menu = None;
+                if let Some(enter) = &p.enter_pip {
+                    enter();
+                }
+            }
             Control::Transport => {
                 self.toggle_pause();
             }
