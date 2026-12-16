@@ -7,7 +7,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -27,7 +26,7 @@ internal class PictureInPicturePlayback(
   private val activity: ShieldActivity,
   private val nativePlayback: NativePlaybackController,
 ) {
-  val supported = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+  private val supported = activity.supportsPictureInPicture()
 
   enum class Playback { NONE, PLAYING, PAUSED }
 
@@ -73,7 +72,7 @@ internal class PictureInPicturePlayback(
     updateParams()
   }
 
-  fun canEnter(): Boolean = supported && playback != Playback.NONE
+  private fun canEnter(): Boolean = supported && playback != Playback.NONE
 
   fun enter(): Boolean = canEnter() && !activity.isInPictureInPictureMode && enterNow()
 

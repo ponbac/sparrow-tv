@@ -81,10 +81,6 @@ class ShieldPlayback(
     controller.stopAll()
   }
 
-  fun supportsPictureInPicture(): Boolean = pictureInPicture?.supported == true
-
-  fun canEnterPictureInPicture(): Boolean = pictureInPicture?.canEnter() == true
-
   fun enterPictureInPicture(): Boolean = pictureInPicture?.enter() == true
 
   fun enterPictureInPictureOnBack(): Boolean = pictureInPicture?.enterOnBack() == true
@@ -94,11 +90,10 @@ class ShieldPlayback(
   }
 
   fun onPictureInPictureModeChanged(active: Boolean) {
-    // GPUI stops drawing while paused. Keep its last frame out of PiP.
+    // The Guide surface must not cover the picture while the Activity is paused.
     guide.visibility = if (active) View.INVISIBLE else View.VISIBLE
     controller.setPictureInPicture(active, retainPicture = retained != null)
-    // PiP raised the player over its cover. Restore the Guide before an
-    // editor can be attached, even if playback ended while in PiP.
+    // Restore the Guide even if playback ended in PiP.
     if (!active) guide.bringToFront()
   }
 

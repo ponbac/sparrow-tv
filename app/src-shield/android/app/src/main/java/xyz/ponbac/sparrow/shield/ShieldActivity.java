@@ -64,7 +64,8 @@ public final class ShieldActivity extends Activity {
                 versionName,
                 releaseBuild);
 
-        nativeRegisterHost(hostId, isTelevision);
+        nativeRegisterHost(hostId, isTelevision,
+                !isTelevision && supportsPictureInPicture());
         guide = new RuneView(this, "sparrow_shield");
         guide.setZOrderMediaOverlay(true);
         root.addView(guide, new FrameLayout.LayoutParams(
@@ -77,7 +78,7 @@ public final class ShieldActivity extends Activity {
         }
         guide.requestFocus();
         if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::finish);
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::onBackPressed);
         }
     }
 
@@ -147,15 +148,30 @@ public final class ShieldActivity extends Activity {
 
     void sendPictureInPictureKey(int code) {
         if (started && isInPictureInPictureMode()) {
-            guide.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
-            guide.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+            nativePictureTransport(hostId, code == KeyEvent.KEYCODE_MEDIA_PLAY);
         }
     }
 
     @Override
     public void onBackPressed() {
-        finish();
+        if (!guide.handleBack() && !playback.enterPictureInPictureOnBack()) {
+            finish();
+        }
     }
+
+    public void setImmersive(long id, boolean immersive) {
+        postForHost(id, () -> handheld.setImmersive(immersive));
+    }
+
+    boolean supportsPictureInPicture() {
+        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    public void showPictureInPicture(long id) {
+        postForHost(id, playback::enterPictureInPicture);
+    }
+
+    private native void nativePictureTransport(long id, boolean play);
 
     public boolean canRequestPackageInstalls() {
         return AppUpdater.canRequestPackageInstalls(getApplicationContext());
@@ -240,7 +256,7 @@ public final class ShieldActivity extends Activity {
             String cacheDir,
             String versionName,
             boolean releaseBuild);
-    private native void nativeRegisterHost(long id, boolean television);
+    private native void nativeRegisterHost(long id, boolean television, boolean supportsPip);
     private native void nativeUpdateActivityResumed(long id, boolean canInstall);
     private native void nativeUpdateActivityPaused(long id);
     private static native boolean nativeRegisterInstallSession(int sessionId);

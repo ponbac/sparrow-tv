@@ -258,3 +258,27 @@ pub(super) fn abandon_update_session(session_id: i32) {
     })
     .ok();
 }
+
+pub(super) fn set_immersive(id: u64, active: bool) {
+    call(id, |env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("setImmersive"),
+            jni_sig!("(JZ)V"),
+            &[JValue::Long(id as i64), JValue::Bool(active)],
+        )?;
+        Ok(())
+    });
+}
+
+pub(super) fn enter_picture_in_picture(id: u64) {
+    call(id, |env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("showPictureInPicture"),
+            jni_sig!("(J)V"),
+            &[JValue::Long(id as i64)],
+        )?;
+        Ok(())
+    });
+}

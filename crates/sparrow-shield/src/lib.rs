@@ -29,7 +29,7 @@ use sparrow_guide_session::{FormFactor, UpdateSnapshot, catalog::Catalog};
 use std::sync::atomic::{AtomicU64, Ordering};
 // Rune calls open_guide synchronously from the RuneView constructor on the UI thread.
 thread_local! {
-    static NEXT_HOST: std::cell::Cell<Option<(u64, FormFactor)>> = const { std::cell::Cell::new(None) };
+    static NEXT_HOST: std::cell::Cell<Option<(u64, FormFactor, bool)>> = const { std::cell::Cell::new(None) };
 }
 type Events = Box<dyn Fn(HostEvent) + Send>;
 static EVENTS: Mutex<Option<(u64, Events)>> = Mutex::new(None);
@@ -42,7 +42,7 @@ fn broadcast_update(snapshot: UpdateSnapshot) {
 }
 
 fn open_guide() {
-    let Some((id, form)) = NEXT_HOST.take() else {
+    let Some((id, form, supports_pip)) = NEXT_HOST.take() else {
         return;
     };
     let mut guide = Guide::for_host(
@@ -52,6 +52,12 @@ fn open_guide() {
         id,
         form,
     );
+    if form == FormFactor::Handheld {
+        guide.on_immersive(move |active| activity::set_immersive(id, active));
+        if supports_pip {
+            guide.on_picture_in_picture(move || activity::enter_picture_in_picture(id));
+        }
+    }
     guide.on_install_prompt(move |eligible| updater::set_prompt_eligible(id, eligible));
     let send = guide.attach_host(updater::snapshot(), move |command| match command {
         UpdateCommand::Check { manual } => updater::check_for_update(manual),
@@ -253,6 +259,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeRegis
     owner: JObject<'local>,
     id: i64,
     television: jboolean,
+    supports_pip: jboolean,
 ) {
     env.with_env_no_catch(|env| {
         activity::register(env, id as u64, &owner)?;
@@ -261,7 +268,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeRegis
         } else {
             FormFactor::Handheld
         };
-        NEXT_HOST.set(Some((id as u64, form)));
+        NEXT_HOST.set(Some((id as u64, form, supports_pip)));
         Ok::<_, Error>(())
     })
     .resolve::<LogErrorAndDefault>();
@@ -516,5 +523,30 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_FixtureReceiver_nativeComm
     {
         let _ = command;
         false
+    }
+}
+
+// PiP actions arrive while RuneView is paused and its surface may be detached.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativePictureTransport(
+    _: EnvUnowned,
+    _: JObject,
+    id: i64,
+    play: jboolean,
+) {
+    use sparrow_installed_playback::tv::TvPlaybackCommand;
+    if EVENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|(host, _)| *host == id as u64)
+        && let Some(runner) = CATALOG.runner()
+    {
+        let command = if play {
+            TvPlaybackCommand::Resume
+        } else {
+            TvPlaybackCommand::Pause
+        };
+        let _ = runner.commands().try_send(command);
     }
 }
