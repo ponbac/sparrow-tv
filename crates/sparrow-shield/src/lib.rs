@@ -568,6 +568,6 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativePictu
         } else {
             TvPlaybackCommand::Pause
         };
-        let _ = runner.commands().try_send(command);
+        runner.commands().try_send(command).ok();
     }
 }

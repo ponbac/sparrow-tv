@@ -11,7 +11,6 @@ import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Rational
-import android.view.KeyEvent
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import xyz.ponbac.sparrow.NativePlaybackController
@@ -43,8 +42,8 @@ internal class PictureInPicturePlayback(
   private val receiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       when (intent.action) {
-        ACTION_PLAY -> activity.sendPictureInPictureKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-        ACTION_PAUSE -> activity.sendPictureInPictureKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        ACTION_PLAY -> activity.sendPictureInPictureTransport(true)
+        ACTION_PAUSE -> activity.sendPictureInPictureTransport(false)
       }
     }
   }

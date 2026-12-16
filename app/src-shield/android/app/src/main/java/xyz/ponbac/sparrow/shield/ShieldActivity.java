@@ -81,8 +81,7 @@ public final class ShieldActivity extends Activity {
                 versionName,
                 releaseBuild);
 
-        nativeRegisterHost(hostId, isTelevision,
-                !isTelevision && supportsPictureInPicture());
+        nativeRegisterHost(hostId, isTelevision, supportsPictureInPicture());
         guide = new RuneView(this, "sparrow_shield");
         guide.setZOrderMediaOverlay(true);
         root.addView(guide, new FrameLayout.LayoutParams(
@@ -101,7 +100,7 @@ public final class ShieldActivity extends Activity {
                 root.setOnApplyWindowInsetsListener((view, insets) -> {
                     boolean visible = insets.isVisible(WindowInsets.Type.ime());
                     // The IME takes Back through its own callback here, so no key event arrives.
-                    if (imeVisible && !visible && guide.onCheckIsTextEditor()) {
+                    if (imeVisible && !visible && hasWindowFocus() && guide.onCheckIsTextEditor()) {
                         guideBack();
                     }
                     imeVisible = visible;
@@ -183,9 +182,9 @@ public final class ShieldActivity extends Activity {
     }
 
 
-    void sendPictureInPictureKey(int code) {
+    void sendPictureInPictureTransport(boolean play) {
         if (started && isInPictureInPictureMode()) {
-            nativePictureTransport(hostId, code == KeyEvent.KEYCODE_MEDIA_PLAY);
+            nativePictureTransport(hostId, play);
         }
     }
 
