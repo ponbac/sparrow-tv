@@ -284,6 +284,10 @@ mod player {
             Some(Command::Fullscreen)
         ));
         assert!(rt.state.turn_command(side, 135.).is_none());
+        state.phase = Phase::Paused(TvPauseCause::User);
+        publish(&mut rt, &state);
+        assert!(rt.state.turn_command(side, 412.).is_none());
+        state.phase = Phase::Playing;
         state.controls.fullscreen = true;
         publish(&mut rt, &state);
         assert!(rt.state.turn_command(side, 412.).is_none());
@@ -320,6 +324,11 @@ mod player {
         rt.settle_all();
         assert!(rt.find("board").is_some());
         assert_ne!(rt.state.layout.m.dock, layout.m.dock);
+        click(&mut rt, "player-dock");
+        rt.settle_all();
+        assert!(rt.find("watch").is_some());
+        key(&mut rt, Key::Escape);
+        rt.settle_all();
         click(&mut rt, "player-info");
         rt.settle_all();
         assert!(rt.find("watch").is_some());
@@ -688,6 +697,35 @@ mod timeline {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.);
+    }
+
+    #[test]
+    fn tablet_touch_pans_or_scrolls_without_tuning_and_split_view_restores_now() {
+        use rune::TouchPhase::{Ended, Moved, Started};
+        let (mut rt, _dir) = timeline();
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (1280., 800.));
+        let before = start(&rt);
+        let (x, y) = rt.find("programme-0-1").unwrap();
+        rt.touch(1, Started, x, y, 0.);
+        rt.touch(1, Moved, x - 40., y, 0.02);
+        rt.touch(1, Moved, x - 80., y, 0.04);
+        rt.touch(1, Ended, x - 80., y, 0.06);
+        rt.frame(0.);
+        assert!(start(&rt) > before);
+        assert_eq!(rt.state.screen.scroll_offset(), 0.);
+        rt.settle_all();
+        let (x, y) = rt.find("timeline-channel-3").unwrap();
+        rt.touch(2, Started, x, y, 1.);
+        rt.touch(2, Moved, x, y - 40., 1.02);
+        rt.touch(2, Moved, x, y - 80., 1.04);
+        rt.touch(2, Ended, x, y - 80., 1.25);
+        rt.frame(0.);
+        assert!(rt.state.screen.scroll_offset() > 0.);
+        assert_eq!(rt.state.playback.tune_revision, 0);
+        resize(&mut rt, (480., 800.));
+        assert!(rt.state.screen.timeline().is_none());
+        assert!(rt.find("time-chip").is_some());
     }
 
     #[test]

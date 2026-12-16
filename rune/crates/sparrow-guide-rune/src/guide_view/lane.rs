@@ -112,8 +112,12 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         .clip_soft(0.)
         .gap(l.px(4.))
         .claims_drag_axis(true)
-        .on_drag(|_: &mut Guide, d, tx| {
-            if d.phase == Phase::Up && d.touch() && !d.cancelled() {
+        .on_drag(|s: &mut Guide, d, tx| {
+            if s.form == sparrow_guide_session::FormFactor::Handheld
+                && d.phase == Phase::Up
+                && d.touch()
+                && !d.cancelled()
+            {
                 tx.fling("lane", [d.velocity()[0], 0.]);
             }
             let x = d.window_point()[0];
