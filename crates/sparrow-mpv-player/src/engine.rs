@@ -329,7 +329,7 @@ impl Renderer {
         })?;
         let native_render_time = started.elapsed();
         bgra.resize(row_bytes * height, 0);
-        // The SW API's fourth byte is unspecified. GPUI's BGRA expects opacity.
+        // The SW API's fourth byte is unspecified. The output must be opaque.
         for (source, output) in target
             .chunks_exact(stride)
             .zip(bgra.chunks_exact_mut(row_bytes))

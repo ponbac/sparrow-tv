@@ -14,7 +14,6 @@ mod diagnostics;
 mod source_diagnostics;
 pub use diagnostics::{GuideDiagnostics, WorkflowDiagnostics, control_name, step_name};
 pub use source_diagnostics::safe_source_diagnostics;
-use std::time::Duration;
 /// The kind of device a Guide window runs on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormFactor {
@@ -171,10 +170,6 @@ pub struct Insets {
 /// Playback integration shared by the catalog worker and guide windows.
 pub trait PlaybackHost: Send + Sync {
     fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner>;
-    /// Opaque renderers must leave the controls clear of the native picture.
-    fn picture_above_guide(&self) -> bool {
-        false
-    }
     fn host_active(&self, _id: u64, _active: bool) {}
     fn host_destroyed(&self, _id: u64) {}
     fn set_picture_bounds(
@@ -183,15 +178,5 @@ pub trait PlaybackHost: Send + Sync {
         _docked: Option<[i32; 4]>,
         _fullscreen: Option<[i32; 4]>,
     ) {
-    }
-    fn set_ambient_sampling(&self, _id: u64, _epoch: u64) {}
-    /// Asks a native-surface host for a still of the current picture, so a
-    /// flight can move the still instead. The box under a live `SurfaceView`
-    /// never animates: GPUI cannot move it in step with its own frames.
-    fn capture_flight_still(&self, _id: u64, _request: u64, _size: [u32; 2]) -> bool {
-        false
-    }
-    fn picture_reveal_duration(&self) -> Duration {
-        Duration::ZERO
     }
 }

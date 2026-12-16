@@ -5,7 +5,7 @@ use sparrow_installed_playback::{
     tv::{TvPresentationKey, TvRecoveryFrame},
 };
 
-/// A GPUI-ready, tightly packed opaque BGRA frame. Keep one reference while
+/// A tightly packed opaque BGRA frame. Keep one reference while
 /// painting and let go of superseded frames so the render worker can reuse them.
 pub struct VideoFrame {
     pub key: TvPresentationKey,
@@ -17,7 +17,7 @@ pub struct VideoFrame {
     pub ambient: [u32; 3],
     /// Time in libmpv's software renderer, or OpenGL render and readback.
     pub native_render_time: Duration,
-    /// Render and copy time, excluding queueing and GPUI texture upload.
+    /// Render and copy time, excluding queueing and texture upload.
     pub render_time: Duration,
 }
 

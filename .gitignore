@@ -1,5 +1,4 @@
 /target
-/rune/target/
 /node_modules/
 .env.local
 playlist.m3u

@@ -1,5 +1,4 @@
 [package]
-workspace = "../../rune"
 name = "sparrow-shield"
 version.workspace = true
 edition.workspace = true
@@ -23,7 +22,7 @@ sparrow-channel-icons = { path = "../sparrow-channel-icons" }
 sparrow-core = { path = "../sparrow-core" }
 sparrow-installed-catalog = { path = "../sparrow-installed-catalog" }
 sparrow-guide-session = { path = "../sparrow-guide-session" }
-sparrow-guide-rune = { path = "../../rune/crates/sparrow-guide-rune" }
+sparrow-guide-rune = { path = "../sparrow-guide-rune" }
 rune.workspace = true
 sparrow-installed-playback = { path = "../sparrow-installed-playback" }
 sparrow-source-http = { path = "../sparrow-source-http" }

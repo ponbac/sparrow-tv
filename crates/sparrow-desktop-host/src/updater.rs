@@ -1005,7 +1005,7 @@ fn open_verified_replacement(
 }
 
 /// Replaces the current process with the already-verified AppImage descriptor after
-/// GPUI, Agent Control, playback, and catalog shutdown have completed.
+/// the Guide, Agent Control, playback, and catalog shutdown have completed.
 pub fn exec_verified_relaunch(relaunch: VerifiedRelaunch) -> ! {
     mark_extra_fds_cloexec();
     let argv = build_relaunch_argv(

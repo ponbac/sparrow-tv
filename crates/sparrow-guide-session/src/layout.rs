@@ -49,7 +49,7 @@ pub enum Profile {
     Pocket(PocketClass, Pointer),
 }
 
-pub const CANVAS_WIDTH: f32 = 1920.;
+const CANVAS_WIDTH: f32 = 1920.;
 pub const GUTTER: f32 = 40.;
 pub const BAND_TOP: f32 = 27.;
 pub const TOOLBAR_HEIGHT: f32 = 58.;

@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1.18.0@sha256:dabfc0969b935b2080555ace70ee69a5261af8a8f1b4df97b9e7fbcf6722eddf
 
-FROM rust:1.98.0-bookworm@sha256:4e4a7e7939c17991ab35f2b8c2e67593980f771d28f6b1254b1850f860fd0c7f AS server-builder
+FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS server-builder
 WORKDIR /workspace
-ENV RUSTUP_TOOLCHAIN=1.98.0
+ENV RUSTUP_TOOLCHAIN=1.99.1
 
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY build.rs Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 RUN cargo build --release --locked -p sparrow-server --bin sparrow-server
 

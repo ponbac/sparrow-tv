@@ -69,9 +69,9 @@ Moving the highlight leaves the current stream alone. When you change channels r
 
 ## Build and explore
 
-The installed apps share a [Rust catalogue](crates/sparrow-core) and [Guide state](crates/sparrow-guide-session). Linux uses [Rune](rune/crates/sparrow-guide-rune) and [libmpv](crates/sparrow-mpv-player). Android uses [GPUI](crates/sparrow-guide-ui) and [Media3](app/android-playback). The repository also contains a [web client](app) and [server](crates/sparrow-server).
+The installed apps share a [Rust catalogue](crates/sparrow-core), [Guide state](crates/sparrow-guide-session) and [Rune Guide](crates/sparrow-guide-rune). Linux uses [libmpv](crates/sparrow-mpv-player). Android uses [Media3](app/android-playback). The repository also contains a [web client](app) and [server](crates/sparrow-server).
 
-For a local demo on Linux, use the [pinned tools](mise.toml), the [desktop Rust toolchain](rune/rust-toolchain.toml) and the [Linux build dependencies](.github/workflows/ci.yml). With Python 3 and FFmpeg installed, run these in separate terminals from the repository root.
+For a local demo on Linux, use the [pinned tools](mise.toml), the [Rust toolchain](rust-toolchain.toml) and the [Linux build dependencies](.github/workflows/ci.yml). With Python 3 and FFmpeg installed, run these in separate terminals from the repository root.
 
 ```sh
 python3 scripts/debug/shield-fixture.py
@@ -81,6 +81,6 @@ python3 scripts/debug/shield-fixture.py
 just run-desktop --fixture
 ```
 
-The demo uses a generated lineup and a temporary data directory. For live editing with the [pinned Rune CLI](rune/.rune-pin.json) and Dioxus CLI 0.7.10, run `just dev-desktop -- --fixture` instead.
+The demo uses a generated lineup and a temporary data directory. For live editing with the [pinned Rune CLI](.rune-pin.json) and Dioxus CLI 0.7.10, run `just dev-desktop -- --fixture` instead.
 
 For Android, follow the [TV emulator setup](app/src-shield/android/README.md) or the [phone setup](docs/debug/android-mobile-review.md). Run `just check` for the Rust and app checks.

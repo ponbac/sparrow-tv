@@ -99,7 +99,7 @@ development package, libmpv-dev on Debian and Ubuntu):
   just run-desktop &
   just agent ping
 For a release build, run \`just build-desktop\` and start
-rune/target/release/sparrow-desktop from the same shell.
+target/release/sparrow-desktop from the same shell.
 
 The app listens only when both variables are valid in its own environment.
 It prints "sparrow-agent-control: listening" or "sparrow-agent-control:

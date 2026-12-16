@@ -25,7 +25,6 @@ jobs:
         part:
           - lint
           - test
-          - rune
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
@@ -49,9 +48,6 @@ jobs:
         env:
           RUST_PART: ${{ matrix.part }}
         run: |
-          if [[ "$RUST_PART" == "rune" ]]; then
-            cd rune
-          fi
           channel="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$channel"
           components=()
@@ -67,7 +63,6 @@ jobs:
       - name: Restore Cargo dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: ${{ matrix.part == 'rune' && 'rune' || '.' }}
           key: ubuntu-22.04-${{ matrix.part }}
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -85,12 +80,7 @@ jobs:
             pkg-config
 
       - name: Run Rust ${{ matrix.part }} checks
-        if: matrix.part != 'rune'
         run: just check-rust-${{ matrix.part }}
-
-      - name: Check Rune desktop
-        if: matrix.part == 'rune'
-        run: just check-rune
 
   app:
     runs-on: ubuntu-22.04
@@ -132,14 +122,12 @@ jobs:
           cache: false
           install_args: bun just java
 
-      - name: Install pinned Rune toolchain
-        working-directory: rune
-        run: env -u RUSTUP_TOOLCHAIN rustup toolchain install --no-self-update
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Restore Android Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: rune -> ../target
           key: ubuntu-22.04-android-check
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/master' }}

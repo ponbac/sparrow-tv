@@ -10,7 +10,6 @@ INSTALLED = (
     "sparrow-desktop",
     "sparrow-desktop-host",
     "sparrow-guide-rune",
-    "sparrow-guide-ui",
     "sparrow-guide-session",
     "sparrow-installed-catalog",
     "sparrow-installed-playback",
@@ -51,7 +50,7 @@ def violations(workspace):
         if (
             name in workspace
             or name in {"axum", "reqwest", "tauri"}
-            or name.startswith(("gpui", "rune"))
+            or name.startswith("rune")
         ):
             yield diagnostic(
                 (core, name),
@@ -83,13 +82,12 @@ def violations(workspace):
             "sparrow-shield",
             "sparrow-mpv-player",
             "sparrow-updater",
-            "sparrow-guide-ui",
             "android-activity",
             "jni",
             "ndk",
             "raw-window-handle",
             "winit",
-        } or path[-1].startswith(("gpui", "libmpv", "mpv", "wayland-", "x11")):
+        } or path[-1].startswith(("libmpv", "mpv", "wayland-", "x11")):
             yield diagnostic(
                 path,
                 "The Rune Guide must run independently of the desktop and Android hosts.",
@@ -98,7 +96,7 @@ def violations(workspace):
 
     for guide in ("sparrow-tv-guide", "sparrow-guide-session"):
         for path in dependency_paths(workspace, guide, NORMAL_AND_BUILD):
-            if path[-1].startswith(("gpui", "rune")):
+            if path[-1].startswith("rune"):
                 yield diagnostic(
                     path,
                     "Guide state must be testable without a renderer.",
@@ -133,13 +131,11 @@ def self_test():
 def main():
     self_test()
     workspace = {}
-    for directory in (".", "rune"):
-        metadata = subprocess.check_output(
-            ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version", "1"],
-            cwd=directory,
-        )
-        for package in json.loads(metadata)["packages"]:
-            workspace[package["name"]] = package["dependencies"]
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version", "1"],
+    )
+    for package in json.loads(metadata)["packages"]:
+        workspace[package["name"]] = package["dependencies"]
     errors = list(violations(workspace))
     for error in errors:
         print(error, file=sys.stderr)

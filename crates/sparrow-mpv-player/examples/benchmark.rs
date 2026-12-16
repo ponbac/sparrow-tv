@@ -16,7 +16,7 @@
 //!
 //! CPU is process time over wall time. Native timings cover libmpv rendering
 //! and any EGL readback; packed timings add the copy into opaque BGRA. FPS
-//! counts new pictures. GPUI upload and composition are not measured here.
+//! counts new pictures. Texture upload and composition are not measured here.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {}

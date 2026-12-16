@@ -6,22 +6,22 @@ publish.workspace = true
 
 [dependencies]
 rune.workspace = true
-sparrow-installed-catalog = { path = "../../../crates/sparrow-installed-catalog" }
-sparrow-tv-guide = { path = "../../../crates/sparrow-tv-guide" }
-sparrow-guide-session = { path = "../../../crates/sparrow-guide-session" }
-sparrow-core = { path = "../../../crates/sparrow-core" }
-sparrow-channel-icons = { path = "../../../crates/sparrow-channel-icons" }
-sparrow-installed-playback = { path = "../../../crates/sparrow-installed-playback" }
+sparrow-installed-catalog = { path = "../sparrow-installed-catalog" }
+sparrow-tv-guide = { path = "../sparrow-tv-guide" }
+sparrow-guide-session = { path = "../sparrow-guide-session" }
+sparrow-core = { path = "../sparrow-core" }
+sparrow-channel-icons = { path = "../sparrow-channel-icons" }
+sparrow-installed-playback = { path = "../sparrow-installed-playback" }
 chrono = "0.4"
 tokio = { version = "1", features = ["sync", "rt"] }
 
 [dev-dependencies]
 tempfile = "3"
-sparrow-guide-session = { path = "../../../crates/sparrow-guide-session", features = ["fixture"] }
+sparrow-guide-session = { path = "../sparrow-guide-session", features = ["fixture"] }
 tokio = { version = "1", features = ["net","io-util"] }
 
 [lints]
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-sparrow-desktop-host = { path = "../../../crates/sparrow-desktop-host" }
+sparrow-desktop-host = { path = "../sparrow-desktop-host" }

@@ -641,9 +641,14 @@ async fn held_center_does_not_fullscreen_and_zap_commits_only_the_latest_target(
 
 #[tokio::test]
 async fn pause_and_host_suspension_reject_zaps_from_a_cancelled_sequence() {
+    let visibility = |started| Command::HostVisibility {
+        host: 1,
+        started,
+        applied: tokio::sync::oneshot::channel().0,
+    };
     for (cancel, resume) in [
         (Command::Pause, Command::Resume),
-        (Command::HostStopped(1), Command::HostStarted(1)),
+        (visibility(false), visibility(true)),
     ] {
         let (_, mut owner) = setup();
         visible(&mut owner, 1).await;
@@ -748,7 +753,12 @@ async fn finishing_an_activity_clears_the_retired_picture_and_stops_a_user_pause
     tune(&mut owner, target(1)).await;
     owner.command(Command::Pause).await;
     assert_eq!(owner.snapshot.phase, Phase::Paused(TvPauseCause::User));
-    owner.command(Command::HostFinished(1)).await;
+    owner
+        .command(Command::HostDestroyed {
+            host: 1,
+            finishing: true,
+        })
+        .await;
     assert_eq!(owner.snapshot.phase, Phase::Idle);
     assert!(owner.session.is_none());
     assert!(fixture.calls().ends_with(&[
@@ -1132,7 +1142,7 @@ async fn visible_host_handoffs_preserve_the_pending_recovery_deadline_and_budget
 
     visible(&mut owner, 2).await;
     owner.host_stopped(2, false, false).await.unwrap();
-    assert_eq!(owner.snapshot.visible_host, Some(1));
+    assert_eq!(owner.visible_host(), Some(1));
     assert_eq!(owner.retry_at, Some(original_deadline));
     assert_eq!(owner.snapshot.recovery_attempts, 1);
     owner

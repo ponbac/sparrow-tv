@@ -70,8 +70,6 @@ elif [[ "$mode" != check ]]; then
     trap 'rm -rf -- "$SPARROW_SHIELD_JNI_LIBS"' EXIT
 fi
 
-unset RUSTUP_TOOLCHAIN
-pushd rune >/dev/null
 for abi in "${abis[@]}"; do
     case "$abi" in
         arm64-v8a) target=aarch64-linux-android; clang_target=$target ;;
@@ -86,14 +84,13 @@ for abi in "${abis[@]}"; do
     build_args=(--locked --package sparrow-shield --target "$target" "${feature_args[@]}")
     if [[ "$mode" == check ]]; then
         cargo check "${build_args[@]}"
-        cargo clippy "${build_args[@]}" -- -D warnings -D clippy::debug_assert_with_mut_call
+        bash scripts/clippy-rune.sh "${build_args[@]}"
     else
         cargo build --release "${build_args[@]}"
         install -D -m 644 "$CARGO_TARGET_DIR/$target/release/libsparrow_shield.so" \
             "$SPARROW_SHIELD_JNI_LIBS/$abi/libsparrow_shield.so"
     fi
 done
-popd >/dev/null
 
 if [[ "$mode" == check ]]; then
     "${gradle[@]}" :app:testDebugUnitTest
