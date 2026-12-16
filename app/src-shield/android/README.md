@@ -1,7 +1,6 @@
 # Shield development APK
 
-The GPUI backend requires Android API 26 for `libnativewindow`. Verify
-launcher icons at launcher size with circle, rounded-square, and themed masks.
+Verify launcher icons at launcher size with circle, rounded-square, and themed masks.
 
 ## Android TV emulator
 
@@ -31,5 +30,5 @@ Check that Home and return reattach the picture and that Back followed by
 relaunch reopens the Guide while the catalog process survives. In non-fixture
 builds, check that dumps omit Source locations, Search terms, and Channel names.
 
-Guide rendering and GPUI layout live in [sparrow-guide-ui](../../../crates/sparrow-guide-ui).
+Guide rendering lives in [sparrow-guide-rune](../../../rune/crates/sparrow-guide-rune).
 The Android host and JNI bridge live in [sparrow-shield](../../../crates/sparrow-shield).

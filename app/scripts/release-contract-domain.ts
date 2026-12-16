@@ -30,7 +30,6 @@ export const ANDROID_TARGET_SDK = 36;
 export const ANDROID_ABIS = [
   "arm64-v8a",
   "armeabi-v7a",
-  "x86",
   "x86_64",
 ] as const;
 
@@ -208,7 +207,6 @@ const candidateManifestSchema = z
         abis: z.tuple([
           z.literal("arm64-v8a"),
           z.literal("armeabi-v7a"),
-          z.literal("x86"),
           z.literal("x86_64"),
         ]),
         certificateSha256: z

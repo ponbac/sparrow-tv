@@ -95,7 +95,6 @@ const toolchainSchema = z
         abis: z.tuple([
           z.literal("arm64-v8a"),
           z.literal("armeabi-v7a"),
-          z.literal("x86"),
           z.literal("x86_64"),
         ]),
       })
@@ -464,15 +463,14 @@ async function staticCheck(): Promise<void> {
   if (!/^channel = "\d+\.\d+\.\d+"$/mu.test(desktopToolchain)) {
     throw new ContractFailure("the desktop Rust toolchain must pin an exact version");
   }
-  const requiredRustFragments = [
-    'channel = "1.98.0"',
+  const androidTargets = [
     '"aarch64-linux-android"',
     '"armv7-linux-androideabi"',
-    '"i686-linux-android"',
     '"x86_64-linux-android"',
   ];
   if (
-    requiredRustFragments.some((fragment) => !rustToolchain.includes(fragment))
+    !rustToolchain.includes('channel = "1.98.0"') ||
+    androidTargets.some((target) => !desktopToolchain.includes(target))
   ) {
     throw new ContractFailure("the Rust release toolchain is not fully pinned");
   }

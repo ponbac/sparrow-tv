@@ -7,9 +7,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val cargoManifest = rootProject.file("../../../Cargo.toml")
+val cargoManifest = rootProject.file("../../../rune/Cargo.toml")
 val cargoMetadata = providers.exec {
     workingDir = cargoManifest.parentFile
+    environment = environment - "RUSTUP_TOOLCHAIN"
     commandLine(
         "cargo", "metadata", "--locked", "--format-version", "1",
         "--filter-platform", "aarch64-linux-android", "--manifest-path", cargoManifest.absolutePath,
@@ -19,6 +20,8 @@ val cargoPackages = (JsonSlurper().parseText(cargoMetadata) as Map<*, *>)["packa
 val verifier = cargoPackages.filterIsInstance<Map<*, *>>()
     .single { it["name"] == "rustls-platform-verifier-android" }
 val verifierVersion = verifier["version"] as String
+val rune = cargoPackages.filterIsInstance<Map<*, *>>().single { it["name"] == "rune" }
+val runeDir = file(rune["manifest_path"] as String).parentFile
 
 repositories {
     google()
@@ -112,6 +115,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets.named("main") {
+        java.srcDir(runeDir.resolve("android/src/main/java"))
         java.srcDir(rootProject.file("../../android-playback/src/main/java"))
         assets.srcDir(guideAssetsDir)
         res.srcDir(guideAssets.resolve("brand"))

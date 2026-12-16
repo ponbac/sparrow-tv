@@ -2,7 +2,7 @@
 #![cfg(target_os = "android")]
 #![allow(
     unsafe_code,
-    reason = "Export JNI entry points and acquire Android native windows"
+    reason = "Export JNI entry points and register Rune with ART"
 )]
 
 mod activity;
@@ -10,29 +10,79 @@ mod android_player;
 mod playback;
 mod updater;
 
+use std::sync::PoisonError;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    rc::Rc,
-    sync::{Arc, LazyLock, Mutex, Once, OnceLock},
-    time::Instant,
+    sync::{Arc, LazyLock, Mutex},
 };
 
-use gpui::{AnyWindowHandle, App, AppContext, Global, QuitMode, WindowOptions};
-use gpui_mobile::android::{host, jni as mobile_jni};
 use jni::{
     EnvUnowned,
     errors::{Error, LogErrorAndDefault},
-    objects::{JFloatArray, JIntArray, JObject, JString},
+    objects::{JObject, JString},
     sys::{jboolean, jlongArray, jstring},
 };
-use ndk::native_window::NativeWindow;
 use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult, Clock};
-use sparrow_guide_ui::{
-    Catalog, DraftStatus, Edit, FieldEdit, GuideSurface, HostEvent, Insets, SourceEvent,
-    UpdateSnapshot,
-};
-use tokio::sync::mpsc;
+use sparrow_guide_rune::{Guide, HostEvent, UpdateCommand};
+use sparrow_guide_session::{FormFactor, UpdateSnapshot, catalog::Catalog};
+use std::sync::atomic::{AtomicU64, Ordering};
+// Rune calls open_guide synchronously from the RuneView constructor on the UI thread.
+thread_local! {
+    static NEXT_HOST: std::cell::Cell<Option<(u64, FormFactor)>> = const { std::cell::Cell::new(None) };
+}
+type Events = Box<dyn Fn(HostEvent) + Send>;
+static EVENTS: Mutex<Option<(u64, Events)>> = Mutex::new(None);
+static OPENED: AtomicU64 = AtomicU64::new(0);
+
+fn broadcast_update(snapshot: UpdateSnapshot) {
+    if let Some((_, send)) = &*EVENTS.lock().unwrap_or_else(PoisonError::into_inner) {
+        send(HostEvent::Update(snapshot));
+    }
+}
+
+fn open_guide() {
+    let Some((id, form)) = NEXT_HOST.take() else {
+        return;
+    };
+    let mut guide = Guide::for_host(
+        Arc::clone(&CATALOG),
+        rune::Pixels::new(),
+        (1280., 720.),
+        id,
+        form,
+    );
+    guide.on_install_prompt(move |eligible| updater::set_prompt_eligible(id, eligible));
+    let send = guide.attach_host(updater::snapshot(), move |command| match command {
+        UpdateCommand::Check { manual } => updater::check_for_update(manual),
+        UpdateCommand::Start => updater::start_update(),
+        UpdateCommand::Cancel => updater::cancel_update(),
+        UpdateCommand::Finish => updater::finish_update(id),
+    });
+    *EVENTS.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, Box::new(send)));
+    OPENED.fetch_add(1, Ordering::Relaxed);
+    guide.app().transparent(true).run();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn JNI_OnLoad(vm: *mut std::ffi::c_void, _: *mut std::ffi::c_void) -> i32 {
+    // SAFETY: ART supplies its JavaVM for this library load.
+    let version = unsafe { rune::__android::jni_on_load(vm, open_guide) };
+    // Rune installs process-wide logcat forwarding. Restore private output before
+    // starting the catalog or accepting any user input.
+    use std::os::fd::AsRawFd;
+    let Ok(sink) = std::fs::File::options().write(true).open("/dev/null") else {
+        return -1;
+    };
+    for fd in [1, 2] {
+        // SAFETY: sink remains open through both duplications.
+        if unsafe { libc::dup2(sink.as_raw_fd(), fd) } < 0 {
+            return -1;
+        }
+    }
+    init_logging();
+    version
+}
 
 static CATALOG: LazyLock<Arc<Catalog>> =
     LazyLock::new(|| Arc::new(Catalog::new(Some(Arc::new(playback::ShieldPlayback)))));
@@ -40,236 +90,51 @@ static CATALOG: LazyLock<Arc<Catalog>> =
 static BACKGROUND_RUNS: LazyLock<Mutex<HashMap<u64, BackgroundRefreshCancel>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-static INITIALIZE_LOGS: Once = Once::new();
-static START_RENDERER: OnceLock<mpsc::UnboundedSender<host::HostId>> = OnceLock::new();
-
-enum ActivityUpdate {
-    AnimatorScale(f32),
-    Window(host::HostId, HostEvent),
-    Update(UpdateSnapshot),
-}
-
-pub(crate) fn broadcast_update(snapshot: UpdateSnapshot) {
-    if let Some(sender) = ACTIVITY_EVENTS.get() {
-        sender.send(ActivityUpdate::Update(snapshot)).ok();
-    }
-}
-
-pub(crate) fn send_window_event(id: u64, event: HostEvent) {
-    if let Some(sender) = ACTIVITY_EVENTS.get() {
-        sender.send(ActivityUpdate::Window(id, event)).ok();
-    }
-}
-
-static ACTIVITY_EVENTS: OnceLock<mpsc::UnboundedSender<ActivityUpdate>> = OnceLock::new();
-static DIAGNOSTICS: Mutex<RendererSnapshot> = Mutex::new(RendererSnapshot {
-    renderer: None,
-    graphics_failed: false,
-    gpui_windows: 0,
-    windows_opened: 0,
-    software: None,
-    initial_window_ms: None,
-    started: None,
-});
-
-#[derive(Clone, Copy)]
-struct RendererSnapshot {
-    renderer: Option<host::GpuOutcome>,
-    graphics_failed: bool,
-    gpui_windows: usize,
-    windows_opened: u64,
-    software: Option<bool>,
-    initial_window_ms: Option<u128>,
-    started: Option<Instant>,
-}
-
-#[derive(Default)]
-struct ActivityWindows(HashMap<host::HostId, AnyWindowHandle>);
-
-impl Global for ActivityWindows {}
-
 fn init_logging() {
-    INITIALIZE_LOGS.call_once(|| {
-        android_logger::init_once(
-            android_logger::Config::default()
-                .with_max_level(log::LevelFilter::Warn)
-                // Dependency diagnostics can include private Source metadata.
-                .with_filter(
-                    android_logger::FilterBuilder::new()
-                        .filter_level(log::LevelFilter::Off)
-                        .filter_module("sparrow_shield", log::LevelFilter::Warn)
-                        .filter_module("sparrow_guide_ui", log::LevelFilter::Warn)
-                        .build(),
-                )
-                .with_tag("SparrowShield"),
-        );
-        // An unwind would kill the detached GPUI thread and leave its Activity alive.
-        // Panic payloads can include transport context. Only log the Rust location.
-        std::panic::set_hook(Box::new(|panic| {
-            if sparrow_channel_icons::is_contained_icon_decode_panic() {
-                return;
-            }
-            if let Some(location) = panic.location() {
-                let file = Path::new(location.file())
-                    .file_name()
-                    .and_then(|file| file.to_str())
-                    .unwrap_or("Rust source");
-                log::error!("fatal Rust error at {file}:{}", location.line());
-            } else {
-                log::error!("fatal Rust error");
-            }
-            std::process::abort();
-        }));
-    });
-}
-
-// The GL backend can select an opaque RGB565 EGL window. Both Media3's
-// z-order and the Guide's layout must agree on which surface is in front.
-fn picture_above_guide() -> bool {
-    matches!(
-        DIAGNOSTICS.lock().unwrap().renderer,
-        Some(host::GpuOutcome::Gl | host::GpuOutcome::GlAfterVulkanFailed)
-    )
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativePictureAboveGuide(
-    _: EnvUnowned,
-    _: JObject,
-) -> jboolean {
-    picture_above_guide()
-}
-
-fn open_guide(id: u64, cx: &mut App) -> Option<AnyWindowHandle> {
-    let activity = activity::registered(id)?;
-    // gpui-mobile queues this Activity's window immediately before on_open_window.
-    // Configure that exact surface, then leave it queued for cx.open_window.
-    if !picture_above_guide()
-        && let Some(platform) = mobile_jni::platform()
-        && let Some(window) = platform.take_pending_window()
-    {
-        window.set_transparent(true);
-        platform.set_pending_window(window);
-    }
-    match cx.open_window(WindowOptions::default(), |window, cx| {
-        DIAGNOSTICS.lock().unwrap().software =
-            window.gpu_specs().map(|specs| specs.is_software_emulated);
-        cx.new(|cx| GuideSurface::new(Rc::new(activity), Arc::clone(&CATALOG), window, cx))
-    }) {
-        Ok(window) => Some(window.into()),
-        Err(_) => {
-            DIAGNOSTICS.lock().unwrap().graphics_failed = true;
-            log::error!("Zippa Shield could not open its window");
-            None
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Warn)
+            // Dependency diagnostics can include private Source metadata.
+            .with_filter(
+                android_logger::FilterBuilder::new()
+                    .filter_level(log::LevelFilter::Off)
+                    .filter_module("sparrow_shield", log::LevelFilter::Warn)
+                    .filter_module("sparrow_guide_rune", log::LevelFilter::Warn)
+                    .build(),
+            )
+            .with_tag("SparrowShield"),
+    );
+    // Panic payloads can include transport context. Only log the Rust location.
+    std::panic::set_hook(Box::new(|panic| {
+        if sparrow_channel_icons::is_contained_icon_decode_panic() {
+            return;
         }
-    }
-}
-
-fn start_renderer() {
-    START_RENDERER.get_or_init(|| {
-        let (closed, mut destroyed) = mpsc::unbounded_channel();
-        let (activity_events, mut activity_updates) = mpsc::unbounded_channel();
-        ACTIVITY_EVENTS.set(activity_events).ok();
-        DIAGNOSTICS.lock().unwrap().started = Some(Instant::now());
-        host::on_gpu_outcome(|outcome| {
-            let mut diagnostics = DIAGNOSTICS.lock().unwrap();
-            match outcome {
-                host::GpuOutcome::Failed => diagnostics.graphics_failed = true,
-                backend => diagnostics.renderer = Some(backend),
-            }
-        });
-        host::on_open_window(|id, cx| {
-            if let Some(window) = open_guide(id, cx) {
-                cx.global_mut::<ActivityWindows>().0.insert(id, window);
-                activity::enable_key_routing(id);
-                let mut diagnostics = DIAGNOSTICS.lock().unwrap();
-                diagnostics.graphics_failed = false;
-                diagnostics.gpui_windows = cx.windows().len();
-                diagnostics.windows_opened += 1;
-                if let Some(started) = diagnostics.started.take() {
-                    diagnostics.initial_window_ms = Some(started.elapsed().as_millis());
-                }
-            }
-        });
-        host::start(move |cx| {
-            // Android can destroy the last Activity and relaunch in this process.
-            cx.set_quit_mode(QuitMode::Explicit);
-            // Subpixel glyphs assume an opaque background and leave alpha untouched.
-            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-            sparrow_guide_ui::register_fonts(cx);
-            cx.set_global(ActivityWindows::default());
-            cx.spawn(async move |cx| {
-                while let Some(id) = destroyed.recv().await {
-                    cx.update(|cx| {
-                        // The Android backend removes its window on HostDestroyed.
-                        // Separately close GPUI's window so it releases the root view.
-                        if let Some(window) = cx.global_mut::<ActivityWindows>().0.remove(&id) {
-                            drop(window.update(cx, |_, window, _| window.remove_window()));
-                            DIAGNOSTICS.lock().unwrap().gpui_windows = cx.windows().len();
-                        }
-                    });
-                }
-            })
-            .detach();
-            cx.spawn(async move |cx| {
-                while let Some(update) = activity_updates.recv().await {
-                    match update {
-                        ActivityUpdate::AnimatorScale(scale) => cx.update(|cx| {
-                            cx.set_reduce_motion(scale == 0.);
-                        }),
-                        ActivityUpdate::Window(id, event) => cx.update(|cx| {
-                            let window = cx
-                                .global::<ActivityWindows>()
-                                .0
-                                .get(&id)
-                                .and_then(AnyWindowHandle::downcast::<GuideSurface>);
-                            if let Some(window) = window {
-                                drop(window.update(cx, |view, window, cx| {
-                                    view.host_event(event, window, cx);
-                                }));
-                            }
-                        }),
-                        ActivityUpdate::Update(snapshot) => cx.update(|cx| {
-                            let windows: Vec<_> = cx
-                                .global::<ActivityWindows>()
-                                .0
-                                .values()
-                                .filter_map(AnyWindowHandle::downcast::<GuideSurface>)
-                                .collect();
-                            for window in windows {
-                                drop(window.update(cx, |view, window, cx| {
-                                    view.host_event(
-                                        HostEvent::Update(snapshot.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }));
-                            }
-                        }),
-                    }
-                }
-            })
-            .detach();
-        });
-        closed
-    });
+        if let Some(location) = panic.location() {
+            let file = Path::new(location.file())
+                .file_name()
+                .and_then(|file| file.to_str())
+                .unwrap_or("Rust source");
+            log::error!("fatal Rust error at {file}:{}", location.line());
+        } else {
+            log::error!("fatal Rust error");
+        }
+        std::process::abort();
+    }));
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart<'local>(
     mut env: EnvUnowned<'local>,
-    activity: JObject<'local>,
+    _: JObject<'local>,
     application_context: JObject<'local>,
     data_dir: JString<'local>,
     cache_dir: JString<'local>,
     version_name: JString<'local>,
     release_build: jboolean,
 ) {
-    init_logging();
     let start_info = env
         .with_env_no_catch(|env| -> Result<_, Error> {
             let result = (|| {
-                mobile_jni::set_host_activity(env, &activity).ok()?;
                 activity::register_scheduler_context(env, &application_context).ok()?;
                 activity::register_app_context(env, &application_context);
                 rustls_platform_verifier::android::init_with_env(env, application_context).ok()?;
@@ -295,7 +160,6 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart
     } else {
         CATALOG.set_start_failed();
     }
-    start_renderer();
 }
 
 #[unsafe(no_mangle)]
@@ -389,115 +253,18 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeRegis
     owner: JObject<'local>,
     id: i64,
     television: jboolean,
-    picture_in_picture: jboolean,
 ) {
     env.with_env_no_catch(|env| {
-        activity::register(env, id as u64, &owner, television, picture_in_picture)
+        activity::register(env, id as u64, &owner)?;
+        let form = if television {
+            FormFactor::Television
+        } else {
+            FormFactor::Handheld
+        };
+        NEXT_HOST.set(Some((id as u64, form)));
+        Ok::<_, Error>(())
     })
     .resolve::<LogErrorAndDefault>();
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeInsets(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-    top: i32,
-    right: i32,
-    bottom: i32,
-    left: i32,
-    ime: i32,
-    density: f32,
-) {
-    let logical = |px: i32| px as f32 / density;
-    let insets = Insets {
-        top: logical(top),
-        right: logical(right),
-        bottom: logical(bottom),
-        left: logical(left),
-        ime: logical(ime),
-    };
-    if activity::update_insets(id as u64, insets) {
-        enqueue_activity(id, HostEvent::Insets(insets));
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeTouch<'local>(
-    mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    action: i32,
-    index: i32,
-    ids: JIntArray<'local>,
-    positions: JFloatArray<'local>,
-) -> jboolean {
-    env.with_env_no_catch(|env| -> Result<_, Error> {
-        let count = ids.len(env)?;
-        let mut pointer_ids = vec![0; count];
-        let mut coordinates = vec![0.; count * 2];
-        ids.get_region(env, 0, &mut pointer_ids)?;
-        positions.get_region(env, 0, &mut coordinates)?;
-        let pointers: Vec<_> = pointer_ids
-            .into_iter()
-            .zip(coordinates.as_chunks::<2>().0)
-            .map(|(id, &[x, y])| host::Pointer { id, x, y })
-            .collect();
-        Ok(host::motion_event(action as u32, index as usize, &pointers))
-    })
-    .resolve::<LogErrorAndDefault>()
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativePictureInPicture(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-    active: jboolean,
-) {
-    enqueue_activity(id, HostEvent::PictureInPicture(active));
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSurface<'local>(
-    env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    id: i64,
-    surface: JObject<'local>,
-    density: f32,
-) {
-    // SAFETY: JNI supplies this thread's environment and a live Surface for
-    // this call. NativeWindow acquires its own reference before we return.
-    let window = unsafe { NativeWindow::from_surface(env.as_raw() as _, surface.as_raw() as _) };
-    if let Some(window) = window {
-        host::surface_created(id as u64, window, density);
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeReleaseSurface(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-) {
-    host::surface_destroyed(id as u64);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeResume(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-) {
-    host::resumed(id as u64);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativePause(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-) {
-    host::paused(id as u64);
 }
 
 #[unsafe(no_mangle)]
@@ -507,263 +274,13 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeDestr
     id: i64,
     finishing: jboolean,
 ) {
-    let id = id as host::HostId;
+    let id = id as u64;
     CATALOG.host_destroyed(id, finishing);
     activity::unregister(id);
-    host::host_destroyed(id);
-    if let Some(closed) = START_RENDERER.get() {
-        closed.send(id).ok();
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativePicturePlaced(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-) {
-    enqueue_activity(id, HostEvent::PicturePlaced);
-}
-
-fn enqueue_activity(id: i64, event: HostEvent) {
-    if let Some(events) = ACTIVITY_EVENTS.get() {
-        events.send(ActivityUpdate::Window(id as u64, event)).ok();
-    }
-}
-
-static PICTURE_REVEAL_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(240);
-
-fn picture_reveal_duration() -> std::time::Duration {
-    let millis = PICTURE_REVEAL_MS.load(std::sync::atomic::Ordering::Relaxed);
-    std::time::Duration::from_millis(u64::from(millis))
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeAnimatorScale(
-    _: EnvUnowned,
-    _: JObject,
-    scale: f32,
-    millis: i32,
-) {
-    PICTURE_REVEAL_MS.store(millis as u32, std::sync::atomic::Ordering::Relaxed);
-    if let Some(events) = ACTIVITY_EVENTS.get() {
-        events.send(ActivityUpdate::AnimatorScale(scale)).ok();
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativePresented(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-) {
-    enqueue_activity(id, HostEvent::Presented);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeBack(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-) {
-    enqueue_activity(id, HostEvent::Back);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeHostKey(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-    code: i32,
-    action: i32,
-    modifiers: i32,
-    repeat: i32,
-) {
-    const ALT_CTRL_META: i32 = 0x02 | 0x1000 | 0x10000;
-    let guide_shortcut = matches!(code, 19..=22) && modifiers & ALT_CTRL_META != 0;
-    if action == 0 && !guide_shortcut {
-        enqueue_activity(
-            id,
-            HostEvent::Key {
-                key: activity::host_key(code),
-                held: repeat > 0,
-            },
-        );
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeEditorEvent<'local>(
-    mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    id: i64,
-    generation: i64,
-    event: i32,
-    text: JString<'local>,
-) {
-    env.with_env_no_catch(|env| -> Result<(), Error> {
-        let edit = match event {
-            0 => Edit::Changed(text.try_to_string(env)?),
-            1 => Edit::Committed(text.try_to_string(env)?),
-            2 => Edit::Cancelled,
-            3 => Edit::Rejected,
-            _ => return Ok(()),
-        };
-        enqueue_activity(
-            id,
-            HostEvent::Edited {
-                generation: generation as u64,
-                edit,
-            },
-        );
-        Ok(())
-    })
-    .resolve::<LogErrorAndDefault>();
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSourceDraftStatus(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-    session: i64,
-    attempt: i64,
-    status: i32,
-) {
-    let status = match (attempt, status) {
-        (0, 0) => DraftStatus::Opened,
-        (0, 1) => DraftStatus::OpenRejected,
-        (_, 2) => DraftStatus::SaveRejected {
-            attempt: attempt as u64,
-        },
-        _ => return,
-    };
-    enqueue_activity(
-        id,
-        HostEvent::Source {
-            session: session as u64,
-            update: SourceEvent::Draft(status),
-        },
-    );
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSourceClipboardResult(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-    session: i64,
-    attempt: i64,
-    copied: jboolean,
-) {
-    enqueue_activity(
-        id,
-        HostEvent::Source {
-            session: session as u64,
-            update: SourceEvent::Copied {
-                attempt: attempt as u64,
-                copied,
-            },
-        },
-    );
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativePlaybackClipboardResult(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-    attempt: i64,
-    copied: jboolean,
-) {
-    enqueue_activity(
-        id,
-        HostEvent::PlaybackDiagnosticsCopied {
-            attempt: attempt as u64,
-            copied,
-        },
-    );
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSourceFieldEvent(
-    _: EnvUnowned,
-    _: JObject,
-    id: i64,
-    session: i64,
-    generation: i64,
-    field: i32,
-    event: i32,
-    has_text: jboolean,
-) {
-    let Some(field) = activity::setup_field(field) else {
-        return;
-    };
-    let edit = match event {
-        1 => FieldEdit::Committed,
-        2 => FieldEdit::Cancelled,
-        3 => FieldEdit::Rejected,
-        4 => FieldEdit::Cleared,
-        _ => return,
-    };
-    enqueue_activity(
-        id,
-        HostEvent::Source {
-            session: session as u64,
-            update: SourceEvent::Field {
-                generation: generation as u64,
-                field,
-                edit,
-                has_text,
-            },
-        },
-    );
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSaveSourceDraft<
-    'local,
->(
-    mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    id: i64,
-    session: i64,
-    attempt: i64,
-    m3u: JString<'local>,
-    epg: JString<'local>,
-) {
-    env.with_env_no_catch(|env| -> Result<(), Error> {
-        let m3u = m3u.try_to_string(env)?;
-        let epg = if epg.is_null() {
-            None
-        } else {
-            Some(epg.try_to_string(env)?)
-        };
-        enqueue_activity(
-            id,
-            HostEvent::Source {
-                session: session as u64,
-                update: SourceEvent::Submit {
-                    attempt: attempt as u64,
-                    m3u,
-                    epg,
-                },
-            },
-        );
-        Ok(())
-    })
-    .resolve::<LogErrorAndDefault>();
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeKey(
-    _: EnvUnowned,
-    _: JObject,
-    code: i32,
-    action: i32,
-    modifiers: i32,
-) {
-    host::key(code, action, modifiers);
+    EVENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take_if(|(host, _)| *host == id);
 }
 
 #[unsafe(no_mangle)]
@@ -771,14 +288,17 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
     mut env: EnvUnowned,
     _: JObject,
 ) -> jstring {
-    let renderer = *DIAGNOSTICS.lock().unwrap();
+    let live = EVENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some();
     let (catalog, subscriptions) = CATALOG.diagnostics();
     let bootstrap = CATALOG.bootstrap_diagnostics();
     let (guide, workflows) = CATALOG.guide_diagnostics();
     let (playback, playback_channel, fullscreen, decoded_frames) = playback::diagnostics();
     #[allow(unused_mut)]
     let mut snapshot = format!(
-        "sparrow-shield-v3 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer={:?} graphics_failed={} software={:?} initial_window_ms={:?} gpui_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} chip_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={}",
+        "sparrow-shield-v3 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer=Rune guide_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} chip_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={}",
         catalog.phase,
         catalog.generation_changes,
         catalog.active,
@@ -788,12 +308,8 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
         bootstrap.cache_hit,
         bootstrap.raw_m3u_parses,
         bootstrap.raw_epg_parses,
-        renderer.renderer,
-        renderer.graphics_failed,
-        renderer.software,
-        renderer.initial_window_ms,
-        renderer.gpui_windows,
-        renderer.windows_opened,
+        usize::from(live),
+        OPENED.load(Ordering::Relaxed),
         subscriptions,
         guide.mode,
         guide.focus,
@@ -834,12 +350,14 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
     env.with_env_no_catch(|env| Ok::<_, Error>(JString::from_str(env, snapshot)?.into_raw()))
         .resolve::<LogErrorAndDefault>()
 }
-
 struct BackgroundRunGuard(u64);
 
 impl Drop for BackgroundRunGuard {
     fn drop(&mut self) {
-        BACKGROUND_RUNS.lock().unwrap().remove(&self.0);
+        BACKGROUND_RUNS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 
@@ -849,10 +367,9 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshJobService_n
     _: JObject,
     run_id: i64,
 ) {
-    init_logging();
     BACKGROUND_RUNS
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .insert(run_id as u64, BackgroundRefreshCancel::new());
 }
 
@@ -864,7 +381,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshJobService_n
 ) {
     if let Some(cancel) = BACKGROUND_RUNS
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .get(&(run_id as u64))
         .cloned()
     {
@@ -878,7 +395,10 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshJobService_n
     _: JObject,
     run_id: i64,
 ) {
-    BACKGROUND_RUNS.lock().unwrap().remove(&(run_id as u64));
+    BACKGROUND_RUNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&(run_id as u64));
 }
 
 /// Runs one headless background catalog refresh and returns a 2-element
@@ -896,10 +416,13 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_CatalogRefreshJobService_n
     application_context: JObject<'local>,
     data_dir: JString<'local>,
 ) -> jlongArray {
-    init_logging();
     let run_key = run_id as u64;
     let _guard = BackgroundRunGuard(run_key);
-    let cancel = BACKGROUND_RUNS.lock().unwrap().get(&run_key).cloned();
+    let cancel = BACKGROUND_RUNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&run_key)
+        .cloned();
     let floor = match cancel {
         Some(cancel) if !cancel.is_cancelled() => {
             let data_root = env
@@ -994,11 +517,4 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_FixtureReceiver_nativeComm
         let _ = command;
         false
     }
-}
-
-// The upstream android-activity crate references this symbol. Zippa launches
-// through its plain Activity and provides a separate JNI entry point above.
-#[unsafe(no_mangle)]
-fn android_main(_: android_activity::AndroidApp) {
-    std::process::abort();
 }

@@ -5,6 +5,7 @@
 
 //! Asynchronous bridge from the installed playback runner to the Activity.
 
+use std::sync::PoisonError;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -190,87 +191,6 @@ impl Call {
     }
 }
 
-pub(super) fn set_ambient_sampling(host: u64, epoch: u64) {
-    activity::call(host, |env, activity| {
-        let player = playback_host(env, activity)?;
-        env.call_method(
-            &player,
-            jni_str!("setAmbientSampling"),
-            jni_sig!("(J)V"),
-            &[JValue::Long(epoch as i64)],
-        )?;
-        Ok(())
-    });
-}
-
-/// Asks for a still of the visible picture. It returns as `Event::FlightStill`
-/// with the request, or `None` when there was no picture to copy.
-pub(super) fn capture_flight_still(host: u64, request: u64, [width, height]: [u32; 2]) {
-    let called = activity::call(host, |env, activity| {
-        let player = playback_host(env, activity)?;
-        env.call_method(
-            &player,
-            jni_str!("captureFlightStill"),
-            jni_sig!("(JII)V"),
-            &[
-                JValue::Long(request as i64),
-                JValue::Int(width as i32),
-                JValue::Int(height as i32),
-            ],
-        )?;
-        Ok(())
-    });
-    if !called {
-        crate::enqueue_activity(
-            host as i64,
-            sparrow_guide_ui::HostEvent::FlightStill(request, None),
-        );
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativeFlightStill<'local>(
-    mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    host: i64,
-    request: i64,
-    width: i32,
-    height: i32,
-    pixels: JByteArray<'local>,
-) {
-    let frame = if width > 0 && height > 0 && !pixels.is_null() {
-        env.with_env_no_catch(|env| env.convert_byte_array(&pixels).map(Some))
-            .resolve::<LogErrorAndDefault>()
-            // GPUI images are BGRA, as Android copies them.
-            .and_then(|bgra| image::RgbaImage::from_raw(width as u32, height as u32, bgra))
-    } else {
-        None
-    };
-    crate::enqueue_activity(
-        host,
-        sparrow_guide_ui::HostEvent::FlightStill(request as u64, frame),
-    );
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativeAmbient(
-    _: EnvUnowned,
-    _: JObject,
-    host: i64,
-    epoch: i64,
-    left: u32,
-    right: u32,
-    bottom: u32,
-) {
-    crate::enqueue_activity(
-        host,
-        sparrow_guide_ui::HostEvent::Ambient {
-            epoch: epoch as u64,
-            colors: [left, right, bottom],
-        },
-    );
-}
-
 fn playback_host<'local>(
     env: &mut Env<'local>,
     activity: &JObject<'_>,
@@ -311,7 +231,7 @@ impl Drop for PendingGuard<'_> {
         self.bridge
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .pending
             .remove(&self.request);
     }
@@ -340,7 +260,7 @@ impl Bridge {
         let request = self.next_request.fetch_add(1, Ordering::Relaxed) + 1;
         let (send, receive) = oneshot::channel();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if binding.activity_released.load(Ordering::Acquire) {
                 return Ack::activity_released(kind).into_result();
             }
@@ -376,7 +296,7 @@ impl Bridge {
     fn binding(&self, key: &TvPresentationKey) -> Option<Binding> {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .bindings
             .iter()
             .filter(|((host, _), binding)| *host == key.host && binding.identity == key.identity)
@@ -388,13 +308,13 @@ impl Bridge {
     fn forget_binding(&self, host: TvHostId, generation: u64) {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .bindings
             .remove(&(host, generation));
     }
 
     fn retire_readers(&self, host: TvHostId, generation: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(binding) = state.bindings.get_mut(&(host, generation)) {
             binding.live = false;
         }
@@ -430,7 +350,11 @@ impl Bridge {
 impl AndroidPlayer {
     pub(super) fn host_active(&self, host: TvHostId, started: bool) {
         let (desired, generation) = {
-            let mut state = self.inner.state.lock().unwrap();
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if started {
                 state.started_hosts.insert(host);
             } else {
@@ -445,7 +369,11 @@ impl AndroidPlayer {
     }
 
     pub(super) fn host_destroyed(&self, host: TvHostId) {
-        let mut state = self.inner.state.lock().unwrap();
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         state.started_hosts.remove(&host);
         for (_, binding) in state
             .bindings
@@ -464,7 +392,11 @@ impl AndroidPlayer {
         host: TvHostId,
         generation: u64,
     ) -> Option<AndroidPlaybackIdentity> {
-        let state = self.inner.state.lock().unwrap();
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let binding = state
             .bindings
             .get(&(host, generation))
@@ -476,7 +408,11 @@ impl AndroidPlayer {
         if kind == CallKind::Wake as i32 {
             return;
         }
-        let mut state = self.inner.state.lock().unwrap();
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if state.pending.get(&request).is_some_and(|pending| {
             pending.host == host && pending.generation == generation && pending.kind as i32 == kind
         }) && let Some(pending) = state.pending.remove(&request)
@@ -489,7 +425,11 @@ impl AndroidPlayer {
 impl ScreenWake for AndroidPlayer {
     fn set_active(&self, active: bool) -> Result<(), ScreenWakeError> {
         let (hosts, generation) = {
-            let mut state = self.inner.state.lock().unwrap();
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             state.wake = active;
             (
                 state.started_hosts.iter().copied().collect::<Vec<_>>(),
@@ -517,7 +457,7 @@ impl TvPresentation for AndroidPlayer {
                 activity_released: Arc::new(AtomicBool::new(false)),
             };
             {
-                let mut state = bridge.state.lock().unwrap();
+                let mut state = bridge.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if !state.started_hosts.contains(&key.host) {
                     return Err(AndroidPlaybackError);
                 }
@@ -533,7 +473,7 @@ impl TvPresentation for AndroidPlayer {
                 bridge
                     .state
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .bindings
                     .retain(|(host, generation), _| {
                         *host != key.host || *generation == binding.generation
@@ -825,7 +765,7 @@ mod tests {
             .inner
             .state
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .bindings
             .insert((host, generation), binding.clone());
         binding

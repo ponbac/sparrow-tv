@@ -180,7 +180,7 @@ describe("release contract", () => {
       "package: name='xyz.ponbac.sparrow' versionCode='11004' versionName='0.11.4'",
       "minSdkVersion:'26'",
       "targetSdkVersion:'36'",
-      "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'",
+      "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'",
     ].join("\n");
     expect(parseApkBadging(badging, version)).toMatchObject({
       ok: true,
@@ -189,7 +189,7 @@ describe("release contract", () => {
     expect(
       parseApkBadging(`${badging}\napplication-debuggable`, version).ok,
     ).toBe(false);
-    expect(parseApkBadging(badging.replace(" 'x86'", ""), version).ok).toBe(
+    expect(parseApkBadging(badging.replace(" 'x86_64'", ""), version).ok).toBe(
       false,
     );
   });
@@ -200,7 +200,7 @@ describe("release contract", () => {
       "package: name='xyz.ponbac.sparrow' versionCode='11004' versionName='0.11.4'",
       "minSdkVersion:'24'",
       "targetSdkVersion:'36'",
-      "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'",
+      "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'",
     ].join("\n");
     expect(parseApkBadging(badging, version).ok).toBe(false);
     expect(parseApkBadging(badging, version, "predecessor")).toMatchObject({
@@ -573,7 +573,7 @@ describe("release contract", () => {
         versionCode: version.androidVersionCode,
         minSdk: 26,
         targetSdk: 36,
-        abis: ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+        abis: ["arm64-v8a", "armeabi-v7a", "x86_64"],
         certificateSha256: "d".repeat(64),
       },
     } as const;
