@@ -948,6 +948,25 @@ fn wait_for_search(rt: &mut Runtime<Guide>) {
 }
 
 #[test]
+fn television_search_follows_the_word_the_keyboard_is_composing() {
+    let (mut rt, _dir) = television();
+    for k in [Key::Up, Key::Up, Key::Enter] {
+        key(&mut rt, k);
+    }
+    rt.frame(0.);
+    for word in ["o", "on", "on a"] {
+        rt.ime(rune::Ime::Preedit(word.into(), None, vec![]));
+        rt.frame(0.);
+        assert_eq!(rt.state.search.flow.term(), word);
+    }
+    rt.ime(rune::Ime::Commit("on air".into()));
+    rt.frame(0.);
+    assert_eq!(rt.state.search.flow.term(), "on air");
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.state().programmes().len(), 1);
+}
+
+#[test]
 fn search_shortcuts_replace_composed_text_and_escape_restores_the_toolbar() {
     use sparrow_tv_guide::{guide_screen::ToolbarFocus, search::SearchView};
     let (mut rt, _dir) = open();

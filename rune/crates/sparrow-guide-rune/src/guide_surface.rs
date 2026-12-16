@@ -405,6 +405,9 @@ impl Guide {
             tx.scroll_into_view(format!("timeline-group-{i}"));
         }
         changed |= self.poll_fling(clock, tx);
+        if self.form != FormFactor::Desktop {
+            self.poll_composition(tx);
+        }
         let tv = self.form == FormFactor::Television;
         if tv {
             self.publish_diagnostics(tx.text_focused());

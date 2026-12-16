@@ -32,9 +32,7 @@ fn filter(s: &Guide, l: Layout) -> El {
                 s.choose(Intent::Activate(Focus::Filter), tx);
             }
         })
-        .on_input_change(|s: &mut Guide, tx| {
-            s.choose(Intent::Filter(s.band.filter.text.clone()), tx);
-        })
+        .on_input_change(Guide::filter_changed)
         .on_key_preview(|s: &mut Guide, event, tx| match event.key {
             Key::Enter | Key::Escape if !tx.key_repeat() => {
                 tx.blur();
