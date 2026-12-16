@@ -35,6 +35,24 @@ type Events = Box<dyn Fn(HostEvent) + Send>;
 static EVENTS: Mutex<Option<(u64, Events)>> = Mutex::new(None);
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
+fn picture_event(id: u64, apply: impl FnOnce(&mut Guide) + Send + 'static) {
+    if let Some((host, send)) = &*EVENTS.lock().unwrap_or_else(PoisonError::into_inner)
+        && *host == id
+    {
+        send(HostEvent::Intent(Box::new(apply)));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativePicturePlaced(
+    _: EnvUnowned,
+    _: JObject,
+    host: i64,
+    fullscreen: jboolean,
+) {
+    picture_event(host as u64, move |guide| guide.picture_placed(fullscreen));
+}
+
 fn broadcast_update(snapshot: UpdateSnapshot) {
     if let Some((_, send)) = &*EVENTS.lock().unwrap_or_else(PoisonError::into_inner) {
         send(HostEvent::Update(snapshot));

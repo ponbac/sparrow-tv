@@ -15,6 +15,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.annotation.OptIn
+import androidx.core.view.OneShotPreDrawListener
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import xyz.ponbac.sparrow.NativePlaybackController
@@ -39,7 +40,9 @@ class ShieldPlayback(
 ) {
   private val main = Handler(Looper.getMainLooper())
   private val lifecycle = NativePlaybackLifecycleFence()
-  private val placement = ShieldPlaybackPlacement(root, guide)
+  private val placement = ShieldPlaybackPlacement(root, guide) { fullscreen ->
+    if (!destroyed) nativePicturePlaced(hostId, fullscreen)
+  }
   private val controller = NativePlaybackController(
     activity, placement, forceSilent = false,
     lifecycleFence = lifecycle,
@@ -471,6 +474,7 @@ class ShieldPlayback(
     host: Long, generation: Long, request: Long, width: Int, height: Int, pixels: ByteArray?,
   )
 
+  private external fun nativePicturePlaced(host: Long, fullscreen: Boolean)
   private external fun nativePlaybackSignal(host: Long, generation: Long, signal: Int)
 
   private external fun readNativePlayback(
@@ -488,6 +492,7 @@ class ShieldPlayback(
 private class ShieldPlaybackPlacement(
   private val root: FrameLayout,
   private val guide: SurfaceView,
+  private val picturePlaced: (Boolean) -> Unit,
 ) : NativePlaybackPlacement {
   private var mountedPlayer: PlayerView? = null
 
@@ -562,6 +567,12 @@ private class ShieldPlaybackPlacement(
     pendingReveal?.also { pendingReveal = null }?.invoke()
     if (waitingForFrame) moveOffscreen() else playerView.translationX = 0f
     playerView.visibility = View.VISIBLE
+    OneShotPreDrawListener.add(playerView) {
+      if (mountedPlayer === playerView && placed && !waitingForFrame &&
+          playerView.width == viewport.width && playerView.height == viewport.height) {
+        picturePlaced(viewport.fullscreen)
+      }
+    }
   }
 
   override fun fillWindow(parent: ViewGroup, playerView: PlayerView) {

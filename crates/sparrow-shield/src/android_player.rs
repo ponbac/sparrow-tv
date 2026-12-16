@@ -512,11 +512,15 @@ impl TvPresentation for AndroidPlayer {
     fn capture_frame(&self, key: TvPresentationKey) -> TvPresentationFuture<Arc<TvRecoveryFrame>> {
         let bridge = Arc::clone(&self.inner);
         Box::pin(async move {
-            bridge
+            let host = key.host;
+            let frame = bridge
                 .apply(key, Call::Capture)
                 .await?
                 .frame
-                .ok_or(AndroidPlaybackError)
+                .ok_or(AndroidPlaybackError)?;
+            let sample = Arc::clone(&frame);
+            crate::picture_event(host, move |guide| guide.picture_sample(sample));
+            Ok(frame)
         })
     }
 

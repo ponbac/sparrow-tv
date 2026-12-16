@@ -12,6 +12,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import dev.rune.RuneView;
 
@@ -28,6 +30,7 @@ public final class ShieldActivity extends Activity {
     private boolean activityResumed;
     private HandheldWindow handheld;
     private boolean started;
+    private boolean imeVisible;
 
     static {
         ShieldNative.ensureLoaded();
@@ -41,7 +44,19 @@ public final class ShieldActivity extends Activity {
         boolean isTelevision = uiMode != null
                 && uiMode.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
 
-        FrameLayout root = new FrameLayout(this);
+        FrameLayout root = new FrameLayout(this) {
+            @Override
+            public boolean dispatchKeyEventPreIme(KeyEvent event) {
+                if (isTelevision && Build.VERSION.SDK_INT < 30
+                        && event.getKeyCode() == KeyEvent.KEYCODE_BACK && guide.onCheckIsTextEditor()) {
+                    if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                        guide.handleBack();
+                    }
+                    return true;
+                }
+                return super.dispatchKeyEventPreIme(event);
+            }
+        };
         String versionName = "";
         long versionCode = 0L;
         try {
@@ -72,6 +87,26 @@ public final class ShieldActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         playback = new ShieldPlayback(this, root, guide, hostId, isTelevision);
         CatalogRefreshScheduler.reconcileSchedule(this);
+        if (isTelevision) {
+            View cover = new View(this);
+            cover.setBackgroundColor(getColor(R.color.guide_ink));
+            root.addView(cover);
+            guide.setOnFirstFrame(() -> {
+                root.removeView(cover);
+                return kotlin.Unit.INSTANCE;
+            });
+            if (Build.VERSION.SDK_INT >= 30) {
+                root.setOnApplyWindowInsetsListener((view, insets) -> {
+                    boolean visible = insets.isVisible(WindowInsets.Type.ime());
+                    // Back may be consumed by the IME without reaching the Activity.
+                    if (imeVisible && !visible && guide.onCheckIsTextEditor()) {
+                        guide.handleBack();
+                    }
+                    imeVisible = visible;
+                    return insets;
+                });
+            }
+        }
         setContentView(root);
         if (!isTelevision) {
             handheld = new HandheldWindow(this, root);
@@ -150,6 +185,25 @@ public final class ShieldActivity extends Activity {
         if (started && isInPictureInPictureMode()) {
             nativePictureTransport(hostId, code == KeyEvent.KEYCODE_MEDIA_PLAY);
         }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (handheld == null) {
+            // Rune translates the transport keys, including repeats and releases.
+            int code = switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_BUTTON_R1 -> KeyEvent.KEYCODE_MEDIA_NEXT;
+                case KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_BUTTON_L1 -> KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+                default -> 0;
+            };
+            if (code != 0) {
+                guide.dispatchKeyEvent(new KeyEvent(event.getDownTime(), event.getEventTime(),
+                        event.getAction(), code, event.getRepeatCount(), event.getMetaState(),
+                        event.getDeviceId(), event.getScanCode(), event.getFlags(), event.getSource()));
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
