@@ -6,6 +6,8 @@ use super::{
     Guide, Message,
     source_flow::{EditField, SourceFocus, SourceResult},
 };
+use std::cell::Cell;
+
 use sparrow_hub_client::{
     Durability, HubChecking, HubDraftError, HubError, HubRemoveError, HubRevision, HubSaveError,
     HubSetup, HubShareError, HubState, HubStatus, SavedHub,
@@ -104,6 +106,13 @@ struct Pending {
     forgot: bool,
 }
 
+/// The saved settings the sheet drew, and whether it drew sharing as on.
+#[derive(Clone, Copy)]
+struct HubDrawn {
+    revision: HubRevision,
+    sharing: bool,
+}
+
 /// What the sheet holds about the Hub. It goes with the sheet, and it holds a
 /// typed token, so it has no `Debug`.
 #[derive(Default)]
@@ -116,6 +125,11 @@ pub(crate) struct HubForm {
     /// The newest press still waiting for its answer. An answer to an older
     /// press has nothing left to say here.
     pending: Option<Pending>,
+    /// What the sheet was last built from.
+    built: Cell<Option<HubDrawn>>,
+    /// What the viewer sees, which a press is about. One frame can take a newer
+    /// state, build from it and only then run a key, all before it shows.
+    drawn: Option<HubDrawn>,
     /// Why the last Save failed, or what the form asks for. The section shows
     /// it with the fields.
     pub(crate) failure: Option<&'static str>,
@@ -155,6 +169,19 @@ impl HubForm {
                 }
             }
         }
+    }
+
+    /// Notes that the sheet is built from `state`.
+    pub(crate) fn built(&self, state: &HubState) {
+        self.built.set(Some(HubDrawn {
+            revision: state.revision(),
+            sharing: state.sharing().is_some(),
+        }));
+    }
+
+    /// A new frame begins, so the one before it was shown.
+    pub(super) fn shown(&mut self) {
+        self.drawn = self.built.get();
     }
 
     pub(crate) const fn saving(&self) -> bool {
@@ -302,8 +329,7 @@ impl Guide {
     }
 
     /// Takes the state the Hub last published, and reports whether the sheet
-    /// shows it. Only `poll` does, which draws it in the same frame, so a press
-    /// always lands on the Hub the sheet showed.
+    /// shows it. A press can come before that is drawn (see [`HubForm`]).
     ///
     /// Home follows the Hub's permit: a new one starts Sport over, none stops
     /// it.
@@ -415,9 +441,13 @@ impl Guide {
     }
 
     /// Checks the saved Hub, and the status line tells how it went. A waiting
-    /// Save checks the settings it saves, so Test leaves it alone.
+    /// Save checks the settings it saves, so Test leaves it alone. A press on a
+    /// Hub that was replaced since it was drawn checks nothing.
     pub(super) fn test_hub(&mut self) {
-        let Some(sheet) = self.source.sheet.as_mut().filter(|s| !s.hub.saving()) else {
+        let shown = self.hub.revision();
+        let Some(sheet) = (self.source.sheet.as_mut()).filter(|s| {
+            !s.hub.saving() && s.hub.drawn.is_some_and(|drawn| drawn.revision == shown)
+        }) else {
             return;
         };
         sheet.hub.failure = None;
@@ -430,16 +460,17 @@ impl Guide {
         };
     }
 
-    /// Turns sharing Watch History with the shown Hub the other way from how
-    /// the sheet shows it. The Hub's state shows the change once it is written,
-    /// and the sheet says only when it could not be made or may not be kept.
+    /// Turns sharing Watch History with the Hub the sheet drew the other way
+    /// from how it drew it, whatever state came since: the Hub refuses a press
+    /// on settings replaced meanwhile. The Hub's state shows the change once it
+    /// is written, and the sheet says only when it could not be made or may not
+    /// be kept.
     ///
     /// A waiting Save or Remove speaks for itself, so this leaves it alone, as
     /// Test leaves a Save. The Hub refuses one from another sheet in the same
     /// way. Asking for what already holds is no failure, so a second press
     /// before the state arrives does no harm.
     pub(super) fn share_history(&mut self, press: u64) {
-        let on = self.hub.sharing().is_none();
         let Some(sheet) = (self.source.sheet.as_mut())
             .filter(|s| s.hub.pending.is_none_or(|p| p.kind == HubPress::Share))
         else {
@@ -449,8 +480,11 @@ impl Guide {
             sheet.feedback = Some(SHARE_FAILED);
             return;
         };
-        let shown = self.hub.revision();
-        let Some(shared) = hub.share_history(shown, on) else {
+        let Some(drawn) = sheet.hub.drawn else {
+            return;
+        };
+        let on = !drawn.sharing;
+        let Some(shared) = hub.share_history(drawn.revision, on) else {
             return;
         };
         sheet.hub.failure = None;
@@ -458,7 +492,7 @@ impl Guide {
         sheet.hub.pending = Some(Pending {
             press,
             kind: HubPress::Share,
-            shown,
+            shown: drawn.revision,
             forgot: false,
         });
         self.source_task(async move {

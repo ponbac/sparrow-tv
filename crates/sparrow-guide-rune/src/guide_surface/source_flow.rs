@@ -1,13 +1,13 @@
 use super::DiagnosticCopy;
 use super::hub_flow::{HubField, HubForm};
-use super::{Deadline, Guide, Message, due};
+use super::{Deadline, Guide, Message, due, guide_view};
 use rune::{Key, KeyEvent, Mods, ScrollPos, TextEdit, Tx};
 use sparrow_core::CatalogStatus;
 use sparrow_guide_session::{
     catalog::{SourceSaveFailure, refresh_summary},
     safe_source_diagnostics,
 };
-use sparrow_hub_client::{Durability, HubRemoveError, HubSaveError, HubShareError};
+use sparrow_hub_client::{Durability, HubRemoveError, HubSaveError, HubShareError, HubState};
 use sparrow_installed_catalog::{GuideBackdrop, SavedSourceLocations, WatchHistoryState};
 use sparrow_tv_guide::setup::{CatalogProgress, DraftView, SetupField, SetupMessage};
 use std::{cell::Cell, rc::Rc};
@@ -143,14 +143,14 @@ impl Sheet {
 
     /// The element to scroll to for `focus`. A control comes with the line
     /// under it, and a Hub field with the one that says why its Save failed.
-    pub(super) fn reveal(&self, focus: SourceFocus) -> String {
+    pub(super) fn reveal(&self, focus: SourceFocus, hub: &HubState) -> String {
         match focus {
             SourceFocus::DiagnosticText => "diagnostics-body".into(),
             SourceFocus::ClearHistory | SourceFocus::HubShare => format!("reveal-{focus:?}"),
             SourceFocus::HubAddress | SourceFocus::HubToken if self.hub.failure.is_some() => {
                 format!("reveal-{focus:?}")
             }
-            _ => format!("sources-{focus:?}"),
+            _ => guide_view::sources::control_key(focus, hub),
         }
     }
 }
@@ -441,7 +441,7 @@ impl Guide {
     fn reveal_focused_source(&self, tx: &mut Tx) {
         if let Some(sheet) = &self.source.sheet {
             tx.instant();
-            tx.scroll_into_view(sheet.reveal(sheet.focus));
+            tx.scroll_into_view(sheet.reveal(sheet.focus, &self.hub));
         }
     }
     pub(super) fn source_task(&self, task: impl Future<Output = SourceResult> + Send + 'static) {

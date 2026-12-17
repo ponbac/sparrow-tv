@@ -5,11 +5,12 @@
 use super::{
     hub::{
         ACCEPTED, DEVICES, Fake, REFUSED, SAVED, assert_confirming_rows_are_where_drawn, block_on,
-        desktop, down_to, feedback, focus, in_view, open_catalog, press, press_all, save_elsewhere,
-        save_settings, says, sheet, sheet_with, stored,
+        desktop, down_to, feedback, focus, hold_on, in_view, open_catalog, press, press_all,
+        save_elsewhere, save_settings, says, sheet, sheet_with, stored,
     },
     *,
 };
+use guide_view::sources::control_key;
 use hub_flow::{
     CLEAR_SHARED, DEVICE_UNKNOWN, SHARE_CHANGED, SHARE_FAILED, SHARE_OFF, SHARE_OFF_UNCERTAIN,
     SHARE_ON, share_line,
@@ -134,7 +135,7 @@ fn sharing_is_off_until_turned_on_and_both_lines_fit_on_every_device() {
 #[test]
 fn without_a_hub_there_is_nothing_to_share_with() {
     let (mut rt, _dir) = desktop(None);
-    assert!(rt.find("sources-HubShare").is_none());
+    assert!(!says(&rt, "Share watch history"));
     press(&mut rt, HubShare);
     assert_eq!(feedback(&rt.state), None);
 }
@@ -238,7 +239,6 @@ fn after_a_restart_the_line_says_nothing_was_sent_only_when_nothing_was() {
 fn two_presses_before_the_sheet_is_drawn_again_turn_sharing_on() {
     let (mut rt, _dir) = desktop(Some(SAVED));
     press_all(&mut rt, &[HubShare, HubShare]);
-    let waits = |s: &Guide| (s.source.sheet.as_ref()).is_some_and(|s| s.hub.waiting().is_some());
     until(&mut rt, |s| sharing(s) && !waits(s));
     assert_eq!(feedback(&rt.state), None);
     let published = rt.state.catalog.hub_state().borrow().sharing().is_some();
@@ -286,18 +286,136 @@ fn a_press_that_failed_or_may_not_be_kept_says_so_unless_a_later_one_speaks() {
     assert!(!sharing(&rt.state) && !says(&rt, CLEAR_SHARED));
 }
 
-/// The press was on the Hub the sheet showed, and never shares with another.
+fn waits(s: &Guide) -> bool {
+    let sheet = s.source.sheet.as_ref();
+    sheet.is_some_and(|sheet| sheet.hub.waiting().is_some())
+}
+
+/// What another window does to the saved Hub while a press is under way.
+#[derive(Clone, Copy, Debug)]
+enum Elsewhere {
+    AnotherHub,
+    SharingOn,
+}
+
+impl Elsewhere {
+    const ALL: [Self; 2] = [Self::AnotherHub, Self::SharingOn];
+
+    fn happens(self, rt: &Runtime<Guide>, newer: &Fake) {
+        match self {
+            Self::AnotherHub => save_elsewhere(rt, &newer.address),
+            Self::SharingOn => {
+                let hub = rt.state.catalog.hub().unwrap();
+                let shared = hub.share_history(rt.state.hub.revision(), true).unwrap();
+                assert!(matches!(block_on(shared), Some(Ok(_))));
+            }
+        }
+    }
+
+    fn shows(self, s: &Guide, newer: &Fake) -> bool {
+        let saved = s.hub.saved().unwrap().address().origin();
+        (saved == newer.address) == matches!(self, Self::AnotherHub)
+            && sharing(s) == matches!(self, Self::SharingOn)
+    }
+}
+
+/// The sheet is drawn again under a held mouse button. Letting go then is no
+/// press on what came in its place.
 #[test]
-fn a_press_on_a_hub_changed_elsewhere_shares_nothing() {
+fn a_mouse_press_never_ends_on_what_took_the_hubs_place() {
+    for elsewhere in Elsewhere::ALL {
+        let newer = Fake::start(ACCEPTED);
+        let (mut rt, _dir) = desktop(Some(SAVED));
+        hold_on(&mut rt, HubShare);
+        elsewhere.happens(&rt, &newer);
+        until(&mut rt, |s| elsewhere.shows(s, &newer));
+        // Sharing on puts a line above the button, and the mouse follows it.
+        let name = control_key(HubShare, &rt.state.hub);
+        let [left, top, w, h] = in_view(&mut rt, &name);
+        let (x, y) = (left + w / 2., top + h / 2.);
+        rt.pointer_move(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        assert!(!waits(&rt.state), "{elsewhere:?}");
+
+        // The same press, begun on what is drawn now, is one.
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        assert!(waits(&rt.state), "{elsewhere:?}");
+    }
+
+    // Nor does one on Test check a Hub it did not begin on.
     let newer = Fake::start(ACCEPTED);
     let (mut rt, _dir) = desktop(Some(SAVED));
+    let (x, y) = hold_on(&mut rt, HubTest);
     save_elsewhere(&rt, &newer.address);
-    rt.update(|s, tx| {
-        s.source_action(HubShare, false, tx);
-    });
-    until(&mut rt, |s| feedback(s).is_some());
-    assert_eq!(feedback(&rt.state), Some(SHARE_CHANGED));
-    assert!(!sharing(&rt.state));
+    until(&mut rt, |s| Elsewhere::AnotherHub.shows(s, &newer));
+    rt.settle_all();
+    let before = checks_made(&rt, &newer);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(checks_made(&rt, &newer), before);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(checks_made(&rt, &newer), before + 1);
+}
+
+/// A key can come after the Guide took the new state and before it shows.
+/// It means what the viewer saw: sharing turned on, with the Hub drawn.
+#[test]
+fn enter_before_the_next_frame_means_what_was_drawn() {
+    for elsewhere in Elsewhere::ALL {
+        let newer = Fake::start(ACCEPTED);
+        let (mut rt, _dir) = desktop(Some(SAVED));
+        down_to(&mut rt, HubShare);
+        elsewhere.happens(&rt, &newer);
+        wake_then_key(&mut rt, Key::Enter);
+        assert!(elsewhere.shows(&rt.state, &newer), "taken before the key");
+        until(&mut rt, |s| !waits(s));
+        assert!(elsewhere.shows(&rt.state, &newer), "{elsewhere:?}");
+        let failed = matches!(elsewhere, Elsewhere::AnotherHub).then_some(SHARE_CHANGED);
+        assert_eq!(feedback(&rt.state), failed, "{elsewhere:?}");
+    }
+
+    let newer = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(SAVED));
+    down_to(&mut rt, HubTest);
+    save_elsewhere(&rt, &newer.address);
+    let before = checks_made(&rt, &newer);
+    wake_then_key(&mut rt, Key::Enter);
+    assert_eq!(checks_made(&rt, &newer), before);
+}
+
+/// How many checks `fake` heard, those already asked for included: the Hub's
+/// worker takes its work in turn, and asking for the sharing that holds is work
+/// that changes nothing.
+fn checks_made(rt: &Runtime<Guide>, fake: &Fake) -> usize {
+    let state = rt.state.catalog.hub_state().borrow().clone();
+    let hub = rt.state.catalog.hub().unwrap();
+    let turn = hub.share_history(state.revision(), state.sharing().is_some());
+    assert!(matches!(block_on(turn.unwrap()), Some(Ok(_))));
+    let heard = fake.heard();
+    let checks = heard
+        .iter()
+        .filter(|request| request.starts_with("get /v1/events/enrich "));
+    checks.count()
+}
+
+/// Delivers the Hub's next state and a key in one frame, which takes the state,
+/// builds from it and runs the key, all before any of it shows.
+fn wake_then_key(rt: &mut Runtime<Guide>, key: Key) {
+    loop {
+        let told = rt.state.inbox.recv_timeout(DEADLINE).unwrap();
+        let hub = matches!(told, Message::Hub);
+        rt.state.sender.send(told);
+        if hub {
+            break;
+        }
+    }
+    rt.key(KeyEvent::from(key));
+    rt.frame(0.);
 }
 
 /// The press that confirms a clear ends an upload under way at once, though the

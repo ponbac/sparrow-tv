@@ -9,7 +9,7 @@ use rune::{Color, Tx, el};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
 use sparrow_guide_session::UpdatePhase;
 use sparrow_guide_session::icons::CHECK;
-use sparrow_hub_client::HubStatus;
+use sparrow_hub_client::{HubState, HubStatus};
 use sparrow_installed_catalog::GuideBackdrop;
 use sparrow_tv_guide::setup::SetupField;
 fn copy_icon(copied: bool) -> &'static rune::Pixels {
@@ -125,9 +125,26 @@ impl Layout {
         width >= 2. * PAIRED_BUTTON_MIN_WIDTH + BUTTON_GAP
     }
 }
+/// A control as Rune tells elements apart. One that acts on the saved Hub is
+/// told apart by what it is drawn for, so a press that began on one Hub, or on
+/// sharing Off, never ends on the next. Remove needs none of it: what replaces
+/// the Hub ends its confirmation.
+pub(crate) fn control_key(focus: SourceFocus, hub: &HubState) -> String {
+    match focus {
+        SourceFocus::HubTest => format!("sources-HubTest-{:?}", hub.revision()),
+        SourceFocus::HubShare => {
+            let sharing = hub.sharing().is_some();
+            format!("sources-HubShare-{:?}-{sharing}", hub.revision())
+        }
+        _ => format!("sources-{focus:?}"),
+    }
+}
 fn target(button: El, focus: SourceFocus) -> El {
+    keyed_target(button, focus, format!("sources-{focus:?}"))
+}
+fn keyed_target(button: El, focus: SourceFocus, key: String) -> El {
     button
-        .key(format!("sources-{focus:?}"))
+        .key(key)
         .role("button")
         .control_hover()
         .pressable()
@@ -429,6 +446,7 @@ fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
     use SourceFocus::*;
     let failed = matches!(s.hub.status(), HubStatus::Failed(_));
     let section = s.hub_section();
+    sheet.hub.built(&s.hub);
     let mut contents = rune::col()
         .w(l.px(w))
         .child(el().h(l.px(HUB_STATUS_Y)).child(l.text(
@@ -484,9 +502,10 @@ fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
                 actions
                     .mt(l.px(controls))
                     .gap(l.px(gap))
-                    .child(target(
+                    .child(keyed_target(
                         action(l, sheet, HubTest, "Test connection").w(l.px(width)),
                         HubTest,
+                        control_key(HubTest, &s.hub),
                     ))
                     .child(target(remove, HubRemove)),
             );
@@ -514,7 +533,7 @@ fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
                 rune::col()
                     .key("reveal-HubShare")
                     .mt(l.px(SECTION_GAP))
-                    .child(target(share, HubShare))
+                    .child(keyed_target(share, HubShare, control_key(HubShare, &s.hub)))
                     .child(control_line(l, w, hub_flow::share_line(&s.hub))),
             );
         }

@@ -1,4 +1,5 @@
 use super::*;
+use guide_view::sources::control_key;
 use hub_flow::HubSection::{Form, Offer, Saved};
 use source_flow::{
     EditField,
@@ -268,6 +269,8 @@ pub(super) fn press(rt: &mut Runtime<Guide>, control: SourceFocus) {
 
 /// Presses controls in turn, the last before an answer to the first can come.
 pub(super) fn press_all(rt: &mut Runtime<Guide>, controls: &[SourceFocus]) {
+    // Input runs in a frame after the one that drew what it is about.
+    rt.frame(0.);
     rt.update(|s, tx| {
         for control in controls {
             s.source_action(*control, false, tx);
@@ -284,20 +287,28 @@ fn type_into(rt: &mut Runtime<Guide>, field: SourceFocus, text: &str) {
     assert!(rt.state.source.editor.is_none());
 }
 
-/// Presses a control where it is drawn, as a mouse does.
-fn click_on(rt: &mut Runtime<Guide>, control: SourceFocus) {
-    let name = format!("sources-{control:?}");
+/// Brings a control into view and presses the mouse on it. Returns where, for
+/// the release.
+pub(super) fn hold_on(rt: &mut Runtime<Guide>, control: SourceFocus) -> (f32, f32) {
+    let name = control_key(control, &rt.state.hub);
     rt.update(|_, tx| {
         tx.instant();
         tx.scroll_into_view(&name);
     });
     rt.frame(0.);
     let [x, y, w, h] = in_view(rt, &name);
-    rt.pointer_move(x + w / 2., y + h / 2.);
-    rt.pointer_down(x + w / 2., y + h / 2.);
+    let at = (x + w / 2., y + h / 2.);
+    rt.pointer_move(at.0, at.1);
+    rt.pointer_down(at.0, at.1);
+    at
+}
+
+/// Presses a control where it is drawn, as a mouse does.
+fn click_on(rt: &mut Runtime<Guide>, control: SourceFocus) {
+    let (x, y) = hold_on(rt, control);
     // The button is held for a frame, which draws what the press ended.
     rt.frame(1. / 60.);
-    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.pointer_up(x, y);
     rt.frame(0.);
     rt.settle_all();
 }
@@ -439,7 +450,8 @@ fn a_saved_hub_shows_test_and_remove_in_a_row_where_they_fit() {
             "Set up for hub.example.invalid. Not checked yet."
         ));
         down_to(&mut rt, HubTest);
-        let test = in_view(&mut rt, "sources-HubTest");
+        let test = control_key(HubTest, &rt.state.hub);
+        let test = in_view(&mut rt, &test);
         let paired = size.0 != 320.;
         if paired {
             key(&mut rt, Key::Down);
