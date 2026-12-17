@@ -3,6 +3,7 @@ use hub_flow::HubSection::{Form, Offer, Saved};
 use source_flow::{
     EditField,
     SourceFocus::{self, *},
+    SourceResult,
 };
 use sparrow_hub_client::HubStatus;
 use sparrow_installed_catalog::{HubDraft, HubSettings, InstalledCatalog};
@@ -302,7 +303,8 @@ fn save_elsewhere(rt: &Runtime<Guide>, address: &str) {
 }
 
 fn remove_elsewhere(rt: &Runtime<Guide>) {
-    let removed = block_on(rt.state.catalog.hub().unwrap().remove());
+    let shown = rt.state.catalog.hub_state().borrow().revision();
+    let removed = block_on(rt.state.catalog.hub().unwrap().remove(shown));
     assert!(matches!(removed, Some(Ok(_))));
 }
 
@@ -1155,6 +1157,73 @@ fn a_new_hub_ends_the_confirmation_and_the_failure_of_the_one_before() {
     save_elsewhere(&rt, &third.address);
     until(&mut rt, |s| s.hub.revision() != shown);
     assert_eq!(failure(&rt.state), None);
+}
+
+/// Takes the answer to a Save of the sheet out of its inbox, with what came
+/// before it.
+fn until_answered(rt: &Runtime<Guide>) -> Vec<Message> {
+    let mut messages = Vec::new();
+    loop {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(5)).unwrap();
+        let answer = matches!(msg, Message::Source(_, SourceResult::HubSaved(..)));
+        messages.push(msg);
+        if answer {
+            return messages;
+        }
+    }
+}
+
+/// A refusal speaks of the Hub shown at the press. With another saved since it
+/// says nothing, and no longer moves focus, whichever came first.
+#[test]
+fn a_failure_is_not_shown_under_a_hub_saved_since() {
+    for answer_first in [false, true] {
+        let refusing = Fake::start(REFUSED);
+        let newer = Fake::start(ACCEPTED);
+        let (mut rt, _dir) = desktop(Some(&refusing.address));
+        // No frame the presses draw can take the answer.
+        let held = refusing.hold();
+        press_all(&mut rt, &[HubSave, M3u]);
+        drop(held);
+        let mut messages = until_answered(&rt);
+        if answer_first {
+            for msg in messages.drain(..) {
+                rt.state.sender.send(msg);
+            }
+            rt.frame(0.);
+            assert_eq!(failure(&rt.state), Some("The Hub refused this token."));
+        }
+        let shown = rt.state.hub.revision();
+        save_elsewhere(&rt, &newer.address);
+        for msg in messages {
+            rt.state.sender.send(msg);
+        }
+        until(&mut rt, |s| s.hub.revision() != shown && !saving(s));
+        assert_eq!(failure(&rt.state), None, "answer first: {answer_first}");
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.source.editor.is_none());
+        assert_eq!(focus(&rt), M3u, "answer first: {answer_first}");
+    }
+}
+
+/// Remove is confirmed for the Hub the sheet shows, not for one saved since.
+#[test]
+fn a_remove_of_a_hub_replaced_meanwhile_says_nothing_was_removed() {
+    let newer = Fake::start(ACCEPTED);
+    let (mut rt, dir) = desktop(Some(SAVED));
+    press(&mut rt, HubRemove);
+    save_elsewhere(&rt, &newer.address);
+    rt.update(|s, tx| {
+        s.source_action(HubRemove, false, tx);
+    });
+    until(&mut rt, |s| feedback(s).is_some());
+    assert_eq!(
+        feedback(&rt.state),
+        Some("Another Hub was saved meanwhile. Nothing was removed.")
+    );
+    assert!(is_stored(&dir));
+    let saved = rt.state.hub.saved().unwrap();
+    assert_eq!(saved.address().origin(), newer.address);
 }
 
 /// What ended one confirmation is heard later. It must not end the next.

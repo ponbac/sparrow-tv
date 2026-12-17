@@ -22,8 +22,8 @@ use tokio::{
 };
 
 use crate::{
-    Hub, HubActivity, HubCheck, HubChecking, HubClient, HubError, HubRevision, HubSaveError,
-    HubState, HubStatus, Pending, SavedHub, Store,
+    Hub, HubActivity, HubCheck, HubChecking, HubClient, HubError, HubRemoveError, HubRevision,
+    HubSaveError, HubState, HubStatus, Pending, SavedHub, Store,
 };
 
 pub(crate) const TOKEN: &str = "tok-3f9a!~private";
@@ -387,7 +387,9 @@ impl World {
     }
 
     fn remove(&self, hub: &Hub) {
-        let removed = self.block_on(hub.remove()).expect("the Hub runs");
+        let removed = self
+            .block_on(hub.remove(self.revision()))
+            .expect("the Hub runs");
         assert_eq!(removed, Ok(Durability::Durable));
     }
 
@@ -629,7 +631,8 @@ fn a_removal_sends_nothing_with_the_settings_it_removes() {
     let hub = world.start(HubClient::new().unwrap());
     world.entered(&mut load);
     hub.check_at_start_up();
-    let removed = hub.remove();
+    // The revision the settings get once they are read.
+    let removed = hub.remove(HubRevision(1));
     load.release.send(()).unwrap();
     assert_eq!(world.block_on(removed), Some(Ok(Durability::Durable)));
     world.settle(&hub);
@@ -641,7 +644,7 @@ fn a_removal_sends_nothing_with_the_settings_it_removes() {
     let hub = world.hub();
     let shown = world.revision();
     let mut unlink = world.hold(Op::Remove);
-    let removed = hub.remove();
+    let removed = hub.remove(world.revision());
     assert_eq!(world.status(), HubStatus::Removing, "at the press");
     world.entered(&mut unlink);
     hub.test();
@@ -665,6 +668,38 @@ fn a_removal_sends_nothing_with_the_settings_it_removes() {
     );
 }
 
+/// A Remove is confirmed for the Hub its sheet showed. One saved by a write
+/// that had begun at the press stays.
+#[test]
+fn a_removal_leaves_a_hub_saved_after_it_was_confirmed() {
+    let world = World::new();
+    let shown = world.fake(vec![]);
+    world.store(shown.settings());
+    let hub = world.hub();
+    let other = world.fake(vec![Reply::Now(connected())]);
+    let mut write = world.hold(Op::Save);
+    let confirmed = world.revision();
+    let saved = hub.save(
+        hub.begin_save(confirmed).unwrap(),
+        world.draft(other.address(), TOKEN),
+    );
+    world.entered(&mut write);
+    let removed = hub.remove(confirmed);
+    write.release.send(()).unwrap();
+    assert_eq!(world.block_on(saved), Some(Err(HubSaveError::Superseded)));
+    assert_eq!(world.block_on(removed), Some(Err(HubRemoveError::Changed)));
+    assert_eq!(world.stored_host().as_deref(), Some(other.host()));
+    let state = world.state.borrow().clone();
+    assert_eq!(state.status(), HubStatus::Connected);
+    assert_eq!(state.saved().unwrap().address().host(), other.host());
+
+    // Confirmed for that one, twice: the second finds it gone.
+    let (first, second) = (hub.remove(world.revision()), hub.remove(world.revision()));
+    assert_eq!(world.block_on(first), Some(Ok(Durability::Durable)));
+    assert_eq!(world.block_on(second), Some(Ok(Durability::Durable)));
+    assert_eq!(world.stored_host(), None);
+}
+
 /// Remove, then Save of a complete draft while the unlink is held: the
 /// Save was pressed last, so its settings are stored and shown.
 #[test]
@@ -674,7 +709,7 @@ fn a_save_pressed_after_a_removal_is_stored() {
     world.store(old.settings());
     let hub = world.hub();
     let mut unlink = world.hold(Op::Remove);
-    let removed = hub.remove();
+    let removed = hub.remove(world.revision());
     world.entered(&mut unlink);
     let new = world.fake(vec![Reply::Now(connected())]);
     let press = hub.begin_save(world.revision()).unwrap();
@@ -893,7 +928,7 @@ fn a_save_pressed_before_another_press_asks_nothing() {
     let hub = world.hub();
     let fake = world.fake(vec![Reply::Now(connected())]);
     let first = hub.begin_save(world.revision()).unwrap();
-    let removed = hub.remove();
+    let removed = hub.remove(world.revision());
     let saved = hub.save(first, world.draft(fake.address(), TOKEN));
     assert_eq!(world.block_on(removed), Some(Ok(Durability::Durable)));
     assert_eq!(world.block_on(saved), Some(Err(HubSaveError::Superseded)));
@@ -912,8 +947,8 @@ fn a_failed_write_keeps_the_saved_hub() {
     let revision = world.revision();
     world.fail(Op::Remove);
     assert_eq!(
-        world.block_on(hub.remove()),
-        Some(Err(HubSettingsUnavailable))
+        world.block_on(hub.remove(world.revision())),
+        Some(Err(HubRemoveError::Storage(HubSettingsUnavailable)))
     );
     assert_eq!(world.status(), HubStatus::Unchecked, "no longer removing");
     assert_eq!(world.revision(), revision);
@@ -1038,7 +1073,7 @@ fn a_check_asked_for_before_a_press_does_not_run() {
     let hub = world.start_on(worker.handle(), HubClient::new().unwrap());
     drive(&worker, hub.settled());
     hub.test();
-    let removed = hub.remove();
+    let removed = hub.remove(world.revision());
     assert_eq!(drive(&worker, removed), Some(Ok(Durability::Durable)));
     drive(&worker, hub.settled());
     assert!(
@@ -1149,7 +1184,7 @@ fn presses_waiting_on_a_stopped_worker_resolve() {
         world.draft(hub_address.address(), TOKEN),
     );
     world.entered(&mut write);
-    let removed = hub.remove();
+    let removed = hub.remove(world.revision());
     drop(worker);
     assert_eq!(world.block_on(save), None);
     assert_eq!(world.block_on(removed), None);
@@ -1200,7 +1235,7 @@ fn a_stopped_worker_changes_nothing() {
     drop(worker);
     let mut seen = world.state.clone();
     let before = seen.borrow_and_update().clone();
-    assert_eq!(world.block_on(hub.remove()), None);
+    assert_eq!(world.block_on(hub.remove(world.revision())), None);
     assert!(
         hub.begin_save(before.revision()).is_none(),
         "no Save can run"

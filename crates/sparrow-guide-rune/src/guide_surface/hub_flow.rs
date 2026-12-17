@@ -7,8 +7,8 @@ use super::{
     source_flow::{EditField, SourceFocus, SourceResult},
 };
 use sparrow_hub_client::{
-    Durability, HubChecking, HubDraftError, HubError, HubRevision, HubSaveError, HubSetup,
-    HubState, HubStatus, SavedHub,
+    Durability, HubChecking, HubDraftError, HubError, HubRemoveError, HubRevision, HubSaveError,
+    HubSetup, HubState, HubStatus, SavedHub,
 };
 use sparrow_installed_catalog::{HubDraft, TokenEdit};
 
@@ -16,6 +16,7 @@ const TOKEN_FOR_NEW_ADDRESS: &str = "Enter the device token again for the new ad
 const TOKEN_FORGOTTEN: &str = "Enter the device token again.";
 const NOTHING_PASTED: &str =
     "Nothing was pasted. Copy the address or the token alone, without a line break.";
+const REMOVED_NOTHING: &str = "Another Hub was saved meanwhile. Nothing was removed.";
 const SAVE_FAILED: &str = "Couldn’t save the Hub settings.";
 const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
 const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
@@ -73,6 +74,15 @@ enum HubPress {
     Remove,
 }
 
+/// A Save or Remove that waits for its answer.
+#[derive(Clone, Copy)]
+struct Pending {
+    press: u64,
+    kind: HubPress,
+    /// The settings shown at the press, which a failure is about.
+    shown: HubRevision,
+}
+
 /// What the sheet holds about the Hub. It goes with the sheet, and it holds a
 /// typed token, so it has no `Debug`.
 #[derive(Default)]
@@ -87,7 +97,7 @@ pub(crate) struct HubForm {
     typed_for: Option<HubRevision>,
     /// The newest Save or Remove still waiting for its answer. An answer to an
     /// older press has nothing left to say here.
-    pending: Option<(u64, HubPress)>,
+    pending: Option<Pending>,
     /// Why the last Save failed, or what the form asks for. The section shows
     /// it with the fields.
     pub(crate) failure: Option<&'static str>,
@@ -141,11 +151,13 @@ impl HubForm {
     }
 
     pub(crate) const fn saving(&self) -> bool {
-        matches!(self.pending, Some((_, HubPress::Save)))
-    }
-
-    fn answers(&mut self, press: u64) -> bool {
-        self.pending.take_if(|(id, _)| *id == press).is_some()
+        matches!(
+            self.pending,
+            Some(Pending {
+                kind: HubPress::Save,
+                ..
+            })
+        )
     }
 }
 
@@ -244,11 +256,13 @@ impl Guide {
             return false;
         };
         if self.hub.revision() != shown.0 {
-            // Both spoke of the Hub that was saved before.
+            // All of these spoke of the Hub that was saved before.
             if sheet.armed(SourceFocus::HubRemove) {
                 sheet.disarm();
             }
             sheet.hub.failure = None;
+            (sheet.waiting)
+                .take_if(|field| matches!(field, SourceFocus::HubAddress | SourceFocus::HubToken));
         }
         shown != (self.hub.revision(), self.hub.status())
     }
@@ -342,14 +356,18 @@ impl Guide {
             return;
         };
         sheet.feedback = None;
-        let shown = sheet.hub.pressed_on(self.hub.revision());
+        let shown = self.hub.revision();
         let save = self.catalog.hub().and_then(|hub| {
-            let save = hub.begin_save(shown)?;
+            let save = hub.begin_save(sheet.hub.pressed_on(shown))?;
             Some(hub.save(save, sheet.hub.draft.clone()))
         });
         sheet.hub.failure = save.is_none().then_some(SAVE_FAILED);
         if let Some(save) = save {
-            sheet.hub.pending = Some((press, HubPress::Save));
+            sheet.hub.pending = Some(Pending {
+                press,
+                kind: HubPress::Save,
+                shown,
+            });
             self.source_task(async move {
                 let saved = save.await.ok_or(None);
                 SourceResult::HubSaved(press, saved.and_then(|saved| saved.map_err(Some)))
@@ -362,9 +380,9 @@ impl Guide {
         press: u64,
         result: Result<Durability, Option<HubSaveError>>,
     ) -> bool {
-        if !self.hub_answered(press) {
+        let Some(no_other) = self.hub_answered(press) else {
             return false;
-        }
+        };
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };
@@ -377,6 +395,13 @@ impl Guide {
                     Durability::Uncertain => "Hub saved, but it may not be kept after a restart.",
                 });
             }
+            // It would read as about the Hub saved since.
+            Err(error)
+                if !no_other
+                    && !matches!(
+                        error,
+                        Some(HubSaveError::Superseded | HubSaveError::Changed)
+                    ) => {}
             Err(error) => {
                 let (failure, field) = save_failure(error);
                 if error == Some(HubDraftError::TokenForNewAddress.into()) {
@@ -406,30 +431,43 @@ impl Guide {
             return;
         };
         sheet.hub.failure = None;
-        let Some(removal) = self.catalog.hub().map(sparrow_hub_client::Hub::remove) else {
+        // A new revision ends the confirmation, so this is the one confirmed.
+        let shown = self.hub.revision();
+        let Some(removal) = self.catalog.hub().map(|hub| hub.remove(shown)) else {
             sheet.feedback = Some("Couldn’t remove the Hub.");
             return;
         };
-        sheet.hub.pending = Some((press, HubPress::Remove));
+        sheet.hub.pending = Some(Pending {
+            press,
+            kind: HubPress::Remove,
+            shown,
+        });
         self.source_task(async move {
-            SourceResult::HubRemoved(press, removal.await.and_then(Result::ok))
+            let removed = removal.await.ok_or(None);
+            SourceResult::HubRemoved(press, removed.and_then(|removed| removed.map_err(Some)))
         });
     }
 
-    /// `None`: nothing was removed.
-    pub(super) fn hub_removed(&mut self, press: u64, removed: Option<Durability>) -> bool {
-        if !self.hub_answered(press) {
+    pub(super) fn hub_removed(
+        &mut self,
+        press: u64,
+        removed: Result<Durability, Option<HubRemoveError>>,
+    ) -> bool {
+        let Some(no_other) = self.hub_answered(press) else {
             return false;
-        }
+        };
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };
-        sheet.feedback = Some(match removed {
-            Some(Durability::Durable) => "Hub removed.",
-            Some(Durability::Uncertain) => "Hub removed, but it may come back after a restart.",
-            None => "Couldn’t remove the Hub.",
-        });
-        if removed.is_some() {
+        sheet.feedback = match removed {
+            Ok(Durability::Durable) => Some("Hub removed."),
+            Ok(Durability::Uncertain) => Some("Hub removed, but it may come back after a restart."),
+            Err(Some(HubRemoveError::Changed)) => Some(REMOVED_NOTHING),
+            Err(Some(HubRemoveError::Storage(_)) | None) => {
+                no_other.then_some("Couldn’t remove the Hub.")
+            }
+        };
+        if removed.is_ok() {
             // What was typed belonged to the Hub just removed.
             sheet.hub = HubForm::default();
             self.source
@@ -440,17 +478,15 @@ impl Guide {
         true
     }
 
-    /// Whether `press` is the one the sheet waits for. The Hub publishes what a
-    /// Save or Remove produced before it answers, so its answer is handled on
-    /// that state, whichever of the two reached the inbox first.
-    fn hub_answered(&mut self, press: u64) -> bool {
-        let Some(sheet) = &mut self.source.sheet else {
-            return false;
-        };
-        if !sheet.hub.answers(press) {
-            return false;
-        }
+    /// Whether the sheet shows no other Hub than at `press`, so that a failure
+    /// of it reads as what it is. `None`: the sheet does not wait for that
+    /// press. The Hub publishes what a Save or Remove
+    /// produced before it answers, so its answer is handled on that state,
+    /// whichever of the two reached the inbox first.
+    fn hub_answered(&mut self, press: u64) -> Option<bool> {
+        let sheet = self.source.sheet.as_mut()?;
+        let pending = sheet.hub.pending.take_if(|p| p.press == press)?;
         self.take_hub_state();
-        true
+        Some(self.hub.revision() == pending.shown || self.hub.saved().is_none())
     }
 }

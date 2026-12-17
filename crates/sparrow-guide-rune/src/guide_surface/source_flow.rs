@@ -7,7 +7,7 @@ use sparrow_guide_session::{
     catalog::{SourceSaveFailure, refresh_summary},
     safe_source_diagnostics,
 };
-use sparrow_hub_client::{Durability, HubSaveError};
+use sparrow_hub_client::{Durability, HubRemoveError, HubSaveError};
 use sparrow_installed_catalog::{GuideBackdrop, SavedSourceLocations, WatchHistoryState};
 use sparrow_tv_guide::setup::{CatalogProgress, DraftView, SetupField, SetupMessage};
 use std::{cell::Cell, rc::Rc};
@@ -224,7 +224,7 @@ pub(crate) enum SourceResult {
     Backdrop(u64, bool),
     Ambient(u64, bool),
     HubSaved(u64, Result<Durability, Option<HubSaveError>>),
-    HubRemoved(u64, Option<Durability>),
+    HubRemoved(u64, Result<Durability, Option<HubRemoveError>>),
 }
 
 impl Guide {

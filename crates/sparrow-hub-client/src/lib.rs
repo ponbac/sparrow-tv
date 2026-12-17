@@ -366,6 +366,16 @@ pub enum HubSaveError {
     Storage(#[from] HubSettingsUnavailable),
 }
 
+/// Why a Remove removed nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum HubRemoveError {
+    /// Another Hub than the one the sheet showed is saved, and stays.
+    #[error("the saved Hub settings changed before they were removed")]
+    Changed,
+    #[error(transparent)]
+    Storage(#[from] HubSettingsUnavailable),
+}
+
 /// What the owner reads and writes: the catalog's private store.
 pub(crate) trait Store: Send + Sync + 'static {
     fn load(&self) -> Pending<Result<Option<HubSettings>, HubSettingsUnavailable>>;
@@ -462,7 +472,8 @@ enum Command {
         reply: oneshot::Sender<Result<Durability, HubSaveError>>,
     },
     Remove {
-        reply: oneshot::Sender<Result<Durability, HubSettingsUnavailable>>,
+        shown: HubRevision,
+        reply: oneshot::Sender<Result<Durability, HubRemoveError>>,
     },
     /// Answers once everything queued before it has run.
     #[cfg(test)]
@@ -661,16 +672,18 @@ impl Hub {
         async move { answer.await.ok() }
     }
 
-    /// Forgets the Hub. From the press, no request goes out with the
-    /// settings and no draft resolves against them; the removal itself runs
-    /// in turn and always runs. `None`: the Hub stopped first.
+    /// Forgets the Hub the viewer confirmed on a sheet showing the settings
+    /// of `shown`. From the press, no request goes out with the settings and
+    /// no draft resolves against them; the removal itself runs in turn. When
+    /// its turn comes after a write that had begun saved another Hub, that
+    /// one stays: [`HubRemoveError::Changed`]. `None`: the Hub stopped first.
     pub fn remove(
         &self,
-    ) -> impl Future<Output = Option<Result<Durability, HubSettingsUnavailable>>> + Send + 'static
-    {
+        shown: HubRevision,
+    ) -> impl Future<Output = Option<Result<Durability, HubRemoveError>>> + Send + 'static {
         let (reply, answer) = oneshot::channel();
         let mut model = self.shared.model();
-        if model.queue(Command::Remove { reply }) {
+        if model.queue(Command::Remove { shown, reply }) {
             model.press();
             model.removals += 1;
             model.changes += 1;
@@ -822,8 +835,8 @@ impl Worker {
                         ended.finish(model)
                     });
                 }
-                Command::Remove { reply } => {
-                    let removed = self.store.remove().await;
+                Command::Remove { shown, reply } => {
+                    let removed = self.remove(shown).await;
                     self.done_and_reply(reply, |model| {
                         if removed.is_ok() {
                             model.settings.replace_settings(None, None);
@@ -910,6 +923,19 @@ impl Worker {
                 },
             )
             .await;
+    }
+
+    /// Only this worker changes the settings, so they stay the ones compared
+    /// until they are gone.
+    async fn remove(&self, shown: HubRevision) -> Result<Durability, HubRemoveError> {
+        let another = {
+            let settings = &self.shared.model().settings;
+            settings.saved_settings().is_some() && !settings.showed(shown)
+        };
+        if another {
+            return Err(HubRemoveError::Changed);
+        }
+        Ok(self.store.remove().await?)
     }
 
     async fn save(&self, save: HubSavePress, draft: &HubDraft) -> SaveEnd {
