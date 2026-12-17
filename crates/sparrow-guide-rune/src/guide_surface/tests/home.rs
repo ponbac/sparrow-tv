@@ -768,8 +768,10 @@ fn the_hidden_guide_does_not_redraw_home() {
     let later = rt.state.now + TimeDelta::hours(1);
     rt.state.screen.set_clock(later.to_utc(), *later.offset());
     rt.state.dispatch_reads();
-    assert!(awaits_an_answer(&rt.state), "the Guide reads a page");
+    let window = rt.state.screen.displayed_window();
     idles(&mut rt, "the page");
+    let read = rt.state.screen.displayed_window();
+    assert_ne!(read, window, "the Guide read a page");
 
     let minute = rt.state.now;
     let idle = Duration::from_secs(50);
