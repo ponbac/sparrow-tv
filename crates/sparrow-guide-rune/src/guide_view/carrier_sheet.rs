@@ -67,15 +67,18 @@ fn channel_key(home: &HomeScreen, member: &Member) -> String {
     format!("{}-{channel}", generation(home))
 }
 
-/// A Follow row, by the Event, what it names and what a press on it does: a
-/// press that began on "Follow" never ends on the "Following" that took its
-/// place.
-pub(crate) fn follow_key(card: &EventCard, row: &FollowRow) -> String {
-    format!(
-        "carrier-follow-{}-{}",
-        card.key().as_str(),
-        follow_line(row)
-    )
+/// The Follow row at `slot`, by the Event, its place there and what a press on
+/// it does: a press that began on "Follow" never ends on the "Following" that
+/// took its place. An Event's slots are its home side and its away side, or its
+/// title, and two sides can read the same.
+pub(crate) fn follow_key(card: &EventCard, slot: usize, row: &FollowRow) -> String {
+    let state = match row.state {
+        FollowRowState::Loading => "loading",
+        FollowRowState::CannotFollow => "cannot",
+        FollowRowState::Follow(_) => "follow",
+        FollowRowState::Following(_) => "following",
+    };
+    format!("carrier-follow-{}-{slot}-{state}", card.key().as_str())
 }
 
 /// What a Follow row says. The title is the sheet's heading and not repeated.
@@ -100,7 +103,7 @@ pub(crate) fn reveal(home: &HomeScreen, tx: &mut Tx) {
     if let CarrierFocus::Follow(slot) = chooser.focus() {
         let follows = home.sheet_follows();
         if let Some(row) = follows.as_ref().and_then(|all| all.rows().get(*slot)) {
-            tx.scroll_into_view(follow_key(card, row));
+            tx.scroll_into_view(follow_key(card, *slot, row));
         }
     } else if let Some((entry, member)) = chooser.position(card) {
         let entry = &card.entries()[entry];
@@ -204,7 +207,9 @@ fn follow_rows(
     };
     let rows = follows.rows().iter().enumerate();
     let mut list: Vec<El> = rows
-        .map(|(slot, row)| follow_row(l, row, slot, chooser.focus()).key(follow_key(card, row)))
+        .map(|(slot, row)| {
+            follow_row(l, row, slot, chooser.focus()).key(follow_key(card, slot, row))
+        })
         .collect();
     let line = match (&follows, follows.note()) {
         (SheetFollows::Off, _) => FOLLOWS_OFF,

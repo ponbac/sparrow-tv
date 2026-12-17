@@ -95,7 +95,7 @@ impl Home {
     fn follow_key(&self, slot: usize) -> String {
         let (_, card) = self.rt.state.home.chooser().unwrap();
         let follows = self.rt.state.home.sheet_follows().unwrap();
-        follow_key(card, &follows.rows()[slot])
+        follow_key(card, slot, &follows.rows()[slot])
     }
 
     fn element(&self, key: &str) -> ElementInfo {
@@ -484,6 +484,25 @@ fn the_lines_under_the_follow_rows_keep_clear_of_the_services() {
             assert!(back(&mut home.rt));
         }
     }
+}
+
+/// A key is seen in the element tree, so it holds no text of the playlist.
+#[test]
+fn two_sides_that_read_the_same_are_two_rows_that_name_no_side_in_their_keys() {
+    const SIDE: &str = "www.gamma.invalid";
+    let listed = channels(&[ORBIT, TIDE].map(|group| (group, event(SIDE, SIDE, 5))));
+    let (mut home, _edits) = answering(FormFactor::Desktop, DESKTOP, &listed);
+    home.choose(0);
+    let elements = home.rt.elements();
+    let line = format!("Can’t follow {SIDE}.");
+    let rows = elements.iter().filter(|e| e.text.as_ref() == Some(&line));
+    assert_eq!(rows.count(), 2);
+    assert_ne!(home.follow_key(0), home.follow_key(1));
+    for slot in [0, 1] {
+        home.element(&home.follow_key(slot));
+    }
+    let named = elements.iter().find(|e| e.path.contains("gamma"));
+    assert!(named.is_none(), "{:?}", named.map(|e| &e.path));
 }
 
 #[test]
