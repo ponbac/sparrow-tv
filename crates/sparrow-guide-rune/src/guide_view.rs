@@ -90,12 +90,7 @@ pub(crate) fn toolbar_controls(s: &Guide, shown: Shown) -> Vec<ToolbarFocus> {
     use ToolbarFocus::{Search, Sources, Switch, Update};
     let l = s.layout.region(s.layout.m.guide);
     if l.compact_pocket() {
-        // Where Home draws the Switch, the Guide draws its group lane's Choose
-        // groups, which the keys reach from the lane.
-        return match shown {
-            Shown::Home => vec![Search, Switch, Sources],
-            Shown::Guide => vec![Search, Sources],
-        };
+        return pocket::controls(shown);
     }
     let mut controls = vec![Search];
     if band::fits_switch(s) {

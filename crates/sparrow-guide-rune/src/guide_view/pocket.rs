@@ -24,14 +24,35 @@ pub(super) fn search_width(width: f32) -> f32 {
     width - 2. * POCKET_GUTTER - TRAILING + if show_clock(width) { 0. } else { CLOCK + GAP }
 }
 
-/// The buttons right of Search. Home draws the way to the Guide where the Guide
-/// draws Choose groups.
 #[derive(Clone, Copy)]
 enum Tool {
     Switch,
     ChooseGroups,
     Appearance,
     Sources,
+}
+
+/// The buttons right of Search over `shown`. Home draws the way to the Guide
+/// where the Guide draws Choose groups.
+fn tools(shown: Shown) -> [Tool; 3] {
+    let screens_own = match shown {
+        Shown::Home => Tool::Switch,
+        Shown::Guide => Tool::ChooseGroups,
+    };
+    [screens_own, Tool::Appearance, Tool::Sources]
+}
+
+/// The controls the keys step along. They reach Choose groups from the group
+/// lane instead, and Appearance inside the Sources sheet.
+pub(super) fn controls(shown: Shown) -> Vec<ToolbarFocus> {
+    let buttons = tools(shown).into_iter().filter_map(|tool| match tool {
+        Tool::Switch => Some(ToolbarFocus::Switch),
+        Tool::Sources => Some(ToolbarFocus::Sources),
+        Tool::ChooseGroups | Tool::Appearance => None,
+    });
+    std::iter::once(ToolbarFocus::Search)
+        .chain(buttons)
+        .collect()
 }
 
 const CHOOSE_GROUPS: ScreenFocus = ScreenFocus::GroupLane(LaneFocus::ChooseGroups);
@@ -80,14 +101,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
                 .shrink(),
         );
     bar = bar.child(field);
-    for tool in [
-        match s.shown {
-            Shown::Home => Tool::Switch,
-            Shown::Guide => Tool::ChooseGroups,
-        },
-        Tool::Appearance,
-        Tool::Sources,
-    ] {
+    for tool in tools(s.shown) {
         let toolbar = |control| (band::toolbar_action(control), focus == Some(control));
         let (name, active) = match tool {
             Tool::Switch => toolbar(ToolbarFocus::Switch),
