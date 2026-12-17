@@ -12,9 +12,11 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 use url::Url;
 
+mod events;
 mod programmes;
 mod text;
 
+pub use events::{EventCarrier, EventKey, EventQuery, EventSides, EventSummary};
 use programmes::parse_instant;
 pub use programmes::{
     GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit, ProgrammeSummary,
@@ -80,13 +82,21 @@ impl SourceConfiguration {
     }
 
     /// Derives a restart-stable generation from every input that contributes
-    /// to one immutable Channel Catalog.
+    /// to one immutable Channel Catalog. Events read their year from the M3U
+    /// acquisition time, so identical bytes acquired at another time are
+    /// another generation.
     pub(crate) fn catalog_generation(
         &self,
         m3u_checksum: &[u8; 32],
+        m3u_acquired_at: DateTime<Utc>,
         epg_checksum: Option<&[u8; 32]>,
     ) -> CatalogGeneration {
-        CatalogGeneration::for_content(&self.fingerprint, m3u_checksum, epg_checksum)
+        CatalogGeneration::for_content(
+            &self.fingerprint,
+            m3u_checksum,
+            m3u_acquired_at,
+            epg_checksum,
+        )
     }
 }
 
@@ -339,6 +349,7 @@ impl CatalogGeneration {
     fn for_content(
         configuration: &SourceConfigurationFingerprint,
         m3u_checksum: &[u8; 32],
+        m3u_acquired_at: DateTime<Utc>,
         epg_checksum: Option<&[u8; 32]>,
     ) -> Self {
         let mut hasher = Hasher::new();
@@ -346,6 +357,9 @@ impl CatalogGeneration {
         hash_field(&mut hasher, configuration.as_bytes());
         hasher.update(b"m3u\0");
         hash_field(&mut hasher, m3u_checksum);
+        hasher.update(b"m3u-acquired\0");
+        hasher.update(&m3u_acquired_at.timestamp().to_le_bytes());
+        hasher.update(&m3u_acquired_at.timestamp_subsec_nanos().to_le_bytes());
         hasher.update(b"epg\0");
         match epg_checksum {
             Some(checksum) => {

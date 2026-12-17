@@ -41,13 +41,15 @@ enum MetadataSubstitution {
     Source,
     DecodedLength,
     Checksum,
+    AcquiredAt,
     ValidatedAt,
 }
 
-const METADATA_SUBSTITUTIONS: [MetadataSubstitution; 4] = [
+const METADATA_SUBSTITUTIONS: [MetadataSubstitution; 5] = [
     MetadataSubstitution::Source,
     MetadataSubstitution::DecodedLength,
     MetadataSubstitution::Checksum,
+    MetadataSubstitution::AcquiredAt,
     MetadataSubstitution::ValidatedAt,
 ];
 
@@ -101,6 +103,7 @@ impl FaultySnapshotStore {
         let mut source = original.source();
         let mut decoded_bytes = original.decoded_bytes();
         let mut checksum = *original.checksum();
+        let mut acquired_at = original.acquired_at();
         let mut validated_at = original.validated_at();
 
         match substitution {
@@ -118,6 +121,11 @@ impl FaultySnapshotStore {
                     .expect("fixture decoded length can be incremented");
             }
             MetadataSubstitution::Checksum => checksum[0] ^= 0xff,
+            MetadataSubstitution::AcquiredAt => {
+                acquired_at = acquired_at
+                    .checked_sub_signed(chrono::Duration::seconds(1))
+                    .expect("fixture acquisition time can be decremented");
+            }
             MetadataSubstitution::ValidatedAt => {
                 validated_at = validated_at
                     .checked_add_signed(chrono::Duration::seconds(1))
@@ -131,6 +139,7 @@ impl FaultySnapshotStore {
                 source,
                 decoded_bytes,
                 checksum,
+                acquired_at,
                 validated_at,
                 original.validators().clone(),
             ),

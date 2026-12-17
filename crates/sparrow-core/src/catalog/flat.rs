@@ -39,7 +39,9 @@ const PARALLEL_CHANNEL_THRESHOLD: usize = 1_024;
 const PARALLEL_BUILD_THRESHOLD: usize = 512;
 
 /// Private derived storage key binding configuration, source checksums, format
-/// version, and core build fingerprint (`SPARROW_CATALOG_BUILD`).
+/// version, and core build fingerprint (`SPARROW_CATALOG_BUILD`). It does not
+/// bind the M3U acquisition time: the cached bytes record the catalog
+/// generation, which does, and opening them rejects another generation.
 pub(crate) fn cache_key(
     configuration: &SourceConfiguration,
     m3u: &[u8; 32],
