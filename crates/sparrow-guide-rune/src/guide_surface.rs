@@ -355,6 +355,11 @@ impl Guide {
         layout.focus_visible = self.layout.focus_visible;
         let profile_changed = profile != self.layout.profile;
         self.layout = layout;
+        // Every way into Watch places the layout again, so here the dock it
+        // covers lets go of the keys.
+        if self.watching() {
+            self.playback.dock_focus = false;
+        }
         if layout.time_chips() {
             self.screen
                 .leave_timeline(self.now.to_utc(), *self.now.offset());

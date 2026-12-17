@@ -765,8 +765,13 @@ impl Guide {
             return false;
         }
         let leftmost = self.toolbar_focus() == Some(self.toolbar().first());
+        let watching = self.watching();
         let p = &mut self.playback;
         if !p.fullscreen() && p.menu.is_none() {
+            // Watch covers the dock too.
+            if watching {
+                return false;
+            }
             // Back with the dock focused is Back on the screen.
             if p.dock_focus && key != &Key::Escape {
                 p.dock_focus = false;

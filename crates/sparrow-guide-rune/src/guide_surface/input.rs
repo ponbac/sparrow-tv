@@ -37,6 +37,14 @@ impl Guide {
                 return false;
             }
         }
+        // Watch covers the screen. It takes the keys that act there, so that they
+        // reach neither the hidden screen nor Rune's own focus.
+        if self.watching() && event.key != Key::Escape {
+            return matches!(
+                event.key,
+                Key::Enter | Key::Down | Key::Up | Key::Left | Key::Right
+            );
+        }
         let key = match event.key {
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
             Key::Escape if !tx.key_repeat() => {
@@ -51,9 +59,7 @@ impl Guide {
                     self.close_carriers(tx.clock());
                     return true;
                 }
-                if self.pocket_mode(self.layout.profile)
-                    == crate::guide_view::layout::PocketMode::Watch
-                {
+                if self.watching() {
                     self.leave_watch();
                     self.sync(tx.clock());
                     return true;

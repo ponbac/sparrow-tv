@@ -296,8 +296,7 @@ impl Home {
     }
 
     fn watching(&self) -> bool {
-        self.rt.state.pocket_mode(self.rt.state.layout.profile)
-            == guide_view::layout::PocketMode::Watch
+        self.rt.state.watching()
     }
 
     /// The element key of an entry of the open Carrier sheet.
@@ -567,6 +566,61 @@ fn a_press_whose_carrier_changed_under_it_tunes_nothing() {
     home.rt.pointer_down(x, y);
     home.rt.pointer_up(x, y);
     assert_eq!(home.tuned(), last);
+}
+
+/// Watch is drawn in place of the screen, so a keyboard must not move or tune
+/// what it covers. Playback keys and Search still work over it.
+#[test]
+fn keys_on_watch_leave_the_screen_and_the_dock_under_it_alone() {
+    for shown in [Shown::Home, Shown::Guide] {
+        let mut home = home(FormFactor::Handheld, PORTRAIT, &three_rows());
+        let clock = home.rt.clock();
+        home.rt.state.show(shown, clock);
+        home.dock();
+        let (x, y) = home.rt.find("player-dock").unwrap();
+        home.rt.pointer_down(x, y);
+        home.rt.pointer_up(x, y);
+        draw(&mut home.rt);
+        assert!(home.watching(), "a tap on the dock");
+        assert!(!home.rt.state.playback.dock_focus);
+
+        let focus = |home: &Home| (home.focus(), home.rt.state.screen.focus());
+        let before = focus(&home);
+        for k in [
+            Key::End,
+            Key::Enter,
+            Key::Home,
+            Key::PageDown,
+            Key::PageUp,
+            Key::Tab,
+            Key::Down,
+            Key::Right,
+            Key::Enter,
+            Key::Up,
+            Key::Up,
+            Key::Left,
+            Key::Left,
+            Key::Left,
+            Key::Enter,
+        ] {
+            home.keys([k.clone()]);
+            assert_eq!(focus(&home), before, "{shown:?}, {k:?}");
+            assert!(home.watching());
+            assert!(!home.rt.state.playback.dock_focus);
+        }
+        home.sent_nothing();
+        home.keys([Key::Text(" ".into())]);
+        assert!(matches!(home.sent().as_slice(), [Command::Pause]));
+
+        home.keys([Key::Text("/".into())]);
+        assert!(!home.watching(), "Search opens over Watch");
+        while !home.watching() {
+            assert!(back(&mut home.rt));
+        }
+        assert!(back(&mut home.rt), "Back leaves Watch");
+        assert!(!home.watching());
+        assert_eq!(home.rt.state.shown, shown);
+    }
 }
 
 /// A phone shows Watch when the viewer tunes, from each of the three places.

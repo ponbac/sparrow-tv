@@ -149,6 +149,11 @@ impl Guide {
         }
     }
 
+    /// Whether Watch is drawn in place of the shown screen.
+    pub(crate) fn watching(&self) -> bool {
+        self.pocket_mode(self.layout.profile) == PocketMode::Watch
+    }
+
     pub(super) fn turn(&mut self, profile: Profile, height: f32) {
         if let Some(command) = self.turn_command(profile, height) {
             self.pocket.turned = matches!(command, Command::Fullscreen);

@@ -127,6 +127,12 @@ impl Guide {
         if self.fullscreen() || self.playback.menu.is_some() {
             return false;
         }
+        if self.watching() {
+            return matches!(
+                event.key,
+                Key::PageUp | Key::PageDown | Key::Home | Key::End | Key::Tab
+            );
+        }
         if self.shown == Shown::Home {
             return self.home_shortcut(event, tx);
         }
