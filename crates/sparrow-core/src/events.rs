@@ -103,6 +103,21 @@ impl EventIndex {
         &self.events[index]
     }
 
+    /// The Event the Channel at `channel_index` carries, with its Carrier.
+    /// A scan: it runs once per viewing start, not per page.
+    pub(crate) fn carried_by(
+        &self,
+        channel_index: usize,
+    ) -> Option<(&EventRecord, &CarrierRecord)> {
+        self.events.iter().find_map(|event| {
+            event
+                .carriers
+                .iter()
+                .find(|carrier| carrier.channel_index == channel_index)
+                .map(|carrier| (event, carrier))
+        })
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &EventRecord> {
         self.events.iter()
     }

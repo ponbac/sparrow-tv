@@ -338,6 +338,109 @@ async fn one_contest_on_several_channels_is_one_event() {
 }
 
 #[tokio::test]
+async fn a_channel_profile_answers_from_one_publication_with_this_carriers_label() {
+    let core = events_core(EVENT_M3U, VALIDATED_AT).await;
+    let events = all_events(&core);
+
+    // Two Carriers of one Event, each with its own label and listed start:
+    // both profiles name the Event's start and their own label.
+    let quarry = only(&events, "Quarry Rovers ‧ Fernhill");
+    let profiles: Vec<_> = quarry
+        .carriers()
+        .iter()
+        .map(|carrier| {
+            let profile = core
+                .channel_profile(carrier.channel().id())
+                .expect("a Carrier has a profile");
+            assert_eq!(profile.base_name(), carrier.channel().name());
+            assert_eq!(profile.group(), carrier.channel().group());
+            assert_eq!(profile.family(), [carrier.channel().id().clone()]);
+            profile
+        })
+        .collect();
+    let carried: Vec<_> = profiles
+        .iter()
+        .map(|profile| {
+            let event = profile.event().expect("a Carrier carries its Event");
+            (
+                event.title(),
+                event.sides().map(|sides| (sides.home(), sides.away())),
+                event.starts_at(),
+                event.service(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        carried,
+        [
+            (
+                "Quarry Rovers ‧ Fernhill",
+                Some(("Quarry Rovers", "Fernhill")),
+                utc("2026-12-05T15:05:00Z"),
+                Some("Tidecast SE"),
+            ),
+            (
+                "Quarry Rovers ‧ Fernhill",
+                Some(("Quarry Rovers", "Fernhill")),
+                utc("2026-12-05T15:05:00Z"),
+                Some("Orbit 7 Play"),
+            ),
+        ]
+    );
+    assert!(!format!("{:?}", profiles[0]).contains("Quarry"));
+
+    // The Quality Variants of one guide row share one family, and each is
+    // shown by its base name.
+    let variants = events_core(
+        &playlist(&[
+            ("Fjordline", "Fjord Sport HD"),
+            ("Fjordline", "Fjord Sport FHD"),
+            ("Fjordline", "Fjord News HD"),
+        ]),
+        VALIDATED_AT,
+    )
+    .await;
+    let row = variants
+        .channel_family(variants.status().generation().unwrap(), 1)
+        .unwrap()
+        .expect("the first guide row exists");
+    let ids: Vec<_> = row
+        .variants()
+        .iter()
+        .map(|channel| channel.id().clone())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    for channel in row.variants() {
+        let profile = variants.channel_profile(channel.id()).unwrap();
+        assert_eq!(profile.family(), ids);
+        assert_eq!(profile.base_name(), "Fjord Sport");
+        assert_eq!(profile.group(), "Fjordline");
+        assert_eq!(profile.event(), None);
+    }
+
+    // A linear Channel carries no Event.
+    let linear = core
+        .search_channels(
+            sparrow_core::SearchTerm::parse("Linear One").unwrap(),
+            PageRequest::first(limit(1)),
+        )
+        .unwrap()
+        .items()[0]
+        .clone();
+    let profile = core.channel_profile(linear.id()).unwrap();
+    assert_eq!(profile.event(), None);
+    assert_eq!(profile.group(), "Sweden");
+    assert!(profile.family().contains(linear.id()));
+
+    // An unknown Channel Identifier is not found.
+    let unknown = sparrow_core::ChannelId::parse(format!("ch1_{}", "0".repeat(64))).unwrap();
+    assert!(matches!(
+        core.channel_profile(&unknown),
+        Err(CoreError::ChannelNotFound { id }) if id == unknown
+    ));
+}
+
+#[tokio::test]
 async fn one_contest_in_three_shapes_is_one_event() {
     let core = events_core(
         &playlist(&[
