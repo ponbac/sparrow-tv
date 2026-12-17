@@ -117,13 +117,15 @@ pub(super) fn heading(card: &EventCard) -> String {
 
 /// The card at its place in the catalog, as Rune tells elements apart. A press
 /// ends on the element it began on, so one whose card left, or whose catalog
-/// was replaced, before the release activates nothing.
+/// was replaced, before the release activates nothing. A Channel's card is of
+/// the generation it was found in, which Home keeps on screen until it has read
+/// the newest one.
 pub(crate) fn card_key(home: &HomeScreen, card: &HomeCard) -> String {
-    let subject = match card {
-        HomeCard::Event(card) => card.key().as_str(),
-        HomeCard::Channel(_) => card.shown_channel().id().as_str(),
+    let (generation, subject) = match card {
+        HomeCard::Event(card) => (generation(home), card.key().as_str()),
+        HomeCard::Channel(found) => (found.generation().get(), card.shown_channel().id().as_str()),
     };
-    format!("home-card-{}-{subject}", generation(home))
+    format!("home-card-{generation}-{subject}")
 }
 
 /// The catalog Home's elements come from, as their keys hold it.

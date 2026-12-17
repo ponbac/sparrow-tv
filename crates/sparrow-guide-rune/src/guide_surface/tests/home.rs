@@ -1344,3 +1344,52 @@ fn a_channel_card_of_an_older_generation_is_unavailable() {
     assert!(home.says("This action is unavailable."));
     home.sent_nothing();
 }
+
+/// A press that began on such a card belongs to the older catalog: when the
+/// new one is read before the release, the card that takes its place is not
+/// tuned.
+#[test]
+fn a_press_across_the_read_of_a_new_catalog_tunes_nothing() {
+    let listed = with_watched_channel();
+    let mut home = home(FormFactor::Desktop, DESKTOP, &listed);
+    home.watch(LINEAR, "Orbit One");
+    let older = home.watched().generation();
+    // Home hears of the new catalog from here, so its reads wait for the press.
+    home.rt.state.observers.clear();
+    let catalog = Arc::clone(&home.rt.state.catalog);
+    assert!(catalog.refresh_now().is_some());
+    let newer = || {
+        let status = catalog.status()?;
+        (status.generation()? != older).then_some(status)
+    };
+    wait_until(|| newer().is_some());
+    home.rt.state.home.catalog_status(&newer().unwrap());
+    draw(&mut home.rt);
+    assert_eq!(home.watched().generation(), older, "not read yet");
+    let (x, y) = home.rt.find(&home.key_at(HomeRow::Watched, 0)).unwrap();
+    home.rt.pointer_down(x, y);
+    let clock = home.rt.clock();
+    let state = &mut home.rt.state;
+    let heard = Message::Catalog {
+        activation: state.activation,
+        refreshing: false,
+        phase: sparrow_guide_session::catalog::Phase::Ready,
+        revision: state.status_revision.unwrap() + 1,
+        status: newer(),
+    };
+    state.apply(heard, clock);
+    until(&mut home.rt, |s| {
+        let card = s.home.card(HomeRow::Watched, 0);
+        card.and_then(HomeCard::channel)
+            .is_some_and(|card| card.generation() != older)
+    });
+    draw(&mut home.rt);
+    let newer = home.rt.find(&home.key_at(HomeRow::Watched, 0)).unwrap();
+    assert_eq!(newer, (x, y), "the card that took its place");
+    home.rt.pointer_up(x, y);
+    home.sent_nothing();
+
+    home.rt.pointer_down(x, y);
+    home.rt.pointer_up(x, y);
+    home.tuned();
+}
