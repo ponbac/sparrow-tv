@@ -114,6 +114,21 @@ impl PlaybackHost for TakesCommands {
     }
 }
 
+/// Whether a read or a lookup has yet to put its answer in the inbox: each
+/// holds the inbox until it has, as the lasting observers always do.
+fn awaits_an_answer(s: &Guide) -> bool {
+    let lasting = 1 + s.observers.len() + usize::from(s.playback_updates.is_some());
+    Arc::strong_count(&s.sender.1) > lasting
+}
+
+fn wait_for_answers(s: &Guide) {
+    let started = rune::time::now();
+    while awaits_an_answer(s) {
+        assert!(started.elapsed() < Duration::from_secs(5), "no answer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 struct Home {
     rt: Runtime<Guide>,
     commands: mpsc::Receiver<Command>,
@@ -142,12 +157,16 @@ fn draw(rt: &mut Runtime<Guide>) {
     rt.frame(0.);
 }
 
-/// Back, as the host delivers it. False means the host leaves the app.
+/// Back, which the host delivers as Escape. False means nothing took it and
+/// the host leaves the app.
 fn back(rt: &mut Runtime<Guide>) -> bool {
-    let mut used = false;
-    rt.update(|s, tx| used = s.key(&KeyEvent::from(Key::Escape), tx));
+    LEFT.set(false);
+    rt.key(KeyEvent::from(Key::Escape));
     draw(rt);
-    used
+    let left = LEFT.get();
+    // Rune's own turn comes after the Guide's, and takes Escape from a focus.
+    assert!(!left || rt.elements().iter().all(|element| !element.focused));
+    !left
 }
 
 impl Home {
@@ -203,9 +222,10 @@ impl Home {
     }
 
     fn enter_dock(&mut self) {
-        assert!(self.rt.state.set_toolbar_focus(ToolbarFocus::Switch));
+        let first = self.rt.state.toolbar().first();
+        assert!(self.rt.state.set_toolbar_focus(first));
         self.keys([Key::Left]);
-        assert!(self.rt.state.playback.dock_focus, "Left of the Switch");
+        assert!(self.rt.state.playback.dock_focus, "Left of the toolbar");
     }
 
     /// Opens the Carrier sheet of the card at `index` from its "+N".
@@ -232,13 +252,31 @@ impl Home {
         panic!("the player got no command");
     }
 
-    /// What the player was sent while no lookup is left to finish: a lookup
-    /// is the catalog worker's, so this waits for one to come back.
+    /// Nothing reaches the player, also not from a lookup that still ran: this
+    /// lets each one answer first.
     fn sent_nothing(&mut self) {
-        for _ in 0..20 {
-            assert_eq!(self.sent_by_now().len(), 0);
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // The input so far may start a lookup in its frame.
+        self.rt.frame(0.);
+        wait_for_answers(&self.rt.state);
+        // The answers are in the inbox. This frame acts on them.
+        self.rt.frame(0.);
+        self.reach_the_player();
+        assert_eq!(self.commands.try_iter().count(), 0);
+    }
+
+    /// Waits until every command sent so far is in `commands`: the stand-in
+    /// drops this one, and its answer, when it gets there.
+    fn reach_the_player(&self) {
+        let (applied, dropped) = tokio::sync::oneshot::channel();
+        let catalog = &self.rt.state.catalog;
+        let commands = catalog.runner().unwrap().commands();
+        let marker = Command::HostVisibility {
+            host: HOST,
+            started: true,
+            applied,
+        };
+        assert!(commands.try_send(marker).is_ok());
+        catalog.runtime().unwrap().block_on(dropped).ok();
     }
 
     fn sent_by_now(&mut self) -> Vec<Command> {
@@ -323,6 +361,7 @@ fn back_on_home_passes_over_the_guides_hours() {
     home.rt.state.show(Shown::Guide, clock);
     draw(&mut home.rt);
     click(&mut home.rt, "time-chip");
+    assert!(home.rt.state.hour_focus.is_some(), "the hours are open");
     home.rt.state.show(Shown::Home, clock);
     assert!(!back(&mut home.rt));
 }
@@ -786,7 +825,7 @@ fn the_carrier_sheets_list_scrolls_by_focus_and_starts_over() {
 fn open_the_guide_works_after_a_failed_start() {
     let catalog = Arc::new(Catalog::new(None));
     let guide = Guide::new(catalog, Pixels::new(), DESKTOP);
-    let mut rt = guide.app().headless_runtime(DESKTOP, Env::default());
+    let mut rt = headless(guide, DESKTOP);
     rt.state.home.catalog_open_failed();
     draw(&mut rt);
     assert_eq!(rt.state.activation, None);

@@ -103,11 +103,9 @@ fn load(catalog: &Catalog, channels: &[(String, String)], programmes: &str) {
 
 /// The app on the Guide.
 fn open() -> (Runtime<Guide>, tempfile::TempDir) {
-    let (mut rt, directory) = open_home();
-    rt.state.show(Shown::Guide, rt.clock());
-    rt.frame(0.);
-    rt.settle_all();
-    (rt, directory)
+    let (mut guide, directory) = seeded(None);
+    guide.show(Shown::Guide, 0.);
+    (runtime(guide, SIZE), directory)
 }
 
 /// The app as it opens: on Home.
@@ -124,11 +122,26 @@ fn runtime(mut guide: Guide, size: (f32, f32)) -> Runtime<Guide> {
         .with_nanosecond(0)
         .unwrap();
     guide.prepare_snapshot().unwrap();
-    let mut rt = guide.app().headless_runtime(size, Env::default());
+    let mut rt = headless(guide, size);
     rt.set_wall_time(now.into());
     rt.frame(0.);
     rt.settle_all();
     rt
+}
+
+std::thread_local! {
+    /// Whether the last key came to the Guide, after everything on screen, and
+    /// the Guide left it too.
+    static LEFT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn headless(guide: Guide, size: (f32, f32)) -> Runtime<Guide> {
+    let app = guide.app_with(|s, event, tx| {
+        let used = s.key(event, tx);
+        LEFT.set(!used);
+        used
+    });
+    app.headless_runtime(size, Env::default())
 }
 
 fn key(rt: &mut Runtime<Guide>, key: Key) {

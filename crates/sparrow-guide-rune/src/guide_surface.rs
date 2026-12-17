@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use chrono::{DateTime, FixedOffset, Local, Timelike};
-use rune::{AppSpec, Pixels, Tx, Waker};
+use rune::{AppSpec, KeyEvent, Pixels, Tx, Waker};
 use sparrow_core::{CatalogStatus, ChannelGroupView, CoreError, GuideWindowChannel, Page};
 use sparrow_guide_session::{
     FormFactor, Shown,
@@ -238,6 +238,12 @@ impl Guide {
     }
 
     pub fn app(self) -> rune::App<Self> {
+        self.app_with(Self::key)
+    }
+
+    /// The app with `on_key` for the keys nothing on screen takes, which a test
+    /// wraps to see whether one is left to the host.
+    fn app_with(self, on_key: fn(&mut Self, &KeyEvent, &mut Tx) -> bool) -> rune::App<Self> {
         AppSpec {
             fonts: sparrow_guide_session::fonts::FONTS,
             families: (guide_view::SAIRA, "ui-monospace"),
@@ -246,7 +252,7 @@ impl Guide {
                 s.sender.1.get_or_init(|| wake);
             }),
             poll: Some(Self::poll),
-            on_key: Some(Self::key),
+            on_key: Some(on_key),
             ..AppSpec::without_init("Zippa", SIZE, guide_view::view)
         }
         .with_state(self)
