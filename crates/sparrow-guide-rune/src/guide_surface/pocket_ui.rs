@@ -74,7 +74,7 @@ pub(crate) enum Scrolls {
     HomeRow(HomeRow),
 }
 
-struct Fling {
+pub(super) struct Fling {
     scrolls: Scrolls,
     clock: f64,
     speed: f32,
@@ -83,7 +83,7 @@ struct Fling {
 #[derive(Default)]
 pub(super) struct Pocket {
     watch: bool,
-    fling: Option<Fling>,
+    pub(super) fling: Option<Fling>,
     pub(super) turned: bool,
     pub(super) immersed: bool,
     pub(super) immersive: Option<Box<dyn Fn(bool)>>,

@@ -53,6 +53,10 @@ impl Guide {
         self.shown = shown;
         self.hover = None;
         self.hour_focus = None;
+        // What moved the screen that is left ends with it.
+        self.pocket.fling = None;
+        self.rollover = None;
+        self.minute_turn = None;
         self.playback.dock_focus = false;
         self.home.close_chooser();
         if shown == Shown::Home {

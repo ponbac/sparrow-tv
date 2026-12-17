@@ -487,9 +487,12 @@ impl Guide {
             if self.now.timestamp().div_euclid(60) != now.timestamp().div_euclid(60)
                 || self.now.offset() != now.offset()
             {
-                self.rollover = Rollover::at(&self.screen, self.now, now)
-                    .map(|roll| (roll, clock + Rollover::SECONDS));
-                self.minute_turn = self.rollover.is_none().then_some(((), clock + 0.6));
+                // Only the Guide draws how its cards take the new minute.
+                if self.shown == Shown::Guide {
+                    self.rollover = Rollover::at(&self.screen, self.now, now)
+                        .map(|roll| (roll, clock + Rollover::SECONDS));
+                    self.minute_turn = self.rollover.is_none().then_some(((), clock + 0.6));
+                }
                 self.now = now;
                 self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
@@ -525,6 +528,11 @@ impl Guide {
     }
 
     fn apply(&mut self, msg: Message, clock: f64) -> bool {
+        // Setup and Search draw from the Guide's pages, Home does not.
+        let hidden = matches!(msg, Message::Groups(..) | Message::Guide(..))
+            && self.shown == Shown::Home
+            && self.setup.is_none()
+            && self.search.flow.state().view() == sparrow_tv_guide::search::SearchView::Closed;
         let update = match msg {
             Message::Catalog {
                 activation,
@@ -636,7 +644,7 @@ impl Guide {
             return false;
         }
         self.sync(clock);
-        true
+        !hidden
     }
 
     fn sync(&mut self, clock: f64) {

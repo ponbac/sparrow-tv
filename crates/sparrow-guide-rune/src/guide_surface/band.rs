@@ -47,7 +47,9 @@ impl Guide {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;
         self.place_toolbars();
         self.band.presented |= !self.loading();
-        let programme = self.screen.generation().and_then(|generation| {
+        // Home has no preview to describe a Programme in.
+        let generation = (self.screen.generation()).filter(|_| self.shown == Shown::Guide);
+        let programme = generation.and_then(|generation| {
             let (row, p) = self.programme()?;
             PreviewProgramme::for_row(generation, row, p)
         });

@@ -623,6 +623,69 @@ fn keys_on_watch_leave_the_screen_and_the_dock_under_it_alone() {
     }
 }
 
+#[test]
+fn a_fling_ends_with_the_screen_it_scrolls() {
+    let (mut rt, _dir) = player::phone();
+    let (x, y) = rt.find("card-3").unwrap();
+    rt.touch(1, Started, x, y, 0.);
+    for i in 1..=5 {
+        let at = 0.01 + f64::from(i) * 0.016;
+        rt.touch(1, Moved, x, y - 20. * i as f32, at);
+        rt.frame(0.016);
+    }
+    rt.touch(1, Ended, x, y - 100., 0.10);
+    rt.frame(0.016);
+    let flung = rt.state.screen.scroll_offset();
+    rt.frame(0.016);
+    let coasting = rt.state.screen.scroll_offset();
+    assert!(coasting > flung);
+    assert!(back(&mut rt));
+    assert_eq!(rt.state.shown, Shown::Home);
+    for _ in 0..10 {
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.state.screen.scroll_offset(), coasting);
+}
+
+/// The Guide's preview waits, reads and answers, its pages load, and its cards
+/// take the new minute. Home shows none of it.
+#[test]
+fn the_hidden_guide_does_not_redraw_home() {
+    let (mut rt, _dir) = open();
+    // Home does redraw for Watch History, which loads by itself.
+    until(&mut rt, |s| {
+        !matches!(s.watch_history, WatchHistoryState::Loading)
+    });
+    // Arms the Guide's preview read.
+    key(&mut rt, Key::Right);
+    key(&mut rt, Key::Left);
+    assert!(back(&mut rt));
+    assert_eq!(rt.state.shown, Shown::Home);
+    let commits = rt.present_view_commits();
+    let idles = |rt: &mut Runtime<Guide>, what: &str| {
+        for _ in 0..10 {
+            rt.frame(0.1);
+            wait_for_answers(&rt.state);
+        }
+        rt.frame(0.);
+        assert_eq!(rt.present_view_commits(), commits, "{what}");
+    };
+    idles(&mut rt, "the preview");
+    let later = rt.state.now + TimeDelta::hours(1);
+    rt.state.screen.set_clock(later.to_utc(), *later.offset());
+    rt.state.dispatch_reads();
+    assert!(awaits_an_answer(&rt.state), "the Guide reads a page");
+    idles(&mut rt, "the page");
+
+    let minute = rt.state.now;
+    let idle = Duration::from_secs(50);
+    let turns = rt.next_wake().unwrap();
+    assert!(turns > idle);
+    rt.frame(turns.as_secs_f64() + 0.01);
+    assert!(rt.state.now > minute);
+    assert!(rt.next_wake().unwrap() > idle, "only the next minute waits");
+}
+
 /// A phone shows Watch when the viewer tunes, from each of the three places.
 #[test]
 fn home_the_guide_and_search_open_watch_when_they_tune() {
