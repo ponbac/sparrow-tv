@@ -656,6 +656,39 @@ fn a_removal_speaks_only_to_the_sheet_that_asked() {
     assert!(says(&rt, "Token entered"));
 }
 
+/// A removal closes the Hub's editor, and the field that waited for it gets
+/// focus then, not after the next edit.
+#[test]
+fn a_removal_hands_focus_to_the_field_that_waited_for_the_editor() {
+    let (mut rt, _dir) = desktop(Some(SAVED));
+    type_into(&mut rt, M3u, "not a source");
+    rt.update(|s, tx| {
+        for control in [HubRemove, HubRemove, Save, HubAddress] {
+            s.source_action(control, false, tx);
+        }
+    });
+    // The Save fails while the editor is open, and the removal answers after it.
+    let mut messages = until_answered(&rt);
+    let removed = messages.pop().unwrap();
+    for msg in messages {
+        rt.state.sender.send(msg);
+    }
+    until(&mut rt, |s| {
+        feedback(s) == Some("Enter a valid channel source URL.")
+    });
+    assert_eq!(editing(&rt), Some(hub_flow::HubField::Address));
+    assert_eq!(focus(&rt), HubAddress);
+    rt.state.sender.send(removed);
+    rt.frame(0.);
+    assert_eq!(feedback(&rt.state), Some("Hub removed."));
+    assert!(rt.state.source.editor.is_none());
+    assert_eq!(focus(&rt), M3u);
+
+    press(&mut rt, HubSetUp);
+    type_into(&mut rt, HubAddress, SAVED);
+    assert_eq!(focus(&rt), HubAddress, "the edit ends where it was");
+}
+
 /// A press on Save before the sheet showed the newer Hub means the one it
 /// showed. Neither hears the token.
 #[test]

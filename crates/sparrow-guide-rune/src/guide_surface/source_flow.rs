@@ -195,6 +195,20 @@ impl SourceFlow {
             busy: self.reading || self.saving || self.editor.is_some(),
         }
     }
+    /// Closes the open editor if `closes` names its field. Focus goes to the
+    /// field that waited for it, so a later edit finds nothing left to hand on.
+    pub(super) fn close_editor(
+        &mut self,
+        closes: impl FnOnce(EditField) -> bool,
+    ) -> Option<(EditField, TextEdit)> {
+        let closed = self.editor.take_if(|(field, _)| closes(*field))?;
+        if let Some(sheet) = &mut self.sheet
+            && let Some(field) = sheet.waiting.take()
+        {
+            sheet.focus = field;
+        }
+        Some(closed)
+    }
     pub(super) const fn editing_hub(&self) -> bool {
         matches!(self.editor, Some((EditField::Hub(_), _)))
     }
@@ -371,7 +385,9 @@ impl Guide {
         tx.focus_when_shown("source-editor", false);
     }
     pub(crate) fn finish_edit(&mut self, end: EditEnd, tx: &mut Tx) {
-        let Some((field, edit)) = self.source.editor.take() else {
+        let sheet = self.source.sheet.as_ref();
+        let handed_on = sheet.is_some_and(|sheet| sheet.waiting.is_some());
+        let Some((field, edit)) = self.source.close_editor(|_| true) else {
             return;
         };
         if end.keeps(field) {
@@ -393,14 +409,10 @@ impl Guide {
                 }
             }
         }
-        let sheet = self.source.sheet.as_mut();
-        if let Some((sheet, field)) = sheet.and_then(|s| s.waiting.take().map(|field| (s, field))) {
-            sheet.focus = field;
-            self.reconcile_hub_focus();
+        // The Hub form may have been shown only for its editor.
+        self.reconcile_hub_focus();
+        if handed_on {
             self.reveal_focused_source(tx);
-        } else {
-            // The Hub form may have been shown only for its editor.
-            self.reconcile_hub_focus();
         }
         tx.blur();
         self.sync(tx.clock());

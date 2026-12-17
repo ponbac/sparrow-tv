@@ -270,21 +270,18 @@ impl Guide {
         refused
     }
 
-    /// The one place a typed token goes without being saved: when the app leaves
-    /// the front, and when another Hub is saved or the saved one is removed. The
-    /// viewer typed it for what the sheet showed, and would else replace it for
-    /// the Hub shown now while it still belongs to the one before. Its editor
-    /// closes too. Returns whether anything changed.
+    /// Drops a typed token, closes its editor and asks for it again: when the app
+    /// leaves the front, and when another Hub is saved or the saved one is
+    /// removed. The viewer typed it for what the sheet showed, and would else
+    /// replace it for the Hub shown now while it still belongs to the one before.
+    /// Escape, a new address and a form that starts again drop one as well.
+    /// Returns whether anything changed.
     fn forget_token(&mut self) -> bool {
-        let editor =
-            (self.source.editor).take_if(|(field, _)| *field == EditField::Hub(HubField::Token));
+        let editor = (self.source).close_editor(|field| field == EditField::Hub(HubField::Token));
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };
         let closed = editor.is_some();
-        if closed && let Some(field) = sheet.waiting.take() {
-            sheet.focus = field;
-        }
         let typing = editor.is_some_and(|(_, edit)| !edit.text.is_empty());
         let form = &mut sheet.hub;
         form.token_edit = None;
@@ -305,15 +302,11 @@ impl Guide {
     /// not saved goes, and an open Hub editor closes, so coming back raises no
     /// keyboard on it. An address stays.
     pub(super) fn leave_front(&mut self) {
-        let editor =
-            (self.source.editor).take_if(|(field, _)| *field == EditField::Hub(HubField::Address));
+        let editor = (self.source).close_editor(|field| field == EditField::Hub(HubField::Address));
         let closed = editor.is_some();
         if let (Some((_, edit)), Some(sheet)) = (editor, &mut self.source.sheet) {
             let address = edit.text.clone();
             (sheet.hub).commit(HubField::Address, address, self.hub.saved());
-            if let Some(field) = sheet.waiting.take() {
-                sheet.focus = field;
-            }
         }
         if self.forget_token() || closed {
             // Rune did not see this, and an editor still drawn keeps its
@@ -479,9 +472,7 @@ impl Guide {
         if removed.is_ok() {
             // What was typed belonged to the Hub just removed.
             sheet.hub = HubForm::default();
-            self.source
-                .editor
-                .take_if(|(field, _)| matches!(field, EditField::Hub(_)));
+            (self.source).close_editor(|field| matches!(field, EditField::Hub(_)));
         }
         self.reconcile_hub_focus();
         true
