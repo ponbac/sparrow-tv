@@ -1,4 +1,5 @@
 use super::DiagnosticCopy;
+use super::drawn::Viewport;
 use super::follows_list::{FollowsSection, OpenFollows};
 use super::hub_flow::{HubField, HubForm};
 use super::{Deadline, Guide, Message, due, guide_view};
@@ -11,7 +12,6 @@ use sparrow_guide_session::{
 use sparrow_hub_client::{Durability, HubRemoveError, HubSaveError, HubShareError, HubState};
 use sparrow_installed_catalog::{GuideBackdrop, SavedSourceLocations, WatchHistoryState};
 use sparrow_tv_guide::setup::{CatalogProgress, DraftView, SetupField, SetupMessage};
-use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SourceFocus {
@@ -124,8 +124,7 @@ pub(crate) struct Sheet {
     armed: Deadline<Confirmation>,
     /// The field a failed Save points at, while an editor still holds focus.
     pub(super) waiting: Option<SourceFocus>,
-    /// The offset and height of the drawn part, in logical pixels.
-    shown: Rc<Cell<(f32, f32)>>,
+    view: Viewport,
 }
 
 impl Sheet {
@@ -348,16 +347,14 @@ impl Guide {
     /// Follows the sheet's scroll. The armed control may leave the view, so the
     /// viewer moving it at all ends a first press.
     pub(crate) fn sheet_scrolled(&self) -> impl Fn(ScrollPos) + 'static {
-        let shown = self.source.sheet.as_ref().map(|s| Rc::clone(&s.shown));
+        let view = self.source.sheet.as_ref().map(|s| s.view.clone());
         // This hears of a scroll after the press that may come next, so it
         // names the confirmation it was drawn with.
         let armed = (self.source.sheet.as_ref())
             .and_then(|sheet| sheet.armed)
             .map(|(armed, _)| (armed, self.sender.clone()));
         move |at| {
-            let Some(shown) = &shown else { return };
-            let offset = at.offset[1];
-            let moved = shown.replace((offset, at.viewport[1])).0 != offset;
+            let moved = view.as_ref().is_some_and(|view| view.scrolled(at));
             // Rune moves the offset too: to a control it was asked to reveal,
             // then to a whole device pixel, and back inside a shorter sheet.
             // None of that is the viewer leaving the control.
@@ -661,10 +658,9 @@ impl Guide {
         match key {
             Key::Escape if !tx.key_repeat() => self.close_sources(tx),
             Key::Enter if focus.confirms() && !tx.key_repeat() => {
-                let (offset, height) = sheet.shown.get();
                 let shared = self.hub.sharing().is_some();
-                let [top, bottom] = self.layout.confirming_row(focus, shared, follows);
-                if top < offset || bottom > offset + height {
+                let row = self.layout.confirming_row(focus, shared, follows);
+                if !sheet.view.holds(row) {
                     // The viewer has to see the confirmation a key answers, so a
                     // control that was scrolled away comes back first.
                     self.reveal_focused_source(tx);

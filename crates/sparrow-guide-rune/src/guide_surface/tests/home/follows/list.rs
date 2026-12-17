@@ -245,6 +245,43 @@ fn the_keys_keep_the_focused_row_in_view_and_a_new_opening_starts_at_the_top() {
     }
 }
 
+/// OK on a row the viewer cannot see would change it unseen. A row that is
+/// partly in view counts as away for a key, and the pointer presses what it is
+/// on.
+#[test]
+fn ok_brings_a_row_that_was_scrolled_away_back_and_then_acts_on_it() {
+    for (form, size) in ALL_SIZES {
+        let (mut home, mut edits) = list(form, size, many(30));
+        for away in [0, 29] {
+            let wheel = |home: &mut Home, dy: f32| {
+                let (x, y) = middle(home.list_area());
+                home.rt.wheel(x, y, dy);
+                draw(&mut home.rt);
+            };
+            assert_eq!(home.list_focus(), Some(Row(away)));
+            assert!(inside(home.list_area(), home.row(away).rect), "{size:?}");
+            let layout = home.rt.state.layout;
+            let [top, under] = guide_view::follows_sheet::row_at(layout, away);
+            let [_, first, ..] = home.row(0).rect;
+            let [_, y, _, h] = home.row(away).rect;
+            assert!((y - first - top).abs() < 0.5 && (h - under + top).abs() < 0.5);
+
+            wheel(&mut home, if away == 0 { -h * 0.75 } else { 5000. });
+            assert!(!inside(home.list_area(), home.row(away).rect), "{size:?}");
+            home.keys([Key::Enter]);
+            assert!(edits.take().is_none(), "{size:?}: {away}");
+            draw(&mut home.rt);
+            assert!(inside(home.list_area(), home.row(away).rect), "{size:?}");
+            home.keys([Key::Enter]);
+            let edit = edits.take().expect("the second press acts");
+            assert_eq!(edit.target, team(&format!("Team{away} FC")));
+            home.answer(edit, Err(FollowsError::Unavailable));
+            home.keys(vec![Key::Down; 29]);
+            draw(&mut home.rt);
+        }
+    }
+}
+
 /// A second press in the same place undoes the first, so the list may not move
 /// under the pointer.
 #[test]

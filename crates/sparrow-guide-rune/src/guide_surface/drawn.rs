@@ -1,6 +1,10 @@
 //! What a press is about.
 
-use std::cell::RefCell;
+use rune::ScrollPos;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// What a part of the view was built from, for the presses on it. One frame can
 /// take a newer state, build from it and only then run a key, all before it
@@ -8,6 +12,27 @@ use std::cell::RefCell;
 pub(crate) struct Drawn<T> {
     built: RefCell<Option<T>>,
     shown: Option<T>,
+}
+
+/// The part of a scrolled column that is in view: its offset and height, in
+/// logical pixels. A key acts only on a control the viewer sees, so one that
+/// was scrolled away comes back first.
+#[derive(Clone, Default)]
+pub(crate) struct Viewport(Rc<Cell<(f32, f32)>>);
+
+impl Viewport {
+    /// Follows Rune's scroll. Returns whether the offset changed.
+    pub(super) fn scrolled(&self, at: ScrollPos) -> bool {
+        let offset = at.offset[1];
+        self.0.replace((offset, at.viewport[1])).0 != offset
+    }
+
+    /// Whether all from `top` to `bottom` is in view. Rune moves an offset to a
+    /// whole device pixel, which can cut a pixel off a control it just revealed.
+    pub(super) fn holds(&self, [top, bottom]: [f32; 2]) -> bool {
+        let (offset, height) = self.0.get();
+        top > offset - 1. && bottom < offset + height + 1.
+    }
 }
 
 impl<T> Default for Drawn<T> {

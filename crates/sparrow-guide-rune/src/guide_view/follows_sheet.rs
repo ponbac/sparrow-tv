@@ -37,6 +37,14 @@ pub(crate) fn row_key(open: &OpenFollows, row: usize, follows: &Follows) -> Stri
     format!("follows-{}-{row}-{state}", open.opening)
 }
 
+/// The top and bottom of a row in the list, in logical pixels.
+pub(crate) fn row_at(l: Layout, row: usize) -> [f32; 2] {
+    let l = l.region(l.m.sheet);
+    let height = l.px(l.touch_row(ROW_HEIGHT));
+    let top = row as f32 * (height + l.px(ROW_GAP));
+    [top, top + height]
+}
+
 /// Brings the focused row into view. Close is above the list, which then shows
 /// its top.
 pub(crate) fn reveal(open: &OpenFollows, follows: &Follows, tx: &mut Tx) {
@@ -78,6 +86,7 @@ pub(super) fn render(s: &Guide, open: &OpenFollows, follows: &Follows) -> El {
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
+        .on_scroll_offset(open.scrolled())
         .clip_soft(0.)
         .children(rows.iter().enumerate().map(|(index, listed)| {
             let focus_here = FollowsListFocus::Row(index);

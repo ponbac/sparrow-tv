@@ -3,11 +3,12 @@
 
 use super::{
     Guide,
+    drawn::Viewport,
     follows::{FOLLOWS_OFF, FollowOrigin},
     source_flow::SourceFocus,
 };
 use crate::guide_view;
-use rune::{Key, Tx};
+use rune::{Key, ScrollPos, Tx};
 use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::{
     follows_list::{FollowsList, FollowsListFocus},
@@ -68,6 +69,17 @@ pub(crate) struct OpenFollows {
     /// The press that opened it. What became of a press in the list is said in
     /// this opening of it and in no later one.
     pub opening: u64,
+    view: Viewport,
+}
+
+impl OpenFollows {
+    /// Follows the list's scroll.
+    pub(crate) fn scrolled(&self) -> impl Fn(ScrollPos) + 'static {
+        let view = self.view.clone();
+        move |at| {
+            view.scrolled(at);
+        }
+    }
 }
 
 impl Guide {
@@ -87,7 +99,11 @@ impl Guide {
             && let Some(sheet) = &mut self.source.sheet
         {
             let list = FollowsList::new(follows);
-            sheet.follows = Some(OpenFollows { list, opening });
+            sheet.follows = Some(OpenFollows {
+                list,
+                opening,
+                view: Viewport::default(),
+            });
             self.follows_held = true;
         }
     }
@@ -106,13 +122,22 @@ impl Guide {
     }
 
     pub(super) fn follows_key(&mut self, key: &Key, tx: &mut Tx) -> bool {
+        let layout = self.layout;
         let Some(open) = self.open_list_mut() else {
             return false;
         };
         let direction = match key {
             Key::Enter if !tx.key_repeat() => {
                 let focus = open.list.focus();
-                self.press_listed(focus, tx);
+                if let FollowsListFocus::Row(row) = focus
+                    && !open
+                        .view
+                        .holds(guide_view::follows_sheet::row_at(layout, row))
+                {
+                    self.reveal_listed(tx);
+                } else {
+                    self.press_listed(focus, tx);
+                }
                 return true;
             }
             Key::Escape if !tx.key_repeat() => {
@@ -124,13 +149,17 @@ impl Guide {
             _ => return false,
         };
         open.list.arrow(direction);
+        self.reveal_listed(tx);
+        self.publish_focus();
+        true
+    }
+
+    fn reveal_listed(&self, tx: &mut Tx) {
         if let FollowsState::Ready(follows) = &self.follows
             && let Some(open) = self.open_list()
         {
             guide_view::follows_sheet::reveal(open, follows, tx);
         }
-        self.publish_focus();
-        true
     }
 
     /// A press on Close or a row, by key or by pointer. The list stays where it
