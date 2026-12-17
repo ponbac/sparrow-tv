@@ -233,7 +233,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     if l.pocket()
         .is_some_and(|p| p.mode == layout::PocketMode::Watch)
     {
-        return playback::render(root, s, cx.is_reduced_motion());
+        return playback::render(root, s, cx.is_reduced_motion()).children(toast(s));
     }
     let g = l.region(l.m.guide);
     let mut guide = rune::el()
@@ -303,11 +303,24 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     } else if searching {
         root = root.child(search_panel::render(s).key("search-layer"));
     }
-    root.children(s.toast().map(|line| {
-        l.rect(0., l.height - 88., l.width, 64.).center().child(
+    root.children(toast(s))
+}
+
+/// A line about something that did not work, over everything. Portrait Watch has
+/// its buttons at the bottom and under the picture, so there it ends above the
+/// bottom ones, over what is said of the Programme.
+fn toast(s: &Guide) -> Option<El> {
+    let l = s.layout;
+    let watch = l
+        .pocket()
+        .filter(|pocket| pocket.mode == layout::PocketMode::Watch)
+        .and_then(|pocket| pocket.watch);
+    let bottom = watch.map_or(l.height - 24., |watch| watch.channel_bar[1] - 8.);
+    s.toast().map(|line| {
+        l.rect(0., bottom - 64., l.width, 64.).center().child(
             l.text(line, SAIRA, 22., 32., 600.)
                 .fill(rune::Color::srgb(PANEL))
                 .px(l.px(18.)),
         )
-    }))
+    })
 }

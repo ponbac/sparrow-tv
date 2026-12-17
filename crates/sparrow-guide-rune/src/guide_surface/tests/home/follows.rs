@@ -523,6 +523,40 @@ fn follow_words_cover_nothing_and_show_whole() {
     }
 }
 
+/// A press that fails after the viewer went on to Watch on a portrait phone.
+#[test]
+fn follow_words_show_on_watch_clear_of_the_players_buttons() {
+    for size in [PORTRAIT, (320., 640.), (360., 780.)] {
+        let (mut home, mut edits) = answering(FormFactor::Handheld, size, &matches());
+        home.open_follows(0);
+        home.keys([Key::Enter]);
+        let edit = edits.take().unwrap();
+        assert!(back(&mut home.rt));
+        let channel = home.channel(1);
+        home.publish(&channel, Phase::Playing, false);
+        click(&mut home.rt, "player-dock");
+        assert!(home.watching(), "{size:?}");
+        home.answer(edit, Err(FollowsError::Unavailable));
+        draw(&mut home.rt);
+        let toast = home.line(NOT_SAVED);
+        assert!(whole(&toast), "{size:?}");
+        assert!(inside([0., 0., size.0, size.1], toast.rect), "{size:?}");
+        let elements = home.rt.elements();
+        let covers = |e: &ElementInfo| {
+            e.rect[0] < right(toast.rect)
+                && right(e.rect) > toast.rect[0]
+                && e.rect[1] < bottom(toast.rect)
+                && bottom(e.rect) > toast.rect[1]
+        };
+        let mut buttons = 0;
+        for button in elements.iter().filter(|e| e.role == "button") {
+            buttons += 1;
+            assert!(!covers(button), "{size:?}: {:?}", button.label);
+        }
+        assert!(buttons > 5, "{size:?}: the player is drawn");
+    }
+}
+
 /// Whether a text's lines are all drawn.
 fn whole(line: &ElementInfo) -> bool {
     let [width, height] = line.text_size.unwrap();
