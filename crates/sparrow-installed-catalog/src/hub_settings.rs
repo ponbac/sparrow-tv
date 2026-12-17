@@ -179,8 +179,8 @@ impl Debug for HubAddress {
 pub struct HubToken(String);
 
 impl HubToken {
-    /// The token field as typed. A pasted token often ends in a line break,
-    /// so surrounding ASCII whitespace is trimmed.
+    /// The token field as typed. Spaces are easily copied with a token, so
+    /// surrounding ASCII whitespace is trimmed.
     fn from_draft(text: &str) -> Result<Self, HubDraftError> {
         Self::parse(text.trim_ascii())
     }

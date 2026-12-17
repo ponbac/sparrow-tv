@@ -30,6 +30,7 @@ const REFUSED: (&str, &str) = (
     "401 Unauthorized",
     r#"{"error":{"code":"unauthorized","message":"no"}}"#,
 );
+const FORGOTTEN: &str = "Enter the device token again.";
 const CHANGED: &str = "The saved Hub changed. Enter its address and token.";
 
 /// A Hub on loopback that gives every request the same answer and keeps each
@@ -235,6 +236,14 @@ fn click_on(rt: &mut Runtime<Guide>, control: SourceFocus) {
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.);
     rt.settle_all();
+}
+
+/// Types the Hub at `address` with [`TOKEN`], and waits for its Save.
+pub(super) fn save(rt: &mut Runtime<Guide>, address: &str) {
+    type_into(rt, HubAddress, address);
+    type_into(rt, HubToken, TOKEN);
+    press(rt, HubSave);
+    until(rt, |s| !saving(s));
 }
 
 fn editing(rt: &Runtime<Guide>) -> Option<hub_flow::HubField> {
@@ -631,49 +640,163 @@ fn a_removal_speaks_only_to_the_sheet_that_asked() {
         s.source_action(HubRemove, false, tx);
         s.close_sources(tx);
         s.open_sources();
-        s.source_action(HubToken, false, tx);
     });
-    rt.frame(0.);
-    key(&mut rt, Key::Text(TOKEN.into()));
-    key(&mut rt, Key::Enter);
+    let mut messages = until_answered(&rt);
+    let answer = messages.pop().unwrap();
+    for msg in messages {
+        rt.state.sender.send(msg);
+    }
     until(&mut rt, |s| s.hub.status() == HubStatus::Off);
-    until(&mut rt, |_| !is_stored(&dir));
+    press(&mut rt, HubSetUp);
+    type_into(&mut rt, HubToken, TOKEN);
+    rt.state.sender.send(answer);
     rt.frame(0.);
+    assert!(!is_stored(&dir));
     assert_eq!(feedback(&rt.state), None);
     assert!(says(&rt, "Token entered"));
 }
 
-/// What was typed is for the Hub shown when its edit began. A Hub saved since,
-/// shown or not, never hears the token.
+/// A press on Save before the sheet showed the newer Hub means the one it
+/// showed. Neither hears the token.
 #[test]
 fn a_typed_token_goes_to_no_newer_hub() {
-    for drawn in [false, true] {
-        let shown = Fake::start(ACCEPTED);
-        let newer = Fake::start(ACCEPTED);
-        let (mut rt, _dir) = desktop(Some(&shown.address));
-        type_into(&mut rt, HubToken, TYPED);
-        save_elsewhere(&rt, &newer.address);
-        if drawn {
-            until(&mut rt, |s| {
-                s.hub.saved().map(|hub| hub.address().origin()) == Some(newer.address.as_str())
-            });
-            // A later edit does not move what was typed to the Hub shown now.
-            press(&mut rt, HubAddress);
-            key(&mut rt, Key::Escape);
+    let shown = Fake::start(ACCEPTED);
+    let newer = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(&shown.address));
+    type_into(&mut rt, HubToken, TYPED);
+    save_elsewhere(&rt, &newer.address);
+    rt.update(|s, tx| {
+        s.source_action(HubSave, false, tx);
+    });
+    until(&mut rt, |s| failure(s).is_some() && !saving(s));
+    assert_eq!(failure(&rt.state), Some(CHANGED));
+    assert_eq!(focus(&rt), HubAddress);
+    assert!(!says(&rt, "Token entered"), "nothing typed is kept");
+    press(&mut rt, HubSave);
+    until(&mut rt, |s| feedback(s).is_some());
+    assert_eq!(feedback(&rt.state), Some("Hub saved."));
+    assert!(newer.heard().iter().all(|head| !head.contains(TYPED)));
+    assert!(shown.heard().is_empty());
+}
+
+/// Another sheet of the app `rt` shows.
+fn second_sheet(rt: &Runtime<Guide>) -> Runtime<Guide> {
+    let guide = Guide::new(Arc::clone(&rt.state.catalog), Pixels::new(), SIZE);
+    let mut second = runtime(guide, SIZE);
+    until(&mut second, |s| s.hub.status() != HubStatus::Loading);
+    second.update(|s, _| s.open_sources());
+    second.frame(0.);
+    second.settle_all();
+    second
+}
+
+/// A token belongs to the Hub shown when it was typed. Once another sheet
+/// replaced or removed that Hub it goes, so the next one typed is for the Hub
+/// shown then, or for the address typed after it.
+#[test]
+fn a_token_goes_when_another_sheet_changes_the_hub() {
+    const NEXT: &str = "tok-typed-after-the-change";
+    for replaced in [true, false] {
+        for editing_it in [false, true] {
+            for names_the_old in [false, true] {
+                let case = format!("{replaced} {editing_it} {names_the_old}");
+                let old = Fake::start(ACCEPTED);
+                let newer = Fake::start(ACCEPTED);
+                let (mut rt, _dir) = desktop(Some(&old.address));
+                let mut second = second_sheet(&rt);
+                click_and_type(&mut rt, HubToken, TYPED);
+                if !editing_it {
+                    key(&mut rt, Key::Enter);
+                    assert!(says(&rt, "Token entered"));
+                }
+                let shown = rt.state.hub.revision();
+                if replaced {
+                    save(&mut second, &newer.address);
+                    assert_eq!(feedback(&second.state), Some("Hub saved."));
+                } else {
+                    press_all(&mut second, &[HubRemove, HubRemove]);
+                    until(&mut second, |s| feedback(s).is_some());
+                    assert_eq!(feedback(&second.state), Some("Hub removed."));
+                }
+                until(&mut rt, |s| s.hub.revision() != shown);
+                rt.frame(0.);
+                assert_eq!(editing(&rt), None, "{case}");
+                assert!(!rt.has_secure_focus() && rt.find("source-editor").is_none());
+                assert!(!says(&rt, "Token entered"), "{case}");
+                assert!(says(&rt, FORGOTTEN), "{case}");
+                assert_eq!(
+                    (rt.state.hub_section(), focus(&rt)),
+                    (if replaced { Saved } else { Form }, HubToken)
+                );
+
+                // Over a removed Hub the next token waits for an address.
+                if names_the_old {
+                    click_and_type(&mut rt, HubAddress, &old.address);
+                    click_on(&mut rt, HubSave);
+                    until(&mut rt, |s| !saving(s) && failure(s).is_some());
+                    assert!(old.heard().is_empty(), "{case}: no token is typed");
+                }
+                click_and_type(&mut rt, HubToken, NEXT);
+                if !replaced && !names_the_old {
+                    click_and_type(&mut rt, HubAddress, &newer.address);
+                }
+                click_on(&mut rt, HubSave);
+                until(&mut rt, |s| !saving(s) && feedback(s).is_some());
+                assert_eq!(feedback(&rt.state), Some("Hub saved."), "{case}");
+
+                let next = format!("bearer {NEXT}\r\n");
+                let heard = |fake: &Fake| {
+                    let heard = fake.heard();
+                    assert!(heard.iter().all(|one| !one.contains(TYPED)), "{case}");
+                    heard.iter().filter(|one| one.contains(&next)).count()
+                };
+                let expected = if names_the_old { (1, 0) } else { (0, 1) };
+                assert_eq!((heard(&old), heard(&newer)), expected, "{case}");
+            }
         }
-        rt.update(|s, tx| {
-            s.source_action(HubSave, false, tx);
-        });
-        until(&mut rt, |s| failure(s).is_some());
-        assert_eq!(failure(&rt.state), Some(CHANGED));
-        assert_eq!(focus(&rt), HubAddress);
-        assert!(!says(&rt, "Token entered"), "nothing typed is kept");
-        press(&mut rt, HubSave);
-        until(&mut rt, |s| feedback(s).is_some());
-        assert_eq!(feedback(&rt.state), Some("Hub saved."));
-        assert!(newer.heard().iter().all(|head| !head.contains(TYPED)));
-        assert!(shown.heard().is_empty());
     }
+}
+
+/// An address is no secret and names its own Hub.
+#[test]
+fn a_typed_address_stays_when_another_sheet_changes_the_hub() {
+    for editing_it in [false, true] {
+        let (mut rt, _dir) = desktop(Some(SAVED));
+        click_and_type(&mut rt, HubToken, TYPED);
+        click_and_type(&mut rt, HubAddress, "https://other.example.invalid");
+        click_and_type(&mut rt, HubToken, TYPED);
+        click_on(&mut rt, HubAddress);
+        if !editing_it {
+            key(&mut rt, Key::Tab);
+        }
+        remove_elsewhere(&rt);
+        until(&mut rt, |s| s.hub.status() == HubStatus::Off);
+        assert!(says(&rt, FORGOTTEN));
+        assert_eq!(editing(&rt).is_some(), editing_it);
+        key(&mut rt, Key::Tab);
+        assert!(says(&rt, "Address entered"));
+        assert!(!says(&rt, "Token entered"));
+    }
+}
+
+/// The sheet's own Save is a new Hub too, and the form is done with the token.
+#[test]
+fn the_sheets_own_save_does_not_ask_for_the_token_again() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(SAVED));
+    type_into(&mut rt, HubAddress, &fake.address);
+    type_into(&mut rt, HubToken, TYPED);
+    let held = fake.hold();
+    press(&mut rt, HubSave);
+    drop(held);
+    // One message a frame, so each state it passes through is drawn.
+    let messages = until_answered(&rt);
+    for msg in messages {
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+        assert!(!says(&rt, FORGOTTEN));
+    }
+    assert_eq!(feedback(&rt.state), Some("Hub saved."));
 }
 
 #[test]
@@ -707,15 +830,15 @@ fn a_save_pressed_after_remove_keeps_the_form_and_reports_for_itself() {
 #[test]
 fn a_hub_removed_elsewhere_leaves_the_form_while_it_is_used() {
     let (mut rt, _dir) = desktop(Some(SAVED));
-    press(&mut rt, HubToken);
-    key(&mut rt, Key::Text(TOKEN.into()));
+    press(&mut rt, HubAddress);
+    key(&mut rt, Key::Text("typing".into()));
     remove_elsewhere(&rt);
     until(&mut rt, |s| s.hub.status() == HubStatus::Off);
-    assert_eq!((rt.state.hub_section(), focus(&rt)), (Form, HubToken));
-    assert_eq!(rt.state.source.editor.as_ref().unwrap().1.text, TOKEN);
+    assert_eq!((rt.state.hub_section(), focus(&rt)), (Form, HubAddress));
+    assert_eq!(rt.state.source.editor.as_ref().unwrap().1.text, "typing");
     key(&mut rt, Key::Enter);
     assert_eq!(rt.state.hub_section(), Form, "while it holds text");
-    press(&mut rt, HubToken);
+    press(&mut rt, HubAddress);
     select_all(&mut rt);
     key(&mut rt, Key::Backspace);
     key(&mut rt, Key::Enter);
@@ -896,8 +1019,8 @@ fn a_typed_token_goes_when_the_address_names_another_hub() {
     }
 }
 
-/// Two orders that ended with a token at the wrong Hub. Which Hub hears a token
-/// after every other order is tested with the Hub's client.
+/// Which Hub hears a token after every other order is tested with the Hub's
+/// client.
 #[test]
 fn a_token_for_a_hub_that_was_never_named_reaches_no_other() {
     // Typed beside an address that does not parse, which is then cleared.
@@ -913,19 +1036,6 @@ fn a_token_for_a_hub_that_was_never_named_reaches_no_other() {
     click_on(&mut rt, HubSave);
     until(&mut rt, |s| feedback(s).is_some());
     saved.assert_checked_once_with_the_token();
-
-    // Begun for one Hub, and finished over another saved meanwhile.
-    let newer = Fake::start(ACCEPTED);
-    let shown = rt.state.hub.revision();
-    click_and_type(&mut rt, HubToken, TYPED);
-    save_elsewhere(&rt, &newer.address);
-    until(&mut rt, |s| s.hub.revision() != shown);
-    click_and_type(&mut rt, HubAddress, &newer.address);
-    click_on(&mut rt, HubSave);
-    until(&mut rt, |s| !saving(s) && failure(s).is_some());
-    for fake in [&saved, &newer] {
-        assert!(fake.heard().iter().all(|request| !request.contains(TYPED)));
-    }
 }
 
 /// Filling in the form from below is no change of Hub.
@@ -1156,16 +1266,19 @@ fn a_new_hub_ends_the_confirmation_and_the_failure_of_the_one_before() {
     let third = Fake::start(ACCEPTED);
     save_elsewhere(&rt, &third.address);
     until(&mut rt, |s| s.hub.revision() != shown);
-    assert_eq!(failure(&rt.state), None);
+    assert_eq!(failure(&rt.state), Some(FORGOTTEN), "not the refusal");
 }
 
-/// Takes the answer to a Save of the sheet out of its inbox, with what came
-/// before it.
+/// Takes the answer to a Save or Remove out of the inbox, with what came before
+/// it, and the answer last.
 fn until_answered(rt: &Runtime<Guide>) -> Vec<Message> {
     let mut messages = Vec::new();
     loop {
         let msg = rt.state.inbox.recv_timeout(Duration::from_secs(5)).unwrap();
-        let answer = matches!(msg, Message::Source(_, SourceResult::HubSaved(..)));
+        let answer = matches!(
+            msg,
+            Message::Source(_, SourceResult::HubSaved(..) | SourceResult::HubRemoved(..))
+        );
         messages.push(msg);
         if answer {
             return messages;
@@ -1174,35 +1287,41 @@ fn until_answered(rt: &Runtime<Guide>) -> Vec<Message> {
 }
 
 /// A refusal speaks of the Hub shown at the press. With another saved since it
-/// says nothing, and no longer moves focus, whichever came first.
+/// says nothing, and no longer moves focus, whichever came first. The token it
+/// was about is asked for again.
 #[test]
 fn a_failure_is_not_shown_under_a_hub_saved_since() {
-    for answer_first in [false, true] {
-        let refusing = Fake::start(REFUSED);
-        let newer = Fake::start(ACCEPTED);
-        let (mut rt, _dir) = desktop(Some(&refusing.address));
-        // No frame the presses draw can take the answer.
-        let held = refusing.hold();
-        press_all(&mut rt, &[HubSave, M3u]);
-        drop(held);
-        let mut messages = until_answered(&rt);
-        if answer_first {
-            for msg in messages.drain(..) {
+    for (typed, expected) in [(false, None), (true, Some(FORGOTTEN))] {
+        for answer_first in [false, true] {
+            let refusing = Fake::start(REFUSED);
+            let newer = Fake::start(ACCEPTED);
+            let (mut rt, _dir) = desktop(Some(&refusing.address));
+            if typed {
+                type_into(&mut rt, HubToken, TYPED);
+            }
+            // No frame the presses draw can take the answer.
+            let held = refusing.hold();
+            press_all(&mut rt, &[HubSave, M3u]);
+            drop(held);
+            let mut messages = until_answered(&rt);
+            if answer_first {
+                for msg in messages.drain(..) {
+                    rt.state.sender.send(msg);
+                }
+                rt.frame(0.);
+                assert_eq!(failure(&rt.state), Some("The Hub refused this token."));
+            }
+            let shown = rt.state.hub.revision();
+            save_elsewhere(&rt, &newer.address);
+            for msg in messages {
                 rt.state.sender.send(msg);
             }
-            rt.frame(0.);
-            assert_eq!(failure(&rt.state), Some("The Hub refused this token."));
+            until(&mut rt, |s| s.hub.revision() != shown && !saving(s));
+            assert_eq!(failure(&rt.state), expected, "answer first: {answer_first}");
+            key(&mut rt, Key::Enter);
+            assert!(rt.state.source.editor.is_none());
+            assert_eq!(focus(&rt), M3u, "answer first: {answer_first}");
         }
-        let shown = rt.state.hub.revision();
-        save_elsewhere(&rt, &newer.address);
-        for msg in messages {
-            rt.state.sender.send(msg);
-        }
-        until(&mut rt, |s| s.hub.revision() != shown && !saving(s));
-        assert_eq!(failure(&rt.state), None, "answer first: {answer_first}");
-        key(&mut rt, Key::Enter);
-        assert!(rt.state.source.editor.is_none());
-        assert_eq!(focus(&rt), M3u, "answer first: {answer_first}");
     }
 }
 

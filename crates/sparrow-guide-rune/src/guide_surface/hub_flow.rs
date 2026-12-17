@@ -81,6 +81,9 @@ struct Pending {
     kind: HubPress,
     /// The settings shown at the press, which a failure is about.
     shown: HubRevision,
+    /// A typed token went meanwhile. The answer comes first: one that clears
+    /// the form or has its own words leaves nothing to say about it.
+    forgot: bool,
 }
 
 /// What the sheet holds about the Hub. It goes with the sheet, and it holds a
@@ -92,9 +95,6 @@ pub(crate) struct HubForm {
     draft: HubDraft,
     /// The open edit of the token, which knows the Hub that token is for.
     token_edit: Option<TokenEdit>,
-    /// The settings shown when the first edit of the empty form began. A field
-    /// left blank means them, whatever the sheet shows since.
-    typed_for: Option<HubRevision>,
     /// The newest Save or Remove still waiting for its answer. An answer to an
     /// older press has nothing left to say here.
     pending: Option<Pending>,
@@ -112,9 +112,6 @@ impl HubForm {
     }
 
     pub(super) fn edit_begins(&mut self, field: HubField, shown: &HubState) {
-        if self.draft.is_empty() {
-            self.typed_for = Some(shown.revision());
-        }
         self.token_edit = match field {
             HubField::Address => None,
             HubField::Token => {
@@ -140,14 +137,6 @@ impl HubForm {
                 }
             }
         }
-    }
-
-    /// The settings a Save is pressed on: those the typed text was for, or
-    /// with nothing typed those shown.
-    fn pressed_on(&self, shown: HubRevision) -> HubRevision {
-        self.typed_for
-            .filter(|_| !self.draft.is_empty())
-            .unwrap_or(shown)
     }
 
     pub(crate) const fn saving(&self) -> bool {
@@ -263,6 +252,7 @@ impl Guide {
             sheet.hub.failure = None;
             (sheet.waiting)
                 .take_if(|field| matches!(field, SourceFocus::HubAddress | SourceFocus::HubToken));
+            self.forget_token();
         }
         shown != (self.hub.revision(), self.hub.status())
     }
@@ -280,35 +270,52 @@ impl Guide {
         refused
     }
 
+    /// The one place a typed token goes without being saved: when the app leaves
+    /// the front, and when another Hub is saved or the saved one is removed. The
+    /// viewer typed it for what the sheet showed, and would else replace it for
+    /// the Hub shown now while it still belongs to the one before. Its editor
+    /// closes too. Returns whether anything changed.
+    fn forget_token(&mut self) -> bool {
+        let editor =
+            (self.source.editor).take_if(|(field, _)| *field == EditField::Hub(HubField::Token));
+        let Some(sheet) = &mut self.source.sheet else {
+            return false;
+        };
+        let closed = editor.is_some();
+        if closed && let Some(field) = sheet.waiting.take() {
+            sheet.focus = field;
+        }
+        let typing = editor.is_some_and(|(_, edit)| !edit.text.is_empty());
+        let form = &mut sheet.hub;
+        form.token_edit = None;
+        let forgotten = form.draft.drop_token() || typing;
+        if forgotten {
+            // The form asks for it, also where no Hub is saved now.
+            form.revealed = true;
+            match &mut form.pending {
+                Some(pending) => pending.forgot = true,
+                None => form.failure = Some(TOKEN_FORGOTTEN),
+            }
+        }
+        closed || forgotten
+    }
+
     /// The app left the front: it was paused or stopped, went into
     /// Picture-in-Picture, or is no longer active. A token that was typed but
     /// not saved goes, and an open Hub editor closes, so coming back raises no
     /// keyboard on it. An address stays.
     pub(super) fn leave_front(&mut self) {
-        let editor = (self.source.editor).take_if(|(field, _)| matches!(field, EditField::Hub(_)));
-        let Some(sheet) = &mut self.source.sheet else {
-            return;
-        };
-        let mut forgotten = false;
+        let editor =
+            (self.source.editor).take_if(|(field, _)| *field == EditField::Hub(HubField::Address));
         let closed = editor.is_some();
-        if let Some((field, edit)) = editor {
-            if field == EditField::Hub(HubField::Address) {
-                let address = edit.text.clone();
-                sheet
-                    .hub
-                    .commit(HubField::Address, address, self.hub.saved());
-            } else {
-                forgotten = !edit.text.is_empty();
-            }
+        if let (Some((_, edit)), Some(sheet)) = (editor, &mut self.source.sheet) {
+            let address = edit.text.clone();
+            (sheet.hub).commit(HubField::Address, address, self.hub.saved());
             if let Some(field) = sheet.waiting.take() {
                 sheet.focus = field;
             }
         }
-        forgotten |= sheet.hub.draft.drop_token();
-        if forgotten && !sheet.hub.saving() {
-            sheet.hub.failure = Some(TOKEN_FORGOTTEN);
-        }
-        if closed || forgotten {
+        if self.forget_token() || closed {
             // Rune did not see this, and an editor still drawn keeps its
             // keyboard.
             self.sender.send(Message::Redraw);
@@ -358,7 +365,7 @@ impl Guide {
         sheet.feedback = None;
         let shown = self.hub.revision();
         let save = self.catalog.hub().and_then(|hub| {
-            let save = hub.begin_save(sheet.hub.pressed_on(shown))?;
+            let save = hub.begin_save(shown)?;
             Some(hub.save(save, sheet.hub.draft.clone()))
         });
         sheet.hub.failure = save.is_none().then_some(SAVE_FAILED);
@@ -367,6 +374,7 @@ impl Guide {
                 press,
                 kind: HubPress::Save,
                 shown,
+                forgot: false,
             });
             self.source_task(async move {
                 let saved = save.await.ok_or(None);
@@ -441,6 +449,7 @@ impl Guide {
             press,
             kind: HubPress::Remove,
             shown,
+            forgot: false,
         });
         self.source_task(async move {
             let removed = removal.await.ok_or(None);
@@ -480,13 +489,18 @@ impl Guide {
 
     /// Whether the sheet shows no other Hub than at `press`, so that a failure
     /// of it reads as what it is. `None`: the sheet does not wait for that
-    /// press. The Hub publishes what a Save or Remove
-    /// produced before it answers, so its answer is handled on that state,
-    /// whichever of the two reached the inbox first.
+    /// press. The Hub publishes what a Save or Remove produced before it
+    /// answers, so its answer is handled on that state, whichever of the two
+    /// reached the inbox first.
     fn hub_answered(&mut self, press: u64) -> Option<bool> {
         let sheet = self.source.sheet.as_mut()?;
         let pending = sheet.hub.pending.take_if(|p| p.press == press)?;
         self.take_hub_state();
+        if pending.forgot
+            && let Some(sheet) = &mut self.source.sheet
+        {
+            sheet.hub.failure = Some(TOKEN_FORGOTTEN);
+        }
         Some(self.hub.revision() == pending.shown || self.hub.saved().is_none())
     }
 }
