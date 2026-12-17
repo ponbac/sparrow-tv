@@ -32,6 +32,7 @@ pub(super) const REFUSED: (&str, &str) = (
     r#"{"error":{"code":"unauthorized","message":"no"}}"#,
 );
 const FORGOTTEN: &str = "Enter the device token again.";
+const NOTHING_TO_READ: &str = r#"{"records":[],"cursor":"start","hasMore":false}"#;
 const CHANGED: &str = "The saved Hub changed. Enter its address and token.";
 
 /// A Hub on loopback that keeps each request in lower case, head and body. Its
@@ -45,9 +46,11 @@ pub(super) struct Fake {
     thread: Option<JoinHandle<()>>,
 }
 
-/// What a [`Fake`] answers: a check's GET, and a question about Events.
+/// What a [`Fake`] answers: a check's GET, a read of the Watch History of other
+/// devices, and everything else.
 struct Answers {
     check: String,
+    read: String,
     question: String,
 }
 
@@ -59,10 +62,12 @@ fn response((status, body): (&str, &str)) -> String {
 }
 
 impl Fake {
-    /// A Hub that gives every request the same answer.
+    /// A Hub that gives every request the same answer, but that it has nothing
+    /// to read.
     pub fn start(answer: (&str, &str)) -> Self {
         let answers = Arc::new(Mutex::new(Answers {
             check: response(answer),
+            read: response(("200 OK", NOTHING_TO_READ)),
             question: response(answer),
         }));
         let given = Arc::clone(&answers);
@@ -88,12 +93,17 @@ impl Fake {
                     .map_or(0, |length| length.parse().unwrap());
                 let mut body = vec![0; length];
                 stream.read_exact(&mut body).unwrap();
-                let check = head.starts_with("get ");
+                let (check, read) = (
+                    head.starts_with("get "),
+                    head.starts_with("get /v1/history"),
+                );
                 let body = String::from_utf8(body).unwrap().to_ascii_lowercase();
                 log.lock().unwrap().push(head + &body);
                 drop(opened.lock().unwrap());
                 let answers = given.lock().unwrap();
-                let answer = if check {
+                let answer = if read {
+                    answers.read.clone()
+                } else if check {
                     answers.check.clone()
                 } else {
                     answers.question.clone()
@@ -120,6 +130,10 @@ impl Fake {
 
     pub fn answer_checks(&self, answer: (&str, &str)) {
         self.answers.lock().unwrap().check = response(answer);
+    }
+
+    pub fn answer_reads(&self, body: &str) {
+        self.answers.lock().unwrap().read = response(("200 OK", body));
     }
 
     pub fn answer_questions(&self, answer: (&str, &str)) {
@@ -666,17 +680,18 @@ fn copied_diagnostics_name_the_hubs_state_but_not_the_hub() {
     let (copied, dump) = report(false);
     assert!(copied.ends_with(
         "\nhub.state=unchecked\nhub.contact-age-seconds=none\nhub.sports=0\
-         \nhub.sharing=off\nhub.sent-age-seconds=none"
+         \nhub.sharing=off\nhub.sent-age-seconds=none\nhub.read-age-seconds=none"
     ));
     assert_eq!(
         dump,
-        "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none"
+        "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none \
+         hub_read_age=none"
     );
     let (copied, dump) = report(true);
     assert!(copied.contains("\nhub.state=ok\nhub.contact-age-seconds="));
     let age = dump.strip_prefix("hub=ok hub_age=").unwrap();
     let age = age
-        .strip_suffix(" hub_sports=0 hub_sharing=off hub_sent_age=none")
+        .strip_suffix(" hub_sports=0 hub_sharing=off hub_sent_age=none hub_read_age=none")
         .unwrap();
     assert!(age.parse::<u64>().unwrap() < 60);
 }

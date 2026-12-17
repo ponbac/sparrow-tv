@@ -1,6 +1,6 @@
 //! Home beside the Guide: which screen is shown, Home's keys, presses and
-//! scrolling, its reads, and Watch History as it ranks it. What Home holds
-//! and where its focus goes is `HomeScreen`'s; its drawing is `guide_view`'s.
+//! scrolling, and its reads. What Home holds and where its focus goes is
+//! `HomeScreen`'s; its drawing is `guide_view`'s.
 
 use super::{FirstFrame, Guide, Message, due};
 use crate::guide_view;
@@ -8,44 +8,15 @@ use rune::{Key, KeyEvent, Tx};
 use sparrow_core::{CatalogAccess, SportsFailure};
 use sparrow_guide_session::Shown;
 use sparrow_hub_client::Enriched;
-use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_installed_playback::tv::{TvPlaybackCommand as Command, TvPlaybackPhase};
 use sparrow_tv_guide::{
     guide_screen::{ScreenFocus, ScreenKey, ToolbarControls, ToolbarFocus},
     home::{
-        CarrierFocus, HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeRow, HomeScreen,
-        HomeTune, SportsRead, Viewed, ViewedSubject,
+        CarrierFocus, HomeAction, HomeFocus, HomeJump, HomeRead, HomeRow, HomeScreen, HomeTune,
+        SportsRead,
     },
 };
 use std::time::Duration;
-
-/// Watch History as Home ranks it. The text stays in memory only.
-pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
-    let history = match state {
-        WatchHistoryState::Loading => return HomeHistory::Loading,
-        WatchHistoryState::Off => return HomeHistory::Off,
-        WatchHistoryState::Ready(history) => history,
-    };
-    let viewed = history.records().iter().map(|record| {
-        let channel = record.channel();
-        Viewed {
-            ended_at: record.ended_at(),
-            watched_seconds: record.watched_seconds(),
-            group: channel.group().to_owned(),
-            name: channel.name().to_owned(),
-            subject: channel.subject().map(|subject| ViewedSubject {
-                title: subject.title().to_owned(),
-                sides: subject
-                    .home()
-                    .zip(subject.away())
-                    .map(|(home, away)| (home.to_owned(), away.to_owned())),
-                label: subject.label().map(str::to_owned),
-                starts_at: subject.starts_at(),
-            }),
-        }
-    });
-    HomeHistory::Ready(viewed.collect())
-}
 
 /// Rune's clock as Home takes it.
 fn moment(clock: f64) -> Duration {

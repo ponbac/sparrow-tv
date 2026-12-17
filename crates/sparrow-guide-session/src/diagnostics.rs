@@ -63,6 +63,9 @@ pub struct HubDiagnostics {
     pub sharing: bool,
     /// Whole seconds since an upload last succeeded in this run.
     pub sent_age_seconds: Option<u64>,
+    /// Whole seconds since a read of the other devices' viewings last succeeded
+    /// in this run.
+    pub read_age_seconds: Option<u64>,
 }
 
 impl HubDiagnostics {
@@ -76,29 +79,34 @@ impl HubDiagnostics {
             sent_age_seconds: sharing
                 .and_then(|sharing| sharing.sent_age())
                 .map(|age| age.as_secs()),
+            read_age_seconds: sharing
+                .and_then(|sharing| sharing.read_age())
+                .map(|age| age.as_secs()),
         }
     }
 
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(self) -> String {
         format!(
-            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={}",
+            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={} hub_read_age={}",
             self.state,
             age(self.contact_age_seconds),
             self.sports,
             on_off(self.sharing),
             age(self.sent_age_seconds),
+            age(self.read_age_seconds),
         )
     }
 
     /// The Hub's lines of Copy diagnostics.
-    pub(crate) fn copied_lines(self) -> [String; 5] {
+    pub(crate) fn copied_lines(self) -> [String; 6] {
         [
             format!("hub.state={}", self.state),
             format!("hub.contact-age-seconds={}", age(self.contact_age_seconds)),
             format!("hub.sports={}", self.sports),
             format!("hub.sharing={}", on_off(self.sharing)),
             format!("hub.sent-age-seconds={}", age(self.sent_age_seconds)),
+            format!("hub.read-age-seconds={}", age(self.read_age_seconds)),
         ]
     }
 }

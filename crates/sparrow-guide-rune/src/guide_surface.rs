@@ -30,6 +30,7 @@ use std::{
     time::Duration,
 };
 mod band;
+mod history;
 mod home;
 pub(crate) mod host;
 pub(crate) mod hub_flow;
@@ -59,6 +60,8 @@ pub struct Guide {
     pub(crate) update: sparrow_guide_session::UpdateSnapshot,
     pub(crate) status: Option<Arc<CatalogStatus>>,
     pub(crate) watch_history: WatchHistoryState,
+    /// The clock Home's history is merged at.
+    history_clock: history::HistoryClock,
     pub(crate) hub: HubState,
     /// The screen under the toolbar.
     pub(crate) shown: Shown,
@@ -220,6 +223,7 @@ impl Guide {
             update: Default::default(),
             status: None,
             watch_history: WatchHistoryState::Loading,
+            history_clock: history::HistoryClock::new(now.to_utc()),
             hub: HubState::LOADING,
             count_text: rune::LiveText::new("0"),
             count: None,
@@ -556,6 +560,11 @@ impl Guide {
                 self.now = now;
                 self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
+                if self.history_clock.advance(now.to_utc()) {
+                    // A received viewing that was held back counts from now on.
+                    // Home takes it as it takes the minute.
+                    self.stage_history();
+                }
                 self.home.set_clock(now.to_utc(), *now.offset());
                 self.sync(clock);
                 changed = true;
@@ -663,8 +672,8 @@ impl Guide {
                 PageUpdate::Applied
             }
             Message::WatchHistory(history) => {
-                self.home.set_history(home::home_history(&history));
                 self.watch_history = history;
+                self.rank_history();
                 self.sync(clock);
                 return true;
             }
@@ -674,7 +683,9 @@ impl Guide {
                 self.reconcile_hub_focus();
                 let home_changed = self.home.revision() != before;
                 if home_changed {
-                    // Agent Control counts the labels Home just lost.
+                    self.sync(clock);
+                    // Agent Control counts the labels Home just lost, also
+                    // while the app is hidden and `sync` does nothing.
                     self.publish_focus();
                 }
                 return sheet_changed || (home_changed && self.home_in_view());
