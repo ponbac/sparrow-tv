@@ -5,6 +5,7 @@ use super::{
 };
 use rune::{Color, Tx, el};
 use sparrow_tv_guide::{
+    home::HomeCard,
     preview::{PreviewTiming, following_programmes, preview_timing},
     time::elapsed_fraction,
 };
@@ -51,8 +52,10 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
     let mut band = l
         .rect(0., 0., l.width, l.band_bottom())
         .child(toolbar(s, l, x, w, still));
-    let card = (s.home.focused_card()).filter(|_| s.shown == Shown::Home);
-    let family = (s.screen.preview_family()).filter(|_| s.shown == Shown::Guide);
+    let card = (s.home.focused_card())
+        .filter(|_| s.shown == Shown::Home)
+        .and_then(HomeCard::event);
+    let family = s.previewed();
     let icon = match card {
         Some(card) => card.shown_member().channel().icon(),
         None => family.and_then(family_icon),

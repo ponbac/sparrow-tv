@@ -24,6 +24,7 @@ use crate::{
         ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults,
         SearchTerm, SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason,
         SourceAccessError, SourceConfiguration, SourceConfigurationInput, SourceKind, SourceState,
+        WatchedFamily, WatchedFamilyQuery,
     },
     m3u,
     ports::{
@@ -460,6 +461,21 @@ impl CatalogAccess {
         number: u32,
     ) -> Result<Option<ChannelFamily>, CoreError> {
         self.query_generation(expected, |catalog| catalog.channel_family(number))
+    }
+
+    /// Finds the Channels Watch History names in the requested publication:
+    /// the first `limit` distinct ordinary families the ranked keys name,
+    /// each with every key that names it once and its Programmes in the
+    /// query's window. A key names the one family that recording would
+    /// store as the key, by its Channel Group and base name; no match, two,
+    /// or one with an Event Channel name nothing. A different published
+    /// generation yields [`CoreError::StaleCursor`].
+    pub fn find_watched_families(
+        &self,
+        expected: CatalogGeneration,
+        query: &WatchedFamilyQuery,
+    ) -> Result<Vec<WatchedFamily>, CoreError> {
+        self.query_generation(expected, |catalog| catalog.watched_families(query))
     }
 
     /// Finds one adjacent visible family in whole-catalog order. The starting

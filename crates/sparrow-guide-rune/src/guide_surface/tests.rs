@@ -55,7 +55,7 @@ fn started(
 }
 
 /// Replaces what the catalog holds with `channels`, the first of which has
-/// `programmes`.
+/// `programmes`. A refresh later gets the same again, as a new generation.
 fn load(catalog: &Catalog, channels: &[(String, String)], programmes: &str) {
     let worker = catalog.runtime().unwrap();
     let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -72,7 +72,8 @@ fn load(catalog: &Catalog, channels: &[(String, String)], programmes: &str) {
         r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel>{programmes}</tv>"#
     );
     worker.spawn(async move {
-        for _ in 0..2 {
+        let mut served = 0;
+        loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = String::new();
             BufReader::new(&mut stream)
@@ -80,9 +81,9 @@ fn load(catalog: &Catalog, channels: &[(String, String)], programmes: &str) {
                 .await
                 .unwrap();
             let body = if request.contains("/guide.xml") {
-                &epg
+                format!("{epg}<!-- {served} -->")
             } else {
-                &m3u
+                m3u.clone()
             };
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -90,6 +91,7 @@ fn load(catalog: &Catalog, channels: &[(String, String)], programmes: &str) {
             );
             stream.write_all(header.as_bytes()).await.unwrap();
             stream.write_all(body.as_bytes()).await.unwrap();
+            served += 1;
         }
     });
     let ready = catalog
@@ -101,7 +103,7 @@ fn load(catalog: &Catalog, channels: &[(String, String)], programmes: &str) {
     assert!(ready.blocking_recv().unwrap());
 }
 
-/// The app on the Guide.
+/// The app on the Guide, its focused Programme's description read.
 fn open() -> (Runtime<Guide>, tempfile::TempDir) {
     let (mut guide, directory) = seeded(None);
     guide.show(Shown::Guide, 0.);

@@ -1,5 +1,5 @@
-//! Home: rows of Event cards under the band, the notices that stand in for
-//! them, and the focused card's preview in the band.
+//! Home: rows of Event and Channel cards under the band, the notices that stand
+//! in for them, and the focused Event's preview in the band.
 
 use super::{
     channel_icon::{Plate, plate},
@@ -9,8 +9,12 @@ use super::{
 use crate::guide_surface::pocket_ui::Scrolls;
 use rune::{Color, Tx, col, el};
 use sparrow_core::ChannelIcon;
-use sparrow_tv_guide::home::{
-    ChipLines, Entry, EventCard, HomeFocus, HomeMetrics, HomeRow, HomeScreen, HomeState,
+use sparrow_tv_guide::{
+    home::{
+        ChipLines, Entry, EventCard, HomeCard, HomeFocus, HomeMetrics, HomeRow, HomeScreen,
+        HomeState,
+    },
+    time::elapsed_fraction,
 };
 
 const ROW_HEADER: f32 = 30.;
@@ -83,7 +87,7 @@ pub(crate) fn visible_icons<'a>(
     visible(l, home)
         .flat_map(|(position, cards)| &home.rows()[position].cards[cards])
         .chain(home.focused_card())
-        .filter_map(|card| card.shown_member().channel().icon())
+        .filter_map(|card| card.shown_channel().icon())
 }
 
 /// When a card starts, as its time line reads, and whether it has started. A
@@ -112,10 +116,16 @@ pub(super) fn heading(card: &EventCard) -> String {
 }
 
 /// The card at its place in the catalog, as Rune tells elements apart. A press
-/// ends on the element it began on, so one whose Event left, or whose catalog
-/// was replaced, before the release activates nothing.
-pub(crate) fn card_key(home: &HomeScreen, card: &EventCard) -> String {
-    format!("home-card-{}-{}", generation(home), card.key().as_str())
+/// ends on the element it began on, so one whose card left, or whose catalog
+/// was replaced, before the release activates nothing. A Channel's card is of
+/// the generation it was found in, which Home keeps on screen until it has read
+/// the newest one.
+pub(crate) fn card_key(home: &HomeScreen, card: &HomeCard) -> String {
+    let (generation, subject) = match card {
+        HomeCard::Event(card) => (generation(home), card.key().as_str()),
+        HomeCard::Channel(found) => (found.generation().get(), card.shown_channel().id().as_str()),
+    };
+    format!("home-card-{generation}-{subject}")
 }
 
 /// The catalog Home's elements come from, as their keys hold it.
@@ -177,7 +187,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                     HomeFocus::More { row: kind, index },
                 ]
                 .map(|target| target == focus);
-                let card = event_card(s, l, rect, (kind, index), &row.cards[index], focused);
+                let card = home_card(s, l, rect, (kind, index), &row.cards[index], focused);
                 let diagonal = row_top(home, position).max(0.) as usize / ROW_PITCH as usize
                     + (index - row.first.floor().max(0.) as usize);
                 lane = lane.child(arrival::card(s, card, diagonal, rows + columns, focused[0]));
@@ -194,18 +204,22 @@ fn pressed(control: El, focus: HomeFocus) -> El {
         .on_press(move |s: &mut Guide, tx: &mut Tx| s.activate_home(focus, tx))
 }
 
-/// An Event's card: `focused` says whether focus is on the card, and on its
-/// "+N" chip.
-fn event_card(
+/// A card: `focused` says whether focus is on the card, and on its "+N" chip. A
+/// Channel's shows what is on it now with the elapsed part filled, as the
+/// Guide's Now board does, and between Programmes names none.
+fn home_card(
     s: &Guide,
     l: Layout,
     rect: El,
     (row, index): (HomeRow, usize),
-    card: &EventCard,
+    card: &HomeCard,
     [focused, more_focused]: [bool; 2],
 ) -> El {
     let width = metrics(l).card_width;
     let tint = (s.marker.as_ref()).filter(|marker| card.holds(&marker.channel));
+    let now = s.now.to_utc();
+    let programme =
+        (card.channel()).and_then(|card| card.programme_at(s.home.variant_preferences(), now));
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
     let faded = |color| {
         if focused {
@@ -214,12 +228,32 @@ fn event_card(
             l.secondary(color)
         }
     };
-    let member = card.shown_member();
-    let channel = member.channel();
+    let (label, station, (when, started), title) = match card {
+        HomeCard::Event(card) => (
+            heading(card),
+            card.shown_entry().name(),
+            start_line(card.starts_at(), now),
+            card.title().to_owned(),
+        ),
+        HomeCard::Channel(card) => {
+            let station = card.family().title();
+            let until = programme.map(|p| format!("Until {}", clock_time(p.ends_at())));
+            (
+                station.to_owned(),
+                station,
+                (until.unwrap_or_default(), false),
+                programme.map_or_else(|| "No guide data".into(), programme_title),
+            )
+        }
+    };
+    let quality = (card.event())
+        .map(EventCard::shown_member)
+        .filter(|member| member.quality().is_some());
+    let channel = card.shown_channel();
     let icon = channel.icon().and_then(|icon| s.icons.get(icon));
     let key = card_key(&s.home, card);
     let mut body = pressed(rect, HomeFocus::Card { row, index })
-        .label(heading(card))
+        .label(label)
         .radius(l.px(8.))
         .clip_rounded(l.px(8.))
         .on_hover_change(|s: &mut Guide, inside, tx| {
@@ -234,6 +268,16 @@ fn event_card(
         Some(tint) => body.fill(l.surface(tint.base)),
         None => body.fill(l.surface(CELL)).hover_fill(l.surface(CARD_HOVER)),
     };
+    if let Some(programme) = programme {
+        let elapsed = width * elapsed_fraction(programme, now) as f32;
+        let fill = l.rect(0., 0., elapsed, CARD_HEIGHT);
+        let fill = minute::meter(s, fill.key(format!("{key}-progress")));
+        body = body.child(fill.fill(l.surface(match tint {
+            _ if focused => ACCENT_ELAPSED,
+            Some(tint) => tint.elapsed,
+            None => CELL_ELAPSED,
+        })));
+    }
     if focused && let Some(tint) = tint {
         body = body.child(l.rect(0., 0., 5., CARD_HEIGHT).fill(Color::srgb(tint.edge)));
     }
@@ -268,19 +312,18 @@ fn event_card(
             ),
         );
     }
-    let (when, started) = start_line(card.starts_at(), s.now.to_utc());
     let mut service = l
         .rect(text_left, CARD_PADDING + 30., text_width, 24.)
         .center_y()
         .gap(l.px(8.))
         .child(
-            l.text(card.shown_entry().name(), SAIRA, 17., 24., 500.)
+            l.text(station, SAIRA, 17., 24., 500.)
                 .min_w(0.)
                 .shrink()
                 .truncate()
                 .color(faded(MUTE)),
         );
-    if member.quality().is_some() {
+    if let Some(member) = quality {
         service = service.child(
             el().px(l.px(6.))
                 .radius(l.px(5.))
@@ -292,16 +335,16 @@ fn event_card(
         );
     }
     let name = |name: &str| l.text(name, SAIRA_TITLE, 26., 32., 700.).color(ink);
-    let title = l.rect(CARD_PADDING, 84., width - 2. * CARD_PADDING, 68.);
-    let title = match card.sides() {
-        Some((home, away)) => title.child(
-            col()
-                .w_full()
-                .child(name(home).truncate())
-                .child(name(away).truncate()),
-        ),
-        None => title.child(name(card.title()).w_full().max_lines(2)),
+    let lines = match card.event().and_then(EventCard::sides) {
+        Some((home, away)) => col()
+            .w_full()
+            .child(name(home).truncate())
+            .child(name(away).truncate()),
+        None => name(&title).w_full().max_lines(2),
     };
+    let title = l
+        .rect(CARD_PADDING, 84., width - 2. * CARD_PADDING, 68.)
+        .child(lines);
     body.key(key)
         .child(
             plate(l, Plate::Now, channel.number(), focused, icon)

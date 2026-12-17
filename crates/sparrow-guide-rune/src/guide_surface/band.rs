@@ -4,8 +4,10 @@ use sparrow_core::{ChannelSummary, GuideProgramme};
 use sparrow_guide_session::Shown;
 use sparrow_installed_catalog::{GuideBackdrop, GuidePreferenceChange};
 use sparrow_tv_guide::{
+    GuideFamily,
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
     guide_screen::{GroupVisibilityChange, ScreenAction, ScreenFocus},
+    home::{ChannelCard, HomeCard},
     preview::{DescriptionPage, PreviewProgramme, select_programme},
 };
 
@@ -34,11 +36,24 @@ pub(crate) struct Band {
 }
 
 impl Guide {
+    /// The Channel family the band previews: the Guide's focused one, or the
+    /// one on Home's focused card, unless that card is an Event's.
+    pub(crate) fn previewed(&self) -> Option<&GuideFamily> {
+        match self.shown {
+            Shown::Home => Some(self.home.focused_card()?.channel()?.family()),
+            Shown::Guide => self.screen.preview_family(),
+        }
+    }
+
     pub(crate) fn programme(&self) -> Option<(&GuideWindowChannel, &GuideProgramme)> {
+        let cell = match self.shown {
+            Shown::Home => None,
+            Shown::Guide => self.screen.preview_cell(),
+        };
         select_programme(
-            self.screen.preview_family()?,
+            self.previewed()?,
             self.screen.variant_preferences(),
-            self.screen.preview_cell(),
+            cell,
             self.now.to_utc(),
         )
     }
@@ -47,8 +62,14 @@ impl Guide {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;
         self.place_toolbars();
         self.band.presented |= !self.loading();
-        // Home has no preview to describe a Programme in.
-        let generation = (self.screen.generation()).filter(|_| self.shown == Shown::Guide);
+        // Only the shown screen's Channel is described, in the catalog its
+        // schedule came from.
+        let generation = match self.shown {
+            Shown::Home => (self.home.focused_card())
+                .and_then(HomeCard::channel)
+                .map(ChannelCard::generation),
+            Shown::Guide => self.screen.generation(),
+        };
         let programme = generation.and_then(|generation| {
             let (row, p) = self.programme()?;
             PreviewProgramme::for_row(generation, row, p)
@@ -98,12 +119,12 @@ impl Guide {
                     .find(|card| card.holds(&marker.channel)),
                 None => self.home.focused_card(),
             }
-            .map(|card| card.shown_member().channel()),
+            .map(HomeCard::shown_channel),
             Shown::Guide => match marker {
                 Some(marker) => {
                     (self.screen.families().iter()).find(|family| marker.matches(family))
                 }
-                None => self.screen.preview_family(),
+                None => self.previewed(),
             }
             .and_then(|family| Some(family.variants().first()?.channel())),
         }
