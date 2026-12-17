@@ -2,20 +2,22 @@
 //! scrolling, its reads, and Watch History as it ranks it. What Home holds
 //! and where its focus goes is `HomeScreen`'s; its drawing is `guide_view`'s.
 
-use super::{Guide, Message};
+use super::{FirstFrame, Guide, Message, due};
 use crate::guide_view;
 use rune::{Key, KeyEvent, Tx};
-use sparrow_core::CatalogAccess;
+use sparrow_core::{CatalogAccess, SportsFailure};
 use sparrow_guide_session::Shown;
+use sparrow_hub_client::Enriched;
 use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_installed_playback::tv::{TvPlaybackCommand as Command, TvPlaybackPhase};
 use sparrow_tv_guide::{
     guide_screen::{ScreenFocus, ScreenKey, ToolbarControls, ToolbarFocus},
     home::{
         CarrierFocus, HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeRow, HomeScreen,
-        HomeTune, Viewed, ViewedSubject,
+        HomeTune, SportsRead, Viewed, ViewedSubject,
     },
 };
+use std::time::Duration;
 
 /// Watch History as Home ranks it. The text stays in memory only.
 pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
@@ -43,6 +45,20 @@ pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
         }
     });
     HomeHistory::Ready(viewed.collect())
+}
+
+/// Rune's clock as Home takes it.
+fn moment(clock: f64) -> Duration {
+    Duration::from_secs_f64(clock)
+}
+
+/// What the Hub made of a Sports read.
+pub(crate) struct SportsAnswer {
+    read: SportsRead,
+    /// How many of the read's Events, its first ones, the request held.
+    sent: usize,
+    /// `None`: the request ended unanswered.
+    enriched: Option<Enriched>,
 }
 
 impl Guide {
@@ -285,7 +301,7 @@ impl Guide {
         moved
     }
 
-    pub(super) fn dispatch_home_reads(&mut self) {
+    pub(super) fn dispatch_home_reads(&mut self, clock: f64) {
         for read in self.home.take_reads() {
             match read {
                 HomeRead::Status => self.catalog.reconcile_status(),
@@ -299,8 +315,71 @@ impl Guide {
                     let run = move |core: &CatalogAccess| read.run(core);
                     self.dispatch_home_read(run, unavailable, HomeScreen::watched_completed);
                 }
+                HomeRead::Sports(read) => self.ask_sports(read, clock),
             }
         }
+    }
+
+    /// Whether the window draws Home: not the Guide, and neither Setup, nor
+    /// fullscreen video, nor Watch in its place. A sheet over it leaves it in
+    /// view.
+    pub(super) fn home_in_view(&self) -> bool {
+        self.shown == Shown::Home && self.setup.is_none() && !self.fullscreen() && !self.watching()
+    }
+
+    /// Wakes Home at the moments it wants to ask about Sports, the only thing
+    /// that makes such a read. None of it runs before the first frame, while
+    /// the app is hidden, or while Home is not in view: a question is about what
+    /// Home shows, so an Event that comes and goes unseen is never sent. Shown
+    /// again, Home waits what then remains. An answer under way is still taken.
+    pub(super) fn poll_sports(&mut self, clock: f64, tx: &mut Tx) {
+        if self.activation.is_none()
+            || self.first_frame != FirstFrame::Presented
+            || !self.home_in_view()
+        {
+            return;
+        }
+        let now = moment(clock);
+        while let Some(at) = self.home.arm_sports_timer(now) {
+            if due(&mut Some(((), at.as_secs_f64())), clock, tx).is_none() {
+                return;
+            }
+            // `clock` can round to just before the moment it reached.
+            self.home.sports_timer_fired(now.max(at));
+            self.dispatch_home_reads(clock);
+        }
+    }
+
+    /// Asks under the Hub's permit. Without one the read fails at once, and
+    /// nothing was sent.
+    fn ask_sports(&mut self, read: SportsRead, clock: f64) {
+        let asked = (self.hub.permit().zip(self.catalog.hub()))
+            .and_then(|(permit, hub)| hub.enrich(permit, read.events()));
+        let Some((sent, request)) = asked else {
+            let failed = read.completed(0, Err(SportsFailure::UNSTATED));
+            self.home.sports_completed(failed, moment(clock));
+            return;
+        };
+        self.deliver(async move {
+            let enriched = request.await;
+            Some(Message::Sports(SportsAnswer {
+                read,
+                sent,
+                enriched,
+            }))
+        });
+    }
+
+    /// Hands Home an answer, which counts only under the permit Home follows
+    /// now. Returns whether a label changed.
+    pub(super) fn sports_answered(&mut self, answer: SportsAnswer, clock: f64) -> bool {
+        let outcome = (answer.enriched.zip(self.hub.permit()))
+            .and_then(|(enriched, followed)| enriched.outcome_for(followed))
+            .unwrap_or(Err(SportsFailure::UNSTATED));
+        let before = self.home.revision();
+        let completion = answer.read.completed(answer.sent, outcome);
+        self.home.sports_completed(completion, moment(clock));
+        self.home.revision() != before
     }
 
     /// Runs one of Home's reads on the catalog worker and hands Home what it

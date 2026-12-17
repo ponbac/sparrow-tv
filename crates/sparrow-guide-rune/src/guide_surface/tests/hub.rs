@@ -22,33 +22,49 @@ const TOKEN: &str = "tok-3f9a!~private";
 /// A token typed for one Hub, which no other Hub may hear.
 const TYPED: &str = "tok-typed-for-the-shown-hub";
 pub(super) const SAVED: &str = "https://hub.example.invalid";
-const ACCEPTED: (&str, &str) = (
+pub(super) const ACCEPTED: (&str, &str) = (
     "405 Method Not Allowed\r\nAllow: POST",
     r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#,
 );
-const REFUSED: (&str, &str) = (
+pub(super) const REFUSED: (&str, &str) = (
     "401 Unauthorized",
     r#"{"error":{"code":"unauthorized","message":"no"}}"#,
 );
 const FORGOTTEN: &str = "Enter the device token again.";
 const CHANGED: &str = "The saved Hub changed. Enter its address and token.";
 
-/// A Hub on loopback that gives every request the same answer and keeps each
-/// request's head. Its thread ends when it drops.
-struct Fake {
-    address: String,
+/// A Hub on loopback that keeps each request in lower case, head and body. Its
+/// thread ends when it drops.
+pub(super) struct Fake {
+    pub address: String,
+    answers: Arc<Mutex<Answers>>,
     requests: Arc<Mutex<Vec<String>>>,
     gate: Arc<Mutex<()>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
+/// What a [`Fake`] answers: a check's GET, and a question about Events.
+struct Answers {
+    check: String,
+    question: String,
+}
+
+fn response((status, body): (&str, &str)) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 impl Fake {
-    fn start((status, body): (&str, &str)) -> Self {
-        let answer = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
+    /// A Hub that gives every request the same answer.
+    pub fn start(answer: (&str, &str)) -> Self {
+        let answers = Arc::new(Mutex::new(Answers {
+            check: response(answer),
+            question: response(answer),
+        }));
+        let given = Arc::clone(&answers);
         let listener = Listener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -60,21 +76,35 @@ impl Fake {
                 if stopped.load(Ordering::SeqCst) {
                     break;
                 }
-                let mut head = Vec::new();
+                let mut request = Vec::new();
                 let mut byte = [0; 1];
-                while !head.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
-                    head.push(byte[0]);
+                while !request.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
+                    request.push(byte[0]);
                 }
-                log.lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&head).to_ascii_lowercase());
+                let head = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                let length = (head.lines())
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |length| length.parse().unwrap());
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).unwrap();
+                let check = head.starts_with("get ");
+                let body = String::from_utf8(body).unwrap().to_ascii_lowercase();
+                log.lock().unwrap().push(head + &body);
                 drop(opened.lock().unwrap());
+                let answers = given.lock().unwrap();
+                let answer = if check {
+                    answers.check.clone()
+                } else {
+                    answers.question.clone()
+                };
+                drop(answers);
                 // A Save that was superseded no longer listens.
                 stream.write_all(answer.as_bytes()).ok();
             }
         });
         Self {
             address,
+            answers,
             requests,
             gate,
             stop,
@@ -85,6 +115,21 @@ impl Fake {
     /// Keeps every answer back while the guard lives.
     fn hold(&self) -> MutexGuard<'_, ()> {
         self.gate.lock().unwrap()
+    }
+
+    pub fn answer_checks(&self, answer: (&str, &str)) {
+        self.answers.lock().unwrap().check = response(answer);
+    }
+
+    pub fn answer_questions(&self, answer: (&str, &str)) {
+        self.answers.lock().unwrap().question = response(answer);
+    }
+
+    /// The questions about Events.
+    pub fn asked(&self) -> Vec<String> {
+        let mut heard = self.heard();
+        heard.retain(|request| request.starts_with("post /v1/events/enrich "));
+        heard
     }
 
     fn heard(&self) -> Vec<String> {
@@ -120,7 +165,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
         .block_on(future)
 }
 
-fn save_settings(root: &Path, address: &str) {
+pub(super) fn save_settings(root: &Path, address: &str) {
     block_on(async {
         let catalog = InstalledCatalog::prepare(root).unwrap();
         let catalog = catalog.finish_open().await.unwrap();
@@ -311,7 +356,7 @@ fn save_elsewhere(rt: &Runtime<Guide>, address: &str) {
     assert!(matches!(saved, Some(Ok(_))));
 }
 
-fn remove_elsewhere(rt: &Runtime<Guide>) {
+pub(super) fn remove_elsewhere(rt: &Runtime<Guide>) {
     let shown = rt.state.catalog.hub_state().borrow().revision();
     let removed = block_on(rt.state.catalog.hub().unwrap().remove(shown));
     assert!(matches!(removed, Some(Ok(_))));
@@ -445,7 +490,7 @@ fn the_token_is_masked_while_typed_and_never_leaves_the_form() {
             for text in [
                 format!("{:?}", rt.elements()),
                 rt.accessibility_json().to_string(),
-                format!("{:?} {:?}", rt.state, rt.state.catalog.hub_diagnostics()),
+                format!("{:?} {:?}", rt.state, rt.state.catalog.hub_diagnostics(0)),
             ] {
                 assert!(!text.contains(TOKEN));
             }
@@ -572,18 +617,19 @@ fn copied_diagnostics_name_the_hubs_state_but_not_the_hub() {
         press(&mut rt, CopyDiagnostics);
         let copied = rt.take_copy_request().unwrap().content().text().to_owned();
         press(&mut rt, Diagnostics);
-        let dump = rt.state.catalog.hub_diagnostics().hub_fields();
+        let dump = rt.state.catalog.hub_diagnostics(0).hub_fields();
         for private in [fake.address.as_str(), "127.0.0.1", TOKEN] {
             assert!(!copied.contains(private) && !dump.contains(private));
         }
         (copied, dump)
     };
     let (copied, dump) = report(false);
-    assert!(copied.ends_with("\nhub.state=unchecked\nhub.contact-age-seconds=none"));
-    assert_eq!(dump, "hub=unchecked hub_age=none");
+    assert!(copied.ends_with("\nhub.state=unchecked\nhub.contact-age-seconds=none\nhub.sports=0"));
+    assert_eq!(dump, "hub=unchecked hub_age=none hub_sports=0");
     let (copied, dump) = report(true);
     assert!(copied.contains("\nhub.state=ok\nhub.contact-age-seconds="));
-    let (_, age) = dump.split_once("hub=ok hub_age=").unwrap();
+    let age = dump.strip_prefix("hub=ok hub_age=").unwrap();
+    let age = age.strip_suffix(" hub_sports=0").unwrap();
     assert!(age.parse::<u64>().unwrap() < 60);
 }
 
@@ -1487,9 +1533,9 @@ fn on_android_the_host_reports_the_first_frame() {
         let mut rt = guide.app().headless_runtime(SIZE, Env::default());
         rt.frame(0.);
         rt.frame(0.);
-        assert!(!rt.state.drawn, "{form:?}");
+        assert_eq!(rt.state.first_frame, FirstFrame::Wanted, "{form:?}");
         send(host::Event::FirstFrame);
         rt.frame(0.);
-        assert!(rt.state.drawn, "{form:?}");
+        assert_eq!(rt.state.first_frame, FirstFrame::Presented, "{form:?}");
     }
 }

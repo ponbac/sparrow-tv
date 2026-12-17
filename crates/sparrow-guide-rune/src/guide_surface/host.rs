@@ -112,7 +112,7 @@ impl Guide {
             Event::RefreshInstallPrompt => self.host.last_eligible = None,
             Event::Quit => tx.quit(),
             Event::Wake(active) => tx.set_keep_awake(active),
-            Event::FirstFrame => self.first_frame_shown(),
+            Event::FirstFrame => self.first_frame_shown(tx),
             Event::Update(update) => return self.set_update_snapshot(update),
             Event::Intent(apply) => apply(self),
         }

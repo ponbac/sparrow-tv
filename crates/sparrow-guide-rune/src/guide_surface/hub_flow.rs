@@ -238,9 +238,21 @@ impl Guide {
     /// Takes the state the Hub last published, and reports whether the sheet
     /// shows it. Only `poll` does, which draws it in the same frame, so a press
     /// always lands on the Hub the sheet showed.
+    ///
+    /// Home follows the Hub's permit: a new one starts Sport over, none stops
+    /// it.
     pub(super) fn take_hub_state(&mut self) -> bool {
         let shown = (self.hub.revision(), self.hub.status());
+        let followed = self.hub.permit();
         self.hub = self.catalog.hub_state().borrow().clone();
+        let permit = self.hub.permit();
+        if permit != followed {
+            if permit.is_some() {
+                self.home.start_sports();
+            } else {
+                self.home.stop_sports();
+            }
+        }
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };

@@ -18,7 +18,7 @@
       "channel": null,
       "rows": { "forYou": 0, "watched": 0, "startedRecently": 0, "nextUp": 0, "later": 0 },
       "history": "loading",
-      "hub": { "state": "unchecked", "contactAgeSeconds": null }
+      "hub": { "state": "unchecked", "contactAgeSeconds": null, "sports": 0 }
     }
   }
 }

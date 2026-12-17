@@ -7,8 +7,8 @@ use super::{
     *,
 };
 use crate::guide_surface::pocket_ui::Scrolls;
-use rune::{Color, Tx, col, el};
-use sparrow_core::ChannelIcon;
+use rune::{Color, Tx, col, el, row};
+use sparrow_core::{ChannelIcon, Sport};
 use sparrow_tv_guide::{
     home::{
         ChipLines, Entry, EventCard, HomeCard, HomeFocus, HomeMetrics, HomeRow, HomeScreen,
@@ -312,28 +312,25 @@ fn home_card(
             ),
         );
     }
-    let mut service = l
+    let chip = quality.map(|member| {
+        el().px(l.px(6.))
+            .radius(l.px(5.))
+            .border(l.px(1.5), faded(MUTE))
+            .child(
+                l.text(member.chip(), SAIRA, 15., 18., 700.)
+                    .color(faded(DIM)),
+            )
+    });
+    let service = l
         .rect(text_left, CARD_PADDING + 30., text_width, 24.)
-        .center_y()
-        .gap(l.px(8.))
-        .child(
-            l.text(station, SAIRA, 17., 24., 500.)
-                .min_w(0.)
-                .shrink()
-                .truncate()
-                .color(faded(MUTE)),
-        );
-    if let Some(member) = quality {
-        service = service.child(
-            el().px(l.px(6.))
-                .radius(l.px(5.))
-                .border(l.px(1.5), faded(MUTE))
-                .child(
-                    l.text(member.chip(), SAIRA, 15., 18., 700.)
-                        .color(faded(DIM)),
-                ),
-        );
-    }
+        .child(with_sport(
+            l,
+            24.,
+            |value| l.text(value, SAIRA, 17., 24., 500.).color(faded(MUTE)),
+            station.to_owned(),
+            chip,
+            card.event().and_then(EventCard::sport),
+        ));
     let name = |name: &str| l.text(name, SAIRA_TITLE, 26., 32., 700.).color(ink);
     let lines = match card.event().and_then(EventCard::sides) {
         Some((home, away)) => col()
@@ -364,6 +361,38 @@ fn home_card(
         )
         .child(service)
         .child(title)
+}
+
+/// A line of `height`: `value`, then `chip`, then for an Event whose Sport the
+/// Hub guessed " · likely football" in the same type. The row wraps and shows
+/// only its first line, so the guess is drawn whole or not at all, and `value`
+/// is cut only where it would be without one.
+fn with_sport(
+    l: Layout,
+    height: f32,
+    text: impl Fn(String) -> El,
+    value: String,
+    chip: Option<El>,
+    sport: Option<Sport>,
+) -> El {
+    let named = row()
+        .center_y()
+        .max_w_full()
+        .gap(l.px(8.))
+        .child(text(value).min_w(0.).shrink().truncate())
+        .children(chip);
+    row()
+        .w_full()
+        .h(l.px(height))
+        .flex_wrap()
+        .clip_soft(0.)
+        .child(named)
+        .children(
+            sport
+                .and_then(Sport::label)
+                // A no-break space keeps the guess off the value's end.
+                .map(|sport| text(format!("\u{a0}· likely {sport}"))),
+        )
 }
 
 /// What the loading notice and the arrival screen say while Home loads.
@@ -454,18 +483,20 @@ pub(super) fn preview(l: Layout, card: &EventCard, now: DateTime<Utc>, lines: El
             .truncate()
             .color(color)
     };
+    let kicker_color = if started {
+        Color::srgb(ACCENT)
+    } else {
+        l.secondary(DIM)
+    };
     let mut column = col()
         .w_full()
-        .child(line(
-            kicker,
-            20.,
+        .child(with_sport(
+            l,
             30.,
-            600.,
-            if started {
-                Color::srgb(ACCENT)
-            } else {
-                l.secondary(DIM)
-            },
+            |value| l.text(value, SAIRA, 20., 30., 600.).color(kicker_color),
+            kicker,
+            None,
+            card.sport(),
         ))
         .child(
             l.text(heading(card), SAIRA_PREVIEW, 66., 68.64, 700.)

@@ -50,20 +50,23 @@ pub struct GuideDiagnostics {
 }
 
 /// How the connection to the Hub stands, for diagnostics. Never its address or
-/// token.
+/// token, an Event or which Sport.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HubDiagnostics {
     /// [`sparrow_hub_client::HubStatus::name`].
     pub state: &'static str,
     /// Whole seconds since the last successful check in this run.
     pub contact_age_seconds: Option<u64>,
+    /// Home's cards drawn with a Sport label.
+    pub sports: u16,
 }
 
 impl HubDiagnostics {
-    pub(crate) fn of(state: &HubState) -> Self {
+    pub(crate) fn of(state: &HubState, sports: u16) -> Self {
         Self {
             state: state.status().name(),
             contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
+            sports,
         }
     }
 
@@ -75,7 +78,12 @@ impl HubDiagnostics {
 
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(self) -> String {
-        format!("hub={} hub_age={}", self.state, self.age())
+        format!(
+            "hub={} hub_age={} hub_sports={}",
+            self.state,
+            self.age(),
+            self.sports
+        )
     }
 }
 
@@ -166,6 +174,7 @@ impl Default for GuideDiagnostics {
                 carriers: None,
                 history: HomeHistory::Loading.name(),
                 channel: None,
+                sports: 0,
             },
             mode: GuideMode::Now,
             focus: None,

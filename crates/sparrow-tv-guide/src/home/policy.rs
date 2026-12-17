@@ -1,5 +1,7 @@
 //! The numbers Home is built from, each with the reason for its value.
 
+use std::time::Duration;
+
 use chrono::TimeDelta;
 
 /// How long after its start an Event with two sides stays on Home. A
@@ -58,3 +60,20 @@ pub const WATCHED_CAP: usize = 12;
 pub const STARTED_CAP: usize = 24;
 pub const NEXT_UP_CAP: usize = 24;
 pub const LATER_CAP: usize = 24;
+/// Home asks about this many Events at most: the cards it draws, then the
+/// Events For you could take, one request's worth.
+pub const SPORT_CANDIDATES: usize = 200;
+/// The first Sports read waits this long after the first Events read, so
+/// it never competes with the first frames, the first tune or a refresh.
+pub const SPORT_FIRST_WAIT: Duration = Duration::from_secs(5);
+/// Every Sports read waits this long after the last answer at least, so a
+/// Hub answering at once is never asked in a loop.
+pub const SPORT_SHORTEST_WAIT: Duration = Duration::from_secs(10);
+/// No wait between Sports reads is longer: the Hub asks for an hour when
+/// its model is unavailable.
+pub const SPORT_LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
+/// The most answers kept. Past it only those Home presents and every
+/// rejection are kept, so hourly reads of new Events cannot grow the book
+/// without bound; rejections alone can pass it, and if they do, Home stops
+/// asking until the Hub changes.
+pub const SPORT_BOOK_CAP: usize = 1_000;

@@ -51,8 +51,7 @@ pub struct Guide {
     pub(crate) search: search_ui::Search,
     pub(crate) band: band::Band,
     setup_gate: SetupGate,
-    /// The first frame was presented, or is on its way.
-    drawn: bool,
+    first_frame: FirstFrame,
     pub(crate) count_text: rune::LiveText,
     count: Deadline<(u64, f64)>,
     pub(crate) setup: Option<Setup>,
@@ -96,6 +95,15 @@ pub struct Guide {
 
 /// Work to do at a time on Rune's clock. Clearing it cancels the work.
 type Deadline<T> = Option<(T, f64)>;
+
+/// Whether the app has drawn anything yet.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum FirstFrame {
+    #[default]
+    Wanted,
+    OnItsWay,
+    Presented,
+}
 
 /// Take a deadline that is due, or arm the window to wake when it will be.
 /// Every deadline must pass through here in `poll`, after anything that can set it.
@@ -154,6 +162,8 @@ pub(crate) enum Message {
     Icon(Completion),
     /// What one of Home's reads found, taken by Home.
     Home(Box<dyn FnOnce(&mut HomeScreen) + Send>),
+    /// What the Hub made of one of Home's Sports reads.
+    Sports(home::SportsAnswer),
     Search(sparrow_tv_guide::search::SearchCompletion),
     Source(u64, source_flow::SourceResult),
     Tune(Tune),
@@ -204,7 +214,7 @@ impl Guide {
             search: search_ui::Search::new(),
             band: Default::default(),
             setup_gate: Default::default(),
-            drawn: false,
+            first_frame: FirstFrame::default(),
             setup: None,
             source: Default::default(),
             update: Default::default(),
@@ -438,9 +448,10 @@ impl Guide {
         );
     }
 
-    fn first_frame_shown(&mut self) {
-        self.drawn = true;
+    fn first_frame_shown(&mut self, tx: &mut Tx) {
+        self.first_frame = FirstFrame::Presented;
         self.catalog.guide_presented();
+        self.poll_sports(tx.clock(), tx);
     }
 
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -460,13 +471,13 @@ impl Guide {
         // Rune's Android host never takes this callback, and one that waits keeps
         // Rune from skipping a frame that changed nothing. There the view tells
         // the host, which sends `Event::FirstFrame`.
-        if self.form == FormFactor::Desktop && !self.drawn {
-            self.drawn = true;
-            tx.after_presented(|s: &mut Guide, outcome, _| {
+        if self.form == FormFactor::Desktop && self.first_frame == FirstFrame::Wanted {
+            self.first_frame = FirstFrame::OnItsWay;
+            tx.after_presented(|s: &mut Guide, outcome, tx| {
                 if matches!(outcome, rune::PresentedOutcome::Presented(_)) {
-                    s.first_frame_shown();
+                    s.first_frame_shown(tx);
                 } else {
-                    s.drawn = false;
+                    s.first_frame = FirstFrame::Wanted;
                 }
             });
         }
@@ -559,13 +570,14 @@ impl Guide {
         self.band.slide.poll(rows, clock, tx);
         if let Some(ticket) = due(&mut self.group_dwell, clock, tx) {
             self.screen.prefetch(ticket);
-            self.dispatch_reads();
+            self.dispatch_reads(clock);
         }
         if let Some(ticket) = due(&mut self.search.dwell, clock, tx)
             && let Some(read) = self.search.flow.finish_debounce(ticket)
         {
             self.query_search(read);
         }
+        self.poll_sports(clock, tx);
         if let Some(wait) = self.icons.admit(&self.catalog, &self.sender) {
             tx.wake_at(clock + wait.as_secs_f64());
         }
@@ -658,9 +670,15 @@ impl Guide {
                 return true;
             }
             Message::Hub => {
-                let shown = self.take_hub_state();
+                let before = self.home.revision();
+                let sheet_changed = self.take_hub_state();
                 self.reconcile_hub_focus();
-                return shown;
+                let home_changed = self.home.revision() != before;
+                if home_changed {
+                    // Agent Control counts the labels Home just lost.
+                    self.publish_focus();
+                }
+                return sheet_changed || (home_changed && self.home_in_view());
             }
             Message::Redraw => return true,
             Message::Scrolled(armed) => {
@@ -672,6 +690,12 @@ impl Guide {
                 let before = self.home.revision();
                 complete(&mut self.home);
                 if self.home.revision() == before {
+                    return false;
+                }
+                PageUpdate::Applied
+            }
+            Message::Sports(answer) => {
+                if !self.sports_answered(answer, clock) {
                     return false;
                 }
                 PageUpdate::Applied
@@ -721,7 +745,7 @@ impl Guide {
             );
         }
         self.publish_focus();
-        self.dispatch_reads();
+        self.dispatch_reads(clock);
         let ticket = self.screen.prefetch_ticket();
         if self.group_dwell.map(|(t, _)| t) != ticket {
             self.group_dwell = ticket.map(|t| (t, clock + GROUP_PREFETCH_DELAY.as_secs_f64()));
@@ -758,8 +782,8 @@ impl Guide {
         }
     }
 
-    fn dispatch_reads(&mut self) {
-        self.dispatch_home_reads();
+    fn dispatch_reads(&mut self, clock: f64) {
+        self.dispatch_home_reads(clock);
         for read in self.screen.take_reads() {
             let task = match read {
                 GuideRead::Status => {
