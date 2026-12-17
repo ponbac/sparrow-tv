@@ -12,6 +12,8 @@ use sparrow_tv_guide::{
 
 impl Guide {
     pub(super) fn shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        // Any other key ends the press of OK that waits.
+        let pressed = self.centre_press.take();
         if self.confirmation_key(event) {
             return true;
         }
@@ -25,6 +27,11 @@ impl Guide {
         if tv {
             // A held Center can start in the Guide and end in a newly focused editor.
             if event.key == Key::Enter && tx.key_repeat() {
+                // The first repeat spends the press that waited, so the rest of
+                // the hold and its release press nothing in the sheet it opens.
+                if pressed.is_some() && pressed == self.centre_card() {
+                    self.open_follow_sheet(tx);
+                }
                 return true;
             }
             if tx.text_focused() {
@@ -43,7 +50,12 @@ impl Guide {
                 Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter
             ) {
                 if !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
-                    self.key(event, tx);
+                    if event.key == Key::Enter {
+                        self.centre_press = self.centre_card();
+                    }
+                    if self.centre_press.is_none() {
+                        self.key(event, tx);
+                    }
                 }
                 return true;
             }

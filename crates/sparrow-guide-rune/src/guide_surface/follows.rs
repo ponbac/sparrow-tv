@@ -6,7 +6,6 @@ use super::{Guide, Message, band::Said, follows_list::FollowsSection, source_flo
 use crate::guide_view;
 use rune::Tx;
 use sparrow_core::{EventKey, FollowState};
-use sparrow_guide_session::Shown;
 use sparrow_installed_catalog::{Durability, FollowsError, FollowsState};
 use sparrow_tv_guide::home::{FollowPress, HomeFocus, HomeFollows};
 
@@ -37,15 +36,9 @@ pub(crate) struct FollowSaved {
 
 impl Guide {
     /// Opens the focused Event card's sheet on its first Follow row, without
-    /// tuning. Only over Home itself: not while something covers it, and not
-    /// while the dock holds the keys.
+    /// tuning. Only over Home itself.
     pub(super) fn open_follow_sheet(&mut self, tx: &mut Tx) -> bool {
-        let covered = self.fullscreen() || self.playback.menu.is_some() || self.watching();
-        if self.shown != Shown::Home
-            || covered
-            || self.playback.dock_focus
-            || !self.home.open_follow_sheet()
-        {
+        if !self.keys_on_home() || !self.home.open_follow_sheet() {
             return false;
         }
         self.layout.focus_visible = true;

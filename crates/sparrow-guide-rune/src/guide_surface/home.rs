@@ -42,6 +42,7 @@ impl Guide {
         self.shown = shown;
         self.hover = None;
         self.hour_focus = None;
+        self.centre_press = None;
         // What moved the screen that is left ends with it.
         self.pocket.fling = None;
         self.rollover = None;
@@ -73,6 +74,15 @@ impl Guide {
     /// Whether Home's Carrier sheet is open over Home.
     pub(crate) fn choosing_carrier(&self) -> bool {
         self.home.chooser().is_some()
+    }
+
+    /// Whether the keys act on Home itself, or on its Carrier sheet: nothing
+    /// else covers it, and the dock does not hold them.
+    pub(super) fn keys_on_home(&self) -> bool {
+        let covered = self.source.sheet.is_some()
+            || self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed
+            || self.playback.menu.is_some();
+        self.home_in_view() && self.activation.is_some() && !covered && !self.playback.dock_focus
     }
 
     /// Home's geometry, and the controls each screen's toolbar draws in this
