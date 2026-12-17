@@ -20,7 +20,7 @@ APK = Path(__file__).resolve().parents[2] / "app/src-shield/android/app/build/ou
 def dump(adb):
     output = subprocess.check_output([*adb, "shell", "dumpsys", "activity", ACTIVITY,
                                       "--sparrow-guide"], text=True)
-    return next((line.strip() for line in output.splitlines() if "sparrow-shield-v3 " in line), "")
+    return next((line.strip() for line in output.splitlines() if "sparrow-shield-v4 " in line), "")
 
 
 def start(sdk, adb, port, gpu):
@@ -132,11 +132,11 @@ def main():
                     run("shell", "am", "start", "-S", "-W", "-n", ACTIVITY)
                     for _ in range(60):
                         state = dump(adb)
-                        if "setup=None " in state and "focus=Channel " in state:
+                        if "setup=None " in state and re.search(r"\bhome_state=(ready|empty)\b", state):
                             break
                         time.sleep(1)
                     else:
-                        raise SystemExit(f"Guide did not open. Last snapshot: {state}")
+                        raise SystemExit(f"Home did not open. Last snapshot: {state}")
                 print(state)
                 return
             if "seed=Failed" in state:

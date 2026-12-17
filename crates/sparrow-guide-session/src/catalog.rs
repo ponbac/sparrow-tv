@@ -26,7 +26,7 @@ use sparrow_installed_playback::{
     watch_history::{WatchPolicy, record_watch_history},
 };
 
-use crate::{GuideDiagnostics, PlaybackHost, WorkflowDiagnostics};
+use crate::{GuideDiagnostics, PlaybackHost, Shown, WorkflowDiagnostics};
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::search::{SearchCompletion, SearchRead};
 use tokio::{
@@ -312,12 +312,14 @@ impl Catalog {
 
     pub fn publish_guide(
         &self,
+        shown: Shown,
         screen: &sparrow_tv_guide::guide_screen::GuideScreen,
+        home: &sparrow_tv_guide::home::HomeScreen,
         focused_dock: Option<u32>,
         workflows: WorkflowDiagnostics,
     ) {
         *self.guide.lock().unwrap() = (
-            crate::diagnostics::guide_diagnostics(screen, focused_dock),
+            crate::diagnostics::guide_diagnostics(shown, screen, home, focused_dock),
             workflows,
         );
     }

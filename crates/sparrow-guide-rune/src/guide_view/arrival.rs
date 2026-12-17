@@ -81,6 +81,10 @@ pub(super) fn loading(s: &Guide, l: Layout) -> El {
         };
         Pixels::from_rgba(w, h, rgba)
     });
+    let status = match s.shown {
+        Shown::Home => home::loading_status(&s.home).to_owned(),
+        Shown::Guide => loading_status(&s.screen),
+    };
     let y = l.height / 2. - 165.;
     l.rect(0., 0., l.width, l.height)
         .fill(Color::srgb(INK))
@@ -93,7 +97,7 @@ pub(super) fn loading(s: &Guide, l: Layout) -> El {
         )
         .child(
             l.rect(0., y + 56., l.width, 36.).center().child(
-                l.text(loading_status(&s.screen), SAIRA, 26., 36., 400.)
+                l.text(status, SAIRA, 26., 36., 400.)
                     .color(Color::srgba(DIM)),
             ),
         )

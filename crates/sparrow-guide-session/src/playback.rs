@@ -1,4 +1,4 @@
-use sparrow_core::{ChannelQuality, ChannelSummary};
+use sparrow_core::ChannelSummary;
 use sparrow_installed_playback::tv::{TvPlaybackFailure, TvPlaybackPhase, TvPlaybackSnapshot};
 use std::fmt::Write;
 pub fn channel_title(channel: &ChannelSummary) -> &str {
@@ -16,15 +16,6 @@ pub fn family_order<'a>(
             .iter()
             .filter(move |candidate| candidate.id() != channel.id()),
     )
-}
-
-pub fn quality_name(quality: ChannelQuality) -> &'static str {
-    match quality {
-        ChannelQuality::Sd => "SD",
-        ChannelQuality::Hd => "HD",
-        ChannelQuality::Fhd => "FHD",
-        ChannelQuality::Uhd => "UHD",
-    }
 }
 
 pub fn playback_diagnostics(state: &TvPlaybackSnapshot) -> Option<String> {

@@ -6,8 +6,9 @@ use sparrow_core::{
     CatalogGeneration, ChannelDirection, ChannelFamily, ChannelId, Page, PageLimit, PageRequest,
     ProgrammeSummary, ScheduleQuery,
 };
-use sparrow_guide_session::playback::{
-    channel_title, failure_label, family_order, playback_diagnostics,
+use sparrow_guide_session::{
+    Shown,
+    playback::{channel_title, failure_label, family_order, playback_diagnostics},
 };
 use sparrow_installed_playback::{
     AudioTrack,
@@ -16,7 +17,6 @@ use sparrow_installed_playback::{
         TvTuneTarget,
     },
 };
-use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 mod growth;
 mod tuning;
@@ -194,7 +194,7 @@ impl PlaybackUi {
             .map_or(target.number, |subject| subject.family.number())
     }
 
-    fn cancel_zap(&mut self) {
+    pub(super) fn cancel_zap(&mut self) {
         self.tune_revision = self.tune_revision.wrapping_add(1);
         self.reset_zap();
     }
@@ -604,6 +604,9 @@ impl Guide {
             p.visible = false;
         }
         if full {
+            // Fullscreen hides the Carrier sheet: it closes rather than keep
+            // the keys under the picture.
+            self.home.close_chooser();
             if zap && p.state.pending_zap.is_some() {
                 p.dial = true;
                 p.control = None;
@@ -641,13 +644,17 @@ impl Guide {
                 .as_ref()
                 .or(p.state.last_played.as_ref())
                 .map(|t| &t.channel);
-            self.screen.restore_playback_focus(channel, true);
+            // Home keeps its focus: tuning never moved it.
+            if self.shown == Shown::Guide {
+                self.screen.restore_playback_focus(channel, true);
+            }
             self.sync(clock);
         }
         if subject_changed {
-            self.sync_update_toolbar();
+            self.place_toolbars();
             self.refresh_playback_subject();
         }
+        self.publish_focus();
         true
     }
 
@@ -733,6 +740,13 @@ impl Guide {
             })))
         });
     }
+    /// Moves the keys onto the dock or off it, and says so to Agent Control.
+    fn focus_dock(&mut self, focused: bool) {
+        self.playback.dock_focus = focused;
+        self.layout.focus_visible = true;
+        self.publish_focus();
+    }
+
     pub(super) fn player_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let key = &event.key;
         let repeat = tx.key_repeat();
@@ -758,22 +772,24 @@ impl Guide {
         {
             return false;
         }
+        let leftmost = self.toolbar_focus() == Some(self.toolbar().first());
+        let watching = self.watching();
         let p = &mut self.playback;
         if !p.fullscreen() && p.menu.is_none() {
-            if p.dock_focus {
-                p.dock_focus = false;
-                self.layout.focus_visible = true;
+            // Watch covers the dock too.
+            if watching {
+                return false;
+            }
+            // Back with the dock focused is Back on the screen.
+            if p.dock_focus && key != &Key::Escape {
+                self.focus_dock(false);
                 if key == &Key::Enter {
                     self.toggle_fullscreen();
                 }
                 return true;
             }
-            if key == &Key::Left
-                && p.state.selected.is_some()
-                && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Search)
-            {
-                p.dock_focus = true;
-                self.layout.focus_visible = true;
+            if key == &Key::Left && p.state.selected.is_some() && leftmost {
+                self.focus_dock(true);
                 return true;
             }
             return false;

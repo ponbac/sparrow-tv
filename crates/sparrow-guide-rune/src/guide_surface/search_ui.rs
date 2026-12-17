@@ -4,7 +4,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 use sparrow_guide_session::search_flow::{SearchEffect, SearchFlow, SearchFocus};
 use sparrow_tv_guide::{
     PageUpdate,
-    guide_screen::{ScreenFocus, ScreenKey, ToolbarFocus},
+    guide_screen::{ScreenKey, ToolbarFocus},
     now_focus::Direction,
     search::{SEARCH_DEBOUNCE, SearchCompletion, SearchDebounce, SearchRead, SearchView},
 };
@@ -39,12 +39,10 @@ impl Guide {
             self.toggle_fullscreen();
         }
         if self.search.flow.state().view() == SearchView::Closed {
-            if !self
-                .screen
-                .set_focus(ScreenFocus::Toolbar(ToolbarFocus::Search))
-            {
+            if !self.set_toolbar_focus(ToolbarFocus::Search) {
                 return;
             }
+            self.playback.dock_focus = false;
             let timer = self.search.flow.open_inline();
             self.search.schedule(timer, tx.clock());
         }
@@ -173,8 +171,7 @@ impl Guide {
             }
             SearchEffect::Tune(tune) => {
                 if Some(tune.generation) == self.screen.generation() {
-                    self.tune_channel(tune.channel, false);
-                    self.show_watch();
+                    self.screen_tune(tune.channel, false);
                 }
             }
             other => self.search_effect(other, tx.clock()),

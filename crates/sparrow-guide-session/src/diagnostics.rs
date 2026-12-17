@@ -2,14 +2,41 @@ use sparrow_tv_guide::{
     PageStatus,
     group_chooser::GroupChooserFocus,
     guide_screen::{GuideMode, GuideScreen, LaneFocus, ScreenFocus, ToolbarFocus},
+    home::{HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState},
     now_focus::NowFocus,
     search::SearchView,
     timeline_focus::TimelineFocus,
 };
+
+/// The screen under the toolbar. The app opens on Home, and Back from the
+/// Guide returns there.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Shown {
+    #[default]
+    Home,
+    Guide,
+}
+
+impl Shown {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Guide => "guide",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct GuideDiagnostics {
+    /// The shown screen: `home` or `guide`.
+    pub screen: &'static str,
+    pub home: HomeDiagnostics,
     pub mode: GuideMode,
-    pub focus: &'static str,
+    /// The Guide's focus, the dock's or the group sheet's: `None` while
+    /// Home's own focus holds the keys, which `home` names.
+    pub focus: Option<&'static str>,
+    /// The focused Channel's number: on Home, the focused card's default
+    /// member's.
     pub channel: Option<u32>,
     pub group_index: Option<usize>,
     pub chip_index: Option<usize>,
@@ -50,11 +77,67 @@ impl Default for WorkflowDiagnostics {
     }
 }
 
+impl GuideDiagnostics {
+    /// Home's cards per row, by row name.
+    pub fn home_rows(&self) -> [(&'static str, u16); 4] {
+        std::array::from_fn(|slot| (HomeRow::ALL[slot].name(), self.home.rows[slot]))
+    }
+
+    /// The screen and Home fields of the Shield Activity dump.
+    pub fn home_fields(&self) -> String {
+        let rows = self.home.rows.map(|count| count.to_string()).join(",");
+        format!(
+            "screen={} home_state={} home_rows={rows} home_focus={} history={}",
+            self.screen,
+            self.home.state.name(),
+            home_focus_name(&self.home),
+            self.home.history,
+        )
+    }
+
+    /// The control that holds the keys, as every diagnostic names it.
+    pub fn focus_name(&self) -> String {
+        self.focus
+            .map_or_else(|| home_focus_name(&self.home), str::to_owned)
+    }
+}
+
+/// Home's focus as every diagnostic names it. A row is named by its kind,
+/// not its index, because empty rows are not drawn.
+fn home_focus_name(home: &HomeDiagnostics) -> String {
+    match (home.carriers, home.focus) {
+        (Some(Some((entry, member))), _) => format!("home:carriers:{entry}:{member}"),
+        (Some(None), _) => "home:carriers:close".to_owned(),
+        (None, HomeFocus::None) => "home:none".to_owned(),
+        (None, HomeFocus::Toolbar(control)) => {
+            let control = match control {
+                ToolbarFocus::Switch => "switch",
+                ToolbarFocus::Search => "search",
+                ToolbarFocus::Update => "update",
+                ToolbarFocus::Sources => "sources",
+            };
+            format!("home:toolbar:{control}")
+        }
+        (None, HomeFocus::Card { row, index }) => format!("home:{}:{index}", row.name()),
+        (None, HomeFocus::More { row, index }) => format!("home:{}:{index}:more", row.name()),
+        (None, HomeFocus::OpenGuide) => "home:openGuide".to_owned(),
+    }
+}
+
 impl Default for GuideDiagnostics {
     fn default() -> Self {
         Self {
+            screen: Shown::default().name(),
+            home: HomeDiagnostics {
+                state: HomeState::Loading,
+                rows: [0; 4],
+                focus: HomeFocus::None,
+                carriers: None,
+                history: HomeHistory::Loading.name(),
+                channel: None,
+            },
             mode: GuideMode::Now,
-            focus: "None",
+            focus: None,
             channel: None,
             group_index: None,
             chip_index: None,
@@ -69,9 +152,12 @@ impl Default for GuideDiagnostics {
 }
 
 pub(crate) fn guide_diagnostics(
+    shown: Shown,
     screen: &GuideScreen,
+    home: &HomeScreen,
     focused_dock: Option<u32>,
 ) -> GuideDiagnostics {
+    let home = home.diagnostics();
     let chooser_focus = screen.group_chooser().map(|chooser| match chooser.focus() {
         GroupChooserFocus::Close => ("GroupClose", None),
         GroupChooserFocus::Filter => ("GroupFilter", None),
@@ -81,6 +167,7 @@ pub(crate) fn guide_diagnostics(
     });
     let (focus, family, group_index, chip_index, programme_index) = match screen.focus() {
         ScreenFocus::None => ("None", None, None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Switch) => ("Switch", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None, None),
@@ -103,15 +190,23 @@ pub(crate) fn guide_diagnostics(
             ("Retry", None, None, None, None)
         }
     };
-    let channel = family
-        .and_then(|index| screen.families().get(index))
-        .map(|row| row.number());
+    let (focus, channel) = match shown {
+        Shown::Home => (None, home.channel),
+        Shown::Guide => (
+            Some(focus),
+            family
+                .and_then(|index| screen.families().get(index))
+                .map(|row| row.number()),
+        ),
+    };
     let focused_control = focused_dock.map_or((focus, channel, group_index), |number| {
-        ("Dock", Some(number), None)
+        (Some("Dock"), Some(number), None)
     });
     let (focus, channel, group_index) =
-        chooser_focus.map_or(focused_control, |(focus, row)| (focus, None, row));
+        chooser_focus.map_or(focused_control, |(focus, row)| (Some(focus), None, row));
     GuideDiagnostics {
+        screen: shown.name(),
+        home,
         mode: screen.mode(),
         focus,
         channel,

@@ -10,6 +10,14 @@
       "recoveryCount": 0,
       "media": null,
       "controls": { "volumePercent": 100.0, "muted": false, "fullscreen": false }
+    },
+    "guide": {
+      "screen": "home",
+      "homeState": "loading",
+      "focus": "home:none",
+      "channel": null,
+      "rows": { "forYou": 0, "startedRecently": 0, "nextUp": 0, "later": 0 },
+      "history": "loading"
     }
   }
 }

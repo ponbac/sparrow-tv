@@ -36,7 +36,7 @@ pub(super) fn render(s: &Guide, station: &Station) -> El {
         let bounds = corner::bounds(l, aspect, p.dial);
         layer = layer.child(corner::island(l, s, station, bounds));
         if let Some(menu) = p.menu {
-            layer = layer.child(corner::menu(l, p, menu, bounds));
+            layer = layer.child(corner::menu(s, menu, bounds));
         }
     }
     layer

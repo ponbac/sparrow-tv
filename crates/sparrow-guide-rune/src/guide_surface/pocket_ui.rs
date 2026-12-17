@@ -1,12 +1,13 @@
 use super::{Guide, playback_ui::Stage};
 use crate::guide_view::layout::{PocketClass, PocketMode, Profile};
-use sparrow_guide_session::FormFactor;
+use sparrow_guide_session::{FormFactor, Shown};
 
 use chrono::{DateTime, Local, Utc};
 use rune::Tx;
 use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
     guide_screen::{LaneFocus, ScreenFocus, ScreenKey},
+    home::HomeRow,
     now_focus::Direction,
     time::next_full_local_hours,
 };
@@ -64,10 +65,25 @@ impl Guide {
     }
 }
 
+/// What a drag or a fling scrolls.
+#[derive(Clone, Copy)]
+pub(crate) enum Scrolls {
+    Board,
+    Home,
+    /// One row's cards, sideways.
+    HomeRow(HomeRow),
+}
+
+pub(super) struct Fling {
+    scrolls: Scrolls,
+    clock: f64,
+    speed: f32,
+}
+
 #[derive(Default)]
 pub(super) struct Pocket {
     watch: bool,
-    fling: Option<(f64, f32)>,
+    pub(super) fling: Option<Fling>,
     pub(super) turned: bool,
     pub(super) immersed: bool,
     pub(super) immersive: Option<Box<dyn Fn(bool)>>,
@@ -107,14 +123,17 @@ impl Guide {
     pub(crate) fn leave_watch(&mut self) {
         self.pocket.watch = false;
         self.playback.menu = None;
-        self.screen
-            .restore_playback_focus(self.marker.as_ref().map(|m| &m.channel), false);
+        if self.shown == Shown::Guide {
+            self.screen
+                .restore_playback_focus(self.marker.as_ref().map(|m| &m.channel), false);
+        }
     }
 
     fn covered(&self) -> bool {
         self.setup.is_some()
             || self.source.sheet.is_some()
             || self.screen.group_chooser().is_some()
+            || self.choosing_carrier()
             || self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed
     }
 
@@ -128,6 +147,11 @@ impl Guide {
         } else {
             PocketMode::Guide
         }
+    }
+
+    /// Whether Watch is drawn in place of the shown screen.
+    pub(crate) fn watching(&self) -> bool {
+        self.pocket_mode(self.layout.profile) == PocketMode::Watch
     }
 
     pub(super) fn turn(&mut self, profile: Profile, height: f32) {
@@ -157,20 +181,37 @@ impl Guide {
         }
     }
 
-    pub(crate) fn drag_board(&mut self, drag: &mut rune::Drag, tx: &mut Tx) {
+    fn scroll(&mut self, scrolls: Scrolls, travel: f32, tx: &mut Tx) -> bool {
+        match scrolls {
+            Scrolls::Board => self.wheel(travel, tx),
+            Scrolls::Home => self.scroll_home(None, 0., travel, tx),
+            Scrolls::HomeRow(row) => self.scroll_home(Some(row), travel, 0., tx),
+        }
+    }
+
+    pub(crate) fn drag(&mut self, scrolls: Scrolls, drag: &mut rune::Drag, tx: &mut Tx) {
         use rune::Phase;
+        let (travel, axis) = match scrolls {
+            Scrolls::HomeRow(_) => (drag.dx, 0),
+            Scrolls::Board | Scrolls::Home => (drag.dy, 1),
+        };
         self.pocket.fling = None;
         match drag.phase {
             Phase::Down => {}
             Phase::Move => {
-                self.wheel(drag.dy - drag.data, tx);
-                drag.data = drag.dy;
+                self.scroll(scrolls, travel - drag.data, tx);
+                drag.data = travel;
             }
             Phase::Up if self.form == FormFactor::Handheld && drag.touch() && !drag.cancelled() => {
-                let speed = drag.velocity()[1];
+                let speed = drag.velocity()[axis];
                 if speed.abs() > 50. {
-                    self.pocket.fling = Some((tx.clock(), speed));
-                    tx.wake_at(tx.clock());
+                    let clock = tx.clock();
+                    self.pocket.fling = Some(Fling {
+                        scrolls,
+                        clock,
+                        speed,
+                    });
+                    tx.wake_at(clock);
                 }
             }
             Phase::Up => {}
@@ -178,18 +219,22 @@ impl Guide {
     }
 
     pub(super) fn poll_fling(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let Some((last, speed)) = self.pocket.fling.take() else {
+        let Some(fling) = self.pocket.fling.take() else {
             return false;
         };
         if self.pocket_mode(self.layout.profile) == PocketMode::Watch || self.covered() {
             return false;
         }
-        let dt = (clock - last) as f32;
+        let dt = (clock - fling.clock) as f32;
         // Integrate exponential decay independently of the display refresh rate.
-        let next = speed * (-5. * dt).exp();
-        let moved = dt > 0. && self.wheel((speed - next) / 5., tx);
+        let next = fling.speed * (-5. * dt).exp();
+        let moved = dt > 0. && self.scroll(fling.scrolls, (fling.speed - next) / 5., tx);
         if (moved || dt <= 0.) && next.abs() > 12. {
-            self.pocket.fling = Some((clock, next));
+            self.pocket.fling = Some(Fling {
+                clock,
+                speed: next,
+                ..fling
+            });
             tx.wake_at(clock + 1. / 120.);
         }
         moved

@@ -3,7 +3,7 @@ use super::{
     channel_icon::{Plate, family_icon, plate},
     *,
 };
-use crate::Guide;
+use crate::{Guide, guide_surface::pocket_ui::Scrolls};
 use chrono::{DateTime, Utc};
 use rune::{Color, El, Tx, el};
 use sparrow_core::{ChannelQuality, GuideProgramme};
@@ -109,7 +109,9 @@ pub(crate) fn render(s: &Guide) -> El {
         .clip_soft(0.)
         .on_wheel(|s: &mut Guide, event, tx| s.wheel(event.dy, tx));
     if l.pocket().is_some() {
-        board = board.claims_drag_axis(false).on_drag(Guide::drag_board);
+        board = board
+            .claims_drag_axis(false)
+            .on_drag(|s: &mut Guide, drag, tx| s.drag(Scrolls::Board, drag, tx));
     }
     let focus = match l.shown_focus(screen.focus()) {
         ScreenFocus::Board(target) => Some(target),
@@ -457,12 +459,6 @@ pub(super) fn quality_chip(
             Color::srgba(TEXT << 8 | 0x42),
         ),
     };
-    let label = match quality {
-        ChannelQuality::Sd => "SD",
-        ChannelQuality::Hd => "HD",
-        ChannelQuality::Fhd => "FHD",
-        ChannelQuality::Uhd => "UHD",
-    };
     let mut tag = el()
         .size(
             layout.px(QUALITY_CHIP_WIDTH),
@@ -474,7 +470,11 @@ pub(super) fn quality_chip(
     if !lone {
         tag = tag.border(layout.px(1.5), rim).fill(fill);
     }
-    tag.child(layout.text(label, SAIRA, 16., 16., 700.).color(ink))
+    tag.child(
+        layout
+            .text(quality.label(), SAIRA, 16., 16., 700.)
+            .color(ink),
+    )
 }
 
 fn panel(l: Layout, width: f32, top: f32, notice: ScreenNotice, focused: bool) -> El {

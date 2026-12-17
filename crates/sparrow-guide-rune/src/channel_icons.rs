@@ -1,7 +1,4 @@
-use crate::{
-    guide_surface::{Message, Sender},
-    guide_view::channel_icon::family_icon,
-};
+use crate::guide_surface::{Message, Sender};
 use rune::{Pixels, time::now};
 use sparrow_channel_icons::{
     DecodedChannelIcon,
@@ -13,7 +10,6 @@ use sparrow_guide_session::{
     catalog::Catalog,
     channel_icons::{self, AbortOnDrop},
 };
-use sparrow_tv_guide::guide_screen::GuideScreen;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 pub(crate) struct IconImage {
@@ -88,22 +84,8 @@ impl ChannelIcons {
         self.cache.note_navigation(now());
     }
 
-    pub fn reconcile(
-        &mut self,
-        screen: &GuideScreen,
-        search: Vec<&ChannelIcon>,
-        catalog: &Catalog,
-        sender: &Sender,
-    ) {
-        let locations = search
-            .into_iter()
-            .chain(
-                screen.families()[screen.visible_families(1)]
-                    .iter()
-                    .filter_map(family_icon),
-            )
-            .chain(screen.preview_family().and_then(family_icon))
-            .map(ChannelIcon::as_str);
+    pub fn reconcile(&mut self, wanted: Vec<&ChannelIcon>, catalog: &Catalog, sender: &Sender) {
+        let locations = wanted.into_iter().map(ChannelIcon::as_str);
         for id in self.cache.reconcile(locations, now()) {
             self.requests.remove(&id);
         }
