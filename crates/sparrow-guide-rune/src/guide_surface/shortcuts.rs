@@ -15,6 +15,12 @@ impl Guide {
         if self.confirmation_key(event) {
             return true;
         }
+        // Nothing else in the sheet takes Rune's focus, so Tab in either
+        // direction would leave a Hub field's editor open with what is typed.
+        if event.key == Key::Tab && self.source.editing_hub() {
+            self.finish_edit(EditEnd::Left, tx);
+            return true;
+        }
         let tv = self.form == sparrow_guide_session::FormFactor::Television;
         if tv {
             // A held Center can start in the Guide and end in a newly focused editor.
@@ -41,12 +47,6 @@ impl Guide {
                 }
                 return true;
             }
-        }
-        // Nothing else in the sheet takes Rune's focus, so Tab would leave a
-        // Hub field's editor open with what is typed.
-        if event.key == Key::Tab && self.source.editing_hub() {
-            self.finish_edit(EditEnd::Left, tx);
-            return true;
         }
         if self.setup.is_some() || self.source.editor.is_some() {
             return false;

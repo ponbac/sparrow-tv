@@ -1072,6 +1072,43 @@ fn a_hub_field_takes_no_paste_of_more_than_one_line() {
     fake.assert_checked_once_with(TYPED);
 }
 
+/// Tab leaves a Hub field in both directions and keeps its text. A playlist
+/// field is as it was: only Next on a remote's keyboard ends its edit.
+#[test]
+fn tab_ends_a_hub_edit_in_both_directions_everywhere() {
+    for (form, size) in [DEVICES[0], DEVICES[1], DEVICES[2]] {
+        let (mut rt, _dir) = sheet(form, size, Some(SAVED));
+        let tab = |rt: &mut Runtime<Guide>, shift| {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods {
+                    shift,
+                    ..Mods::NONE
+                },
+            });
+            rt.frame(0.);
+        };
+        for shift in [false, true] {
+            for (field, text) in [(HubAddress, SAVED), (HubToken, TYPED)] {
+                press(&mut rt, field);
+                select_all(&mut rt);
+                key(&mut rt, Key::Text(format!("{text}{shift}")));
+                tab(&mut rt, shift);
+                assert_eq!(editing(&rt), None, "{form:?} {field:?} {shift}");
+                let form = &rt.state.source.sheet.as_ref().unwrap().hub;
+                let kept = match field {
+                    HubAddress => form.text(hub_flow::HubField::Address),
+                    _ => form.text(hub_flow::HubField::Token),
+                };
+                assert_eq!(kept, format!("{text}{shift}"));
+            }
+        }
+        press(&mut rt, M3u);
+        tab(&mut rt, true);
+        assert!(rt.state.source.editor.is_some(), "{form:?}");
+    }
+}
+
 /// Only an empty token keeps the saved one.
 #[test]
 fn a_token_of_spaces_is_not_taken_for_none() {
