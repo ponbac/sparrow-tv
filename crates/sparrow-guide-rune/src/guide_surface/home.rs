@@ -188,6 +188,12 @@ impl Guide {
             HomeAction::Search => self.open_search(tx),
             HomeAction::Update => self.open_sources_on_update(),
             HomeAction::Sources => self.open_sources(),
+            // The sheet stays open and nothing moved, so a press on a row that
+            // is half in view does not scroll it.
+            HomeAction::Follow(press) => {
+                self.press_follow(press, tx.clock());
+                return self.sync(tx.clock());
+            }
         }
         guide_view::carrier_sheet::reveal(&self.home, tx);
         self.sync(tx.clock());

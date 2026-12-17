@@ -30,6 +30,7 @@ use std::{
     time::Duration,
 };
 mod band;
+mod follows;
 mod history;
 mod home;
 pub(crate) mod host;
@@ -63,6 +64,8 @@ pub struct Guide {
     /// The clock Home's history is merged at.
     history_clock: history::HistoryClock,
     pub(crate) hub: HubState,
+    /// A Follow press waits for its answer. One is written at a time.
+    follow_pending: bool,
     /// The screen under the toolbar.
     pub(crate) shown: Shown,
     pub(crate) home: HomeScreen,
@@ -153,6 +156,9 @@ pub(crate) enum Message {
     WatchHistory(WatchHistoryState),
     /// The Hub published a new state.
     Hub,
+    /// The catalog published Follows.
+    Follows,
+    FollowSaved(follows::FollowSaved),
     /// Something changed that Rune did not see.
     Redraw,
     /// The sheet scrolled while this first press was armed.
@@ -225,6 +231,7 @@ impl Guide {
             watch_history: WatchHistoryState::Loading,
             history_clock: history::HistoryClock::new(now.to_utc()),
             hub: HubState::LOADING,
+            follow_pending: false,
             count_text: rune::LiveText::new("0"),
             count: None,
             shown: Shown::default(),
@@ -331,6 +338,7 @@ impl Guide {
         self.follow(self.catalog.variant_preferences(), Message::Variants);
         self.follow(self.catalog.watch_history(), Message::WatchHistory);
         self.follow(self.catalog.hub_state(), |_| Message::Hub);
+        self.follow(self.catalog.follows(), |_| Message::Follows);
     }
 
     /// Put the value of `updates` in the inbox now and after each change.
@@ -690,6 +698,8 @@ impl Guide {
                 }
                 return sheet_changed || (home_changed && self.home_in_view());
             }
+            Message::Follows => return self.take_follows(clock),
+            Message::FollowSaved(saved) => return self.follow_saved(saved, clock),
             Message::Redraw => return true,
             Message::Scrolled(armed) => {
                 let sheet = self.source.sheet.as_mut();

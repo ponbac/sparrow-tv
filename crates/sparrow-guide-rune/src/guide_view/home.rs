@@ -34,6 +34,9 @@ const BUTTON_TOP: f32 = 104.;
 /// sits in it.
 const FOOTER: f32 = 104.;
 const FOOTER_TOP: f32 = 8.;
+/// The mark of a followed Event, which leads its card's time line.
+const STAR_SIZE: f32 = 18.;
+const STAR_GAP: f32 = 6.;
 
 /// Home's geometry for the Guide region `l`.
 pub(crate) fn metrics(l: Layout) -> HomeMetrics {
@@ -347,20 +350,45 @@ fn home_card(
             plate(l, Plate::Now, channel.number(), focused, icon)
                 .absolute(l.px(CARD_PADDING), l.px(CARD_PADDING)),
         )
-        .child(
-            l.rect(text_left, CARD_PADDING, text_width, 26.).child(
-                l.text(when, SAIRA, 19., 26., 600.)
-                    .truncate()
-                    .shrink()
-                    .color(if started && !focused {
-                        Color::srgb(ACCENT)
-                    } else {
-                        faded(DIM)
-                    }),
-            ),
-        )
+        .child(time_line(
+            l,
+            [text_left, text_width],
+            card.event().is_some_and(EventCard::followed),
+            when,
+            if started && !focused {
+                Color::srgb(ACCENT)
+            } else {
+                faded(DIM)
+            },
+        ))
         .child(service)
         .child(title)
+}
+
+/// A card's time line, led by the star when the Event is followed, in the line's
+/// own colour. The time is cut before the star: where only the star fits, as on
+/// the narrowest card with a "+N" chip, it stands alone in the padding before
+/// the chip.
+fn time_line(l: Layout, [left, width]: [f32; 2], followed: bool, when: String, ink: Color) -> El {
+    let text = |when: String| {
+        l.text(when, SAIRA, 19., 26., 600.)
+            .truncate()
+            .shrink()
+            .color(ink)
+    };
+    if !followed {
+        return l.rect(left, CARD_PADDING, width, 26.).child(text(when));
+    }
+    let time = (width >= STAR_SIZE + STAR_GAP).then(|| text(when));
+    l.rect(left, CARD_PADDING, width.max(STAR_SIZE), 26.).child(
+        row()
+            .w_full()
+            .h_full()
+            .center_y()
+            .gap(l.px(STAR_GAP))
+            .child(l.icon(&icons::STAR, STAR_SIZE, ink).label("Followed"))
+            .children(time),
+    )
 }
 
 /// A line of `height`: `value`, then `chip`, then for an Event whose Sport the

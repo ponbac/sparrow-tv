@@ -117,6 +117,10 @@ impl Guide {
         if overlay || control {
             return false;
         }
+        // The remote's menu key and the desktop's I. Home reads them alike.
+        if event.key == Key::ContextMenu || text.eq_ignore_ascii_case("i") {
+            return first && self.open_follow_sheet(tx);
+        }
         if !text.is_empty() {
             let handled = match text {
                 "f" | "F" if first => return self.toggle_fullscreen(),

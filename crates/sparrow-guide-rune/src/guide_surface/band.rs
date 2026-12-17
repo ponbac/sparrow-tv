@@ -1,6 +1,6 @@
 use super::*;
 use rune::TextEdit;
-use sparrow_core::{ChannelSummary, GuideProgramme};
+use sparrow_core::{ChannelSummary, EventKey, GuideProgramme};
 use sparrow_guide_session::Shown;
 use sparrow_installed_catalog::{GuideBackdrop, GuidePreferenceChange};
 use sparrow_tv_guide::{
@@ -14,6 +14,12 @@ use sparrow_tv_guide::{
 /// How long a line about something that did not work stays.
 const FEEDBACK: f64 = 3.;
 
+pub(crate) enum Said {
+    Plain(&'static str),
+    /// What became of a Follow press, and the Event in whose sheet it was made.
+    Follow(&'static str, EventKey),
+}
+
 #[derive(Default)]
 pub(crate) struct Band {
     pub refresh: bool,
@@ -23,8 +29,8 @@ pub(crate) struct Band {
     /// The Guide's entrance, while it plays.
     pub arrival: Deadline<()>,
     pub tint: Option<f32>,
-    /// A line about something that did not work.
-    pub feedback: Deadline<&'static str>,
+    /// A line about something that did not work, the newest one.
+    pub feedback: Deadline<Said>,
     pub slide: guide_view::group_slide::Slide,
     pending_write: Option<u64>,
     programme: Option<PreviewProgramme>,
@@ -232,7 +238,29 @@ impl Guide {
 
     /// Shows a line about something that did not work, for a few seconds.
     pub(super) fn say(&mut self, line: &'static str, clock: f64) {
-        self.band.feedback = Some((line, clock + FEEDBACK));
+        self.band.feedback = Some((Said::Plain(line), clock + FEEDBACK));
+    }
+
+    /// Shows what became of a Follow press made in `event`'s sheet.
+    pub(super) fn say_of_follow(&mut self, line: &'static str, event: EventKey, clock: f64) {
+        self.band.feedback = Some((Said::Follow(line, event), clock + FEEDBACK));
+    }
+
+    /// The open Event sheet's line, when what shows is about a Follow press
+    /// made in that sheet.
+    pub(crate) fn sheet_words(&self) -> Option<&'static str> {
+        let (chooser, _) = self.home.chooser()?;
+        match &self.band.feedback {
+            Some((Said::Follow(line, event), _)) if event == chooser.event() => Some(line),
+            _ => None,
+        }
+    }
+
+    /// What shows over the screen: the newest line, unless the open sheet
+    /// shows it.
+    pub(crate) fn toast(&self) -> Option<&'static str> {
+        let (Said::Plain(line) | Said::Follow(line, _), _) = self.band.feedback.as_ref()?;
+        self.sheet_words().is_none().then_some(line)
     }
 
     fn restore_groups(&mut self, saved: bool, clock: f64) -> bool {

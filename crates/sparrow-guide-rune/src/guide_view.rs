@@ -293,7 +293,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     } else {
         root = root.child(content);
     }
-    if let Some((line, _)) = s.band.feedback {
+    if let Some(line) = s.toast() {
         root = root.child(
             l.rect(0., l.height - 88., l.width, 64.).center().child(
                 l.text(line, SAIRA, 22., 32., 600.)

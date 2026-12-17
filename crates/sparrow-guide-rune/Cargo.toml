@@ -17,8 +17,9 @@ chrono = "0.4"
 tokio = { version = "1", features = ["sync", "rt"] }
 
 [dev-dependencies]
+chrono-tz = "0.10"
 tempfile = "3"
-sparrow-guide-session = { path = "../sparrow-guide-session", features = ["fixture"] }
+sparrow-guide-session = { path = "../sparrow-guide-session", features = ["fixture", "test-support"] }
 sparrow-installed-playback = { path = "../sparrow-installed-playback", features = ["test-support"] }
 tokio = { version = "1", features = ["net","io-util"] }
 

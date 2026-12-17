@@ -13,6 +13,7 @@ macro_rules! icon {
             LazyLock::new(|| mask(sparrow_guide_session::icons::$name, 96));
     };
 }
+icon!(CHECK);
 icon!(CHEVRON_DOWN);
 icon!(CHEVRON_LEFT);
 icon!(CHOOSE_GROUPS);
@@ -22,4 +23,5 @@ icon!(NOW);
 icon!(SEARCH_AGAIN);
 icon!(SEARCH);
 icon!(SKIP_FORWARD);
+icon!(STAR);
 icon!(TIMELINE);
