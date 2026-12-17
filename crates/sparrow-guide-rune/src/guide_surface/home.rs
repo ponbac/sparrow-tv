@@ -2,7 +2,7 @@
 //! scrolling, and its reads. What Home holds and where its focus goes is
 //! `HomeScreen`'s; its drawing is `guide_view`'s.
 
-use super::{FirstFrame, Guide, Message, due};
+use super::{FirstFrame, Guide, Message, due, follows::FollowOrigin};
 use crate::guide_view;
 use rune::{Key, KeyEvent, Tx};
 use sparrow_core::{CatalogAccess, SportsFailure};
@@ -190,8 +190,8 @@ impl Guide {
             HomeAction::Sources => self.open_sources(),
             // The sheet stays open and nothing moved, so a press on a row that
             // is half in view does not scroll it.
-            HomeAction::Follow(press) => {
-                self.press_follow(press, tx.clock());
+            HomeAction::Follow { press, event } => {
+                self.press_follow(press, FollowOrigin::Event(event), tx.clock());
                 return self.sync(tx.clock());
             }
         }

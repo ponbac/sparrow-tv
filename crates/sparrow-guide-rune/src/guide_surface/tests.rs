@@ -168,6 +168,14 @@ fn until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
     }
 }
 
+/// Whether the sections of the Sources sheet hold what the device keeps, after
+/// which its controls stay as they are.
+fn sections_are_read(s: &Guide) -> bool {
+    s.clear_history_control().enabled()
+        && follows_list::FollowsSection::of(&s.follows).opens()
+        && s.hub.status() != sparrow_hub_client::HubStatus::Loading
+}
+
 mod home;
 mod hub;
 mod received;
@@ -1584,7 +1592,7 @@ fn skip_validates_the_channel_address_and_returns_to_the_field() {
 fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
     use super::source_flow::SourceFocus::*;
     let (mut rt, _dir) = open();
-    until(&mut rt, |s| s.clear_history_control().enabled());
+    until(&mut rt, sections_are_read);
     for k in [Key::Up, Key::Up, Key::Right, Key::Enter] {
         key(&mut rt, k);
     }
@@ -1597,6 +1605,7 @@ fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
         Backdrop,
         Ambient,
         ClearHistory,
+        SeeFollows,
         HubSetUp,
         Refresh,
         Diagnostics,
@@ -1662,7 +1671,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
     use super::source_flow::SourceFocus;
     use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
     let (mut rt, _dir) = open();
-    until(&mut rt, |s| s.clear_history_control().enabled());
+    until(&mut rt, sections_are_read);
     rt.update(|s, _| {
         s.open_sources();
         assert!(s.set_update_snapshot(UpdateSnapshot {
@@ -1679,7 +1688,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
         }));
     });
     rt.frame(0.);
-    for _ in 0..5 {
+    for _ in 0..6 {
         key(&mut rt, Key::Down);
     }
     assert_eq!(

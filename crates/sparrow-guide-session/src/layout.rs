@@ -538,9 +538,22 @@ impl Geometry {
     pub fn sheet_width(self) -> f32 {
         self.m.sheet_width.min(self.width)
     }
+
+    /// A row a finger presses, `height` layout units tall where the
+    /// pointer is not a finger, and at least [`TOUCH_ROW_PX`] logical
+    /// pixels where it is.
+    pub fn touch_row(self, height: f32) -> f32 {
+        match self.profile {
+            Profile::Pocket(_, Pointer::Coarse) => height.max(TOUCH_ROW_PX / self.unit),
+            _ => height,
+        }
+    }
 }
 
-/// Whether a point lies inside an x, y, width and height rectangle.
+/// The least a row a finger presses is tall on a touch profile, in
+/// logical pixels.
+const TOUCH_ROW_PX: f32 = 48.;
+
 #[cfg(test)]
 mod tests {
 

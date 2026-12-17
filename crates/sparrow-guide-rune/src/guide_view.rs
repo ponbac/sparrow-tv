@@ -5,6 +5,7 @@ pub(crate) mod band;
 pub mod board;
 pub(crate) mod carrier_sheet;
 pub mod channel_icon;
+pub(crate) mod follows_sheet;
 pub(crate) mod group_slide;
 mod groups;
 pub(crate) mod home;
@@ -28,6 +29,7 @@ pub use layout::Layout;
 use rune::{Anim, Cx, El, Spring};
 use sparrow_core::GuideProgramme;
 use sparrow_guide_session::Shown;
+use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::guide_screen::ToolbarFocus;
 
 pub const INK: u32 = 0x100f1e;
@@ -158,6 +160,7 @@ impl Backdrop for El {
 
 pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     cx.press_cursor(rune::Cursor::Pointer);
+    s.follows_drawn.built(s.follow_rows());
     let l = s.layout;
     let searching = s.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
     let calm = s.source.sheet.is_some()
@@ -230,7 +233,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     if l.pocket()
         .is_some_and(|p| p.mode == layout::PocketMode::Watch)
     {
-        return playback::render(root, s, cx.is_reduced_motion());
+        return playback::render(root, s, cx.is_reduced_motion()).children(toast(s));
     }
     let g = l.region(l.m.guide);
     let mut guide = rune::el()
@@ -293,20 +296,31 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     } else {
         root = root.child(content);
     }
-    if let Some(line) = s.toast() {
-        root = root.child(
-            l.rect(0., l.height - 88., l.width, 64.).center().child(
-                l.text(line, SAIRA, 22., 32., 600.)
-                    .fill(rune::Color::srgb(PANEL))
-                    .px(l.px(18.)),
-            ),
-        );
-    }
-    if let Some(sheet) = &s.source.sheet {
-        root.child(sources::render(s, sheet, keyboard))
+    if let (Some(open), FollowsState::Ready(follows)) = (s.open_list(), &s.follows) {
+        root = root.child(follows_sheet::render(s, open, follows));
+    } else if let Some(sheet) = &s.source.sheet {
+        root = root.child(sources::render(s, sheet, keyboard));
     } else if searching {
-        root.child(search_panel::render(s).key("search-layer"))
-    } else {
-        root
+        root = root.child(search_panel::render(s).key("search-layer"));
     }
+    root.children(toast(s))
+}
+
+/// A line about something that did not work, over everything. Portrait Watch has
+/// its buttons at the bottom and under the picture, so there it ends above the
+/// bottom ones, over what is said of the Programme.
+fn toast(s: &Guide) -> Option<El> {
+    let l = s.layout;
+    let watch = l
+        .pocket()
+        .filter(|pocket| pocket.mode == layout::PocketMode::Watch)
+        .and_then(|pocket| pocket.watch);
+    let bottom = watch.map_or(l.height - 24., |watch| watch.channel_bar[1] - 8.);
+    s.toast().map(|line| {
+        l.rect(0., bottom - 64., l.width, 64.).center().child(
+            l.text(line, SAIRA, 22., 32., 600.)
+                .fill(rune::Color::srgb(PANEL))
+                .px(l.px(18.)),
+        )
+    })
 }

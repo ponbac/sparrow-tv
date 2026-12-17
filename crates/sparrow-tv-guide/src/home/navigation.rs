@@ -1,6 +1,6 @@
 //! Keys, pointer focus and scrolling on Home.
 
-use sparrow_core::{CatalogGeneration, ChannelId};
+use sparrow_core::{CatalogGeneration, ChannelId, EventKey};
 
 use super::{
     CarrierChooser, CarrierFocus, ChipLines, Content, FollowPress, HomeCard, HomeRow, HomeRowView,
@@ -84,7 +84,12 @@ pub enum HomeAction {
     Update,
     Sources,
     /// Activate on a Follow row: write this edit. The sheet stays open.
-    Follow(FollowPress),
+    /// `event` is the Event whose sheet the press was made in, so what the
+    /// write has to say can be shown there and nowhere else.
+    Follow {
+        press: FollowPress,
+        event: EventKey,
+    },
 }
 
 /// The keys that move focus further than an arrow does.
@@ -297,6 +302,26 @@ impl HomeScreen {
         true
     }
 
+    /// Opens the sheet of the Event card at `focus` on its Follow rows, as
+    /// a secondary press there does: on a card, not its "+N" chip, the
+    /// toolbar or Open the guide; an Event, not a Channel; with no sheet
+    /// open and not from an older generation. Every check is made before
+    /// focus moves, so a press it turns down changes nothing. Returns
+    /// whether it opened.
+    pub fn open_follow_sheet_at(&mut self, focus: HomeFocus) -> bool {
+        let HomeFocus::Card { row, index } = focus else {
+            return false;
+        };
+        if self.sheet.is_some()
+            || self.stale()
+            || !matches!(self.card(row, index), Some(HomeCard::Event(_)))
+        {
+            return false;
+        }
+        // Both hold on the card checked above.
+        self.set_focus(focus) && self.open_follow_sheet()
+    }
+
     /// Moves focus to a control under the pointer without scrolling.
     /// Returns false when it is not on Home.
     pub fn set_focus(&mut self, focus: HomeFocus) -> bool {
@@ -500,9 +525,13 @@ impl HomeScreen {
             ScreenKey::Activate => {
                 let focus = chooser.focus().clone();
                 if let CarrierFocus::Follow(slot) = focus {
-                    return (rows.rows().get(slot))
-                        .and_then(|row| row.press())
-                        .map_or(HomeAction::None, HomeAction::Follow);
+                    return (rows.rows().get(slot)).and_then(|row| row.press()).map_or(
+                        HomeAction::None,
+                        |press| HomeAction::Follow {
+                            press,
+                            event: chooser.event().clone(),
+                        },
+                    );
                 }
                 self.close_chooser();
                 match (focus, self.generation) {

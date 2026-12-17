@@ -232,6 +232,22 @@ fn a_sport_is_one_follow_by_its_raw_id_known_or_not() {
     );
 }
 
+/// Whether a target is followed is asked by its identity: another
+/// spelling of it is the same Follow, the same text of another kind is
+/// another, and a tombstone or no record is not followed.
+#[test]
+fn a_target_is_active_by_its_identity() {
+    let follows = Follows::new(vec![
+        never(team("Alpha FC")),
+        record(phrase("Orbit Cup"), FollowState::Removed, 3, HubMark::Held),
+    ])
+    .unwrap();
+    assert!(follows.is_active(&team("alpha  fc")));
+    assert!(!follows.is_active(&phrase("Alpha FC")));
+    assert!(!follows.is_active(&phrase("Orbit Cup")), "a tombstone");
+    assert!(!follows.is_active(&team("Beta FC")), "no record");
+}
+
 #[test]
 fn following_anew_is_revision_one_never_offered() {
     let follows = followed(&team("Alpha FC"));

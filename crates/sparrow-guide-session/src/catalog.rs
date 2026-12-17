@@ -435,10 +435,11 @@ impl Catalog {
         screen: &sparrow_tv_guide::guide_screen::GuideScreen,
         home: &sparrow_tv_guide::home::HomeScreen,
         focused_dock: Option<u32>,
+        follows: Option<sparrow_tv_guide::follows_list::FollowsListFocus>,
         workflows: WorkflowDiagnostics,
     ) {
         *self.guide.lock().unwrap() = (
-            crate::diagnostics::guide_diagnostics(shown, screen, home, focused_dock),
+            crate::diagnostics::guide_diagnostics(shown, screen, home, focused_dock, follows),
             workflows,
         );
     }

@@ -1,4 +1,5 @@
 use super::*;
+use follows_list::FollowsSection;
 use guide_view::sources::control_key;
 use hub_flow::HubSection::{Form, Offer, Saved};
 use source_flow::{
@@ -241,9 +242,7 @@ pub(super) fn sheet_with(
     let picture = (form == FormFactor::Desktop).then(Pixels::new);
     let guide = Guide::for_host(catalog, picture, size, HOST, form);
     let mut rt = runtime(guide, size);
-    until(&mut rt, |s| {
-        s.hub.status() != HubStatus::Loading && s.clear_history_control().enabled()
-    });
+    until(&mut rt, sections_are_read);
     rt.update(|s, _| s.open_sources());
     rt.frame(0.);
     rt.settle_all();
@@ -421,7 +420,7 @@ fn set_up_a_hub_reveals_the_form_and_each_control_comes_into_view() {
         let (mut rt, _dir) = sheet(form, size, None);
         assert_eq!(rt.state.hub_section(), Offer);
         assert!(says(&rt, "Not set up. Zippa works fully without a Hub."));
-        down_to(&mut rt, ClearHistory);
+        down_to(&mut rt, SeeFollows);
         key(&mut rt, Key::Down);
         assert_eq!(focus(&rt), HubSetUp);
         in_view(&mut rt, "sources-HubSetUp");
@@ -446,9 +445,10 @@ pub(super) fn assert_confirming_rows_are_where_drawn(rt: &mut Runtime<Guide>) {
     let ([_, top, ..], _) = rt.presented("sources-viewport").unwrap();
     let scrolled = rt.scroll_offset_f64("sources-viewport").unwrap().1 as f32;
     let shared = rt.state.hub.sharing().is_some();
+    let follows = FollowsSection::of(&rt.state.follows);
     for confirms in [ClearHistory, HubRemove] {
         let ([_, drawn, ..], _) = rt.presented(&control(confirms)).unwrap();
-        let [row, _] = rt.state.layout.confirming_row(confirms, shared);
+        let [row, _] = rt.state.layout.confirming_row(confirms, shared, follows);
         let found = row - scrolled + top;
         assert!((found - drawn).abs() < 1., "{confirms:?}: {found}, {drawn}");
     }
@@ -482,7 +482,7 @@ fn a_saved_hub_shows_test_and_remove_in_a_row_where_they_fit() {
         key(&mut rt, if paired { Key::Left } else { Key::Up });
         assert_eq!(focus(&rt), HubTest);
         key(&mut rt, Key::Up);
-        assert_eq!(focus(&rt), ClearHistory);
+        assert_eq!(focus(&rt), SeeFollows);
         down_to(&mut rt, HubSave);
         in_view(&mut rt, "sources-HubSave");
     }
@@ -513,6 +513,25 @@ fn a_refused_save_stores_nothing_and_shows_why_at_the_token() {
     let ([_, save, ..], _) = rt.presented("sources-HubSave").unwrap();
     assert!(token[1] + token[3] <= why[1] && why[1] + why[3] <= save);
     assert!(says(&rt, "Token entered"), "the form stays to correct");
+}
+
+/// The answer points at a field of the sheet that the list stands in for.
+#[test]
+fn a_save_refused_under_the_list_of_follows_returns_to_see_follows() {
+    let fake = Fake::start(REFUSED);
+    let (mut rt, _dir) = desktop(None);
+    press(&mut rt, HubSetUp);
+    type_into(&mut rt, HubAddress, &fake.address);
+    type_into(&mut rt, HubToken, TOKEN);
+    let held = fake.hold();
+    press_all(&mut rt, &[HubSave, SeeFollows]);
+    drop(held);
+    until(&mut rt, |s| failure(s).is_some());
+    assert!(rt.state.open_list().is_some());
+    key(&mut rt, Key::Escape);
+    assert_eq!(focus(&rt), SeeFollows);
+    in_view(&mut rt, "reveal-SeeFollows");
+    assert!(says(&rt, "The Hub refused this token."));
 }
 
 #[test]

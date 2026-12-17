@@ -4,10 +4,9 @@
 
 use super::{
     Guide, Message,
+    drawn::Drawn,
     source_flow::{EditField, SourceFocus, SourceResult},
 };
-use std::cell::Cell;
-
 use sparrow_hub_client::{
     Durability, HubChecking, HubDraftError, HubError, HubRemoveError, HubRevision, HubSaveError,
     HubSetup, HubShareError, HubState, HubStatus, SavedHub,
@@ -113,7 +112,7 @@ struct Pending {
 
 /// The saved settings the sheet drew, and whether it drew sharing as on.
 #[derive(Clone, Copy)]
-struct HubDrawn {
+pub(super) struct HubDrawn {
     revision: HubRevision,
     sharing: bool,
 }
@@ -130,11 +129,7 @@ pub(crate) struct HubForm {
     /// The newest press still waiting for its answer. An answer to an older
     /// press has nothing left to say here.
     pending: Option<Pending>,
-    /// What the sheet was last built from.
-    built: Cell<Option<HubDrawn>>,
-    /// What the viewer sees, which a press is about. One frame can take a newer
-    /// state, build from it and only then run a key, all before it shows.
-    drawn: Option<HubDrawn>,
+    pub(super) drawn: Drawn<HubDrawn>,
     /// Why the last Save failed, or what the form asks for. The section shows
     /// it with the fields.
     pub(crate) failure: Option<&'static str>,
@@ -178,15 +173,10 @@ impl HubForm {
 
     /// Notes that the sheet is built from `state`.
     pub(crate) fn built(&self, state: &HubState) {
-        self.built.set(Some(HubDrawn {
+        self.drawn.built(HubDrawn {
             revision: state.revision(),
             sharing: state.sharing().is_some(),
-        }));
-    }
-
-    /// A new frame begins, so the one before it was shown.
-    pub(super) fn shown(&mut self) {
-        self.drawn = self.built.get();
+        });
     }
 
     pub(crate) const fn saving(&self) -> bool {
@@ -461,7 +451,11 @@ impl Guide {
     pub(super) fn test_hub(&mut self) {
         let shown = self.hub.revision();
         let Some(sheet) = (self.source.sheet.as_mut()).filter(|s| {
-            !s.hub.saving() && s.hub.drawn.is_some_and(|drawn| drawn.revision == shown)
+            !s.hub.saving()
+                && s.hub
+                    .drawn
+                    .shown()
+                    .is_some_and(|drawn| drawn.revision == shown)
         }) else {
             return;
         };
@@ -495,7 +489,7 @@ impl Guide {
             sheet.feedback = Some(SHARE_FAILED);
             return;
         };
-        let Some(drawn) = sheet.hub.drawn else {
+        let Some(drawn) = sheet.hub.drawn.shown().copied() else {
             return;
         };
         let on = !drawn.sharing;

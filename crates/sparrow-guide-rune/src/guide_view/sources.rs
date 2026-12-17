@@ -1,6 +1,7 @@
 use super::*;
 use crate::guide_surface::{
     DiagnosticCopy,
+    follows_list::FollowsSection,
     hub_flow::{self, HubField, HubSection},
     source_flow::{ClearHistoryControl, EditField, Sheet, SourceFocus},
 };
@@ -36,10 +37,15 @@ const CONTROL_LINE_GAP: f32 = 6.;
 const CONTROL_LINE_HEIGHT: f32 = 78.;
 /// The space around the Hub section, whose height depends on what it shows.
 const SECTION_GAP: f32 = 18.;
-const HUB_STATUS_Y: f32 = 38.;
+/// Where the Follows and the Hub section say how they stand, under their
+/// headings.
+const STATUS_LINE_Y: f32 = 38.;
 /// Two lines, so the controls stay in place whatever the status says.
-const HUB_STATUS_HEIGHT: f32 = 52.;
-const HUB_CONTROLS_Y: f32 = HUB_STATUS_Y + HUB_STATUS_HEIGHT + 6.;
+const STATUS_HEIGHT: f32 = 52.;
+/// Three lines: there is no button to keep in place.
+const FOLLOWS_OFF_HEIGHT: f32 = 78.;
+const STATUS_GAP: f32 = 6.;
+const HUB_CONTROLS_Y: f32 = STATUS_LINE_Y + STATUS_HEIGHT + STATUS_GAP;
 /// Test connection and Remove Hub share a row when each gets this width. A
 /// narrower sheet, such as a small phone's, stacks them.
 const PAIRED_BUTTON_MIN_WIDTH: f32 = 260.;
@@ -106,12 +112,25 @@ const fn history_bottom(shared: bool) -> f32 {
     };
     HISTORY_ROW_Y + BUTTON_HEIGHT + line
 }
+const fn follows_height(section: FollowsSection) -> f32 {
+    STATUS_LINE_Y
+        + match section {
+            FollowsSection::Off => FOLLOWS_OFF_HEIGHT,
+            _ => STATUS_HEIGHT + STATUS_GAP + BUTTON_HEIGHT,
+        }
+}
 impl Layout {
     /// The top and bottom of a control that confirms, Clear watch history or
     /// Remove Hub, in the sheet's contents, in logical pixels. `shared` says
     /// whether Watch History is shared with the Hub.
-    pub(crate) fn confirming_row(self, control: SourceFocus, shared: bool) -> [f32; 2] {
-        let hub = history_bottom(shared) + SECTION_GAP + HUB_CONTROLS_Y;
+    pub(crate) fn confirming_row(
+        self,
+        control: SourceFocus,
+        shared: bool,
+        follows: FollowsSection,
+    ) -> [f32; 2] {
+        let follows = history_bottom(shared) + SECTION_GAP + follows_height(follows);
+        let hub = follows + SECTION_GAP + HUB_CONTROLS_Y;
         let top = match control {
             SourceFocus::HubRemove if self.hub_actions_paired() => hub,
             SourceFocus::HubRemove => hub + BUTTON_HEIGHT + STACKED_GAP,
@@ -351,6 +370,7 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
             rune::col()
                 .gap(l.px(SECTION_GAP))
                 .child(top)
+                .child(follows(l, w, FollowsSection::of(&s.follows), sheet))
                 .child(hub(l, w, s, sheet))
                 .child(below),
         );
@@ -442,6 +462,42 @@ fn control_line(l: Layout, w: f32, (text, failed): (String, bool)) -> El {
         .child(note(l, text, failed))
 }
 
+/// What is followed, and See Follows, which comes into view with it. Without
+/// Follows there is no button, and no room for one.
+fn follows(l: Layout, w: f32, section: FollowsSection, sheet: &Sheet) -> El {
+    let focus = SourceFocus::SeeFollows;
+    let off = section == FollowsSection::Off;
+    let height = if off {
+        FOLLOWS_OFF_HEIGHT
+    } else {
+        STATUS_HEIGHT
+    };
+    let button = || action(l, sheet, focus, "See Follows").w(l.px(w));
+    rune::col()
+        .size(l.px(w), l.px(follows_height(section)))
+        .child(
+            el().h(l.px(STATUS_LINE_Y))
+                .child(l.text("Follows", SAIRA_NOTICE, 28., 34., 700.)),
+        )
+        .child(
+            rune::col()
+                .key("reveal-SeeFollows")
+                .gap(l.px(STATUS_GAP))
+                .child(el().size(l.px(w), l.px(height)).clip_soft(0.).child(note(
+                    l,
+                    section.line(),
+                    false,
+                )))
+                .children((!off).then(|| {
+                    if section.opens() {
+                        target(button(), focus)
+                    } else {
+                        button().opacity(0.55)
+                    }
+                })),
+        )
+}
+
 fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
     use SourceFocus::*;
     let failed = matches!(s.hub.status(), HubStatus::Failed(_));
@@ -449,7 +505,7 @@ fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
     sheet.hub.built(&s.hub);
     let mut contents = rune::col()
         .w(l.px(w))
-        .child(el().h(l.px(HUB_STATUS_Y)).child(l.text(
+        .child(el().h(l.px(STATUS_LINE_Y)).child(l.text(
             "Hub (optional)",
             SAIRA_NOTICE,
             28.,
@@ -457,13 +513,13 @@ fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
             700.,
         )))
         .child(
-            el().size(l.px(w), l.px(HUB_STATUS_HEIGHT))
+            el().size(l.px(w), l.px(STATUS_HEIGHT))
                 .clip_soft(0.)
                 .child(note(l, hub_flow::status_line(&s.hub), failed)),
         );
     let failure = (sheet.hub.failure)
         .map(|failure| note(l, failure.to_owned(), true).key("sources-HubFailure"));
-    let controls = HUB_CONTROLS_Y - HUB_STATUS_Y - HUB_STATUS_HEIGHT;
+    let controls = STATUS_GAP;
     match section {
         HubSection::Loading | HubSection::Form => {}
         HubSection::Offer => {

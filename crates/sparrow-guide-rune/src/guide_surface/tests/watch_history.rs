@@ -1,5 +1,5 @@
 use super::*;
-use rune::{Mods, WheelEvent};
+use rune::{Mods, ScrollPos, WheelEvent};
 use source_flow::{ClearHistoryControl as Control, SourceFocus};
 use sparrow_installed_catalog::{InstalledCatalog, WatchHistory, WatchHistoryState};
 use std::{fs, os::unix::fs::PermissionsExt};
@@ -9,9 +9,7 @@ const CONTROL: &str = "sources-ClearHistory";
 /// The Sources sheet with its focus on the Watch history control.
 fn sheet() -> (Runtime<Guide>, tempfile::TempDir) {
     let (mut rt, dir) = open();
-    until(&mut rt, |s| {
-        matches!(s.watch_history, WatchHistoryState::Ready(_))
-    });
+    until(&mut rt, sections_are_read);
     show(&mut rt);
     (rt, dir)
 }
@@ -208,7 +206,8 @@ fn an_ended_first_press_is_not_left_drawn_as_armed() {
 #[test]
 fn two_presses_at_one_place_confirm_wherever_focus_was() {
     let (mut rt, _dir) = sheet();
-    resize(&mut rt, (960., 620.));
+    // Tall enough that the control is still in view at the first scroll.
+    resize(&mut rt, (960., 800.));
     while offset(&rt) == 0. {
         key(&mut rt, Key::Down);
         rt.settle_all();
@@ -266,9 +265,71 @@ fn the_control_waits_for_the_history_and_says_when_it_is_off() {
                 .any(|e| e.text.as_deref() == Some(label))
         );
         assert!(rt.find(CONTROL).is_none(), "a press has nothing to land on");
-        for _ in 0..4 {
+        for _ in 0..3 {
             key(&mut rt, Key::Down);
         }
-        assert_eq!(focus(&rt), SourceFocus::Refresh, "focus skips it");
+        assert_eq!(focus(&rt), SourceFocus::SeeFollows, "focus skips it");
     }
+}
+
+/// Rune moves the sheet too: to what it reveals, to a whole pixel after that,
+/// and back to the end when the sheet gets shorter.
+#[test]
+fn only_the_viewers_own_scrolling_ends_a_first_press() {
+    use rune::ScrollSource::{Direct, EdgeReturn, Momentum, None, Programmatic};
+    let (mut rt, _dir) = sheet();
+    for (source, by, ends) in [
+        (None, 0.5, false),
+        (Programmatic, 0.5, false),
+        (Programmatic, 40., false),
+        (Direct, 0.1, true),
+        (Momentum, 0.1, true),
+        (EdgeReturn, 0.1, true),
+    ] {
+        arm(&mut rt);
+        let mut at = ScrollPos::default();
+        at.offset[1] = offset(&rt) as f32 + by;
+        at.source = source;
+        rt.state.sheet_scrolled()(at);
+        rt.frame(0.);
+        let left = control(&rt) == Control::Ready;
+        assert_eq!(left, ends, "{source:?} by {by}");
+        rt.state.disarm_confirmation();
+        rt.frame(0.);
+    }
+}
+
+#[test]
+fn the_slowest_scroll_ends_a_first_press_and_a_resize_keeps_it() {
+    let (mut rt, _dir) = sheet();
+    resize(&mut rt, (960., 400.));
+    scroll(&mut rt, -2000.);
+    key(&mut rt, Key::Enter);
+    rt.settle_all();
+    let revealed = offset(&rt);
+    assert!(revealed > 0.);
+    arm(&mut rt);
+    for _ in 0..2 {
+        let (x, y) = rt.find("sources-viewport").unwrap();
+        rt.wheel_event(WheelEvent::new(0., -0.2).at(x, y));
+        rt.frame(0.);
+    }
+    let moved = offset(&rt) - revealed;
+    assert!(moved > 0. && moved < 0.5, "{moved}");
+    assert_eq!(control(&rt), Control::Ready);
+
+    scroll(&mut rt, 2.);
+    arm(&mut rt);
+    resize(&mut rt, (960., 1200.));
+    assert!(
+        offset(&rt) < revealed - 2.,
+        "the sheet now ends before that"
+    );
+    assert_eq!(control(&rt), Control::Armed);
+    key(&mut rt, Key::Enter);
+    assert_eq!(control(&rt), Control::Ready, "and the control is in view");
+    until(&mut rt, |s| {
+        s.source.sheet.as_ref().unwrap().feedback.is_some()
+    });
+    assert_eq!(feedback(&rt), Some("Watch history cleared."));
 }

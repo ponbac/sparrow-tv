@@ -17,7 +17,7 @@ use sparrow_guide_session::{
 };
 use sparrow_guide_session::{control_name, step_name};
 use sparrow_hub_client::HubState;
-use sparrow_installed_catalog::WatchHistoryState;
+use sparrow_installed_catalog::{FollowsState, WatchHistoryState};
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
@@ -30,7 +30,9 @@ use std::{
     time::Duration,
 };
 mod band;
-mod follows;
+mod drawn;
+pub(crate) mod follows;
+pub(crate) mod follows_list;
 mod history;
 mod home;
 pub(crate) mod host;
@@ -42,6 +44,8 @@ mod search_ui;
 mod setup_ui;
 mod shortcuts;
 pub(crate) mod source_flow;
+use drawn::Drawn;
+use follows::FollowOrigin;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
@@ -64,6 +68,11 @@ pub struct Guide {
     /// The clock Home's history is merged at.
     history_clock: history::HistoryClock,
     pub(crate) hub: HubState,
+    pub(crate) follows: FollowsState,
+    /// The Follow rows on screen: whose they are, and the Follows they show.
+    pub(crate) follows_drawn: Drawn<Option<(FollowOrigin, FollowsState)>>,
+    /// The list of Follows opened, and Home was given none since.
+    follows_held: bool,
     /// A Follow press waits for its answer. One is written at a time.
     follow_pending: bool,
     /// The screen under the toolbar.
@@ -231,6 +240,9 @@ impl Guide {
             watch_history: WatchHistoryState::Loading,
             history_clock: history::HistoryClock::new(now.to_utc()),
             hub: HubState::LOADING,
+            follows: FollowsState::Loading,
+            follows_drawn: Drawn::default(),
+            follows_held: false,
             follow_pending: false,
             count_text: rune::LiveText::new("0"),
             count: None,
@@ -443,6 +455,7 @@ impl Guide {
                 .shown()
                 .filter(|_| self.playback.dock_focus)
                 .map(|target| target.number),
+            self.open_list().map(|open| open.list.focus()),
             sparrow_guide_session::WorkflowDiagnostics {
                 search: self.search.flow.state().view(),
                 channel_results: self.search.flow.state().channels().len(),
@@ -469,8 +482,9 @@ impl Guide {
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         if let Some(sheet) = &mut self.source.sheet {
-            sheet.hub.shown();
+            sheet.hub.drawn.frame_begins();
         }
+        self.follows_drawn.frame_begins();
         let presented = self.band.presented;
         let activation = self.activation;
         let was_fullscreen = self.fullscreen();
@@ -754,6 +768,11 @@ impl Guide {
         }
         if self.screen.timeline().is_none() {
             self.wheel_pan = 0.;
+        }
+        // Whatever closed the list of Follows ends here. What changed under it
+        // may still be on its way, and Sources is drawn from it at once.
+        if self.follows_held && self.open_list().is_none() {
+            self.take_follows(clock);
         }
         self.sync_home();
         self.sync_band(clock);

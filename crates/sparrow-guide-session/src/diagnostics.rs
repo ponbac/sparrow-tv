@@ -2,6 +2,7 @@ use sparrow_hub_client::HubState;
 use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::{
     PageStatus,
+    follows_list::FollowsListFocus,
     group_chooser::GroupChooserFocus,
     guide_screen::{GuideMode, GuideScreen, LaneFocus, ScreenFocus, ToolbarFocus},
     home::{
@@ -39,6 +40,9 @@ pub struct GuideDiagnostics {
     /// The Guide's focus, the dock's or the group sheet's: `None` while
     /// Home's own focus holds the keys, which `home` names.
     pub focus: Option<&'static str>,
+    /// The focus in the list of Follows while it is open: Close or a row's
+    /// index, never what the row names.
+    pub follows: Option<FollowsListFocus>,
     /// The focused Channel's number: on Home, the focused Event card's
     /// default member's, or the focused Channel card's.
     pub channel: Option<u32>,
@@ -218,10 +222,15 @@ impl GuideDiagnostics {
         )
     }
 
-    /// The control that holds the keys, as every diagnostic names it.
+    /// The control that holds the keys, as every diagnostic names it. The
+    /// list of Follows is the topmost sheet while it is open.
     pub fn focus_name(&self) -> String {
-        self.focus
-            .map_or_else(|| home_focus_name(&self.home), str::to_owned)
+        match (self.follows, self.focus) {
+            (Some(FollowsListFocus::Close), _) => "follows:close".to_owned(),
+            (Some(FollowsListFocus::Row(row)), _) => format!("follows:row:{row}"),
+            (None, Some(focus)) => focus.to_owned(),
+            (None, None) => home_focus_name(&self.home),
+        }
     }
 }
 
@@ -266,6 +275,7 @@ impl Default for GuideDiagnostics {
             },
             mode: GuideMode::Now,
             focus: None,
+            follows: None,
             channel: None,
             group_index: None,
             chip_index: None,
@@ -284,6 +294,7 @@ pub(crate) fn guide_diagnostics(
     screen: &GuideScreen,
     home: &HomeScreen,
     focused_dock: Option<u32>,
+    follows: Option<FollowsListFocus>,
 ) -> GuideDiagnostics {
     let home = home.diagnostics();
     let chooser_focus = screen.group_chooser().map(|chooser| match chooser.focus() {
@@ -337,6 +348,7 @@ pub(crate) fn guide_diagnostics(
         home,
         mode: screen.mode(),
         focus,
+        follows,
         channel,
         group_index,
         chip_index,

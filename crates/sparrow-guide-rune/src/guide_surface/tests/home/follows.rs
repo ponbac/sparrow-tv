@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::guide_surface::{
-    follows::{FULL, NOT_SAVED, UNCERTAIN},
+    follows::{FOLLOWS_OFF, FULL, FollowOrigin, NOT_SAVED, UNCERTAIN},
     source_flow::SourceFocus,
 };
 use guide_view::carrier_sheet::follow_key;
@@ -16,6 +16,8 @@ use sparrow_tv_guide::{
     guide_screen::{GroupVisibilityChange, ScreenAction},
     home::CarrierFocus,
 };
+
+mod list;
 
 const ALL_SIZES: [(FormFactor, (f32, f32)); 8] = [
     (FormFactor::Television, TV),
@@ -107,6 +109,12 @@ impl Home {
         found.unwrap_or_else(|| panic!("missing {key}")).clone()
     }
 
+    fn names_nothing_in_its_keys(&self, text: &str) {
+        let elements = self.rt.elements();
+        let named = elements.iter().find(|e| e.path.contains(text));
+        assert!(named.is_none(), "{:?}", named.map(|e| &e.path));
+    }
+
     fn line(&self, text: &str) -> ElementInfo {
         let elements = self.rt.elements();
         let found = elements.iter().find(|e| e.text.as_deref() == Some(text));
@@ -183,9 +191,26 @@ impl Home {
 
     /// Delivers the next thing the catalog tells the Guide.
     fn next_message(&mut self) {
+        self.message_waits();
+        self.rt.frame(0.);
+    }
+
+    /// Waits for it, and leaves it for the next frame to deliver.
+    fn message_waits(&mut self) {
         let told = self.rt.state.inbox.recv_timeout(Duration::from_secs(30));
         self.rt.state.sender.send(told.unwrap());
-        self.rt.frame(0.);
+    }
+
+    /// The focused Follow row is followed until one frame brings both that it
+    /// no longer is and an OK, which the viewer meant for what they saw.
+    fn ok_meets_the_removal(&mut self, edits: &mut FollowEdits, target: &FollowTarget) {
+        edits.publish(kept([]));
+        self.message_waits();
+        self.keys([Key::Enter]);
+        assert!(edits.take().is_none(), "nothing is followed again");
+        self.keys([Key::Enter]);
+        let edit = edits.take().expect("the row now says it would be");
+        assert_eq!((&edit.target, edit.want), (target, FollowState::Active));
     }
 
     fn answer(&mut self, edit: FollowEdit, outcome: Result<Durability, FollowsError>) {
@@ -337,6 +362,18 @@ fn a_press_whose_row_changed_under_it_writes_nothing() {
 }
 
 #[test]
+fn a_press_in_an_events_sheet_means_the_row_on_screen() {
+    let title = FollowTarget::Phrase(text("Orbit Cup Final"));
+    for (listed, target) in [(matches(), team("Alpha FC")), (cup_final(), title)] {
+        let (mut home, mut edits) = answering(FormFactor::Television, TV, &listed);
+        edits.publish(kept([target.clone()]));
+        home.next_message();
+        home.open_follows(0);
+        home.ok_meets_the_removal(&mut edits, &target);
+    }
+}
+
+#[test]
 fn back_before_the_answer_lets_the_press_finish_on_home() {
     let (mut home, mut edits) = answering(FormFactor::Television, TV, &matches());
     home.open_follows(0);
@@ -463,10 +500,10 @@ fn follow_words_cover_nothing_and_show_whole() {
         home.open_follows(0);
         let first = home.follow_key(0);
         let before = home.element(&first).rect;
-        let event = home.card(0).key().clone();
+        let sheet = FollowOrigin::Event(home.card(0).key().clone());
         for words in [NOT_SAVED, UNCERTAIN, FULL] {
             let clock = home.rt.clock();
-            home.rt.state.say_of_follow(words, event.clone(), clock);
+            home.rt.state.say_of_follow(words, sheet.clone(), clock);
             home.rt.state.sender.send(Message::Redraw);
             draw(&mut home.rt);
             let line = home.line(words);
@@ -483,6 +520,40 @@ fn follow_words_cover_nothing_and_show_whole() {
             assert!(inside(window, toast.rect), "{size:?}: {:?}", toast.rect);
             home.open_follows(0);
         }
+    }
+}
+
+/// A press that fails after the viewer went on to Watch on a portrait phone.
+#[test]
+fn follow_words_show_on_watch_clear_of_the_players_buttons() {
+    for size in [PORTRAIT, (320., 640.), (360., 780.)] {
+        let (mut home, mut edits) = answering(FormFactor::Handheld, size, &matches());
+        home.open_follows(0);
+        home.keys([Key::Enter]);
+        let edit = edits.take().unwrap();
+        assert!(back(&mut home.rt));
+        let channel = home.channel(1);
+        home.publish(&channel, Phase::Playing, false);
+        click(&mut home.rt, "player-dock");
+        assert!(home.watching(), "{size:?}");
+        home.answer(edit, Err(FollowsError::Unavailable));
+        draw(&mut home.rt);
+        let toast = home.line(NOT_SAVED);
+        assert!(whole(&toast), "{size:?}");
+        assert!(inside([0., 0., size.0, size.1], toast.rect), "{size:?}");
+        let elements = home.rt.elements();
+        let covers = |e: &ElementInfo| {
+            e.rect[0] < right(toast.rect)
+                && right(e.rect) > toast.rect[0]
+                && e.rect[1] < bottom(toast.rect)
+                && bottom(e.rect) > toast.rect[1]
+        };
+        let mut buttons = 0;
+        for button in elements.iter().filter(|e| e.role == "button") {
+            buttons += 1;
+            assert!(!covers(button), "{size:?}: {:?}", button.label);
+        }
+        assert!(buttons > 5, "{size:?}: the player is drawn");
     }
 }
 
@@ -512,10 +583,7 @@ fn the_lines_under_the_follow_rows_keep_clear_of_the_services() {
                 kept([whole_title.clone(), part.clone()]),
                 "Also matches another title you follow.",
             ),
-            (
-                FollowsState::Off,
-                "Follows couldn’t be read, so they are off. Nothing was erased.",
-            ),
+            (FollowsState::Off, FOLLOWS_OFF),
         ] {
             edits.publish(follows);
             home.next_message();
@@ -548,8 +616,7 @@ fn two_sides_that_read_the_same_are_two_rows_that_name_no_side_in_their_keys() {
     for slot in [0, 1] {
         home.element(&home.follow_key(slot));
     }
-    let named = elements.iter().find(|e| e.path.contains("gamma"));
-    assert!(named.is_none(), "{:?}", named.map(|e| &e.path));
+    home.names_nothing_in_its_keys("gamma");
 }
 
 #[test]
