@@ -110,22 +110,39 @@ impl Home {
         found.unwrap_or_else(|| panic!("missing {text}")).clone()
     }
 
-    /// Whether a card in `row` is drawn with the star.
+    /// Whether a card in `row` is drawn there with the star.
     fn marks(&self, row: HomeRow) -> bool {
         let home = &self.rt.state.home;
-        let cards = home.rows().iter().filter(|r| r.kind == row);
-        let mut cards = cards.flat_map(|row| &row.cards);
-        cards.any(|card| self.star(&card_key(home, card)).is_some())
+        let cards = home.rows().iter().find(|r| r.kind == row);
+        let mut cards = 0..cards.map_or(0, |row| row.cards.len());
+        cards.any(|index| self.star(row, index).is_some())
     }
 
-    /// The star drawn in the card of element key `card`.
-    fn star(&self, card: &str) -> Option<ElementInfo> {
-        let area = self.element(card).rect;
-        let elements = self.rt.elements();
-        let mut stars = elements
-            .iter()
-            .filter(|e| e.label.as_deref() == Some("Followed"));
-        stars.find(|star| inside(area, star.rect)).cloned()
+    /// The elements drawn in `row` for its card at `index`, the card's own
+    /// first. An Event has a card of one key in each row it is in.
+    fn card_in(&self, row: HomeRow, index: usize) -> Vec<ElementInfo> {
+        let row_key = format!("home-row-{}", row.name());
+        let mut elements = self.rt.elements();
+        let mut keep = |key: &str| {
+            let top = elements.iter().find(|e| e.key.as_deref() == Some(key));
+            let top = top.map(|e| e.path.clone());
+            let below = top.as_ref().map(|path| format!("{path}/"));
+            elements.retain(|e| {
+                Some(&e.path) == top.as_ref()
+                    || below
+                        .as_ref()
+                        .is_some_and(|below| e.path.starts_with(below))
+            });
+        };
+        keep(&row_key);
+        keep(&self.key_at(row, index));
+        elements
+    }
+
+    /// The star drawn in `row` on its card at `index`.
+    fn star(&self, row: HomeRow, index: usize) -> Option<ElementInfo> {
+        let mut card = self.card_in(row, index).into_iter();
+        card.find(|e| e.label.as_deref() == Some("Followed"))
     }
 
     /// Delivers what the catalog published or answered, until `done`.
@@ -527,30 +544,32 @@ fn the_star_leads_the_time_line_inside_every_followed_card() {
         edits.publish(following(&["Alpha FC"]));
         home.next_message();
         for (row, index) in [(NEXT, 0), (HomeRow::Later, 0)] {
-            assert!(home.rt.state.home.set_focus(HomeFocus::Card { row, index }));
-            draw(&mut home.rt);
+            // The pointer's focus scrolls nothing, and Later is the last row.
+            let down = if row == NEXT { -1e4 } else { 1e4 };
+            home.rt.state.home.scroll_by(down);
+            home.set_focus(HomeFocus::Card { row, index });
             let key = home.key_at(row, index);
             let star = home
-                .star(&key)
+                .star(row, index)
                 .unwrap_or_else(|| panic!("{size:?} {row:?}"));
             assert!((star.rect[2] - star.rect[3]).abs() < 0.5, "{:?}", star.rect);
-            let card = home.element(&key).rect;
-            let elements = home.rt.elements();
+            let elements = home.card_in(row, index);
+            let card = elements[0].rect;
+            assert!(inside(card, star.rect), "{size:?} {row:?}");
             let end = (elements.iter())
                 .find(|e| e.key.as_deref() == Some(&format!("{key}-more")))
                 .map_or(right(card), |more| more.rect[0]);
             assert!(right(star.rect) <= end, "{size:?} {row:?}");
             let time = elements.iter().find(|e| {
                 let line = e.text.as_deref().unwrap_or_default();
-                (line.starts_with("Starts ") || line.starts_with("Tomorrow "))
-                    && inside(card, e.rect)
+                line.starts_with("Starts ") || line.starts_with("Tomorrow ")
             });
             if let Some(time) = time {
                 assert!(time.rect[0] >= right(star.rect), "{size:?} {row:?}");
                 assert!(right(time.rect) <= end + 0.5, "{size:?} {row:?}");
             }
         }
-        assert!(home.star(&home.key_of(1)).is_none(), "not followed");
+        assert!(home.star(NEXT, 1).is_none(), "not followed");
     }
 }
 
