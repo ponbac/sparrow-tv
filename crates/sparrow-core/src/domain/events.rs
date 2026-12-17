@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{ChannelSummary, PageRequest, SharedText};
 
@@ -12,12 +12,13 @@ const EVENT_KEY_PREFIX: &str = "ev1_";
 /// The opaque key of one Event within one device's Channel Catalog.
 ///
 /// Each Event in a catalog has its own key. The key is a function of the
-/// Event's normalized match text (its sides or title) and its earliest start,
-/// and of nothing else: a refresh keeps it while both are unchanged, a
-/// Carrier with an earlier start moves it, and other Events coming and going
-/// never move it. It identifies text and a start, not a Contest. Listing
-/// order never matters. A key identifies an Event on this device only: it promises
-/// nothing about another device's catalog, and it holds no source data.
+/// Event's normalized match text (its sides or title) and its Carriers'
+/// earliest start, not the Event's own, and of nothing else: a refresh keeps
+/// it while both are unchanged, a Carrier with an earlier start moves it, a
+/// later one does not, and other Events coming and going never move it. It
+/// identifies text and a start, not a Contest. Listing order never matters.
+/// A key identifies an Event on this device only: it promises nothing about
+/// another device's catalog, and it holds no source data.
 /// Sharing or comparing Events across devices would need a key scoped beyond
 /// one catalog.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -103,7 +104,8 @@ impl EventCarrier {
     }
 
     /// The start this Channel's Listing publishes. Services that open with a
-    /// pre-show publish an earlier start than others.
+    /// pre-show publish an earlier start than others, so it can be before the
+    /// Event's.
     pub const fn starts_at(&self) -> DateTime<Utc> {
         self.starts_at
     }
@@ -134,6 +136,11 @@ pub struct EventSummary {
 }
 
 impl EventSummary {
+    /// The widest bound within which listings of one Contest join one
+    /// Event, measured from the earliest: a Carrier starts at most this much
+    /// before the Event, and never after it.
+    pub const MAX_START_SPREAD: TimeDelta = crate::events::SIDED_START_SPREAD;
+
     pub(crate) fn new(
         key: EventKey,
         title: SharedText,
@@ -165,7 +172,9 @@ impl EventSummary {
         self.sides.as_ref()
     }
 
-    /// The earliest start any carrier publishes.
+    /// The latest start any Carrier publishes: the best estimate of when the
+    /// Contest starts, since Carriers that start earlier open with a
+    /// pre-show.
     pub const fn starts_at(&self) -> DateTime<Utc> {
         self.starts_at
     }

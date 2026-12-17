@@ -104,8 +104,8 @@ impl CarriedEvent {
         self.sides.as_ref()
     }
 
-    /// The Event's start: the earliest any Carrier publishes, not
-    /// necessarily this Carrier's own.
+    /// The Event's start, as [`crate::EventSummary::starts_at`] gives it,
+    /// not necessarily this Carrier's own.
     pub const fn starts_at(&self) -> DateTime<Utc> {
         self.starts_at
     }

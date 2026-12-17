@@ -1,4 +1,5 @@
 use super::*;
+use chrono::NaiveTime;
 use guide_view::{
     carrier_sheet::{chip_key, entry_key},
     home::card_key,
@@ -47,7 +48,11 @@ const fn card(index: usize) -> HomeFocus {
 
 /// An Event Channel's name, for a match `minutes` from now.
 fn event(home: &str, away: &str, minutes: i64) -> String {
-    let now = Local::now().to_utc().with_second(0).unwrap();
+    event_from(Local::now(), home, away, minutes)
+}
+
+fn event_from(now: DateTime<Local>, home: &str, away: &str, minutes: i64) -> String {
+    let now = now.to_utc().with_second(0).unwrap();
     let starts = now + TimeDelta::minutes(minutes);
     format!(
         "NEXT | {home} VS {away} | {} UTC",
@@ -161,10 +166,23 @@ fn home_with_guide(
     channels: &[(String, String)],
     xmltv: &str,
 ) -> Home {
+    home_at(Local::now(), form, size, channels, xmltv)
+}
+
+/// [`home_with_guide`] where the app's clock reads `now`.
+fn home_at(
+    now: DateTime<Local>,
+    form: FormFactor,
+    size: (f32, f32),
+    channels: &[(String, String)],
+    xmltv: &str,
+) -> Home {
     let (sent, commands) = mpsc::channel();
     let host = TakesCommands(Mutex::new(Some(sent)));
     let (catalog, directory) = started(Some(Arc::new(host)), channels, xmltv);
-    let guide = Guide::for_host(catalog, None, size, HOST, form);
+    let mut guide = Guide::for_host(catalog, None, size, HOST, form);
+    guide.now = now.fixed_offset();
+    guide.home.set_clock(now.to_utc(), *guide.now.offset());
     let mut rt = runtime(guide, size);
     until(&mut rt, |s| s.home.state() != HomeState::Loading);
     draw(&mut rt);
@@ -1396,4 +1414,62 @@ fn a_press_across_the_read_of_a_new_catalog_tunes_nothing() {
     home.rt.pointer_down(x, y);
     home.rt.pointer_up(x, y);
     home.tuned();
+}
+
+/// One match, which one service opens with a pre-show. Its card waits for the
+/// latest listing and tunes what has started. The sheet names an entry's start
+/// where it is not the card's, as started once it has; where an entry's
+/// qualities start apart, each chip names its own.
+#[test]
+fn one_match_with_a_pre_show_is_one_card_and_its_sheet_names_each_start() {
+    const SOLO: &str = "Solo XYZ SE";
+    // At noon no start is on another day, which the lines would name instead.
+    // The day is today's: the catalog reads the year of a date from its own.
+    let noon = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    let noon = Local::now().with_time(noon).unwrap();
+    let starting = |minutes| event_from(noon, "Alpha FC", "Beta United", minutes);
+    let quality = |minutes, quality: &str| starting(minutes).replacen("| ", quality, 1);
+    let listed = channels(&[
+        (ORBIT, quality(-30, "| HD: ")),
+        (ORBIT, quality(20, "| 4K: ")),
+        (TIDE, starting(-10)),
+        (SOLO, starting(15)),
+    ]);
+    let mut home = home_at(noon, FormFactor::Television, TV, &listed, "");
+    let rows: Vec<_> = (home.rt.state.home.rows().iter())
+        .map(|row| (row.kind, row.cards.len()))
+        .collect();
+    assert_eq!(rows, [(NEXT, 1)]);
+    let pre_show = home.channel(0);
+
+    home.choose(0);
+    let drawn = home.rt.elements();
+    let sheet = drawn
+        .iter()
+        .find(|element| element.key.as_deref() == Some("carrier-sheet"));
+    let sheet = sheet.unwrap().path.clone();
+    let said: Vec<_> = (drawn.into_iter())
+        .filter(|element| element.path.starts_with(&sheet))
+        .filter_map(|element| element.text)
+        .collect();
+    let lines = [
+        "Alpha FC – Beta United",
+        "Starts 12:20 · Choose where to watch",
+        "Follow Alpha FC",
+        "Follow Beta United",
+        ORBIT,
+        "",
+        "HD · 11:30",
+        "UHD · 12:20",
+        TIDE,
+        "Started 11:50",
+        SOLO,
+        "Starts 12:15",
+    ];
+    assert_eq!(said, lines);
+    assert!(back(&mut home.rt));
+
+    home.set_focus(FIRST);
+    home.keys([Key::Enter]);
+    assert_eq!(home.tuned(), pre_show);
 }

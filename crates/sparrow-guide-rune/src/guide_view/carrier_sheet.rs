@@ -6,6 +6,7 @@ use super::{
     *,
 };
 use crate::guide_surface::follows::FOLLOWS_OFF;
+use chrono::{DateTime, Utc};
 use rune::{Color, Tx, col, el};
 use sparrow_tv_guide::home::{
     CarrierChooser, CarrierFocus, ChipLines, Entry, EventCard, FollowLabel, FollowNote, FollowRow,
@@ -181,7 +182,7 @@ pub(super) fn render(s: &Guide, l: Layout, chooser: &CarrierChooser, card: &Even
     for (index, entry) in card.entries().iter().enumerate() {
         let focused = place.filter(|(at, _)| *at == index);
         let focused = focused.map(|(_, member)| member);
-        list = list.child(entry_row(l, &s.home, card, entry, focused));
+        list = list.child(entry_row(l, &s.home, card, entry, s.now.to_utc(), focused));
     }
     let end = el().size(1., l.px(LIST_BOTTOM - ENTRY_GAP));
     l.rect(0., 0., l.width, l.height)
@@ -255,6 +256,20 @@ fn follow_row(l: Layout, row: &FollowRow, slot: usize, focus: &CarrierFocus) -> 
     }
 }
 
+/// The line under an entry's name: its Channel Group when a Service Label names
+/// the entry, and the start its members share when that is not the card's, as a
+/// pre-show's is. Where they start apart, each chip names its own.
+fn entry_detail(entry: &Entry, card: &EventCard, now: DateTime<Utc>) -> String {
+    let group =
+        (entry.label().is_some() && !entry.group().is_empty()).then(|| entry.group().to_owned());
+    let start = (entry
+        .common_start()
+        .filter(|&starts| starts != card.starts_at()))
+    .map(|starts| start_line(starts, now).0);
+    let parts: Vec<_> = group.into_iter().chain(start).collect();
+    parts.join(" · ")
+}
+
 /// One service: its name, its Channel Group, and a chip for each quality. A
 /// service with one Channel is itself the control.
 fn entry_row(
@@ -262,6 +277,7 @@ fn entry_row(
     home: &HomeScreen,
     card: &EventCard,
     entry: &Entry,
+    now: DateTime<Utc>,
     focused: Option<usize>,
 ) -> El {
     let w = list_width(l);
@@ -273,13 +289,6 @@ fn entry_row(
         Some(number) => format!("{} · {number}", entry.name()),
         None => entry.name().to_owned(),
     };
-    let mut detail = Vec::new();
-    if entry.label().is_some() && !entry.group().is_empty() {
-        detail.push(entry.group().to_owned());
-    }
-    if entry.starts_at() != card.starts_at() {
-        detail.push(format!("Starts {}", clock_time(entry.starts_at())));
-    }
     let (rows, _) = chip_lines(l).place(entry, members.len() - 1);
     let chips = if lone { 0. } else { (rows + 1) as f32 };
     let height =
@@ -297,7 +306,7 @@ fn entry_row(
         )
         .child(
             l.rect(16., 40., w - 32., 24.).child(
-                l.text(detail.join(" · "), SAIRA, 17., 24., 400.)
+                l.text(entry_detail(entry, card, now), SAIRA, 17., 24., 400.)
                     .truncate()
                     .shrink()
                     .color(Color::srgba(if lit { ON_ACCENT_DIM } else { DIM })),
