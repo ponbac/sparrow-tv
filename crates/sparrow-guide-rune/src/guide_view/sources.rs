@@ -643,19 +643,26 @@ fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
                 ))
                 .child(token),
         )
-        .child(el().mt(l.px(16.)).child(target(
-            action(
-                l,
-                sheet,
-                HubSave,
-                if sheet.hub.saving() {
-                    "Checking the Hub…"
-                } else {
-                    "Save and test"
-                },
-            ),
-            HubSave,
-        )))
+        .child(
+            rune::col()
+                .key("reveal-HubSave")
+                .mt(l.px(14.))
+                .gap(l.px(CONTROL_LINE_GAP))
+                .child(note(l, hub_flow::SAVE_SYNCS.to_owned(), false))
+                .child(target(
+                    action(
+                        l,
+                        sheet,
+                        HubSave,
+                        if sheet.hub.saving() {
+                            "Checking the Hub…"
+                        } else {
+                            "Save and test"
+                        },
+                    ),
+                    HubSave,
+                )),
+        )
 }
 
 /// A labelled text field of the sheet, from the label's top.

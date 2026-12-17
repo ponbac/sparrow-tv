@@ -4,14 +4,16 @@
 use super::{
     hub::{
         ACCEPTED, Fake, SAVED, assert_confirming_rows_are_where_drawn, block_on, desktop, down_to,
-        in_view, open_catalog, press, save_settings, says, sheet_with,
+        focus, in_view, open_catalog, press, save_settings, says, sheet, sheet_with,
     },
     *,
 };
 use follows_list::FollowsSection;
 use guide_view::sources::{CONTROL_LINE_HEIGHT, PADDING, follows_line_height, note};
-use hub_flow::{CLEAR_SHARED, CONFIRMED, DEVICE_UNKNOWN, SHARE_OFF, SHARE_ON, UNCONFIRMED};
-use source_flow::SourceFocus::{Diagnostics, HubTest, SeeFollows};
+use hub_flow::{
+    CLEAR_SHARED, CONFIRMED, DEVICE_UNKNOWN, SAVE_SYNCS, SHARE_OFF, SHARE_ON, UNCONFIRMED,
+};
+use source_flow::SourceFocus::{Diagnostics, HubSave, HubSetUp, HubTest, Save, SeeFollows};
 use sparrow_core::{FollowState, FollowTarget, FollowText};
 use sparrow_hub_client::{FollowsLine, FollowsSync};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
@@ -132,34 +134,35 @@ fn a_round_the_hub_failed_says_that_this_device_tries_again() {
     assert_eq!(rt.state.catalog.hub_diagnostics(0).follows, "failed");
 }
 
+fn listed_team(index: usize) -> String {
+    format!(
+        r#"{{"kind":"team","value":"Team{index} FC","state":"active","revision":{},"updatedAt":"2026-12-08T10:00:00.000Z"}}"#,
+        index + 1
+    )
+}
+
+#[test]
+fn more_follows_than_this_device_keeps_says_that_not_all_were_taken_in() {
+    let many: Vec<_> = (0..600).map(listed_team).collect();
+    let many = format!(r#"{{"follows":[{}]}}"#, many.join(","));
+    let (rt, _fake, _dir) = after_a_round(("200 OK", &many));
+    assert_eq!(
+        line(&rt.state),
+        "500 teams followed. This device couldn’t take in all Follows from your Hub."
+    );
+}
+
 /// An answer too long to read is never looked into, so the line claims nothing
 /// of how many Follows the Hub holds: here it is one.
 #[test]
-fn an_answer_over_either_bound_says_that_not_all_was_taken_in() {
-    let team = |index: usize| {
-        format!(
-            r#"{{"kind":"team","value":"Team{index} FC","state":"active","revision":{},"updatedAt":"2026-12-08T10:00:00.000Z"}}"#,
-            index + 1
-        )
-    };
-    let many: Vec<_> = (0..600).map(team).collect();
-    let many = format!(r#"{{"follows":[{}]}}"#, many.join(","));
-    let long = format!(
-        r#"{{"follows":[{}{}]}}"#,
-        team(0),
-        " ".repeat(2 * 1024 * 1024)
+fn an_answer_too_long_to_read_says_the_same() {
+    let padding = " ".repeat(2 * 1024 * 1024);
+    let long = format!(r#"{{"follows":[{}{padding}]}}"#, listed_team(0));
+    let (rt, _fake, _dir) = after_a_round(("200 OK", &long));
+    assert_eq!(
+        line(&rt.state),
+        "Nothing followed yet. This device couldn’t take in all Follows from your Hub."
     );
-    for (answer, followed) in [
-        (many, "500 teams followed."),
-        (long, "Nothing followed yet."),
-    ] {
-        let (rt, _fake, _dir) = after_a_round(("200 OK", &answer));
-        let says = line(&rt.state);
-        assert_eq!(
-            says,
-            format!("{followed} This device couldn’t take in all Follows from your Hub.")
-        );
-    }
 }
 
 /// What a newer app or a damaged row put on the Hub is counted, never named.
@@ -268,6 +271,39 @@ fn every_line_fits_its_room_on_every_width() {
                 drawn <= room + 0.5,
                 "{size:?}: {drawn} in {room} for {text}"
             );
+        }
+    }
+}
+
+/// The viewer reads it before the first Save, and before one that replaces the
+/// Hub. Focus on the button brings both into view.
+#[test]
+fn the_hub_form_says_that_saving_syncs_follows() {
+    for (form, size) in WIDTHS {
+        for saved in [None, Some(SAVED)] {
+            let (mut rt, _dir) = sheet(form, size, saved);
+            if saved.is_none() {
+                down_to(&mut rt, HubSetUp);
+                assert!(!says(&rt, SAVE_SYNCS), "it belongs to the form");
+                key(&mut rt, Key::Enter);
+            }
+            // From above and from below.
+            down_to(&mut rt, HubSave);
+            in_view(&mut rt, "reveal-HubSave");
+            down_to(&mut rt, Save);
+            while focus(&rt) != HubSave {
+                key(&mut rt, Key::Up);
+            }
+            let [_, top, _, height] = in_view(&mut rt, "reveal-HubSave");
+            let [_, button, _, pressed] = in_view(&mut rt, "sources-HubSave");
+            let elements = rt.elements();
+            let line = elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some(SAVE_SYNCS));
+            let [_, y, _, h] = line.expect("the line is drawn").rect;
+            assert!(y >= top - 0.5 && y + h <= button + 0.5, "{size:?}");
+            assert!(button + pressed <= top + height + 0.5, "{size:?}");
+            assert!(!SAVE_SYNCS.to_lowercase().contains("watch"));
         }
     }
 }

@@ -22,6 +22,9 @@ const REMOVED_NOTHING: &str = "Another Hub was saved meanwhile. Nothing was remo
 const SAVE_FAILED: &str = "Couldn’t save the Hub settings.";
 const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
 const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
+/// Over Save and test: what saving starts by itself. Sharing Watch History is
+/// its own choice, further up.
+pub(crate) const SAVE_SYNCS: &str = "Once saved, your Follows are kept in step with this Hub.";
 pub(super) const SHARE_OFF: &str = "Sends this device’s viewings to the Hub, including those already \
      recorded, and receives your other devices’. No viewing is sent or received while this is off.";
 pub(super) const SHARE_ON: &str = "Turning this off stops sending and forgets viewings received here; \

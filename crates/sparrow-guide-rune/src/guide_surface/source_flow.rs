@@ -145,11 +145,14 @@ impl Sheet {
     }
 
     /// The element to scroll to for `focus`. A control comes with the line
-    /// under it, and a Hub field with the one that says why its Save failed.
+    /// that says what it does, and a Hub field with the one that says why its Save failed.
     pub(super) fn reveal(&self, focus: SourceFocus, hub: &HubState) -> String {
         match focus {
             SourceFocus::DiagnosticText => "diagnostics-body".into(),
-            SourceFocus::ClearHistory | SourceFocus::SeeFollows | SourceFocus::HubShare => {
+            SourceFocus::ClearHistory
+            | SourceFocus::SeeFollows
+            | SourceFocus::HubShare
+            | SourceFocus::HubSave => {
                 format!("reveal-{focus:?}")
             }
             SourceFocus::HubAddress | SourceFocus::HubToken if self.hub.failure.is_some() => {
