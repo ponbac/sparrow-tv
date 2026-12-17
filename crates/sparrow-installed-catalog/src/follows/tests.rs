@@ -429,3 +429,362 @@ fn every_kept_spelling_still_loads() {
          file version or a migration with the change."
     );
 }
+
+// The writes the Hub client asks for.
+
+fn phrase(text: &str) -> FollowTarget {
+    FollowTarget::Phrase(value(text))
+}
+
+/// The item the Hub would list for `follow`.
+fn item(follow: &Follow) -> HubFollow {
+    let (kind, text) = match follow.target() {
+        FollowTarget::Team(text) => ("team", text),
+        FollowTarget::Phrase(text) => ("phrase", text),
+        _ => panic!("only teams and titles"),
+    };
+    let state = match follow.state() {
+        FollowState::Active => "active",
+        FollowState::Removed => "removed",
+    };
+    HubFollow::read(
+        &serde_json::json!({
+            "kind": kind,
+            "value": text.as_str(),
+            "state": state,
+            "revision": follow.revision().get(),
+            "updatedAt": follow.updated_at().as_str(),
+        })
+        .to_string(),
+    )
+}
+
+fn hub_records() -> Follows {
+    Follows::new(vec![
+        Follow::never_offered(team("Alpha FC"), stamp()),
+        record(team("Beta FC"), FollowState::Removed, 3, HubMark::Pending),
+        record(phrase("Orbit Cup"), FollowState::Active, 2, HubMark::Held),
+        record(
+            FollowTarget::Sport(SportId::new("orbit_ball").unwrap()),
+            FollowState::Active,
+            1,
+            HubMark::Pending,
+        ),
+    ])
+    .unwrap()
+}
+
+/// A store loaded from `follows`, its load already confirmed durable.
+fn seeded(root: &Path, follows: &Follows) -> FollowsStore {
+    seed(root, &encode(follows).unwrap());
+    let store = loaded(root);
+    assert_eq!(store.confirm(root, |_| Ok(())), Durability::Durable);
+    store
+}
+
+fn durable(prepared: Result<PreparedFollows, FollowsError>) -> FollowsToSend {
+    match prepared {
+        Ok(PreparedFollows::Durable(send)) => send,
+        other => panic!("not durable: {other:?}"),
+    }
+}
+
+fn acknowledged(
+    write: Result<AcknowledgedFollows, FollowsError>,
+) -> (Result<HubAcknowledged, ReplyMismatch>, Durability) {
+    match write {
+        Ok(AcknowledgedFollows::Done { reply, durability }) => (reply, durability),
+        other => panic!("not done: {other:?}"),
+    }
+}
+
+fn applied(changed: bool) -> Result<HubAcknowledged, ReplyMismatch> {
+    Ok(HubAcknowledged {
+        changed,
+        unrepresentable: 0,
+    })
+}
+
+fn still() -> bool {
+    true
+}
+
+/// The records `prepare` says to post, as the Hub would store them.
+fn echo(send: &FollowsToSend) -> Vec<HubFollow> {
+    send.records().iter().map(item).collect()
+}
+
+#[test]
+fn prepare_writes_the_merge_and_returns_what_to_send_as_written() {
+    let root = TempDir::new().unwrap();
+    let store = seeded(root.path(), &hub_records());
+    let cup = record(phrase("Orbit Cup"), FollowState::Active, 2, HubMark::Held);
+    let gamma = record(team("Gamma FC"), FollowState::Active, 4, HubMark::Held);
+    let send = durable(store.prepare(root.path(), &[item(&cup), item(&gamma)], still));
+    let on_disk = ready(&loaded(root.path()));
+    assert_eq!(on_disk, ready(&store));
+    // Alpha FC offered at revision 1, Beta FC's removal: each exactly as
+    // written.
+    assert_eq!(send.records().len(), 2);
+    for sent in send.records() {
+        assert!(on_disk.records().contains(sent), "{sent:?}");
+        assert_eq!(sent.offer().unwrap().mark, HubMark::Pending);
+    }
+    assert_eq!(send.counts(), HubCounts::default());
+    assert!(on_disk.is_active(&team("Gamma FC")));
+}
+
+#[test]
+fn acknowledge_writes_what_the_hub_stored() {
+    let root = TempDir::new().unwrap();
+    let store = seeded(root.path(), &hub_records());
+    let send = durable(store.prepare(root.path(), &[], still));
+    let stored = echo(&send);
+    let sent = send.records();
+    assert_eq!(
+        acknowledged(store.acknowledge(root.path(), sent, &stored, still)),
+        (applied(true), Durability::Durable)
+    );
+    let on_disk = ready(&loaded(root.path()));
+    assert_eq!(on_disk, ready(&store));
+    for record in on_disk.records() {
+        let mark = record.offer().map(|offer| offer.mark);
+        // The Sport is left as it was; every team and title is held.
+        let expected = match record.target() {
+            FollowTarget::Sport(_) => HubMark::Pending,
+            _ => HubMark::Held,
+        };
+        assert_eq!(mark, Some(expected), "{record:?}");
+    }
+    // A reply that does not answer what was sent changes nothing.
+    let before = fs::read(root.path().join(FOLLOWS_FILE)).unwrap();
+    let published = ready(&store);
+    let (reply, _) = acknowledged(store.acknowledge(root.path(), sent, &stored[..1], still));
+    assert_eq!(reply, Err(ReplyMismatch));
+    assert_eq!(fs::read(root.path().join(FOLLOWS_FILE)).unwrap(), before);
+    assert!(Arc::ptr_eq(&ready(&store), &published));
+}
+
+#[test]
+fn a_write_withdrawn_by_its_check_writes_and_publishes_nothing() {
+    use std::sync::atomic::AtomicUsize;
+    let root = TempDir::new().unwrap();
+    let store = seeded(root.path(), &hub_records());
+    let before = fs::read(root.path().join(FOLLOWS_FILE)).unwrap();
+    let mut changes = store.subscribe();
+    changes.borrow_and_update();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let withdrawn = || {
+        let asked = Arc::clone(&asked);
+        move || {
+            asked.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    };
+    let gamma = record(team("Gamma FC"), FollowState::Active, 4, HubMark::Held);
+    assert!(matches!(
+        store.prepare(root.path(), &[item(&gamma)], withdrawn()),
+        Ok(PreparedFollows::Withdrawn)
+    ));
+    let sent = vec![record(
+        team("Beta FC"),
+        FollowState::Removed,
+        3,
+        HubMark::Pending,
+    )];
+    assert_eq!(
+        store.acknowledge(root.path(), &sent, &[item(&sent[0])], withdrawn()),
+        Ok(AcknowledgedFollows::Withdrawn)
+    );
+    assert_eq!(asked.load(Ordering::Relaxed), 2, "asked once per write");
+    assert!(!changes.has_changed().unwrap(), "nothing published");
+    assert_eq!(fs::read(root.path().join(FOLLOWS_FILE)).unwrap(), before);
+}
+
+#[test]
+fn a_merge_that_changes_nothing_writes_nothing() {
+    let root = TempDir::new().unwrap();
+    let held = Follows::new(vec![record(
+        phrase("Orbit Cup"),
+        FollowState::Active,
+        2,
+        HubMark::Held,
+    )])
+    .unwrap();
+    let store = seeded(root.path(), &held);
+    let published = ready(&store);
+    let mut changes = store.subscribe();
+    changes.borrow_and_update();
+    // Any write would fail: the pending file's place is taken.
+    fs::create_dir(root.path().join(PENDING_FILE)).unwrap();
+    let send = durable(store.prepare(root.path(), &[item(&held.records()[0])], still));
+    assert!(send.records().is_empty());
+    assert!(!changes.has_changed().unwrap());
+    assert!(Arc::ptr_eq(&ready(&store), &published));
+}
+
+thread_local! {
+    static SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn counted(_: &std::fs::File) -> Result<(), ConfigurationStoreError> {
+    SYNCS.set(SYNCS.get() + 1);
+    Ok(())
+}
+
+fn failing(_: &std::fs::File) -> Result<(), ConfigurationStoreError> {
+    SYNCS.set(SYNCS.get() + 1);
+    Err(ConfigurationStoreError::Capacity)
+}
+
+fn syncs() -> usize {
+    SYNCS.get()
+}
+
+#[test]
+fn a_loaded_file_is_uncertain_until_its_directory_is_synced() {
+    let root = TempDir::new().unwrap();
+    let held = Follows::new(vec![record(
+        phrase("Orbit Cup"),
+        FollowState::Active,
+        2,
+        HubMark::Held,
+    )])
+    .unwrap();
+    seed(root.path(), &encode(&held).unwrap());
+    let store = loaded(root.path());
+    let list = [item(&held.records()[0])];
+    // A merge that changes nothing still syncs, once.
+    assert!(matches!(
+        store.prepare_with_directory_sync(root.path(), &list, still, failing),
+        Ok(PreparedFollows::Uncertain(_))
+    ));
+    assert_eq!(syncs(), 1);
+    durable(store.prepare_with_directory_sync(root.path(), &list, still, counted));
+    assert_eq!(syncs(), 2);
+    durable(store.prepare_with_directory_sync(root.path(), &list, still, counted));
+    assert_eq!(syncs(), 2, "known durable: no sync");
+}
+
+/// While the Follows on disk are not known durable, `prepare` gives no
+/// records to post at all, only its counts; the next one that syncs does.
+#[test]
+fn a_write_whose_sync_failed_gives_nothing_to_post_until_a_later_sync() {
+    let root = TempDir::new().unwrap();
+    let store = seeded(root.path(), &hub_records());
+    let list = [HubFollow::read(r#"{"kind":"sport","value":"football"}"#)];
+    let counts = match store.prepare_with_directory_sync(root.path(), &list, still, failing) {
+        Ok(PreparedFollows::Uncertain(counts)) => counts,
+        other => panic!("not uncertain: {other:?}"),
+    };
+    assert_eq!(counts.other, 1);
+    // Published and in place all the same.
+    assert_eq!(ready(&loaded(root.path())), ready(&store));
+    // A refused reply writes nothing, but the store syncs before it says
+    // whether the file is durable.
+    let pending: Vec<Follow> = (ready(&store).records().iter())
+        .filter(|record| record.offer().map(|offer| offer.mark) == Some(HubMark::Pending))
+        .filter(|record| !matches!(record.target(), FollowTarget::Sport(_)))
+        .cloned()
+        .collect();
+    let after = syncs();
+    assert_eq!(
+        acknowledged(store.acknowledge_with_directory_sync(
+            root.path(),
+            &pending,
+            &[],
+            still,
+            failing,
+        )),
+        (Err(ReplyMismatch), Durability::Uncertain)
+    );
+    assert_eq!(syncs(), after + 1);
+    let send = durable(store.prepare_with_directory_sync(root.path(), &list, still, counted));
+    assert_eq!(send.records(), pending);
+    assert_eq!(syncs(), after + 2);
+}
+
+#[test]
+fn an_edit_that_changes_nothing_while_uncertain_syncs_and_says_what_that_gave() {
+    let root = TempDir::new().unwrap();
+    seed(root.path(), &encode(&hub_records()).unwrap());
+    let store = loaded(root.path());
+    let unchanged = |sync| {
+        store.set_with_directory_sync(
+            root.path(),
+            &team("Alpha FC"),
+            FollowState::Active,
+            now(),
+            sync,
+        )
+    };
+    assert_eq!(unchanged(failing), Ok(Durability::Uncertain));
+    assert_eq!(syncs(), 1);
+    assert_eq!(unchanged(counted), Ok(Durability::Durable));
+    assert_eq!(syncs(), 2);
+    assert_eq!(unchanged(counted), Ok(Durability::Durable));
+    assert_eq!(syncs(), 2);
+}
+
+#[test]
+fn a_hub_write_that_fails_changes_nothing() {
+    let root = TempDir::new().unwrap();
+    let store = seeded(root.path(), &hub_records());
+    let before = fs::read(root.path().join(FOLLOWS_FILE)).unwrap();
+    let published = ready(&store);
+    fs::create_dir(root.path().join(PENDING_FILE)).unwrap();
+    assert_eq!(
+        store.prepare(root.path(), &[], still).map(|_| ()),
+        Err(FollowsError::Unavailable)
+    );
+    assert!(Arc::ptr_eq(&ready(&store), &published));
+    assert_eq!(fs::read(root.path().join(FOLLOWS_FILE)).unwrap(), before);
+    let sent = vec![record(
+        team("Beta FC"),
+        FollowState::Removed,
+        3,
+        HubMark::Pending,
+    )];
+    assert_eq!(
+        store
+            .acknowledge(root.path(), &sent, &[item(&sent[0])], still)
+            .map(|_| ()),
+        Err(FollowsError::Unavailable)
+    );
+    assert!(Arc::ptr_eq(&ready(&store), &published));
+    assert_eq!(fs::read(root.path().join(FOLLOWS_FILE)).unwrap(), before);
+}
+
+#[test]
+fn hub_writes_need_follows_on() {
+    let root = TempDir::new().unwrap();
+    seed(root.path(), b"not JSON");
+    let store = loaded(root.path());
+    assert_eq!(
+        store.prepare(root.path(), &[], still).map(|_| ()),
+        Err(FollowsError::Off)
+    );
+    assert_eq!(
+        fs::read(root.path().join(FOLLOWS_FILE)).unwrap(),
+        b"not JSON"
+    );
+}
+
+/// What both writes leave on disk is read back whole by the strict read,
+/// with the kept spellings among it.
+#[test]
+fn a_file_written_by_both_hub_writes_reads_back() {
+    let root = TempDir::new().unwrap();
+    seed(root.path(), KEPT);
+    let store = loaded(root.path());
+    let kept = ready(&store);
+    let pulled = record(phrase("Orbit Play"), FollowState::Active, 7, HubMark::Held);
+    let send = durable(store.prepare(root.path(), &[item(&pulled)], still));
+    assert!(!send.records().is_empty());
+    let (reply, _) =
+        acknowledged(store.acknowledge(root.path(), send.records(), &echo(&send), still));
+    assert_eq!(reply, applied(true));
+    let reread = loaded(root.path());
+    assert_eq!(ready(&reread), ready(&store));
+    assert_eq!(ready(&reread).records().len(), kept.records().len() + 1);
+}

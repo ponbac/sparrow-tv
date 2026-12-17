@@ -1,0 +1,141 @@
+{
+  "identity": [
+    { "why": "accents and case", "a": "Ålpha FC", "b": "alpha fc", "same": true },
+    { "why": "full-width forms", "a": "Ａｌｐｈａ ＦＣ", "b": "Alpha FC", "same": true },
+    { "why": "punctuation runs are one space", "a": "Alpha--FC / Beta", "b": "alpha fc beta", "same": true },
+    { "why": "a word-final capital sigma lowercases to the final form", "a": "ΟΡΒΙΤΣ", "b": "ορβιτς", "same": true },
+    { "why": "the final form is not the medial one", "a": "ΟΡΒΙΤΣ", "b": "ορβιτσ", "same": false },
+    { "why": "a dotted capital I loses its dot", "a": "İnci FC", "b": "inci fc", "same": true },
+    { "why": "a squared letter decomposes to its letter", "a": "🄰lpha", "b": "alpha", "same": true },
+    { "why": "a negative squared letter is a separator", "a": "a🅰b", "b": "a b", "same": true },
+    { "why": "a circled letter decomposes to its letter", "a": "Ⓐlpha", "b": "alpha", "same": true },
+    { "why": "symbols only are compared as they are, lowercased", "a": "--", "b": "- -", "same": false },
+    { "why": "two different negative squared letters alone", "a": "🅰", "b": "🅱", "same": false },
+    { "why": "a soft hyphen inside a word splits it", "a": "Al­pha FC", "b": "Al pha FC", "same": true },
+    { "why": "a soft hyphen is not nothing", "a": "Al­pha FC", "b": "Alpha FC", "same": false },
+    { "why": "a no-break space is a space", "a": "Alpha FC", "b": "Alpha FC", "same": true },
+    { "why": "another word is another Follow", "a": "Orbit Cup", "b": "Orbit Cup 2", "same": false }
+  ],
+  "merge": [
+    {
+      "why": "a higher revision held beats a fast clock",
+      "held": { "kind": "phrase", "value": "Orbit Cup", "state": "removed", "revision": 2, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "phrase", "value": "Orbit Cup", "state": "active", "revision": 1, "updatedAt": "2030-01-01T00:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "a higher revision offered wins",
+      "held": { "kind": "phrase", "value": "Orbit Cup", "state": "removed", "revision": 2, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "phrase", "value": "Orbit Cup", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "equal revision and state: the later stamp offered wins",
+      "held": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 5, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 5, "updatedAt": "2026-12-02T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "equal revision and state: the later stamp held stays",
+      "held": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 5, "updatedAt": "2026-12-02T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 5, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "equal revision, state and stamp: the greater value offered wins",
+      "held": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 5, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "alpha fc", "state": "active", "revision": 5, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "equal revision, state and stamp: the greater value held stays",
+      "held": { "kind": "team", "value": "alpha fc", "state": "active", "revision": 5, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 5, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "removed offered wins an equal revision",
+      "held": { "kind": "team", "value": "Beta FC", "state": "active", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "beta fc", "state": "removed", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "removed held wins an equal revision against a later active stamp",
+      "held": { "kind": "team", "value": "Beta FC", "state": "removed", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Beta FC", "state": "active", "revision": 4, "updatedAt": "2026-12-03T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "an equal version changes nothing",
+      "held": { "kind": "phrase", "value": "Orbit Play", "state": "active", "revision": 2, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "phrase", "value": "Orbit Play", "state": "active", "revision": 2, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "a later stamp offered wins over a greater value held",
+      "held": { "kind": "team", "value": "alpha fc", "state": "active", "revision": 6, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 6, "updatedAt": "2026-12-02T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "a later stamp held stays against a greater value offered",
+      "held": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 6, "updatedAt": "2026-12-02T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "alpha fc", "state": "active", "revision": 6, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "two removals at one revision: the later stamp offered wins",
+      "held": { "kind": "phrase", "value": "Orbit Cup", "state": "removed", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "phrase", "value": "Orbit Cup", "state": "removed", "revision": 4, "updatedAt": "2026-12-03T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "two removals at one revision: the later stamp held stays",
+      "held": { "kind": "phrase", "value": "Orbit Cup", "state": "removed", "revision": 4, "updatedAt": "2026-12-03T10:00:00.000Z" },
+      "offered": { "kind": "phrase", "value": "Orbit Cup", "state": "removed", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "two removals at one revision and stamp: the greater value offered wins",
+      "held": { "kind": "phrase", "value": "Orbit Cup", "state": "removed", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "phrase", "value": "orbit cup", "state": "removed", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "two removals at one revision and stamp: the greater value held stays",
+      "held": { "kind": "phrase", "value": "orbit cup", "state": "removed", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "phrase", "value": "Orbit Cup", "state": "removed", "revision": 4, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "a value that extends the other is the greater",
+      "held": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Alpha FC!", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "a value that the other extends is the lesser",
+      "held": { "kind": "team", "value": "Alpha FC!", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "values that differ only past the first byte",
+      "held": { "kind": "team", "value": "Alpha FC", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Alpha Fc", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "offered"
+    },
+    {
+      "why": "non-ASCII values compare by their UTF-8 bytes",
+      "held": { "kind": "team", "value": "Ålpha FC", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Älpha FC", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "held"
+    },
+    {
+      "why": "UTF-8 byte order, not UTF-16 order: a supplementary letter is greater than a full-width one",
+      "held": { "kind": "team", "value": "Alpha Ａ", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "offered": { "kind": "team", "value": "Alpha 𝐀", "state": "active", "revision": 3, "updatedAt": "2026-12-01T10:00:00.000Z" },
+      "winner": "offered"
+    }
+  ]
+}

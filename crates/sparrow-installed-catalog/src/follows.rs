@@ -7,21 +7,28 @@
 //! Watch History drops a record it cannot read, because a Follow dropped
 //! here would be a choice the owner made, lost without a word.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sparrow_core::{
     Follow, FollowEditError, FollowGroup, FollowStamp, FollowState, FollowTarget, FollowText,
-    Follows, HubMark, Offer, Revision, SportId,
+    Follows, HubAcknowledged, HubCounts, HubFollow, HubMark, Offer, ReplyMismatch, Revision,
+    SportId,
 };
 use tokio::sync::{Mutex, watch};
 
 use crate::{
     config_store::{
         ConfigurationStoreError, activate_private_file, ensure_private_directory,
-        read_private_file, sync_private_directory,
+        open_private_directory, read_private_file, sync_private_directory,
     },
     hub_settings::{Durability, SyncDirectory},
 };
@@ -100,10 +107,66 @@ impl From<FollowEditError> for FollowsError {
     }
 }
 
+/// What merging the Hub's list did. The records to post exist only when
+/// the Follows they were taken from are known to survive a crash: posting
+/// one that a crash could undo would let an unfollow made after the crash
+/// find the record never offered and delete it outright, while the Hub
+/// still holds it.
+#[derive(Clone, Debug)]
+pub enum PreparedFollows {
+    /// The caller's check said the request no longer holds its place, so
+    /// nothing was written or published.
+    Withdrawn,
+    /// Merged and published, but not known to survive a crash: nothing may
+    /// be posted from it. The next `prepare` syncs again.
+    Uncertain(HubCounts),
+    Durable(FollowsToSend),
+}
+
+/// What to post after a durable `prepare`, exactly as written, and what
+/// that merge did not take in. Only the store makes one. `Debug` shows
+/// kinds and counts, never text.
+#[derive(Clone, Debug)]
+pub struct FollowsToSend {
+    records: Vec<Follow>,
+    counts: HubCounts,
+}
+
+impl FollowsToSend {
+    pub fn records(&self) -> &[Follow] {
+        &self.records
+    }
+
+    pub const fn counts(&self) -> HubCounts {
+        self.counts
+    }
+}
+
+/// What taking in a POST's reply did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AcknowledgedFollows {
+    /// The caller's check said the request no longer holds its place, so
+    /// nothing was written or published.
+    Withdrawn,
+    Done {
+        /// A refused reply changed nothing.
+        reply: Result<HubAcknowledged, ReplyMismatch>,
+        /// Whether the Follows now on disk, written or not, are known to
+        /// survive a crash.
+        durability: Durability,
+    },
+}
+
 pub(crate) struct FollowsStore {
     state: watch::Sender<FollowsState>,
     /// Serializes the load and the edits; each runs on the blocking pool.
     pub(crate) mutation: Arc<Mutex<()>>,
+    /// Whether the file on disk may not survive a crash: from the load,
+    /// since an earlier run may have stopped between replacing the file
+    /// and syncing its directory, until a directory sync succeeds in this
+    /// run, and again after any write whose sync failed. Changed only
+    /// under `mutation`.
+    uncertain: AtomicBool,
 }
 
 impl FollowsStore {
@@ -111,6 +174,7 @@ impl FollowsStore {
         Self {
             state: watch::channel(FollowsState::Loading).0,
             mutation: Arc::new(Mutex::new(())),
+            uncertain: AtomicBool::new(true),
         }
     }
 
@@ -142,7 +206,8 @@ impl FollowsStore {
     /// Makes the Follow with `target`'s identity `want`, as of `now`, and
     /// replaces the file. On `Err` the file and the published Follows are
     /// as they were. On `Ok` the new Follows are in place and published,
-    /// durably or not; an edit that changes nothing writes nothing.
+    /// durably or not; an edit that changes nothing writes nothing, and
+    /// says whether the file as it stands is durable.
     pub(crate) fn set(
         &self,
         root: &Path,
@@ -166,14 +231,141 @@ impl FollowsStore {
         };
         let mut follows = Follows::clone(&current);
         if !follows.set(target, want, now)? {
-            return Ok(Durability::Durable);
+            return Ok(self.confirm(root, sync));
         }
+        self.write(root, follows, sync)
+    }
+
+    /// Merges the Hub's list into the Follows as they are now, and writes
+    /// them when that changed them. Before anything is written it asks
+    /// `still` once, under the lock; false withdraws the write. A write
+    /// admitted by `still` finishes, even if the caller's place is lost
+    /// meanwhile: the caller checks again before it sends or publishes
+    /// anything.
+    pub(crate) fn prepare(
+        &self,
+        root: &Path,
+        list: &[HubFollow],
+        still: impl FnOnce() -> bool,
+    ) -> Result<PreparedFollows, FollowsError> {
+        self.prepare_with_directory_sync(root, list, still, sync_private_directory)
+    }
+
+    fn prepare_with_directory_sync(
+        &self,
+        root: &Path,
+        list: &[HubFollow],
+        still: impl FnOnce() -> bool,
+        sync: SyncDirectory,
+    ) -> Result<PreparedFollows, FollowsError> {
+        let done = self.for_hub(root, still, sync, |follows| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the store's own merge, under its lock and with its durability check"
+            )]
+            let merge = follows.merge_hub(list);
+            (merge.changed, merge)
+        })?;
+        Ok(match done {
+            None => PreparedFollows::Withdrawn,
+            Some((merge, Durability::Uncertain)) => PreparedFollows::Uncertain(merge.counts),
+            Some((merge, Durability::Durable)) => PreparedFollows::Durable(FollowsToSend {
+                records: merge.send,
+                counts: merge.counts,
+            }),
+        })
+    }
+
+    /// Takes in the Hub's reply to a POST of `sent`, against the Follows as
+    /// they are now, and writes them when that changed them. `still` is
+    /// asked as for [`Self::prepare`].
+    pub(crate) fn acknowledge(
+        &self,
+        root: &Path,
+        sent: &[Follow],
+        stored: &[HubFollow],
+        still: impl FnOnce() -> bool,
+    ) -> Result<AcknowledgedFollows, FollowsError> {
+        self.acknowledge_with_directory_sync(root, sent, stored, still, sync_private_directory)
+    }
+
+    fn acknowledge_with_directory_sync(
+        &self,
+        root: &Path,
+        sent: &[Follow],
+        stored: &[HubFollow],
+        still: impl FnOnce() -> bool,
+        sync: SyncDirectory,
+    ) -> Result<AcknowledgedFollows, FollowsError> {
+        let done = self.for_hub(root, still, sync, |follows| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the store's own reply, under its lock and with its durability check"
+            )]
+            let reply = follows.acknowledge(sent, stored);
+            (reply.is_ok_and(|reply| reply.changed), reply)
+        })?;
+        Ok(match done {
+            None => AcknowledgedFollows::Withdrawn,
+            Some((reply, durability)) => AcknowledgedFollows::Done { reply, durability },
+        })
+    }
+
+    /// Runs `apply` on the Follows as they are now, writing them when it
+    /// says they changed; `None` when `still` withdrew it.
+    fn for_hub<T>(
+        &self,
+        root: &Path,
+        still: impl FnOnce() -> bool,
+        sync: SyncDirectory,
+        apply: impl FnOnce(&mut Follows) -> (bool, T),
+    ) -> Result<Option<(T, Durability)>, FollowsError> {
+        if !still() {
+            return Ok(None);
+        }
+        let FollowsState::Ready(current) = self.state() else {
+            return Err(FollowsError::Off);
+        };
+        let mut follows = Follows::clone(&current);
+        let (changed, outcome) = apply(&mut follows);
+        let durability = if changed {
+            self.write(root, follows, sync)?
+        } else {
+            self.confirm(root, sync)
+        };
+        Ok(Some((outcome, durability)))
+    }
+
+    /// Replaces the file with `follows` and publishes them. On `Err` the
+    /// file and the published Follows are as they were.
+    fn write(
+        &self,
+        root: &Path,
+        follows: Follows,
+        sync: SyncDirectory,
+    ) -> Result<Durability, FollowsError> {
         let bytes = encode(&follows)?;
         let directory = activate_private_file(root, FOLLOWS_FILE, PENDING_FILE, &bytes)?;
         // The new file is in place even if its durability is uncertain.
         self.state
             .send_replace(FollowsState::Ready(Arc::new(follows)));
-        Ok(Durability::of(sync(&directory)))
+        Ok(self.synced(sync(&directory)))
+    }
+
+    /// Whether the file as it stands is durable, syncing its directory
+    /// first when that is not known.
+    fn confirm(&self, root: &Path, sync: SyncDirectory) -> Durability {
+        if !self.uncertain.load(Ordering::Relaxed) {
+            return Durability::Durable;
+        }
+        self.synced(open_private_directory(root).and_then(|directory| sync(&directory)))
+    }
+
+    fn synced(&self, synced: Result<(), ConfigurationStoreError>) -> Durability {
+        let durability = Durability::of(synced);
+        self.uncertain
+            .store(durability == Durability::Uncertain, Ordering::Relaxed);
+        durability
     }
 }
 

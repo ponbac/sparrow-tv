@@ -124,7 +124,7 @@ impl ReceivedViewing {
         let started_at = hub_instant(&wire.started_at)?;
         let ended_at = hub_instant(&wire.ended_at)?;
         let span = ended_at.timestamp_millis() - started_at.timestamp_millis();
-        let watched = whole_seconds(&wire.watched_seconds)?;
+        let watched = whole_number(&wire.watched_seconds)?;
         // The span rounded up, as the Hub checks it.
         let fits = u64::try_from(span).ok()?.div_ceil(1_000);
         if !lowercase_uuid(&id) || watched > fits {
@@ -239,7 +239,7 @@ fn device_id(text: &str) -> bool {
 
 /// A whole number from 0 to `Number.MAX_SAFE_INTEGER`, as the Hub's
 /// `z.number().int()` takes it, `60.0` included.
-fn whole_seconds(number: &Number) -> Option<u64> {
+pub(super) fn whole_number(number: &Number) -> Option<u64> {
     let whole = match number.as_u64() {
         Some(whole) => whole,
         None => {
