@@ -1358,6 +1358,50 @@ fn a_failure_is_not_shown_under_a_hub_saved_since() {
     }
 }
 
+/// The sheet has one line for what its actions say. An answer about the Hub with
+/// no words for that line leaves what another action said since the press.
+#[test]
+fn a_hub_answer_leaves_what_another_action_said() {
+    const KEPT: Option<&str> = Some("Couldn’t clear watch history.");
+    for (presses, refusal) in [
+        (&[HubSave][..], Some("The Hub refused this token.")),
+        (&[HubRemove, HubRemove], None),
+    ] {
+        let saved = Fake::start(REFUSED);
+        let (mut rt, _dir) = desktop(Some(&saved.address));
+        rt.update(|s, tx| {
+            for control in [ClearHistory, ClearHistory].iter().chain(presses) {
+                s.source_action(*control, false, tx);
+            }
+        });
+        // Both storage steps fail, and the Hub's answer comes last.
+        let (mut cleared, mut answered) = (None, None);
+        while cleared.is_none() || answered.is_none() {
+            match rt.state.inbox.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Message::Source(id, SourceResult::HistoryCleared(_)) => {
+                    cleared = Some(Message::Source(id, SourceResult::HistoryCleared(false)));
+                }
+                Message::Source(id, SourceResult::HubRemoved(press, _)) => {
+                    let failed = SourceResult::HubRemoved(press, Err(None));
+                    answered = Some(Message::Source(id, failed));
+                }
+                msg @ Message::Source(_, SourceResult::HubSaved(..)) => answered = Some(msg),
+                _ => {}
+            }
+        }
+        rt.state.sender.send(cleared.unwrap());
+        rt.frame(0.);
+        assert_eq!(feedback(&rt.state), KEPT);
+        if refusal.is_none() {
+            // A failed removal says nothing under another Hub saved since.
+            save_elsewhere(&rt, &Fake::start(ACCEPTED).address);
+        }
+        rt.state.sender.send(answered.unwrap());
+        rt.frame(0.);
+        assert_eq!((feedback(&rt.state), failure(&rt.state)), (KEPT, refusal));
+    }
+}
+
 /// Remove is confirmed for the Hub the sheet shows, not for one saved since.
 #[test]
 fn a_remove_of_a_hub_replaced_meanwhile_says_nothing_was_removed() {

@@ -417,7 +417,6 @@ impl Guide {
                     };
                 }
                 sheet.hub.failure = Some(failure);
-                sheet.feedback = None;
                 if let Some(field) = field {
                     self.point_at(field);
                 }
@@ -461,7 +460,7 @@ impl Guide {
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };
-        sheet.feedback = match removed {
+        let says = match removed {
             Ok(Durability::Durable) => Some("Hub removed."),
             Ok(Durability::Uncertain) => Some("Hub removed, but it may come back after a restart."),
             Err(Some(HubRemoveError::Changed)) => Some(REMOVED_NOTHING),
@@ -469,6 +468,10 @@ impl Guide {
                 no_other.then_some("Couldn’t remove the Hub.")
             }
         };
+        // The press cleared the line, so what it says now came since.
+        if says.is_some() {
+            sheet.feedback = says;
+        }
         if removed.is_ok() {
             // What was typed belonged to the Hub just removed.
             sheet.hub = HubForm::default();
