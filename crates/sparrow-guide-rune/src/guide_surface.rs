@@ -673,7 +673,12 @@ impl Guide {
                 let before = self.home.revision();
                 let sheet_changed = self.take_hub_state();
                 self.reconcile_hub_focus();
-                return sheet_changed || self.home.revision() != before;
+                let home_changed = self.home.revision() != before;
+                if home_changed {
+                    // Agent Control counts the labels Home just lost.
+                    self.publish_focus();
+                }
+                return sheet_changed || home_changed;
             }
             Message::Redraw => return true,
             Message::Scrolled(armed) => {

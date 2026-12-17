@@ -160,6 +160,11 @@ impl Home {
     }
 }
 
+/// How many labels Agent Control is told of.
+fn reported(s: &Guide) -> u16 {
+    s.catalog.guide_diagnostics().0.home.sports
+}
+
 /// The Sport of each Event card, in drawing order.
 fn sports(s: &Guide) -> Vec<Option<Sport>> {
     (s.home.rows().iter())
@@ -292,6 +297,7 @@ fn a_refused_token_takes_the_labels_and_only_a_good_check_asks_again() {
     let mut home = desktop(Some(&fake));
     home.wait_out(5.);
     home.until_labelled(&[Some(Sport::Football), None]);
+    assert_eq!(reported(&home.rt.state), 1);
 
     fake.answer_questions(REFUSED);
     home.wait_out(30.);
@@ -300,6 +306,7 @@ fn a_refused_token_takes_the_labels_and_only_a_good_check_asks_again() {
     });
     assert_eq!(sports(&home.rt.state), [None, None]);
     assert!(!home.says("\u{a0}· likely football"));
+    assert_eq!(reported(&home.rt.state), 0, "told with the refusal");
     // A check that fails otherwise leaves the token refused.
     fake.answer_checks(("502 Bad Gateway", ""));
     home.rt.state.catalog.hub().unwrap().test();
