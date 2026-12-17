@@ -11,6 +11,9 @@ use sparrow_tv_guide::{
 
 impl Guide {
     pub(super) fn shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.clear_history_key(event) {
+            return true;
+        }
         let tv = self.form == sparrow_guide_session::FormFactor::Television;
         if tv {
             // A held Center can start in the Guide and end in a newly focused editor.

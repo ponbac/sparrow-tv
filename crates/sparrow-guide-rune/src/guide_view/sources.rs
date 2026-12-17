@@ -1,7 +1,7 @@
 use super::*;
 use crate::guide_surface::{
     DiagnosticCopy,
-    source_flow::{Sheet, SourceFocus},
+    source_flow::{ClearHistoryControl, Sheet, SourceFocus},
 };
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, Tx, el};
@@ -25,7 +25,9 @@ const CONTENT_Y: f32 = 116.;
 const BUTTON_HEIGHT: f32 = 48.;
 const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
-const UPDATE_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
+const HISTORY_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
+const HISTORY_ROW_Y: f32 = HISTORY_HEADING_Y + 38.;
+const UPDATE_HEADING_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + 18.;
 const UPDATE_ROW_Y: f32 = UPDATE_HEADING_Y + 38.;
 const UPDATE_DETAIL_Y: f32 = UPDATE_ROW_Y + BUTTON_HEIGHT + 6.;
 const UPDATE_DETAIL_HEIGHT: f32 = 46.;
@@ -74,6 +76,13 @@ impl SourcePositions {
             epg,
             save,
         }
+    }
+}
+impl Layout {
+    /// The top and bottom of the Watch history control in the sheet's contents, in
+    /// logical pixels.
+    pub(crate) fn clear_history_row(self) -> [f32; 2] {
+        [HISTORY_ROW_Y, HISTORY_ROW_Y + BUTTON_HEIGHT].map(|y| self.px(y))
     }
 }
 fn target(button: El, focus: SourceFocus) -> El {
@@ -189,6 +198,12 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
             }
             .into(),
         ))
+        .child(
+            l.rect(0., HISTORY_HEADING_Y, w, 34.)
+                .center_y()
+                .child(heading("Watch history")),
+        )
+        .child(clear_history(l, w, sheet, s.clear_history_control()))
         .child(app)
         .child(setting(
             Update,
@@ -263,6 +278,7 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
             stick_bottom: false,
         })
         .scroll_edge_fade(l.px(12.))
+        .on_scroll_offset(s.sheet_scrolled())
         .clip_soft(0.)
         .child(contents);
     let panel = l
@@ -272,6 +288,9 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
         .fill(Color::srgb(PANEL))
         .clip_soft(0.)
         .modal_tx(true, Guide::close_sources)
+        .on_backdrop_press(|s: &mut Guide| {
+            s.disarm_clear_history();
+        })
         .child(l.rect(PADDING, 30., width - 130., 48.).child(l.text(
             "Sources",
             SAIRA_TITLE,
@@ -304,6 +323,30 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
             )
             .child(panel),
     )
+}
+
+fn clear_history(l: Layout, w: f32, sheet: &Sheet, control: ClearHistoryControl) -> El {
+    let focus = SourceFocus::ClearHistory;
+    let label = match control {
+        ClearHistoryControl::Loading | ClearHistoryControl::Ready => {
+            "Clear watch history on this device"
+        }
+        ClearHistoryControl::Armed => "Press again to clear",
+        ClearHistoryControl::Off => "Watch history is off",
+    };
+    let armed = control == ClearHistoryControl::Armed;
+    let mut button = pill(l, sheet, focus, l.rect(0., HISTORY_ROW_Y, w, BUTTON_HEIGHT)).child(
+        l.text(label, SAIRA, 22., 30., 600.)
+            .color(ink(armed || sheet.focus == focus)),
+    );
+    if armed {
+        button = button.fill(Color::srgb(ERROR));
+    }
+    if control.enabled() {
+        target(button, focus)
+    } else {
+        button.opacity(0.55)
+    }
 }
 
 fn replacement(

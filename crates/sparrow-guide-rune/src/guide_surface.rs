@@ -16,6 +16,7 @@ use sparrow_guide_session::{
     channel_icons::AbortOnDrop,
 };
 use sparrow_guide_session::{control_name, step_name};
+use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
@@ -52,6 +53,7 @@ pub struct Guide {
     pub(crate) source: source_flow::SourceFlow,
     pub(crate) update: sparrow_guide_session::UpdateSnapshot,
     pub(crate) status: Option<Arc<CatalogStatus>>,
+    pub(crate) watch_history: WatchHistoryState,
     pub(crate) screen: GuideScreen,
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
@@ -127,6 +129,8 @@ pub(crate) enum Message {
     Description(u64, Option<String>),
     GroupSaved(u64, bool),
     Variants(Arc<VariantPreferences>),
+    WatchHistory(WatchHistoryState),
+    SheetScrolled,
     Groups(GroupPageRequest, Result<Page<ChannelGroupView>, CoreError>),
     Guide(
         GuidePageRequest,
@@ -187,6 +191,7 @@ impl Guide {
             source: Default::default(),
             update: Default::default(),
             status: None,
+            watch_history: WatchHistoryState::Loading,
             count_text: rune::LiveText::new("0"),
             count: None,
             screen,
@@ -239,6 +244,7 @@ impl Guide {
         .on_focus(|s, focused, tx| {
             s.host.focused = focused;
             if !focused {
+                s.disarm_clear_history();
                 tx.set_cursor(None);
             }
         })
@@ -273,13 +279,26 @@ impl Guide {
             })
             .abort_handle(),
         ));
-        let mut variants = self.catalog.variant_preferences();
+        self.follow(self.catalog.variant_preferences(), Message::Variants);
+        self.follow(self.catalog.watch_history(), Message::WatchHistory);
+    }
+
+    /// Put the value of `updates` in the inbox now and after each change.
+    fn follow<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        mut updates: tokio::sync::watch::Receiver<T>,
+        message: fn(T) -> Message,
+    ) {
+        let Some(rt) = self.catalog.runtime() else {
+            return;
+        };
         let sender = self.sender.clone();
         self.observers.push(AbortOnDrop(
             rt.spawn(async move {
                 loop {
-                    sender.send(Message::Variants(variants.borrow_and_update().clone()));
-                    if variants.changed().await.is_err() {
+                    let value = updates.borrow_and_update().clone();
+                    sender.send(message(value));
+                    if updates.changed().await.is_err() {
                         break;
                     }
                 }
@@ -414,6 +433,7 @@ impl Guide {
             scrolls = true;
         }
         changed |= self.poll_fling(clock, tx);
+        changed |= self.poll_sources(clock, tx);
         if self.form != FormFactor::Desktop {
             self.poll_composition(tx);
         }
@@ -489,6 +509,7 @@ impl Guide {
                 let resumed = self.activation != activation;
                 if resumed {
                     self.activation = activation;
+                    self.disarm_clear_history();
                     self.schedule_update(clock);
                     self.minute = activation.map(|_| ((), clock));
                     self.rollover = None;
@@ -540,6 +561,11 @@ impl Guide {
                 self.sync_search(clock);
                 PageUpdate::Applied
             }
+            Message::WatchHistory(history) => {
+                self.watch_history = history;
+                return true;
+            }
+            Message::SheetScrolled => return self.disarm_clear_history(),
             Message::Icon(completion) => return self.icons.apply(completion),
             Message::Search(result) => self.finish_search(result, clock),
             Message::Source(session, result) => {

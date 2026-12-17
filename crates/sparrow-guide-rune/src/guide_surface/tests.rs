@@ -100,6 +100,17 @@ fn key(rt: &mut Runtime<Guide>, key: Key) {
     rt.frame(1. / 60.);
 }
 
+/// Deliver what the catalog sends until `done`.
+fn until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
+    while !done(&rt.state) {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(5)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+}
+
+mod watch_history;
+
 #[test]
 fn keyboard_reveals_channels_across_pages() {
     let (mut rt, _dir) = open();
@@ -1509,6 +1520,7 @@ fn skip_validates_the_channel_address_and_returns_to_the_field() {
 fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
     use super::source_flow::SourceFocus::*;
     let (mut rt, _dir) = open();
+    until(&mut rt, |s| s.clear_history_control().enabled());
     for k in [Key::Up, Key::Up, Key::Right, Key::Enter] {
         key(&mut rt, k);
     }
@@ -1517,7 +1529,7 @@ fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
         key(rt, Key::Down);
         assert_eq!(rt.state.source.sheet.as_ref().unwrap().focus, expected);
     };
-    for focus in [Backdrop, Ambient, Refresh, Diagnostics] {
+    for focus in [Backdrop, Ambient, ClearHistory, Refresh, Diagnostics] {
         down(&mut rt, focus);
     }
     key(&mut rt, Key::Enter);
@@ -1579,6 +1591,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
     use super::source_flow::SourceFocus;
     use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
     let (mut rt, _dir) = open();
+    until(&mut rt, |s| s.clear_history_control().enabled());
     rt.update(|s, _| {
         s.open_sources();
         assert!(s.set_update_snapshot(UpdateSnapshot {
@@ -1595,7 +1608,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
         }));
     });
     rt.frame(0.);
-    for _ in 0..3 {
+    for _ in 0..4 {
         key(&mut rt, Key::Down);
     }
     assert_eq!(
