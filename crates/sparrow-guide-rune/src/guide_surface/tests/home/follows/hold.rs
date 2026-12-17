@@ -222,7 +222,7 @@ fn enter_tunes_as_it_goes_down_where_there_is_no_remote() {
         home.ok_down();
         assert_eq!(home.tuned(), home.channel(0), "{form:?}");
         home.ok_repeats();
-        home.ok_up();
+        assert!(!home.rt.key_up(OK()), "{form:?} leaves it to the host");
         home.sent_nothing();
         assert_eq!(home.sheet_focus(), None, "{form:?}");
     }

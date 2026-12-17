@@ -297,7 +297,8 @@ impl Guide {
     /// The app with `on_key` for the keys nothing on screen takes, which a test
     /// wraps to see whether one is left to the host.
     fn app_with(self, on_key: fn(&mut Self, &KeyEvent, &mut Tx) -> bool) -> rune::App<Self> {
-        AppSpec {
+        let television = self.form == FormFactor::Television;
+        let app = AppSpec {
             fonts: sparrow_guide_session::fonts::FONTS,
             families: (guide_view::SAIRA, "ui-monospace"),
             min_size: Some((480., 360.)),
@@ -311,7 +312,6 @@ impl Guide {
         .with_state(self)
         .media_keys()
         .on_key_capture(Self::shortcut)
-        .on_key_up_capture(Self::centre_released)
         .on_focus(|s, focused, tx| {
             s.host.focused = focused;
             if !focused {
@@ -325,7 +325,13 @@ impl Guide {
                 }
                 tx.set_cursor(None);
             }
-        })
+        });
+        // Only a television waits for a key to come up.
+        if television {
+            app.on_key_up_capture(Self::centre_released)
+        } else {
+            app
+        }
     }
 
     fn observe(&mut self) {
