@@ -1,13 +1,14 @@
 use super::DiagnosticCopy;
-use super::{Guide, Message};
-use rune::{Key, TextEdit, Tx};
+use super::{Deadline, Guide, Message, due};
+use rune::{Key, KeyEvent, Mods, ScrollPos, TextEdit, Tx};
 use sparrow_core::CatalogStatus;
 use sparrow_guide_session::{
     catalog::{SourceSaveFailure, refresh_summary},
     safe_source_diagnostics,
 };
-use sparrow_installed_catalog::{GuideBackdrop, SavedSourceLocations};
+use sparrow_installed_catalog::{GuideBackdrop, SavedSourceLocations, WatchHistoryState};
 use sparrow_tv_guide::setup::{CatalogProgress, DraftView, SetupField, SetupMessage};
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SourceFocus {
@@ -15,6 +16,7 @@ pub(crate) enum SourceFocus {
     Close,
     Backdrop,
     Ambient,
+    ClearHistory,
     Update,
     Refresh,
     Diagnostics,
@@ -25,6 +27,28 @@ pub(crate) enum SourceFocus {
     Save,
 }
 
+/// What the Watch history control shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ClearHistoryControl {
+    /// Watch History has not been read yet.
+    Loading,
+    Ready,
+    /// The first press armed it; a second press clears.
+    Armed,
+    /// This build cannot read Watch History.
+    Off,
+}
+
+impl ClearHistoryControl {
+    pub(crate) const fn enabled(self) -> bool {
+        matches!(self, Self::Ready | Self::Armed)
+    }
+}
+
+const CLEAR_FAILED: &str = "Couldn’t clear watch history.";
+/// How long the first press of the Watch history control counts.
+const CLEAR_CONFIRM: f64 = 4.;
+
 #[derive(Default)]
 pub(crate) struct Sheet {
     pub focus: SourceFocus,
@@ -33,6 +57,9 @@ pub(crate) struct Sheet {
     pub diagnostics: Option<String>,
     pub copy: DiagnosticCopy,
     pub feedback: Option<&'static str>,
+    clear_armed: Deadline<()>,
+    /// The offset and height of the drawn part, in logical pixels.
+    shown: Rc<Cell<(f32, f32)>>,
 }
 
 async fn preference_saved(result: Option<tokio::sync::oneshot::Receiver<bool>>) -> bool {
@@ -80,6 +107,7 @@ impl SourceFlow {
     }
 }
 pub(crate) enum SourceResult {
+    HistoryCleared(bool),
     Seed(Result<Option<SavedSourceLocations>, ()>),
     Saved(Result<CatalogStatus, SourceSaveFailure>),
     Refreshed(&'static str),
@@ -129,6 +157,74 @@ impl Guide {
         self.source
             .pending_ambient
             .map_or_else(|| self.catalog.ambient_light(), |(_, value)| value)
+    }
+    /// Enabled once Watch History loaded, whatever its record count: an open
+    /// viewing's checkpoint can exist before any record closes.
+    pub(crate) fn clear_history_control(&self) -> ClearHistoryControl {
+        match &self.watch_history {
+            WatchHistoryState::Loading => ClearHistoryControl::Loading,
+            WatchHistoryState::Off => ClearHistoryControl::Off,
+            WatchHistoryState::Ready(_) => match &self.source.sheet {
+                Some(sheet) if sheet.clear_armed.is_some() => ClearHistoryControl::Armed,
+                _ => ClearHistoryControl::Ready,
+            },
+        }
+    }
+    /// Ends a first press. What ends it may be input that nothing handles, after
+    /// which Rune draws nothing, so the control asks for its own redraw.
+    pub(crate) fn disarm_clear_history(&mut self) {
+        let sheet = self.source.sheet.as_mut();
+        if sheet.is_some_and(|sheet| sheet.clear_armed.take().is_some()) {
+            self.sender.send(Message::Redraw);
+        }
+    }
+    pub(super) fn poll_sources(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.source
+            .sheet
+            .as_mut()
+            .is_some_and(|sheet| due(&mut sheet.clear_armed, clock, tx).is_some())
+    }
+    /// Sees every key before the Guide does: any but a plain Enter ends a first
+    /// press, and only a plain Enter acts on the control. Returns whether the key
+    /// was a modified Enter on it.
+    pub(super) fn clear_history_key(&mut self, event: &KeyEvent) -> bool {
+        if event.key == Key::Enter && event.mods == Mods::NONE {
+            return false;
+        }
+        self.disarm_clear_history();
+        event.key == Key::Enter
+            && self
+                .source
+                .sheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.focus == SourceFocus::ClearHistory)
+    }
+    /// Follows the sheet's scroll. The armed control may leave the view, so any
+    /// movement ends a first press.
+    pub(crate) fn sheet_scrolled(&self) -> impl Fn(ScrollPos) + 'static {
+        let shown = self.source.sheet.as_ref().map(|s| Rc::clone(&s.shown));
+        let armed = self.clear_history_control() == ClearHistoryControl::Armed;
+        let sender = armed.then(|| self.sender.clone());
+        move |at| {
+            let Some(shown) = &shown else { return };
+            let previous = shown.replace((at.offset[1], at.viewport[1]));
+            if previous.0 != at.offset[1]
+                && let Some(sender) = &sender
+            {
+                sender.send(Message::SheetScrolled);
+            }
+        }
+    }
+    fn clear_watch_history(&mut self) {
+        let Some(cleared) = self.catalog.clear_watch_history() else {
+            if let Some(sheet) = &mut self.source.sheet {
+                sheet.feedback = Some(CLEAR_FAILED);
+            }
+            return;
+        };
+        self.source_task(
+            async move { SourceResult::HistoryCleared(cleared.await.unwrap_or(false)) },
+        );
     }
     pub(crate) fn source_edit(&mut self, field: SetupField, tx: &mut Tx) {
         if !self.source.draft().busy {
@@ -309,6 +405,16 @@ impl Guide {
                         .unwrap_or(CatalogProgress::Loading),
                 );
             }
+            SourceResult::HistoryCleared(cleared) if current => {
+                let Some(sheet) = &mut source.sheet else {
+                    return false;
+                };
+                sheet.feedback = Some(if cleared {
+                    "Watch history cleared."
+                } else {
+                    CLEAR_FAILED
+                });
+            }
             SourceResult::Refreshed(feedback) if current => {
                 let Some(sheet) = &mut source.sheet else {
                     return false;
@@ -328,17 +434,34 @@ impl Guide {
         let focus = sheet.focus;
         match key {
             Key::Escape if !tx.key_repeat() => self.close_sources(tx),
+            Key::Enter if focus == ClearHistory && !tx.key_repeat() => {
+                let (offset, height) = sheet.shown.get();
+                let [top, bottom] = self.layout.clear_history_row();
+                if top < offset || bottom > offset + height {
+                    // The viewer has to see the confirmation a key answers, so a
+                    // control that was scrolled away comes back first.
+                    tx.instant();
+                    tx.scroll_into_view(format!("sources-{focus:?}"));
+                    return true;
+                }
+                return self.source_action(focus, false, tx);
+            }
             Key::Enter if !tx.key_repeat() => return self.source_action(focus, false, tx),
             Key::Left | Key::Right if matches!(focus, Backdrop | Ambient) => {
                 return self.source_action(focus, *key == Key::Left, tx);
             }
             Key::Up | Key::Down => {
+                let history = self.clear_history_control().enabled();
+                let Some(sheet) = &mut self.source.sheet else {
+                    return false;
+                };
                 let status = &self.status;
                 let expanded = sheet.diagnostics.is_some();
                 let order = [
                     Close,
                     Backdrop,
                     Ambient,
+                    ClearHistory,
                     Update,
                     Refresh,
                     Diagnostics,
@@ -349,6 +472,7 @@ impl Guide {
                     Save,
                 ];
                 let mut controls = order.into_iter().filter(|item| match item {
+                    ClearHistory => history,
                     Update => self.update.enabled(),
                     Refresh => status
                         .as_ref()
@@ -392,6 +516,10 @@ impl Guide {
             return false;
         };
         sheet.focus = focus;
+        let confirmed = sheet
+            .clear_armed
+            .take()
+            .is_some_and(|((), until)| tx.clock() < until);
         self.source.sequence += 1;
         let id = self.source.sequence;
         match focus {
@@ -419,6 +547,14 @@ impl Guide {
                 self.source_task(async move {
                     SourceResult::Ambient(id, preference_saved(saved).await)
                 });
+            }
+            ClearHistory => {
+                sheet.feedback = None;
+                if confirmed {
+                    self.clear_watch_history();
+                } else {
+                    sheet.clear_armed = Some(((), tx.clock() + CLEAR_CONFIRM));
+                }
             }
             Update => {
                 use crate::UpdateCommand;

@@ -13,6 +13,7 @@
 use std::{
     borrow::Cow,
     fmt::{self, Debug, Formatter},
+    fs::File,
     path::Path,
     sync::{Arc, Mutex as StdMutex},
 };
@@ -22,7 +23,7 @@ use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, DeserializeOwned, IgnoredAny, MapAccess, Visitor},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
 use crate::config_store::{
@@ -334,6 +335,19 @@ impl Debug for WatchHistory {
     }
 }
 
+/// Whether Watch History can be read and changed in this run.
+#[derive(Clone, Debug)]
+pub enum WatchHistoryState {
+    /// Not read yet.
+    Loading,
+    /// Read as version 1, with any leftover checkpoint settled.
+    Ready(Arc<WatchHistory>),
+    /// This build cannot read the files, or they could not be read safely:
+    /// recording is off for the run. A write that fails later leaves the
+    /// state as it is, so a history that loaded stays clearable.
+    Off,
+}
+
 /// A safe failure that holds neither a path nor Channel text. Any of them
 /// turns recording off for the run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -364,6 +378,8 @@ impl From<ConfigurationStoreError> for WatchHistoryError {
 pub(crate) struct WatchHistoryStore {
     active: StdMutex<Arc<WatchHistory>>,
     loaded: StdMutex<Option<Result<(), WatchHistoryError>>>,
+    /// Follows `active` once the load has settled.
+    state: watch::Sender<WatchHistoryState>,
     /// Serializes loads and writes; each runs on the blocking pool.
     pub(crate) mutation: Arc<Mutex<()>>,
 }
@@ -373,6 +389,7 @@ impl WatchHistoryStore {
         Self {
             active: StdMutex::default(),
             loaded: StdMutex::default(),
+            state: watch::channel(WatchHistoryState::Loading).0,
             mutation: Arc::new(Mutex::new(())),
         }
     }
@@ -381,16 +398,38 @@ impl WatchHistoryStore {
         Arc::clone(&self.active.lock().unwrap())
     }
 
+    pub(crate) fn subscribe(&self) -> watch::Receiver<WatchHistoryState> {
+        self.state.subscribe()
+    }
+
+    /// Makes `records` the history and tells subscribers, once the load has
+    /// settled.
     fn publish(&self, records: Vec<WatchRecord>) {
-        *self.active.lock().unwrap() = Arc::new(WatchHistory { records });
+        let history = Arc::new(WatchHistory { records });
+        *self.active.lock().unwrap() = Arc::clone(&history);
+        self.state.send_if_modified(|state| match state {
+            WatchHistoryState::Ready(_) => {
+                *state = WatchHistoryState::Ready(history);
+                true
+            }
+            WatchHistoryState::Loading | WatchHistoryState::Off => false,
+        });
     }
 
     /// Reads both files once. A leftover checkpoint becomes a record as it
     /// is, unless the history already holds its id; otherwise it is only
-    /// removed. The outcome is kept for the run.
+    /// removed. The outcome is kept for the run, and subscribers see it only
+    /// once the checkpoint is settled.
     pub(crate) fn load(&self, root: &Path) -> Result<Arc<WatchHistory>, WatchHistoryError> {
         let mut loaded = self.loaded.lock().unwrap();
-        let outcome = *loaded.get_or_insert_with(|| self.read_and_settle(root));
+        let outcome = *loaded.get_or_insert_with(|| {
+            let outcome = self.read_and_settle(root);
+            self.state.send_replace(match outcome {
+                Ok(()) => WatchHistoryState::Ready(self.snapshot()),
+                Err(_) => WatchHistoryState::Off,
+            });
+            outcome
+        });
         drop(loaded);
         outcome.map(|()| self.snapshot())
     }
@@ -436,6 +475,37 @@ impl WatchHistoryStore {
     pub(crate) fn close(&self, root: &Path, record: WatchRecord) -> Result<(), WatchHistoryError> {
         self.ready()?;
         self.append(root, record)
+    }
+
+    /// Empties the history. Refused, with every file untouched, unless it
+    /// loaded as version 1. The checkpoint goes first: a stop before the
+    /// history is emptied leaves a clear that can be repeated, never a
+    /// checkpoint the next load turns back into a record.
+    pub(crate) fn clear(&self, root: &Path) -> Result<(), WatchHistoryError> {
+        self.clear_with_directory_sync(root, sync_private_directory)
+    }
+
+    fn clear_with_directory_sync(
+        &self,
+        root: &Path,
+        sync_directory: impl FnOnce(&File) -> Result<(), ConfigurationStoreError>,
+    ) -> Result<(), WatchHistoryError> {
+        self.ready()?;
+        remove_checkpoint(root)?;
+        // A write interrupted by a crash can leave either pending file, and
+        // both hold viewing data. Activating the history removes its own.
+        remove_private_file(root, OPEN_PENDING_FILE)?;
+        let bytes = serde_json::to_vec(&HistoryFile {
+            version: VERSION,
+            records: Vec::new(),
+        })
+        .map_err(|_| WatchHistoryError::Unavailable)?;
+        let directory = activate_private_file(root, HISTORY_FILE, HISTORY_PENDING_FILE, &bytes)?;
+        let synced = sync_directory(&directory);
+        // The empty history is active even if its durability is uncertain,
+        // so a later close cannot bring back what it replaced.
+        self.publish(Vec::new());
+        Ok(synced?)
     }
 
     fn ready(&self) -> Result<(), WatchHistoryError> {
