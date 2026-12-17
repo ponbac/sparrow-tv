@@ -12,7 +12,7 @@ use sparrow_tv_guide::{
 
 impl Guide {
     pub(super) fn shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.clear_history_key(event) {
+        if self.confirmation_key(event) {
             return true;
         }
         let tv = self.form == sparrow_guide_session::FormFactor::Television;

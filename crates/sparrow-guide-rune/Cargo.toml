@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 rune.workspace = true
+sparrow-hub-client = { path = "../sparrow-hub-client" }
 sparrow-installed-catalog = { path = "../sparrow-installed-catalog" }
 sparrow-tv-guide = { path = "../sparrow-tv-guide" }
 sparrow-guide-session = { path = "../sparrow-guide-session" }

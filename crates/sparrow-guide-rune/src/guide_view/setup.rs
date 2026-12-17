@@ -1,14 +1,18 @@
 use super::*;
+use crate::guide_surface::source_flow::EditField;
 use rune::{Color, Easing, LoopSpec, Tx, el};
 use sparrow_tv_guide::setup::{
     FailureReason, FoundSummary, Setup, SetupControl, SetupField, SetupMessage, SetupStep,
 };
 
-pub(super) fn address(
+/// The text of `field`: its open editor, or whether it holds any. `entered`
+/// stands for text that is not shown.
+pub(super) fn field_text(
     s: &Guide,
     l: Layout,
-    field: SetupField,
-    placeholder: &'static str,
+    field: EditField,
+    placeholder: &str,
+    entered: &'static str,
     size: f32,
 ) -> El {
     if let Some((active, edit)) = &s.source.editor
@@ -33,13 +37,9 @@ pub(super) fn address(
             .on_submit(|s: &mut Guide, tx: &mut Tx| s.finish_edit(true, tx))
             .on_escape(|s: &mut Guide, tx| s.finish_edit(false, tx));
     }
-    let filled = s.source.draft().has(field);
+    let filled = s.source.holds(field);
     l.text(
-        if filled {
-            "Address entered"
-        } else {
-            placeholder
-        },
+        if filled { entered } else { placeholder },
         SAIRA,
         size,
         size + 8.,
@@ -178,7 +178,14 @@ pub(super) fn render(s: &Guide, setup: &Setup, still: bool, keyboard: f32) -> El
                 .hover_border(Color::srgb(ACCENT))
                 .px(l.px(32.))
                 .center_y()
-                .child(address(s, l, field, placeholder, 32.));
+                .child(field_text(
+                    s,
+                    l,
+                    field.into(),
+                    placeholder,
+                    "Address entered",
+                    32.,
+                ));
             if s.source.editor.is_none() {
                 input = input
                     .pressable()

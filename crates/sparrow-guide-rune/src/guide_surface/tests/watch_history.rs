@@ -38,11 +38,6 @@ fn control(rt: &Runtime<Guide>) -> Control {
     rt.state.clear_history_control()
 }
 
-/// Whether the sheet on screen draws the control armed.
-fn drawn_armed(rt: &Runtime<Guide>) -> bool {
-    (rt.elements().iter()).any(|e| e.text.as_deref() == Some("Press again to clear"))
-}
-
 fn arm(rt: &mut Runtime<Guide>) {
     key(rt, Key::Enter);
     assert_eq!(control(rt), Control::Armed);
@@ -178,25 +173,33 @@ fn any_other_input_ends_a_first_press() {
 /// anything by itself.
 #[test]
 fn an_ended_first_press_is_not_left_drawn_as_armed() {
-    let (mut rt, _dir) = sheet();
-    for leaves in [false, true] {
-        arm(&mut rt);
-        assert!(drawn_armed(&rt));
-        if leaves {
-            rt.state.sender.send(Message::Catalog {
-                activation: None,
-                refreshing: false,
-                phase: Phase::Ready,
-                revision: 1,
-                status: None,
-            });
-        } else {
-            rt.key(KeyEvent::from(Key::Text("x".into())));
+    for (control, armed) in [
+        (SourceFocus::ClearHistory, "Press again to clear"),
+        (SourceFocus::HubRemove, "Press again to remove"),
+    ] {
+        for leaves in [false, true] {
+            let (mut rt, _dir) = hub::desktop(Some(hub::SAVED));
+            hub::press(&mut rt, control);
+            assert!(hub::says(&rt, armed));
+            if leaves {
+                rt.state.sender.send(Message::Catalog {
+                    activation: None,
+                    refreshing: false,
+                    phase: Phase::Ready,
+                    revision: 1,
+                    status: None,
+                });
+            } else {
+                rt.key(KeyEvent::from(Key::Text("x".into())));
+            }
+            rt.frame(0.);
+            rt.frame(0.);
+            assert!(!rt.state.source.sheet.as_ref().unwrap().armed(control));
+            assert!(
+                !hub::says(&rt, armed),
+                "{armed}, leaves the front: {leaves}"
+            );
         }
-        rt.frame(0.);
-        rt.frame(0.);
-        assert_eq!(control(&rt), Control::Ready);
-        assert!(!drawn_armed(&rt), "leaves the front: {leaves}");
     }
 }
 
@@ -263,7 +266,7 @@ fn the_control_waits_for_the_history_and_says_when_it_is_off() {
                 .any(|e| e.text.as_deref() == Some(label))
         );
         assert!(rt.find(CONTROL).is_none(), "a press has nothing to land on");
-        for _ in 0..3 {
+        for _ in 0..4 {
             key(&mut rt, Key::Down);
         }
         assert_eq!(focus(&rt), SourceFocus::Refresh, "focus skips it");

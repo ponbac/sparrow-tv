@@ -164,6 +164,7 @@ fn until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
 }
 
 mod home;
+mod hub;
 mod watch_history;
 
 #[test]
@@ -1584,7 +1585,14 @@ fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
         key(rt, Key::Down);
         assert_eq!(rt.state.source.sheet.as_ref().unwrap().focus, expected);
     };
-    for focus in [Backdrop, Ambient, ClearHistory, Refresh, Diagnostics] {
+    for focus in [
+        Backdrop,
+        Ambient,
+        ClearHistory,
+        HubSetUp,
+        Refresh,
+        Diagnostics,
+    ] {
         down(&mut rt, focus);
     }
     key(&mut rt, Key::Enter);
@@ -1663,7 +1671,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
         }));
     });
     rt.frame(0.);
-    for _ in 0..4 {
+    for _ in 0..5 {
         key(&mut rt, Key::Down);
     }
     assert_eq!(

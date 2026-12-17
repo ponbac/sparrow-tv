@@ -1,0 +1,369 @@
+//! The optional Hub in the Sources sheet: its form, Save and test, Test
+//! connection and Remove Hub. The Hub's state comes from the catalog, and
+//! nothing here runs unless the viewer presses one of these controls.
+
+use super::{
+    Guide,
+    source_flow::{EditField, SourceFocus, SourceResult},
+};
+use sparrow_hub_client::{
+    Durability, HubChecking, HubDraftError, HubError, HubRevision, HubSaveError, HubSetup,
+    HubState, HubStatus,
+};
+
+const SAVE_FAILED: &str = "Couldn’t save the Hub settings.";
+const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
+const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HubField {
+    Address,
+    Token,
+}
+
+/// What the Hub section shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HubSection {
+    /// The saved settings are being read.
+    Loading,
+    /// No Hub: one button reveals the form.
+    Offer,
+    /// The form for a first Hub.
+    Form,
+    /// A saved Hub: Test and Remove, then the form that changes it.
+    Saved,
+}
+
+impl HubSection {
+    pub(crate) const fn has_form(self) -> bool {
+        matches!(self, Self::Form | Self::Saved)
+    }
+
+    /// Whether the sheet shows `focus` with this section. It always shows the
+    /// controls of the other sections.
+    pub(crate) const fn shows(self, focus: SourceFocus) -> bool {
+        match focus {
+            SourceFocus::HubSetUp => matches!(self, Self::Offer),
+            SourceFocus::HubTest | SourceFocus::HubRemove => matches!(self, Self::Saved),
+            SourceFocus::HubAddress | SourceFocus::HubToken | SourceFocus::HubSave => {
+                self.has_form()
+            }
+            _ => true,
+        }
+    }
+
+    const fn first(self) -> Option<SourceFocus> {
+        match self {
+            Self::Loading => None,
+            Self::Offer => Some(SourceFocus::HubSetUp),
+            Self::Form => Some(SourceFocus::HubAddress),
+            Self::Saved => Some(SourceFocus::HubTest),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum HubPress {
+    Save,
+    Remove,
+}
+
+/// What the sheet holds about the Hub. It goes with the sheet, and it holds a
+/// typed token, so it has no `Debug`.
+#[derive(Default)]
+pub(crate) struct HubForm {
+    /// "Set up a Hub" was pressed. A saved Hub always shows its form.
+    revealed: bool,
+    address: String,
+    token: String,
+    /// The Hub shown when the first edit of the empty form began. What was
+    /// typed is for that Hub, whatever the sheet shows since.
+    typed_for: Option<HubRevision>,
+    /// The newest Save or Remove still waiting for its answer. An answer to an
+    /// older press has nothing left to say here.
+    pending: Option<(u64, HubPress)>,
+    /// Why the last Save failed. The section shows it with the fields.
+    pub(crate) failure: Option<&'static str>,
+}
+
+impl HubForm {
+    const fn holds_text(&self) -> bool {
+        !self.address.is_empty() || !self.token.is_empty()
+    }
+
+    pub(super) const fn text(&self, field: HubField) -> &str {
+        match field {
+            HubField::Address => self.address.as_str(),
+            HubField::Token => self.token.as_str(),
+        }
+    }
+
+    pub(super) const fn edit_begins(&mut self, shown: HubRevision) {
+        if !self.holds_text() {
+            self.typed_for = Some(shown);
+        }
+    }
+
+    pub(super) fn commit(&mut self, field: HubField, text: String) {
+        match field {
+            HubField::Address => self.address = text,
+            HubField::Token => self.token = text,
+        }
+        self.failure = None;
+    }
+
+    /// The Hub a Save is pressed on: the one the typed text was for, or with
+    /// nothing typed the one shown.
+    fn pressed_on(&self, shown: HubRevision) -> HubRevision {
+        self.typed_for
+            .filter(|_| self.holds_text())
+            .unwrap_or(shown)
+    }
+
+    pub(crate) const fn saving(&self) -> bool {
+        matches!(self.pending, Some((_, HubPress::Save)))
+    }
+
+    fn answers(&mut self, press: u64) -> bool {
+        self.pending.take_if(|(id, _)| *id == press).is_some()
+    }
+}
+
+/// The section's status line. It names the host, never the whole address.
+pub(crate) fn status_line(state: &HubState) -> String {
+    let host = state.saved().map_or("", |saved| saved.address().host());
+    match state.status() {
+        HubStatus::Removing => "Removing the Hub…".to_owned(),
+        HubStatus::Loading => "Reading the Hub settings…".to_owned(),
+        HubStatus::Checking(HubChecking::New) => "Checking the new Hub settings…".to_owned(),
+        HubStatus::Off => "Not set up. Zippa works fully without a Hub.".to_owned(),
+        HubStatus::Checking(HubChecking::Saved) => format!("Checking {host}…"),
+        HubStatus::Unchecked => format!("Set up for {host}. Not checked yet."),
+        HubStatus::Connected => format!("Connected to {host}."),
+        // Nothing retries in this version, so the line does not promise it.
+        HubStatus::Failed(HubError::Unreachable) => "Can’t reach the Hub.".to_owned(),
+        HubStatus::Failed(HubError::Refused) => {
+            "The Hub refused this device’s token. Set it up again.".to_owned()
+        }
+        HubStatus::Failed(HubError::Misconfigured) => MISCONFIGURED.to_owned(),
+        HubStatus::Failed(HubError::Unexpected) => UNEXPECTED.to_owned(),
+    }
+}
+
+/// What a Save that stored nothing says, and the field that needs a change.
+/// `None`: the Hub could not be asked.
+const fn save_failure(error: Option<HubSaveError>) -> (&'static str, Option<SourceFocus>) {
+    const ADDRESS: Option<SourceFocus> = Some(SourceFocus::HubAddress);
+    const TOKEN: Option<SourceFocus> = Some(SourceFocus::HubToken);
+    let Some(error) = error else {
+        return (SAVE_FAILED, None);
+    };
+    match error {
+        HubSaveError::Draft(error) => match error {
+            HubDraftError::AddressRequired => ("Enter the Hub’s address.", ADDRESS),
+            HubDraftError::AddressInvalid | HubDraftError::AddressInsecure => (
+                "Use an https:// address, or http:// on this device only.",
+                ADDRESS,
+            ),
+            HubDraftError::TokenRequired => ("Enter the device token.", TOKEN),
+            HubDraftError::TokenForNewAddress => {
+                ("Enter the device token again for the new address.", TOKEN)
+            }
+            HubDraftError::TokenInvalid => {
+                ("Enter the device token exactly as the Hub gave it.", TOKEN)
+            }
+        },
+        HubSaveError::Check(error) => match error {
+            HubError::Refused => ("The Hub refused this token.", TOKEN),
+            HubError::Misconfigured => (MISCONFIGURED, None),
+            HubError::Unreachable => ("Couldn’t reach the Hub at that address.", ADDRESS),
+            HubError::Unexpected => (UNEXPECTED, None),
+        },
+        HubSaveError::Superseded => (
+            "Save or Remove was pressed again before this Save finished.",
+            None,
+        ),
+        HubSaveError::Changed => (
+            "The saved Hub changed. Enter its address and token.",
+            ADDRESS,
+        ),
+        HubSaveError::Storage(_) => (SAVE_FAILED, None),
+    }
+}
+
+impl Guide {
+    /// With no Hub saved, the form stays while the viewer opened it or uses it:
+    /// it holds typed text, one of its fields is edited, or its Save waits. A
+    /// Hub removed meanwhile, here or in another window, does not fold it away.
+    pub(crate) fn hub_section(&self) -> HubSection {
+        match self.hub.setup() {
+            HubSetup::Loading => HubSection::Loading,
+            HubSetup::Saved(_) => HubSection::Saved,
+            HubSetup::Off => {
+                let editing = matches!(self.source.editor, Some((EditField::Hub(_), _)));
+                let in_use = self.source.sheet.as_ref().is_some_and(|sheet| {
+                    editing || sheet.hub.revealed || sheet.hub.holds_text() || sheet.hub.saving()
+                });
+                if in_use {
+                    HubSection::Form
+                } else {
+                    HubSection::Offer
+                }
+            }
+        }
+    }
+
+    /// Takes the state the Hub last published. Only `poll` does, which draws it
+    /// in the same frame, so a press always lands on the Hub the sheet showed.
+    pub(super) fn take_hub_state(&mut self) {
+        self.hub = self.catalog.hub_state().borrow().clone();
+    }
+
+    /// Hands focus on a control the section no longer shows to its first one.
+    pub(super) fn reconcile_hub_focus(&mut self) {
+        let section = self.hub_section();
+        if let Some(sheet) = &mut self.source.sheet
+            && !section.shows(sheet.focus)
+        {
+            sheet.focus = section.first().unwrap_or(SourceFocus::Ambient);
+            sheet.disarm();
+        }
+    }
+
+    /// "Set up a Hub" gives way to the form, and focus moves into it.
+    pub(super) fn reveal_hub_form(&mut self) {
+        if let Some(sheet) = &mut self.source.sheet {
+            sheet.hub.revealed = true;
+            sheet.focus = SourceFocus::HubAddress;
+        }
+    }
+
+    /// Checks the saved Hub, and the status line tells how it went. A waiting
+    /// Save checks the settings it saves, so Test leaves it alone.
+    pub(super) fn test_hub(&mut self) {
+        let Some(sheet) = self.source.sheet.as_mut().filter(|s| !s.hub.saving()) else {
+            return;
+        };
+        sheet.hub.failure = None;
+        sheet.feedback = match self.catalog.hub() {
+            Some(hub) => {
+                hub.test();
+                None
+            }
+            None => Some("Couldn’t test the Hub."),
+        };
+    }
+
+    pub(super) fn save_hub(&mut self, press: u64) {
+        let Some(sheet) = &mut self.source.sheet else {
+            return;
+        };
+        sheet.feedback = None;
+        let shown = sheet.hub.pressed_on(self.hub.revision());
+        let save = self.catalog.hub().and_then(|hub| {
+            let save = hub.begin_save(shown)?;
+            Some(hub.save(save, sheet.hub.address.clone(), sheet.hub.token.clone()))
+        });
+        sheet.hub.failure = save.is_none().then_some(SAVE_FAILED);
+        if let Some(save) = save {
+            sheet.hub.pending = Some((press, HubPress::Save));
+            self.source_task(async move {
+                let saved = save.await.ok_or(None);
+                SourceResult::HubSaved(press, saved.and_then(|saved| saved.map_err(Some)))
+            });
+        }
+    }
+
+    pub(super) fn hub_saved(
+        &mut self,
+        press: u64,
+        result: Result<Durability, Option<HubSaveError>>,
+    ) -> bool {
+        if !self.hub_answered(press) {
+            return false;
+        }
+        let Some(sheet) = &mut self.source.sheet else {
+            return false;
+        };
+        match result {
+            Ok(durability) => {
+                sheet.hub = HubForm::default();
+                sheet.feedback = Some(match durability {
+                    Durability::Durable => "Hub saved.",
+                    // Not durable is still the settings in use.
+                    Durability::Uncertain => "Hub saved, but it may not be kept after a restart.",
+                });
+            }
+            Err(error) => {
+                let (failure, field) = save_failure(error);
+                if error == Some(HubSaveError::Changed) {
+                    // What was typed was for a Hub no longer saved.
+                    sheet.hub = HubForm {
+                        revealed: true,
+                        ..HubForm::default()
+                    };
+                }
+                sheet.hub.failure = Some(failure);
+                sheet.feedback = None;
+                if let Some(field) = field {
+                    self.point_at(field);
+                }
+            }
+        }
+        self.reconcile_hub_focus();
+        true
+    }
+
+    pub(super) fn remove_hub(&mut self, press: u64) {
+        let Some(sheet) = &mut self.source.sheet else {
+            return;
+        };
+        sheet.hub.failure = None;
+        let Some(removal) = self.catalog.hub().map(sparrow_hub_client::Hub::remove) else {
+            sheet.feedback = Some("Couldn’t remove the Hub.");
+            return;
+        };
+        sheet.hub.pending = Some((press, HubPress::Remove));
+        self.source_task(async move {
+            SourceResult::HubRemoved(press, removal.await.and_then(Result::ok))
+        });
+    }
+
+    /// `None`: nothing was removed.
+    pub(super) fn hub_removed(&mut self, press: u64, removed: Option<Durability>) -> bool {
+        if !self.hub_answered(press) {
+            return false;
+        }
+        let Some(sheet) = &mut self.source.sheet else {
+            return false;
+        };
+        sheet.feedback = Some(match removed {
+            Some(Durability::Durable) => "Hub removed.",
+            Some(Durability::Uncertain) => "Hub removed, but it may come back after a restart.",
+            None => "Couldn’t remove the Hub.",
+        });
+        if removed.is_some() {
+            // What was typed belonged to the Hub just removed.
+            sheet.hub = HubForm::default();
+            self.source
+                .editor
+                .take_if(|(field, _)| matches!(field, EditField::Hub(_)));
+        }
+        self.reconcile_hub_focus();
+        true
+    }
+
+    /// Whether `press` is the one the sheet waits for. The Hub publishes what a
+    /// Save or Remove produced before it answers, so its answer is handled on
+    /// that state, whichever of the two reached the inbox first.
+    fn hub_answered(&mut self, press: u64) -> bool {
+        let Some(sheet) = &mut self.source.sheet else {
+            return false;
+        };
+        if !sheet.hub.answers(press) {
+            return false;
+        }
+        self.take_hub_state();
+        true
+    }
+}

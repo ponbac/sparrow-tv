@@ -4,13 +4,7 @@ use rune::{El, Family, TextEdit, TextStyle, text_input};
 impl Layout {
     /// Bind with `.on_edit(...)`. Use `TextEdit::new("").secure()` for addresses
     /// so the model and every view snapshot are protected from the first edit.
-    pub fn text_field(
-        self,
-        edit: &TextEdit,
-        placeholder: &'static str,
-        size: f32,
-        line: f32,
-    ) -> El {
+    pub fn text_field(self, edit: &TextEdit, placeholder: &str, size: f32, line: f32) -> El {
         let style = TextStyle::new(self.px(size), 500.)
             .family(Family::Named(SAIRA))
             .lh(self.px(line));

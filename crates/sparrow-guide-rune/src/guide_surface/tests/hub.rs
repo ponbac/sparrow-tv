@@ -1,0 +1,737 @@
+use super::*;
+use hub_flow::HubSection::{Form, Offer, Saved};
+use source_flow::{
+    EditField,
+    SourceFocus::{self, *},
+};
+use sparrow_hub_client::HubStatus;
+use sparrow_installed_catalog::{HubSettings, InstalledCatalog};
+use std::{
+    io::{Read, Write as _},
+    net::{TcpListener as Listener, TcpStream},
+    path::Path,
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+};
+
+const TOKEN: &str = "tok-3f9a!~private";
+/// A token typed for one Hub, which no other Hub may hear.
+const TYPED: &str = "tok-typed-for-the-shown-hub";
+pub(super) const SAVED: &str = "https://hub.example.invalid";
+const ACCEPTED: (&str, &str) = (
+    "405 Method Not Allowed\r\nAllow: POST",
+    r#"{"error":{"code":"method_not_allowed","message":"use POST"}}"#,
+);
+const REFUSED: (&str, &str) = (
+    "401 Unauthorized",
+    r#"{"error":{"code":"unauthorized","message":"no"}}"#,
+);
+const CHANGED: &str = "The saved Hub changed. Enter its address and token.";
+
+/// A Hub on loopback that gives every request the same answer and keeps each
+/// request's head. Its thread ends when it drops.
+struct Fake {
+    address: String,
+    requests: Arc<Mutex<Vec<String>>>,
+    gate: Arc<Mutex<()>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Fake {
+    fn start((status, body): (&str, &str)) -> Self {
+        let answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let listener = Listener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(Mutex::new(()));
+        let (log, stopped, opened) = (Arc::clone(&requests), Arc::clone(&stop), Arc::clone(&gate));
+        let thread = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut head = Vec::new();
+                let mut byte = [0; 1];
+                while !head.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
+                    head.push(byte[0]);
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).to_ascii_lowercase());
+                drop(opened.lock().unwrap());
+                // A Save that was superseded no longer listens.
+                stream.write_all(answer.as_bytes()).ok();
+            }
+        });
+        Self {
+            address,
+            requests,
+            gate,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Keeps every answer back while the guard lives.
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.gate.lock().unwrap()
+    }
+
+    fn heard(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn assert_checked_once_with_the_token(&self) {
+        let heard = self.heard();
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert!(heard[0].starts_with("get /v1/events/enrich http/1.1\r\n"));
+        assert!(heard[0].contains(&format!("\r\nauthorization: bearer {TOKEN}\r\n")));
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the thread from its accept.
+        TcpStream::connect(self.address.trim_start_matches("http://")).unwrap();
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+fn save_settings(root: &Path, address: &str) {
+    block_on(async {
+        let catalog = InstalledCatalog::prepare(root).unwrap();
+        let catalog = catalog.finish_open().await.unwrap();
+        let settings = HubSettings::from_draft(None, address, TOKEN).unwrap();
+        // `allow`: the Rune crates are also linted with a list without it.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a saved Hub is seeded before the app starts"
+        )]
+        let saved = catalog.save_hub_settings(settings).await;
+        assert!(saved.is_ok());
+    });
+}
+
+fn is_stored(dir: &tempfile::TempDir) -> bool {
+    dir.path().join("private-v1/hub-v1.json").exists()
+}
+
+/// The Sources sheet of an app with one Channel, and a Hub saved at `saved`
+/// before it started.
+fn sheet(
+    form: FormFactor,
+    size: (f32, f32),
+    saved: Option<&str>,
+) -> (Runtime<Guide>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    if let Some(address) = saved {
+        save_settings(dir.path(), address);
+    }
+    let catalog = Arc::new(Catalog::new(None));
+    catalog.start(dir.path().to_owned());
+    load(
+        &catalog,
+        &[("XYZ SE".to_owned(), "Orbit Play".to_owned())],
+        "",
+    );
+    catalog.set_active(HOST, true);
+    let picture = (form == FormFactor::Desktop).then(Pixels::new);
+    let guide = Guide::for_host(catalog, picture, size, HOST, form);
+    let mut rt = runtime(guide, size);
+    until(&mut rt, |s| {
+        s.hub.status() != HubStatus::Loading && s.clear_history_control().enabled()
+    });
+    rt.update(|s, _| s.open_sources());
+    rt.frame(0.);
+    rt.settle_all();
+    (rt, dir)
+}
+
+pub(super) fn desktop(saved: Option<&str>) -> (Runtime<Guide>, tempfile::TempDir) {
+    sheet(FormFactor::Desktop, SIZE, saved)
+}
+
+fn focus(rt: &Runtime<Guide>) -> SourceFocus {
+    rt.state.source.sheet.as_ref().unwrap().focus
+}
+
+fn feedback(s: &Guide) -> Option<&'static str> {
+    s.source.sheet.as_ref().unwrap().feedback
+}
+
+fn failure(s: &Guide) -> Option<&'static str> {
+    s.source.sheet.as_ref().unwrap().hub.failure
+}
+
+fn saving(s: &Guide) -> bool {
+    s.source.sheet.as_ref().unwrap().hub.saving()
+}
+
+pub(super) fn says(rt: &Runtime<Guide>, text: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|element| element.text.as_deref() == Some(text))
+}
+
+/// Presses a control wherever it is, as OK on it does.
+pub(super) fn press(rt: &mut Runtime<Guide>, control: SourceFocus) {
+    press_all(rt, &[control]);
+}
+
+/// Presses controls in turn, the last before an answer to the first can come.
+fn press_all(rt: &mut Runtime<Guide>, controls: &[SourceFocus]) {
+    rt.update(|s, tx| {
+        for control in controls {
+            s.source_action(*control, false, tx);
+        }
+    });
+    rt.frame(0.);
+    rt.settle_all();
+}
+
+fn type_into(rt: &mut Runtime<Guide>, field: SourceFocus, text: &str) {
+    press(rt, field);
+    key(rt, Key::Text(text.into()));
+    key(rt, Key::Enter);
+    assert!(rt.state.source.editor.is_none());
+}
+
+/// Moves focus down to `control` by remote.
+fn down_to(rt: &mut Runtime<Guide>, control: SourceFocus) {
+    for _ in 0..12 {
+        if focus(rt) == control {
+            return;
+        }
+        key(rt, Key::Down);
+    }
+    panic!("Down never reaches {control:?}");
+}
+
+/// The drawn rectangle of an element, which must be all in view.
+fn in_view(rt: &mut Runtime<Guide>, name: &str) -> [f32; 4] {
+    rt.settle_all();
+    rt.frame(0.);
+    let ([x, y, w, h], _) = rt
+        .presented(name)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    let ([_, top, _, height], _) = rt.presented("sources-viewport").unwrap();
+    assert!(
+        y >= top - 0.5 && y + h <= top + height + 0.5,
+        "{name} at {y}+{h} in {top}+{height}"
+    );
+    [x, y, w, h]
+}
+
+fn control(control: SourceFocus) -> String {
+    format!("sources-{control:?}")
+}
+
+/// Another window's Save of the Hub at `address`.
+fn save_elsewhere(rt: &Runtime<Guide>, address: &str) {
+    let hub = rt.state.catalog.hub().unwrap();
+    let shown = rt.state.catalog.hub_state().borrow().revision();
+    let press = hub.begin_save(shown).unwrap();
+    let saved = block_on(hub.save(press, address.to_owned(), TOKEN.to_owned()));
+    assert!(matches!(saved, Some(Ok(_))));
+}
+
+fn remove_elsewhere(rt: &Runtime<Guide>) {
+    let removed = block_on(rt.state.catalog.hub().unwrap().remove());
+    assert!(matches!(removed, Some(Ok(_))));
+}
+
+/// The last is a phone too narrow for Test connection and Remove Hub side by
+/// side.
+const DEVICES: [(FormFactor, (f32, f32)); 4] = [
+    (FormFactor::Television, (960., 540.)),
+    (FormFactor::Desktop, SIZE),
+    (FormFactor::Handheld, (412., 915.)),
+    (FormFactor::Handheld, (320., 640.)),
+];
+
+#[test]
+fn set_up_a_hub_reveals_the_form_and_each_control_comes_into_view() {
+    for (form, size) in DEVICES {
+        let (mut rt, _dir) = sheet(form, size, None);
+        assert_eq!(rt.state.hub_section(), Offer);
+        assert!(says(&rt, "Not set up. Zippa works fully without a Hub."));
+        down_to(&mut rt, ClearHistory);
+        key(&mut rt, Key::Down);
+        assert_eq!(focus(&rt), HubSetUp);
+        in_view(&mut rt, "sources-HubSetUp");
+        key(&mut rt, Key::Enter);
+        assert_eq!((rt.state.hub_section(), focus(&rt)), (Form, HubAddress));
+        for next in [HubAddress, HubToken, HubSave] {
+            assert_eq!(focus(&rt), next);
+            in_view(&mut rt, &control(next));
+            key(&mut rt, Key::Down);
+        }
+        assert_eq!(focus(&rt), Refresh, "Down leaves the section");
+        key(&mut rt, Key::Up);
+        key(&mut rt, Key::Up);
+        key(&mut rt, Key::Enter);
+        let (field, _) = rt.state.source.editor.as_ref().unwrap();
+        assert_eq!(*field, EditField::Hub(hub_flow::HubField::Token));
+    }
+}
+
+#[test]
+fn a_saved_hub_shows_test_and_remove_in_a_row_where_they_fit() {
+    for (form, size) in DEVICES {
+        let (mut rt, _dir) = sheet(form, size, Some(SAVED));
+        assert_eq!(rt.state.hub_section(), Saved);
+        assert!(says(
+            &rt,
+            "Set up for hub.example.invalid. Not checked yet."
+        ));
+        down_to(&mut rt, HubTest);
+        let test = in_view(&mut rt, "sources-HubTest");
+        let paired = size.0 != 320.;
+        if paired {
+            key(&mut rt, Key::Down);
+            assert_eq!(focus(&rt), HubAddress, "Down passes Remove");
+            key(&mut rt, Key::Up);
+            key(&mut rt, Key::Right);
+        } else {
+            key(&mut rt, Key::Down);
+        }
+        assert_eq!(focus(&rt), HubRemove);
+        let remove = in_view(&mut rt, "sources-HubRemove");
+        assert_eq!(test[1] == remove[1], paired, "{form:?} {size:?}");
+        // The sheet finds the control a key has to bring back where it is drawn.
+        let ([_, top, ..], _) = rt.presented("sources-viewport").unwrap();
+        let scrolled = rt.scroll_offset_f64("sources-viewport").unwrap().1 as f32;
+        let [row, _] = rt.state.layout.confirming_row(HubRemove);
+        assert!((row - scrolled + top - remove[1]).abs() < 1., "{size:?}");
+        key(&mut rt, if paired { Key::Left } else { Key::Up });
+        assert_eq!(focus(&rt), HubTest);
+        key(&mut rt, Key::Up);
+        assert_eq!(focus(&rt), ClearHistory);
+        down_to(&mut rt, HubSave);
+        in_view(&mut rt, "sources-HubSave");
+    }
+}
+
+#[test]
+fn a_refused_save_stores_nothing_and_shows_why_at_the_token() {
+    let fake = Fake::start(REFUSED);
+    // Short enough that the field and the line under it need scrolling to.
+    let (mut rt, dir) = sheet(FormFactor::Desktop, (960., 400.), None);
+    press(&mut rt, HubSetUp);
+    type_into(&mut rt, HubAddress, &fake.address);
+    type_into(&mut rt, HubToken, TOKEN);
+    down_to(&mut rt, HubSave);
+    let held = fake.hold();
+    key(&mut rt, Key::Enter);
+    assert!(says(&rt, "Checking the Hub…"));
+    drop(held);
+    until(&mut rt, |s| failure(s).is_some());
+    fake.assert_checked_once_with_the_token();
+    assert_eq!(failure(&rt.state), Some("The Hub refused this token."));
+    assert_eq!(feedback(&rt.state), None, "the sheet's own line stays");
+    assert_eq!(rt.state.hub.status(), HubStatus::Off);
+    assert!(!is_stored(&dir));
+    assert_eq!(focus(&rt), HubToken);
+    let token = in_view(&mut rt, "sources-HubToken");
+    let why = in_view(&mut rt, "sources-HubFailure");
+    let ([_, save, ..], _) = rt.presented("sources-HubSave").unwrap();
+    assert!(token[1] + token[3] <= why[1] && why[1] + why[3] <= save);
+    assert!(says(&rt, "Token entered"), "the form stays to correct");
+}
+
+#[test]
+fn an_accepted_save_stores_the_hub_and_forgets_what_was_typed() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, dir) = desktop(None);
+    press(&mut rt, HubSetUp);
+    type_into(&mut rt, HubAddress, &format!("  {} ", fake.address));
+    type_into(&mut rt, HubToken, TOKEN);
+    press(&mut rt, HubSave);
+    until(&mut rt, |s| feedback(s).is_some());
+    assert_eq!(feedback(&rt.state), Some("Hub saved."));
+    fake.assert_checked_once_with_the_token();
+    assert!(is_stored(&dir));
+    assert_eq!(rt.state.hub_section(), Saved);
+    let host = fake.address.trim_start_matches("http://");
+    assert!(says(&rt, &format!("Connected to {host}.")));
+    assert!(says(&rt, "Saved, not shown") && says(&rt, &fake.address));
+    press(&mut rt, HubToken);
+    assert_eq!(rt.state.source.editor.as_ref().unwrap().1.text, "");
+}
+
+/// No key press, no tree and no diagnostic may carry the token, on any device.
+#[test]
+fn the_token_is_masked_while_typed_and_never_leaves_the_form() {
+    for (form, size) in DEVICES {
+        let (mut rt, _dir) = sheet(form, size, None);
+        let hidden = |rt: &Runtime<Guide>| {
+            for text in [
+                format!("{:?}", rt.elements()),
+                rt.accessibility_json().to_string(),
+                format!("{:?} {:?}", rt.state, rt.state.catalog.hub_diagnostics()),
+            ] {
+                assert!(!text.contains(TOKEN));
+            }
+        };
+        press(&mut rt, HubSetUp);
+        press(&mut rt, HubAddress);
+        key(&mut rt, Key::Text(SAVED.into()));
+        assert!(
+            rt.accessibility_json().to_string().contains(SAVED),
+            "the viewer can check the address"
+        );
+        // Next on Android's keyboard is a Tab.
+        let done = match form {
+            FormFactor::Television => Key::Tab,
+            _ => Key::Enter,
+        };
+        key(&mut rt, done.clone());
+        assert!(!rt.accessibility_json().to_string().contains(SAVED));
+        press(&mut rt, HubToken);
+        let keyboard = size.1 / 2.;
+        if form != FormFactor::Desktop {
+            rt.set_keyboard_inset(keyboard);
+            rt.frame(0.);
+            rt.settle_all();
+            let (_, y) = rt.find("source-editor").unwrap();
+            assert!(y < size.1 - keyboard, "{form:?}: editor at {y}");
+        }
+        key(&mut rt, Key::Text(TOKEN.into()));
+        let (_, edit) = rt.state.source.editor.as_ref().unwrap();
+        assert_eq!(
+            (edit.is_secure(), edit.text.as_str()),
+            (true, TOKEN),
+            "{form:?}"
+        );
+        assert!(rt.has_secure_focus(), "{form:?}");
+        hidden(&rt);
+        key(&mut rt, done);
+        assert!(rt.state.source.editor.is_none());
+        assert!(says(&rt, "Token entered"));
+        hidden(&rt);
+        key(&mut rt, Key::Escape);
+        rt.update(|s, _| s.open_sources());
+        rt.frame(0.);
+        press(&mut rt, HubSetUp);
+        assert!(!says(&rt, "Token entered"), "closing the sheet forgets it");
+    }
+}
+
+#[test]
+fn a_new_address_needs_the_token_again_before_any_request() {
+    let saved = Fake::start(ACCEPTED);
+    let other = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(&saved.address));
+    type_into(&mut rt, HubAddress, &other.address);
+    // The wheel has taken the form out of view when the answer comes.
+    let (x, y) = rt.find("sources-viewport").unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., -5000.).at(x, y));
+    rt.frame(0.);
+    press(&mut rt, HubSave);
+    until(&mut rt, |s| failure(s).is_some());
+    assert_eq!(
+        failure(&rt.state),
+        Some("Enter the device token again for the new address.")
+    );
+    assert_eq!(focus(&rt), HubToken);
+    in_view(&mut rt, "sources-HubToken");
+    assert!(saved.heard().is_empty() && other.heard().is_empty());
+}
+
+#[test]
+fn test_connection_checks_once_and_remove_needs_a_second_press() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, dir) = desktop(Some(&fake.address));
+    assert!(fake.heard().is_empty(), "opening the sheet checks nothing");
+    press(&mut rt, HubTest);
+    until(&mut rt, |s| s.hub.status() == HubStatus::Connected);
+    fake.assert_checked_once_with_the_token();
+
+    let armed = |rt: &Runtime<Guide>| says(rt, "Press again to remove");
+    press(&mut rt, HubRemove);
+    assert!(armed(&rt));
+    key(&mut rt, Key::Tab);
+    rt.frame(0.);
+    assert!(!armed(&rt), "another key");
+    press(&mut rt, HubRemove);
+    rt.frame(4.1);
+    assert!(!armed(&rt), "four seconds");
+    press(&mut rt, HubRemove);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    });
+    rt.frame(0.);
+    assert!(!armed(&rt), "a modified Enter");
+    press(&mut rt, HubRemove);
+    press(&mut rt, ClearHistory);
+    assert!(!armed(&rt), "a press on the other control that confirms");
+    assert!(says(&rt, "Press again to clear"));
+    press(&mut rt, HubRemove);
+    assert!(armed(&rt), "its first press did not count for this one");
+    assert!(is_stored(&dir));
+
+    press(&mut rt, HubRemove);
+    until(&mut rt, |s| feedback(s).is_some());
+    assert_eq!(feedback(&rt.state), Some("Hub removed."));
+    assert!(!is_stored(&dir));
+    assert_eq!((rt.state.hub_section(), focus(&rt)), (Offer, HubSetUp));
+    assert_eq!(fake.heard().len(), 1, "a removal makes no request");
+}
+
+#[test]
+fn copied_diagnostics_name_the_hubs_state_but_not_the_hub() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(&fake.address));
+    let mut report = |test: bool| {
+        if test {
+            press(&mut rt, HubTest);
+            until(&mut rt, |s| s.hub.status() == HubStatus::Connected);
+        }
+        press(&mut rt, Diagnostics);
+        press(&mut rt, CopyDiagnostics);
+        let copied = rt.take_copy_request().unwrap().content().text().to_owned();
+        press(&mut rt, Diagnostics);
+        let dump = rt.state.catalog.hub_diagnostics().hub_fields();
+        for private in [fake.address.as_str(), "127.0.0.1", TOKEN] {
+            assert!(!copied.contains(private) && !dump.contains(private));
+        }
+        (copied, dump)
+    };
+    let (copied, dump) = report(false);
+    assert!(copied.ends_with("\nhub.state=unchecked\nhub.contact-age-seconds=none"));
+    assert_eq!(dump, "hub=unchecked hub_age=none");
+    let (copied, dump) = report(true);
+    assert!(copied.contains("\nhub.state=ok\nhub.contact-age-seconds="));
+    let (_, age) = dump.split_once("hub=ok hub_age=").unwrap();
+    assert!(age.parse::<u64>().unwrap() < 60);
+}
+
+/// Each form keeps its own text, editor and failure through the other's Save.
+#[test]
+fn saving_one_form_leaves_the_other_alone() {
+    let refusing = Fake::start(REFUSED);
+    let (mut rt, _dir) = desktop(Some(SAVED));
+    type_into(&mut rt, HubToken, TOKEN);
+    press(&mut rt, Save);
+    assert_eq!(feedback(&rt.state), Some("Enter the channel source."));
+    // A saved playlist. The fixture's server is gone, so it stays as it was.
+    type_into(&mut rt, M3u, "http://127.0.0.1:9/catalog.m3u");
+    press(&mut rt, Save);
+    press(&mut rt, HubAddress);
+    key(&mut rt, Key::Text("typing".into()));
+    until(&mut rt, |s| feedback(s).is_some());
+    assert_eq!(feedback(&rt.state), Some("Sources saved."));
+    assert!(!rt.state.source.draft().has_m3u);
+    let (field, edit) = rt.state.source.editor.as_ref().unwrap();
+    assert_eq!(*field, EditField::Hub(hub_flow::HubField::Address));
+    assert_eq!((edit.text.as_str(), focus(&rt)), ("typing", HubAddress));
+    key(&mut rt, Key::Escape);
+    assert!(says(&rt, "Token entered"));
+
+    // A failed Hub Save leaves the playlist's editor open, and focus goes to
+    // the token when it closes.
+    type_into(&mut rt, HubAddress, &refusing.address);
+    press_all(&mut rt, &[HubSave, M3u]);
+    key(&mut rt, Key::Text("typing".into()));
+    until(&mut rt, |s| failure(s).is_some());
+    assert!(rt.state.source.editor.is_some());
+    assert_eq!(focus(&rt), M3u);
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.source.draft().has_m3u);
+    assert_eq!(focus(&rt), HubToken);
+    in_view(&mut rt, "sources-HubFailure");
+
+    // A press elsewhere ends the edit, and the viewer's choice wins.
+    press_all(&mut rt, &[HubSave, M3u]);
+    until(&mut rt, |s| failure(s).is_some());
+    press(&mut rt, Ambient);
+    assert!(rt.state.source.editor.is_none());
+    assert_eq!(focus(&rt), Ambient);
+    press(&mut rt, Backdrop);
+    assert!(failure(&rt.state).is_some(), "it stays with its form");
+}
+
+#[test]
+fn a_removal_speaks_only_to_the_sheet_that_asked() {
+    let (mut rt, dir) = desktop(Some(SAVED));
+    press(&mut rt, HubRemove);
+    rt.update(|s, tx| {
+        s.source_action(HubRemove, false, tx);
+        s.close_sources(tx);
+        s.open_sources();
+        s.source_action(HubToken, false, tx);
+    });
+    rt.frame(0.);
+    key(&mut rt, Key::Text(TOKEN.into()));
+    key(&mut rt, Key::Enter);
+    until(&mut rt, |s| s.hub.status() == HubStatus::Off);
+    until(&mut rt, |_| !is_stored(&dir));
+    rt.frame(0.);
+    assert_eq!(feedback(&rt.state), None);
+    assert!(says(&rt, "Token entered"));
+}
+
+/// What was typed is for the Hub shown when its edit began. A Hub saved since,
+/// shown or not, never hears the token.
+#[test]
+fn a_typed_token_goes_to_no_newer_hub() {
+    for drawn in [false, true] {
+        let shown = Fake::start(ACCEPTED);
+        let newer = Fake::start(ACCEPTED);
+        let (mut rt, _dir) = desktop(Some(&shown.address));
+        type_into(&mut rt, HubToken, TYPED);
+        save_elsewhere(&rt, &newer.address);
+        if drawn {
+            until(&mut rt, |s| {
+                s.hub.saved().map(|hub| hub.address().origin()) == Some(newer.address.as_str())
+            });
+            // A later edit does not move what was typed to the Hub shown now.
+            press(&mut rt, HubAddress);
+            key(&mut rt, Key::Escape);
+        }
+        rt.update(|s, tx| {
+            s.source_action(HubSave, false, tx);
+        });
+        until(&mut rt, |s| failure(s).is_some());
+        assert_eq!(failure(&rt.state), Some(CHANGED));
+        assert_eq!(focus(&rt), HubAddress);
+        assert!(!says(&rt, "Token entered"), "nothing typed is kept");
+        press(&mut rt, HubSave);
+        until(&mut rt, |s| feedback(s).is_some());
+        assert_eq!(feedback(&rt.state), Some("Hub saved."));
+        assert!(newer.heard().iter().all(|head| !head.contains(TYPED)));
+        assert!(shown.heard().is_empty());
+    }
+}
+
+#[test]
+fn a_save_pressed_after_remove_keeps_the_form_and_reports_for_itself() {
+    for (answer, says) in [
+        (ACCEPTED, "Hub saved."),
+        (REFUSED, "The Hub refused this token."),
+    ] {
+        let fake = Fake::start(answer);
+        let (mut rt, _dir) = desktop(Some(SAVED));
+        type_into(&mut rt, HubAddress, &fake.address);
+        type_into(&mut rt, HubToken, TOKEN);
+        rt.update(|s, tx| {
+            for control in [HubRemove, HubRemove, HubSave] {
+                s.source_action(control, false, tx);
+            }
+        });
+        rt.frame(0.);
+        while saving(&rt.state) {
+            assert_ne!(rt.state.hub_section(), Offer, "while the Save waits");
+            assert_eq!(feedback(&rt.state), None);
+            let msg = rt.state.inbox.recv_timeout(Duration::from_secs(5)).unwrap();
+            rt.state.sender.send(msg);
+            rt.frame(0.);
+        }
+        assert_eq!(feedback(&rt.state).or(failure(&rt.state)), Some(says));
+        fake.assert_checked_once_with_the_token();
+    }
+}
+
+#[test]
+fn a_hub_removed_elsewhere_leaves_the_form_while_it_is_used() {
+    let (mut rt, _dir) = desktop(Some(SAVED));
+    press(&mut rt, HubToken);
+    key(&mut rt, Key::Text(TOKEN.into()));
+    remove_elsewhere(&rt);
+    until(&mut rt, |s| s.hub.status() == HubStatus::Off);
+    assert_eq!((rt.state.hub_section(), focus(&rt)), (Form, HubToken));
+    assert_eq!(rt.state.source.editor.as_ref().unwrap().1.text, TOKEN);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.hub_section(), Form, "while it holds text");
+    press(&mut rt, HubToken);
+    rt.key(KeyEvent {
+        key: Key::Text("a".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    });
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Enter);
+    assert_eq!((rt.state.hub_section(), focus(&rt)), (Offer, HubSetUp));
+}
+
+/// A Remove elsewhere supersedes a waiting Save. With no form left, the section
+/// still says why.
+#[test]
+fn a_save_superseded_elsewhere_says_so() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(&fake.address));
+    let _held = fake.hold();
+    down_to(&mut rt, HubSave);
+    rt.update(|s, tx| {
+        s.source_action(HubSave, false, tx);
+    });
+    remove_elsewhere(&rt);
+    until(&mut rt, |s| !saving(s) && s.hub.status() == HubStatus::Off);
+    assert_eq!(
+        failure(&rt.state),
+        Some("Save or Remove was pressed again before this Save finished.")
+    );
+    assert_eq!((rt.state.hub_section(), focus(&rt)), (Offer, HubSetUp));
+    let why = in_view(&mut rt, "sources-HubFailure");
+    assert!(why[3] > 0.);
+}
+
+#[test]
+fn test_connection_waits_out_the_sheets_own_save() {
+    let saved = Fake::start(ACCEPTED);
+    let other = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(&saved.address));
+    type_into(&mut rt, HubAddress, &other.address);
+    type_into(&mut rt, HubToken, TOKEN);
+    rt.update(|s, tx| {
+        s.source_action(HubSave, false, tx);
+        s.source_action(HubTest, false, tx);
+    });
+    until(&mut rt, |s| feedback(s).is_some());
+    assert_eq!(feedback(&rt.state), Some("Hub saved."));
+    other.assert_checked_once_with_the_token();
+    assert!(saved.heard().is_empty());
+}
+
+/// A Hub that could not start has no client, and the sheet offers one anyway.
+#[test]
+fn without_a_client_each_press_says_it_failed() {
+    let mut rt = Guide::new(Arc::new(Catalog::new(None)), Pixels::new(), SIZE)
+        .app()
+        .headless_runtime(SIZE, Env::default());
+    rt.state.activation = Some(1);
+    rt.frame(0.);
+    rt.update(|s, _| {
+        s.open_sources();
+        s.hub = HubState::OFF;
+    });
+    rt.frame(0.);
+    press(&mut rt, HubSetUp);
+    type_into(&mut rt, HubToken, TOKEN);
+    press(&mut rt, HubSave);
+    assert_eq!(failure(&rt.state), Some("Couldn’t save the Hub settings."));
+    assert!(!saving(&rt.state) && says(&rt, "Token entered"));
+}
