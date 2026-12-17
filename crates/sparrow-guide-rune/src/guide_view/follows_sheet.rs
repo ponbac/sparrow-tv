@@ -5,6 +5,7 @@ use super::*;
 use crate::guide_surface::follows_list::OpenFollows;
 use rune::{Color, Tx, col, el};
 use sparrow_core::Follows;
+use sparrow_guide_session::FormFactor;
 use sparrow_tv_guide::follows_list::{FollowsListFocus, ListedFollow, ListedKind};
 
 const PADDING: f32 = 30.;
@@ -18,6 +19,9 @@ const ROW_GAP: f32 = 8.;
 
 const HINT: &str = "Press a row to remove it, or to follow it again.";
 const EMPTY: &str = "Follow a team or a title from an Event on Home.";
+/// The same on a television, naming the remote's way to an Event's Follow rows:
+/// the Shield may keep the menu key for itself.
+const EMPTY_TV: &str = "Hold OK on an Event on Home to follow a team or a title.";
 
 /// A new opening starts at the top, so each has its own scrolled element.
 fn list_key(open: &OpenFollows) -> String {
@@ -78,6 +82,10 @@ pub(super) fn render(s: &Guide, open: &OpenFollows, follows: &Follows) -> El {
         None if rows.is_empty() => ("", Color::srgba(DIM)),
         None => (HINT, Color::srgba(DIM)),
     };
+    let empty = match s.form {
+        FormFactor::Television => EMPTY_TV,
+        FormFactor::Desktop | FormFactor::Handheld => EMPTY,
+    };
     let list = col()
         .absolute(l.px(PADDING), l.px(LIST_Y))
         .size(l.px(w), l.px(l.height - LIST_Y))
@@ -96,7 +104,7 @@ pub(super) fn render(s: &Guide, open: &OpenFollows, follows: &Follows) -> El {
         }))
         .children(
             rows.is_empty()
-                .then(|| l.two_lines(EMPTY).color(Color::srgba(DIM))),
+                .then(|| l.two_lines(empty).color(Color::srgba(DIM))),
         )
         .child(el().size(1., l.px(LIST_BOTTOM - ROW_GAP)));
     let panel = l

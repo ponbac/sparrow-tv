@@ -17,6 +17,7 @@ use sparrow_tv_guide::{
     home::CarrierFocus,
 };
 
+mod hold;
 mod list;
 
 const ALL_SIZES: [(FormFactor, (f32, f32)); 8] = [

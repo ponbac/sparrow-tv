@@ -146,11 +146,11 @@ fn headless(guide: Guide, size: (f32, f32)) -> Runtime<Guide> {
     app.strict_keys(true).headless_runtime(size, Env::default())
 }
 
+/// A key goes down and comes up.
 fn key(rt: &mut Runtime<Guide>, key: Key) {
-    rt.key(KeyEvent {
-        key,
-        mods: Mods::NONE,
-    });
+    rt.key(KeyEvent::from(key.clone()));
+    rt.frame(1. / 60.);
+    rt.key_up(KeyEvent::from(key));
     rt.frame(1. / 60.);
 }
 

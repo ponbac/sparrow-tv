@@ -5,6 +5,11 @@ use sparrow_tv_guide::{
     guide_screen::{ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus},
     now_focus::{Direction, NowFocus},
 };
+/// Whether a modifier makes the key a shortcut, or nothing. Shift does not.
+pub(super) fn chorded(event: &KeyEvent) -> bool {
+    event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.logo
+}
+
 impl Guide {
     pub(crate) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.activation.is_none() {
@@ -69,9 +74,7 @@ impl Guide {
                 }
                 return self.screen_back(tx.clock());
             }
-            _ if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.logo => {
-                return false;
-            }
+            _ if chorded(event) => return false,
             Key::Down => ScreenKey::Arrow(Direction::Down),
             Key::Up => ScreenKey::Arrow(Direction::Up),
             Key::Left => ScreenKey::Arrow(Direction::Left),

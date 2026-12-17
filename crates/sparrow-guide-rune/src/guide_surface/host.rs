@@ -26,6 +26,9 @@ pub enum Event {
     Wake(bool),
     /// Android's Rune view has shown its first frame.
     FirstFrame,
+    /// Another window has the keys. Rune says so only once the app is paused,
+    /// which a system window over it may never do.
+    KeysLeft,
     Quit,
 }
 
@@ -37,6 +40,7 @@ impl std::fmt::Debug for Event {
             Self::RefreshInstallPrompt => "RefreshInstallPrompt",
             Self::Wake(_) => "Wake",
             Self::FirstFrame => "FirstFrame",
+            Self::KeysLeft => "KeysLeft",
             Self::Quit => "Quit",
         })
     }
@@ -113,6 +117,7 @@ impl Guide {
             Event::Quit => tx.quit(),
             Event::Wake(active) => tx.set_keep_awake(active),
             Event::FirstFrame => self.first_frame_shown(tx),
+            Event::KeysLeft => self.keys_left(),
             Event::Update(update) => return self.set_update_snapshot(update),
             Event::Intent(apply) => apply(self),
         }

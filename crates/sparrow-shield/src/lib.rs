@@ -221,6 +221,20 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeFirst
     }
 }
 
+/// Another window took the keys from this Activity, which may go on unpaused.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeKeysLeft(
+    _: EnvUnowned,
+    _: JObject,
+    id: i64,
+) {
+    if let Some((owner, send)) = &*EVENTS.lock().unwrap_or_else(PoisonError::into_inner)
+        && *owner == id as u64
+    {
+        send(HostEvent::KeysLeft);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeUpdateActivityPaused(
     _: EnvUnowned,

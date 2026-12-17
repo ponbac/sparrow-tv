@@ -176,7 +176,11 @@ fn with_nothing_followed_the_list_says_how_to_follow() {
     for (form, size) in ALL_SIZES {
         let (home, _edits) = list(form, size, kept([]));
         assert_eq!(home.list_focus(), Some(Close));
-        let line = home.line("Follow a team or a title from an Event on Home.");
+        // The menu key may be the Shield's own, so a television names the hold.
+        let line = home.line(match form {
+            FormFactor::Television => "Hold OK on an Event on Home to follow a team or a title.",
+            _ => "Follow a team or a title from an Event on Home.",
+        });
         assert!(whole(&line), "{size:?}");
         assert!(!home.says("Press a row to remove it, or to follow it again."));
     }

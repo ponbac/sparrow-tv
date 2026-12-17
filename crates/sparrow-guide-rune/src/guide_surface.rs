@@ -30,6 +30,7 @@ use std::{
     time::Duration,
 };
 mod band;
+mod centre_press;
 mod drawn;
 pub(crate) mod follows;
 pub(crate) mod follows_list;
@@ -82,6 +83,8 @@ pub struct Guide {
     /// The screen under the toolbar.
     pub(crate) shown: Shown,
     pub(crate) home: HomeScreen,
+    /// OK is down on an Event card of a television's Home.
+    centre_press: Option<centre_press::CentrePress>,
     pub(crate) screen: GuideScreen,
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
@@ -259,6 +262,7 @@ impl Guide {
             hour_focus: None,
             wheel_pan: 0.,
             lane_grab: None,
+            centre_press: None,
 
             hover: None,
             icons: ChannelIcons::new(form),
@@ -293,7 +297,8 @@ impl Guide {
     /// The app with `on_key` for the keys nothing on screen takes, which a test
     /// wraps to see whether one is left to the host.
     fn app_with(self, on_key: fn(&mut Self, &KeyEvent, &mut Tx) -> bool) -> rune::App<Self> {
-        AppSpec {
+        let television = self.form == FormFactor::Television;
+        let app = AppSpec {
             fonts: sparrow_guide_session::fonts::FONTS,
             families: (guide_view::SAIRA, "ui-monospace"),
             min_size: Some((480., 360.)),
@@ -310,7 +315,7 @@ impl Guide {
         .on_focus(|s, focused, tx| {
             s.host.focused = focused;
             if !focused {
-                s.disarm_confirmation();
+                s.keys_left();
                 // On Android this is the Activity's pause, which a stop and
                 // Picture-in-Picture also begin with. A desktop window only
                 // lost focus: the viewer may be copying the token elsewhere.
@@ -319,7 +324,13 @@ impl Guide {
                 }
                 tx.set_cursor(None);
             }
-        })
+        });
+        // Only a television waits for a key to come up.
+        if television {
+            app.on_key_up_capture(Self::centre_released)
+        } else {
+            app
+        }
     }
 
     fn observe(&mut self) {
