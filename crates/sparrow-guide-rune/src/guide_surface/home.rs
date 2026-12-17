@@ -190,8 +190,8 @@ impl Guide {
             HomeAction::Sources => self.open_sources(),
             // The sheet stays open and nothing moved, so a press on a row that
             // is half in view does not scroll it.
-            HomeAction::Follow(press) => {
-                self.press_follow(press, tx.clock());
+            HomeAction::Follow { press, event } => {
+                self.press_follow(press, event, tx.clock());
                 return self.sync(tx.clock());
             }
         }

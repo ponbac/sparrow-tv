@@ -49,11 +49,10 @@ impl Guide {
     /// any Follow row meanwhile is ignored. The row changes once the catalog
     /// publishes the edit, never before. The press holds its own target, so it
     /// finishes as pressed whatever the sheet or the catalog do meanwhile.
-    pub(super) fn press_follow(&mut self, press: FollowPress, clock: f64) {
-        let Some((chooser, _)) = self.home.chooser().filter(|_| !self.follow_pending) else {
+    pub(super) fn press_follow(&mut self, press: FollowPress, event: EventKey, clock: f64) {
+        if self.follow_pending {
             return;
-        };
-        let event = chooser.event().clone();
+        }
         let Some(answer) = self.catalog.set_follow(press.target, press.want) else {
             return self.say_of_follow(NOT_SAVED, event, clock);
         };

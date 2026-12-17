@@ -443,6 +443,7 @@ impl Guide {
                 .shown()
                 .filter(|_| self.playback.dock_focus)
                 .map(|target| target.number),
+            None,
             sparrow_guide_session::WorkflowDiagnostics {
                 search: self.search.flow.state().view(),
                 channel_results: self.search.flow.state().channels().len(),
