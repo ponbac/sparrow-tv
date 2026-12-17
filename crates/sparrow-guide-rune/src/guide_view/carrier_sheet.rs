@@ -1,11 +1,13 @@
 //! The Carrier sheet: every service and quality an Event is on.
 
 use super::{
-    home::{heading, start_line},
+    home::{generation, heading, start_line},
     *,
 };
 use rune::{Color, Tx, col, el};
-use sparrow_tv_guide::home::{CarrierChooser, CarrierFocus, ChipLines, Entry, EventCard};
+use sparrow_tv_guide::home::{
+    CarrierChooser, CarrierFocus, ChipLines, Entry, EventCard, HomeScreen, Member,
+};
 
 const PADDING: f32 = 30.;
 const LIST_Y: f32 = 130.;
@@ -39,19 +41,32 @@ pub(crate) fn chip_lines(l: Layout) -> ChipLines {
     }
 }
 
-fn entry_key(entry: usize) -> String {
-    format!("carrier-{entry}")
+/// An entry as Rune tells elements apart: by its first Channel, not its place,
+/// for the reason [`card_key`](super::home::card_key) gives.
+pub(crate) fn entry_key(home: &HomeScreen, entry: &Entry) -> String {
+    format!("carrier-{}", channel_key(home, &entry.members()[0]))
 }
 
-fn chip_key(entry: usize, member: usize) -> String {
-    format!("carrier-{entry}-{member}")
+/// A member's chip, by its Channel.
+pub(crate) fn chip_key(home: &HomeScreen, member: &Member) -> String {
+    format!("carrier-chip-{}", channel_key(home, member))
+}
+
+fn channel_key(home: &HomeScreen, member: &Member) -> String {
+    let channel = member.channel().id().as_str();
+    format!("{}-{channel}", generation(home))
 }
 
 /// Brings the focused member into view: its whole entry, and its own chip where
 /// the entry is taller than the list.
-pub(crate) fn reveal((entry, member): (usize, usize), tx: &mut Tx) {
-    tx.scroll_into_view(entry_key(entry));
-    tx.scroll_into_view(chip_key(entry, member));
+pub(crate) fn reveal(home: &HomeScreen, tx: &mut Tx) {
+    if let Some((chooser, card)) = home.chooser()
+        && let Some((entry, member)) = chooser.position(card)
+    {
+        let entry = &card.entries()[entry];
+        tx.scroll_into_view(entry_key(home, entry));
+        tx.scroll_into_view(chip_key(home, &entry.members()[member]));
+    }
 }
 
 fn pressed(control: El, focus: &CarrierFocus) -> El {
@@ -119,7 +134,7 @@ pub(super) fn render(s: &Guide, l: Layout, chooser: &CarrierChooser, card: &Even
     for (index, entry) in card.entries().iter().enumerate() {
         let focused = place.filter(|(at, _)| *at == index);
         let focused = focused.map(|(_, member)| member);
-        list = list.child(entry_row(l, card, index, entry, focused));
+        list = list.child(entry_row(l, &s.home, card, entry, focused));
     }
     let end = el().size(1., l.px(LIST_BOTTOM - ENTRY_GAP));
     l.rect(0., 0., l.width, l.height)
@@ -133,8 +148,8 @@ pub(super) fn render(s: &Guide, l: Layout, chooser: &CarrierChooser, card: &Even
 /// service with one Channel is itself the control.
 fn entry_row(
     l: Layout,
+    home: &HomeScreen,
     card: &EventCard,
-    index: usize,
     entry: &Entry,
     focused: Option<usize>,
 ) -> El {
@@ -188,7 +203,7 @@ fn entry_row(
         if !lit {
             row = row.control_hover();
         }
-        return row.key(entry_key(index));
+        return row.key(entry_key(home, entry));
     }
     let width = if entry.mixed_starts() {
         MIXED_CHIP_WIDTH
@@ -213,7 +228,7 @@ fn entry_row(
             ),
             &CarrierFocus::Member(member.channel().id().clone()),
         )
-        .key(chip_key(index, at))
+        .key(chip_key(home, member))
         .label(format!("{} {label}", entry.name()))
         .radius(l.px(CHIP_HEIGHT / 2.))
         .center()
@@ -228,5 +243,5 @@ fn entry_row(
         };
         row = row.child(chip);
     }
-    row.key(entry_key(index))
+    row.key(entry_key(home, entry))
 }

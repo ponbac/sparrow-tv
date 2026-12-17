@@ -190,11 +190,7 @@ impl Guide {
             HomeAction::Update => self.open_sources_on_update(),
             HomeAction::Sources => self.open_sources(),
         }
-        if let Some((chooser, card)) = self.home.chooser()
-            && let Some(place) = chooser.position(card)
-        {
-            guide_view::carrier_sheet::reveal(place, tx);
-        }
+        guide_view::carrier_sheet::reveal(&self.home, tx);
         self.sync(tx.clock());
     }
 

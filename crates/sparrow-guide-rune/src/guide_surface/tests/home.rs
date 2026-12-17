@@ -1,5 +1,8 @@
 use super::*;
-use guide_view::home::card_key;
+use guide_view::{
+    carrier_sheet::{chip_key, entry_key},
+    home::card_key,
+};
 use rune::TouchPhase::{Ended, Moved, Started};
 use sparrow_core::ChannelId;
 use sparrow_guide_session::PlaybackHost;
@@ -296,6 +299,27 @@ impl Home {
         self.rt.state.pocket_mode(self.rt.state.layout.profile)
             == guide_view::layout::PocketMode::Watch
     }
+
+    /// The element key of an entry of the open Carrier sheet.
+    fn entry_key(&self, entry: usize) -> String {
+        let (_, card) = self.rt.state.home.chooser().unwrap();
+        entry_key(&self.rt.state.home, &card.entries()[entry])
+    }
+
+    /// The element key of a chip of its first entry.
+    fn chip_key(&self, chip: usize) -> String {
+        let (_, card) = self.rt.state.home.chooser().unwrap();
+        chip_key(&self.rt.state.home, &card.entries()[0].members()[chip])
+    }
+
+    /// Hides a Channel Group, as a failed save that restores one changes them.
+    fn hide(&mut self, group: &str) {
+        let hidden = [group.to_owned()].into();
+        assert!(self.rt.state.screen.set_group_exclusions(hidden));
+        let clock = self.rt.clock();
+        self.rt.state.sync(clock);
+        draw(&mut self.rt);
+    }
 }
 
 const FAILED: Phase = Phase::Failed {
@@ -496,15 +520,7 @@ fn a_press_whose_card_changed_under_it_tunes_nothing() {
     let held = home.channel(1);
     let (x, y) = home.rt.find(&home.key_of(1)).unwrap();
     home.rt.pointer_down(x, y);
-    assert!(
-        home.rt
-            .state
-            .screen
-            .set_group_exclusions([TIDE.to_owned()].into())
-    );
-    let clock = home.rt.clock();
-    home.rt.state.sync(clock);
-    draw(&mut home.rt);
+    home.hide(TIDE);
     let moved_in = home.channel(1);
     assert_ne!(moved_in, held);
     home.rt.pointer_up(x, y);
@@ -523,6 +539,34 @@ fn a_press_whose_card_changed_under_it_tunes_nothing() {
     draw(&mut home.rt);
     home.rt.pointer_up(x, y);
     home.sent_nothing();
+}
+
+/// The same holds in the Carrier sheet, where the services close up.
+#[test]
+fn a_press_whose_carrier_changed_under_it_tunes_nothing() {
+    let services = [ORBIT, TIDE, "Comet Sport XYZ SE"];
+    let listed = services.map(|group| (group, event("Alpha FC", "Beta United", 5)));
+    let mut home = home(FormFactor::Desktop, DESKTOP, &channels(&listed));
+    home.choose(0);
+    let entry = |home: &Home, at: usize| {
+        let entry = &home.card(0).entries()[at];
+        (
+            entry.group().to_owned(),
+            entry.members()[0].channel().id().clone(),
+        )
+    };
+    let ((group, _), (_, last)) = (entry(&home, 1), entry(&home, 2));
+    let (x, y) = home.rt.find(&home.entry_key(1)).unwrap();
+    home.rt.pointer_down(x, y);
+    home.hide(&group);
+    assert_eq!(entry(&home, 1).1, last, "another service under the press");
+    home.rt.pointer_up(x, y);
+    home.sent_nothing();
+    assert!(home.rt.state.choosing_carrier());
+
+    home.rt.pointer_down(x, y);
+    home.rt.pointer_up(x, y);
+    assert_eq!(home.tuned(), last);
 }
 
 /// A phone shows Watch when the viewer tunes, from each of the three places.
@@ -748,8 +792,7 @@ fn every_chip_of_the_carrier_sheet_is_drawn_where_the_keys_find_it() {
                     home.keys([Key::Right]);
                 }
                 assert_eq!(home.chosen(), Some((0, chip)), "{size:?}");
-                let name = format!("carrier-0-{chip}");
-                home.rt.presented(&name).expect("drawn").0
+                home.rt.presented(&home.chip_key(chip)).expect("drawn").0
             })
             .collect();
         let [x, y, w, h] = home.rt.presented("carrier-sheet").unwrap().0;
@@ -771,7 +814,8 @@ fn every_chip_of_the_carrier_sheet_is_drawn_where_the_keys_find_it() {
             .channel()
             .id()
             .clone();
-        click(&mut home.rt, &format!("carrier-0-{below}"));
+        let chip = home.chip_key(below);
+        click(&mut home.rt, &chip);
         assert_eq!(home.tuned(), pressed);
     }
 }
@@ -785,7 +829,7 @@ fn the_carrier_sheets_list_scrolls_by_focus_and_starts_over() {
     let sheet = home.rt.presented("carrier-sheet").unwrap().0;
     let bottom = sheet[1] + sheet[3];
     let shows = |home: &Home, entry: usize| {
-        let [_, y, _, h] = home.rt.presented(&format!("carrier-{entry}")).unwrap().0;
+        let [_, y, _, h] = home.rt.presented(&home.entry_key(entry)).unwrap().0;
         (y, y + h)
     };
     let cut = (0..SERVICES)

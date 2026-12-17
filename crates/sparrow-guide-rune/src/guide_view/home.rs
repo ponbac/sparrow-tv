@@ -115,8 +115,12 @@ pub(super) fn heading(card: &EventCard) -> String {
 /// ends on the element it began on, so one whose Event left, or whose catalog
 /// was replaced, before the release activates nothing.
 pub(crate) fn card_key(home: &HomeScreen, card: &EventCard) -> String {
-    let generation = home.generation().map_or(0, |generation| generation.get());
-    format!("home-card-{generation}-{}", card.key().as_str())
+    format!("home-card-{}-{}", generation(home), card.key().as_str())
+}
+
+/// The catalog Home's elements come from, as their keys hold it.
+pub(super) fn generation(home: &HomeScreen) -> u64 {
+    home.generation().map_or(0, |generation| generation.get())
 }
 
 pub(super) fn render(s: &Guide, l: Layout) -> El {
