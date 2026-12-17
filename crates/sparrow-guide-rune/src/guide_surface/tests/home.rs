@@ -229,7 +229,8 @@ impl Home {
         });
         let home = &mut self.rt.state.home;
         home.set_history(HomeHistory::Ready(viewed.collect()));
-        self.rt.state.dispatch_home_reads();
+        let clock = self.rt.clock();
+        self.rt.state.dispatch_home_reads(clock);
         until(&mut self.rt, |s| s.home.card(HomeRow::Watched, 0).is_some());
         draw(&mut self.rt);
     }
@@ -767,7 +768,8 @@ fn the_hidden_guide_does_not_redraw_home() {
     idles(&mut rt, "the preview");
     let later = rt.state.now + TimeDelta::hours(1);
     rt.state.screen.set_clock(later.to_utc(), *later.offset());
-    rt.state.dispatch_reads();
+    let clock = rt.clock();
+    rt.state.dispatch_reads(clock);
     let window = rt.state.screen.displayed_window();
     idles(&mut rt, "the page");
     let read = rt.state.screen.displayed_window();
@@ -1128,7 +1130,7 @@ fn a_read_the_worker_cannot_run_fails_home() {
     let mut guide = Guide::new(catalog, Pixels::new(), DESKTOP);
     guide.home.catalog_status(&status);
     assert_eq!(guide.home.state(), HomeState::Loading);
-    guide.dispatch_home_reads();
+    guide.dispatch_home_reads(0.);
     assert_eq!(guide.home.state(), HomeState::ReadFailed);
     assert!(guide.home.offers_open_guide());
 }
