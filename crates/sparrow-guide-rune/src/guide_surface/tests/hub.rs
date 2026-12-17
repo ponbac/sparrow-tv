@@ -776,6 +776,17 @@ fn without_a_client_each_press_says_it_failed() {
     press(&mut rt, HubSave);
     assert_eq!(failure(&rt.state), Some("Couldn’t save the Hub settings."));
     assert!(!saving(&rt.state) && says(&rt, "Token entered"));
+
+    // Test and Remove are only there for a saved Hub.
+    let (saved, _dir) = desktop(Some(SAVED));
+    rt.state.hub = saved.state.hub;
+    rt.frame(0.);
+    press(&mut rt, HubTest);
+    assert_eq!(feedback(&rt.state), Some("Couldn’t test the Hub."));
+    press(&mut rt, HubRemove);
+    assert_eq!(feedback(&rt.state), None, "the first press only arms");
+    press(&mut rt, HubRemove);
+    assert_eq!(feedback(&rt.state), Some("Couldn’t remove the Hub."));
 }
 
 /// Leaving a field keeps what was typed, so a token never goes to another Hub
