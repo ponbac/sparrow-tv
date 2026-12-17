@@ -196,6 +196,10 @@ public final class ShieldActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (handheld == null) {
+            // Rune would take it for the viewer letting go, which tunes.
+            if (CentreKey.isCanceledRelease(event.getAction(), event.getKeyCode(), event.isCanceled())) {
+                return true;
+            }
             // Rune translates the transport keys, including repeats and releases.
             int code = switch (event.getKeyCode()) {
                 case KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_BUTTON_R1 -> KeyEvent.KEYCODE_MEDIA_NEXT;
@@ -210,6 +214,16 @@ public final class ShieldActivity extends Activity {
             }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    // A system window can take the keys without a pause. Their release then never
+    // comes, or comes for a press that this window no longer has.
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && handheld == null) {
+            nativeKeysLeft(hostId);
+        }
     }
 
     /** Rune gives Back to the keyboard while a word is being composed, so commit the word first. */
@@ -327,6 +341,7 @@ public final class ShieldActivity extends Activity {
             boolean releaseBuild);
     private native void nativeRegisterHost(long id, boolean television, boolean supportsPip);
     private native void nativeFirstFrame(long id);
+    private native void nativeKeysLeft(long id);
     private native void nativeUpdateActivityResumed(long id, boolean canInstall);
     private native void nativeUpdateActivityPaused(long id);
     private static native boolean nativeRegisterInstallSession(int sessionId);

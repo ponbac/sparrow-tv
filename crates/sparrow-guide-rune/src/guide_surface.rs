@@ -315,8 +315,7 @@ impl Guide {
         .on_focus(|s, focused, tx| {
             s.host.focused = focused;
             if !focused {
-                s.disarm_confirmation();
-                s.centre_press = None;
+                s.keys_left();
                 // On Android this is the Activity's pause, which a stop and
                 // Picture-in-Picture also begin with. A desktop window only
                 // lost focus: the viewer may be copying the token elsewhere.

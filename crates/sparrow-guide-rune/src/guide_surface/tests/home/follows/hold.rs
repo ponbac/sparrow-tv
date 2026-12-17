@@ -65,7 +65,7 @@ type Between = (&'static str, fn(&mut Home));
 #[test]
 fn a_press_does_nothing_once_something_came_between() {
     let mut home = home(FormFactor::Television, TV, &matches());
-    let between: [Between; 7] = [
+    let between: [Between; 8] = [
         ("another key", |home| home.keys([Key::Right, Key::Left])),
         ("Back", |home| assert!(!back(&mut home.rt))),
         ("another focus", |home| {
@@ -74,6 +74,10 @@ fn a_press_does_nothing_once_something_came_between() {
         ("the window left", |home| {
             home.rt.window_focus(false);
             home.rt.window_focus(true);
+        }),
+        ("another window over the app", |home| {
+            let left = Message::Host(host::Event::KeysLeft);
+            home.rt.state.sender.send(left);
         }),
         ("another screen", |home| {
             let clock = home.rt.clock();

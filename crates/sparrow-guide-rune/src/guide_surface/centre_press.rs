@@ -34,9 +34,8 @@ impl Guide {
     /// Hears every key come up. OK's release does what its press put off, unless
     /// a modifier is held by then: the press would not have counted with one.
     ///
-    /// Rune's Android host does not tell a release that Android canceled, as it
-    /// does when a system window takes the keys without pausing the app. OK
-    /// then tunes the card it went down on.
+    /// Rune's Android host does not say that Android canceled a release, so the
+    /// Activity keeps those to itself.
     pub(super) fn centre_released(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if event.key != Key::Enter {
             return false;
@@ -48,5 +47,12 @@ impl Guide {
             self.key(event, tx);
         }
         true
+    }
+
+    /// Another window has the keys from now on. What still comes of a press that
+    /// began here, if anything, does nothing.
+    pub(super) fn keys_left(&mut self) {
+        self.disarm_confirmation();
+        self.centre_press = None;
     }
 }
