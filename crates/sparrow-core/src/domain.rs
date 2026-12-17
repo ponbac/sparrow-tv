@@ -13,10 +13,12 @@ use thiserror::Error;
 use url::Url;
 
 mod events;
+mod profile;
 mod programmes;
 mod text;
 
 pub use events::{EventCarrier, EventKey, EventQuery, EventSides, EventSummary};
+pub use profile::{CarriedEvent, ChannelProfile};
 use programmes::parse_instant;
 pub use programmes::{
     GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit, ProgrammeSummary,

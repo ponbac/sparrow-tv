@@ -4,6 +4,7 @@ use sparrow_guide_session::PlaybackHost;
 use sparrow_installed_catalog::InstalledCatalog;
 use sparrow_installed_playback::{
     PlaybackManager, ScreenWake, android::AndroidPlaybackViewport, tv::TvPlaybackRunner,
+    watch_history::ViewingSignals,
 };
 use sparrow_mpv_player::{Backend, MpvPresentation};
 use sparrow_source_http::HttpPlaybackAccess;
@@ -34,7 +35,10 @@ fn or_report<T, E>(step: &str, result: Result<T, E>) -> Option<T> {
 }
 
 impl PlaybackHost for DesktopPlayback {
-    fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner> {
+    fn start(
+        &self,
+        catalog: &InstalledCatalog,
+    ) -> Option<(TvPlaybackRunner, Option<ViewingSignals>)> {
         let core = catalog.core().clone();
         let manager = Arc::new(PlaybackManager::new(
             core.clone(),
@@ -46,14 +50,14 @@ impl PlaybackHost for DesktopPlayback {
             "the mpv player",
             MpvPresentation::new(&manager, Backend::Software),
         )?);
-        let runner = or_report(
+        let (runner, signals) = or_report(
             "the playback runner",
-            TvPlaybackRunner::spawn(core, manager, player.clone()),
+            TvPlaybackRunner::spawn_recording(core, manager, player.clone()),
         )?;
         player.connect(&runner);
         self.runner.set(runner.clone()).ok()?;
         self.player.send_replace(Some(Arc::downgrade(&player)));
-        Some(runner)
+        Some((runner, Some(signals)))
     }
 
     fn set_picture_bounds(&self, id: u64, docked: Option<[i32; 4]>, fullscreen: Option<[i32; 4]>) {

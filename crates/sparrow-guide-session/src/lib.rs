@@ -9,7 +9,7 @@ pub mod layout;
 pub mod playback;
 pub mod search_flow;
 use sparrow_installed_catalog::InstalledCatalog;
-use sparrow_installed_playback::tv::TvPlaybackRunner;
+use sparrow_installed_playback::{tv::TvPlaybackRunner, watch_history::ViewingSignals};
 mod diagnostics;
 mod source_diagnostics;
 pub use diagnostics::{GuideDiagnostics, WorkflowDiagnostics, control_name, step_name};
@@ -169,7 +169,13 @@ pub struct Insets {
 
 /// Playback integration shared by the catalog worker and guide windows.
 pub trait PlaybackHost: Send + Sync {
-    fn start(&self, catalog: &InstalledCatalog) -> Option<TvPlaybackRunner>;
+    /// Starts the runner. Its viewing signals, when the host attached a
+    /// Watch History recorder with [`TvPlaybackRunner::spawn_recording`],
+    /// go to the recorder the catalog worker starts.
+    fn start(
+        &self,
+        catalog: &InstalledCatalog,
+    ) -> Option<(TvPlaybackRunner, Option<ViewingSignals>)>;
     fn host_active(&self, _id: u64, _active: bool) {}
     fn host_destroyed(&self, _id: u64) {}
     fn set_picture_bounds(
