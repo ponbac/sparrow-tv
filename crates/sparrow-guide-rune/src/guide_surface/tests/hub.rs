@@ -132,6 +132,10 @@ impl Fake {
         self.answers.lock().unwrap().check = response(answer);
     }
 
+    pub fn answer_reads(&self, body: &str) {
+        self.answers.lock().unwrap().read = response(("200 OK", body));
+    }
+
     pub fn answer_questions(&self, answer: (&str, &str)) {
         self.answers.lock().unwrap().question = response(answer);
     }

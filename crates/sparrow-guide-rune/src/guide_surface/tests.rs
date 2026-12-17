@@ -170,6 +170,7 @@ fn until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
 
 mod home;
 mod hub;
+mod received;
 mod share;
 mod sport;
 mod watch_history;

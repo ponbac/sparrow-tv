@@ -23,13 +23,15 @@ const SAVE_FAILED: &str = "Couldn’t save the Hub settings.";
 const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
 const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
 pub(super) const SHARE_OFF: &str = "Sends this device’s viewings to the Hub, including those already \
-     recorded. Nothing is sent while this is off.";
-pub(super) const SHARE_ON: &str = "Turning this off stops sending; what was sent stays on the Hub.";
+     recorded, and receives your other devices’. No viewing is sent or received while this is off.";
+pub(super) const SHARE_ON: &str = "Turning this off stops sending and forgets viewings received here; \
+     what was sent stays on the Hub.";
 /// Before [`SHARE_ON`]: whether an upload was confirmed.
 pub(super) const CONFIRMED: &str = "Upload confirmed.";
 pub(super) const UNCONFIRMED: &str = "No confirmed upload yet.";
-pub(super) const CLEAR_SHARED: &str = "Viewings already sent to the Hub stay there, and an upload \
-     already under way may still arrive.";
+pub(super) const CLEAR_SHARED: &str = "Also forgets viewings received from your other devices. What is \
+     on the Hub stays there, and comes back if sharing starts over. An upload already under way may \
+     still arrive.";
 pub(super) const SHARE_FAILED: &str = "Couldn’t change watch history sharing.";
 pub(super) const SHARE_CHANGED: &str = "The saved Hub changed. Sharing was not turned on or off.";
 /// Turning sharing off took effect, but the disk may not keep it.
@@ -38,7 +40,7 @@ pub(super) const SHARE_OFF_UNCERTAIN: &str =
 /// No id for this device could be read or kept, so none is made up. Test and
 /// Sport still reach the Hub, so it names only Watch History.
 pub(super) const DEVICE_UNKNOWN: &str =
-    "No watch history is sent: this device’s Hub details couldn’t be read or saved.";
+    "No watch history is sent or received: this device’s Hub details couldn’t be read or saved.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HubField {
@@ -224,7 +226,7 @@ pub(crate) fn status_line(state: &HubState) -> String {
 const fn failure_line(error: HubError) -> &'static str {
     match error {
         // No retry is promised: the Hub is asked again only while sharing is
-        // on, on the upload backoff, or when the viewer presses Test.
+        // on, on the history backoff, or when the viewer presses Test.
         HubError::Unreachable => "Can’t reach the Hub.",
         HubError::Refused => "The Hub refused this device’s token. Set it up again.",
         HubError::Misconfigured => MISCONFIGURED,
@@ -233,9 +235,9 @@ const fn failure_line(error: HubError) -> &'static str {
 }
 
 /// The line under Share watch history, and whether it reports a failure: what
-/// turning it on does, why sending stopped, or whether the Hub confirmed an
-/// upload. Why sending stopped is the share's own reason, never what the status
-/// line above already says (see `HubSharingStatus::failed`).
+/// turning it on does, why sending or receiving stopped, or whether the Hub
+/// confirmed an upload. Why it stopped is the share's own reason, never what the
+/// status line above already says (see `HubSharingStatus::failed`).
 ///
 /// It never says that nothing was sent: the Hub may hold a batch whose answer
 /// this device did not live to read. With an account kept from an earlier run it
@@ -348,7 +350,9 @@ impl Guide {
         let revision = self.hub.revision();
         let shown = drawn(&self.hub);
         let followed = self.hub.permit();
+        let received = self.hub.received().cloned();
         self.hub = self.catalog.hub_state().borrow().clone();
+        self.follow_received(received.as_ref());
         let permit = self.hub.permit();
         if permit != followed {
             if permit.is_some() {

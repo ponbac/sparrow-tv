@@ -128,7 +128,7 @@ fn awaits_an_answer(s: &Guide) -> bool {
     Arc::strong_count(&s.sender.1) > lasting
 }
 
-fn wait_for_answers(s: &Guide) {
+pub(super) fn wait_for_answers(s: &Guide) {
     wait_until(|| !awaits_an_answer(s));
 }
 
