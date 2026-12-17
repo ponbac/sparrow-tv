@@ -654,6 +654,7 @@ impl Guide {
             self.place_toolbars();
             self.refresh_playback_subject();
         }
+        self.publish_focus();
         true
     }
 
@@ -739,6 +740,13 @@ impl Guide {
             })))
         });
     }
+    /// Moves the keys onto the dock or off it, and says so to Agent Control.
+    fn focus_dock(&mut self, focused: bool) {
+        self.playback.dock_focus = focused;
+        self.layout.focus_visible = true;
+        self.publish_focus();
+    }
+
     pub(super) fn player_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let key = &event.key;
         let repeat = tx.key_repeat();
@@ -774,16 +782,14 @@ impl Guide {
             }
             // Back with the dock focused is Back on the screen.
             if p.dock_focus && key != &Key::Escape {
-                p.dock_focus = false;
-                self.layout.focus_visible = true;
+                self.focus_dock(false);
                 if key == &Key::Enter {
                     self.toggle_fullscreen();
                 }
                 return true;
             }
             if key == &Key::Left && p.state.selected.is_some() && leftmost {
-                p.dock_focus = true;
-                self.layout.focus_visible = true;
+                self.focus_dock(true);
                 return true;
             }
             return false;

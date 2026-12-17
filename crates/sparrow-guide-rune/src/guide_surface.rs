@@ -387,6 +387,13 @@ impl Guide {
         self.sync(tx.clock());
     }
 
+    /// Publishes where the keys are. A television does it on every poll.
+    fn publish_focus(&self) {
+        if self.form != FormFactor::Television {
+            self.publish_diagnostics(false);
+        }
+    }
+
     fn publish_diagnostics(&self, text_focused: bool) {
         self.catalog.publish_guide(
             self.shown,
@@ -663,9 +670,7 @@ impl Guide {
                 self.screen.group_roster(),
             );
         }
-        if self.form != FormFactor::Television {
-            self.publish_diagnostics(false);
-        }
+        self.publish_focus();
         self.dispatch_reads();
         let ticket = self.screen.prefetch_ticket();
         if self.group_dwell.map(|(t, _)| t) != ticket {

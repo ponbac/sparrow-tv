@@ -686,6 +686,27 @@ fn the_hidden_guide_does_not_redraw_home() {
     assert!(rt.next_wake().unwrap() > idle, "only the next minute waits");
 }
 
+/// Agent Control reads the focus between inputs, so each change is published.
+#[test]
+fn the_diagnostics_follow_the_keys_onto_the_dock_and_off_it() {
+    let mut home = home(FormFactor::Desktop, DESKTOP, &events());
+    let focus = |home: &Home| {
+        let guide = home.rt.state.catalog.guide_diagnostics().0;
+        guide.focus_name()
+    };
+    home.dock();
+    let docked = focus(&home);
+    assert!(!docked.starts_with("home:"), "{docked}");
+    home.keys([Key::Right]);
+    assert_eq!(focus(&home), "home:toolbar:switch");
+    home.keys([Key::Left]);
+    assert_eq!(focus(&home), docked);
+    let stopped = Message::Playback(home.rt.state.activation.unwrap(), Box::default());
+    home.rt.state.sender.send(stopped);
+    draw(&mut home.rt);
+    assert_eq!(focus(&home), "home:toolbar:switch");
+}
+
 /// A phone shows Watch when the viewer tunes, from each of the three places.
 #[test]
 fn home_the_guide_and_search_open_watch_when_they_tune() {
