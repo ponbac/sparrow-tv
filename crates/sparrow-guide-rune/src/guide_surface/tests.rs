@@ -11,21 +11,14 @@ use tokio::{
 pub(super) fn seeded(
     host: Option<Arc<dyn sparrow_guide_session::PlaybackHost>>,
 ) -> (Guide, tempfile::TempDir) {
-    let directory = tempfile::tempdir().unwrap();
-    let catalog = Arc::new(Catalog::new(host));
-    catalog.start(directory.path().to_owned());
-    let worker = catalog.runtime().unwrap();
-    let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let mut channels = String::from("#EXTM3U\n");
-    for i in 1usize..=160 {
-        writeln!(
-            channels,
-            "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"Local {:02}\",Channel {i}\n{origin}/{i}.ts",
-            i.div_ceil(5)
-        )
-        .unwrap();
-    }
+    let channels: Vec<_> = (1usize..=160)
+        .map(|i| {
+            (
+                format!("Local {:02}", i.div_ceil(5)),
+                format!("Channel {i}"),
+            )
+        })
+        .collect();
     let now = Local::now()
         .to_utc()
         .with_second(0)
@@ -33,17 +26,51 @@ pub(super) fn seeded(
         .with_nanosecond(0)
         .unwrap();
     let stamp = |t: DateTime<chrono::Utc>| t.format("%Y%m%d%H%M%S +0000").to_string();
-    let mut epg = format!(
-        r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel><programme start="{}" stop="{}" channel="c1"><title>On air</title><desc>Åland today</desc></programme>"#,
+    let mut programmes = format!(
+        r#"<programme start="{}" stop="{}" channel="c1"><title>On air</title><desc>Åland today</desc></programme>"#,
         stamp(now - TimeDelta::minutes(10)),
         stamp(now + TimeDelta::minutes(10))
     );
     for i in 0..6 {
-        write!(epg, r#"<programme start="{}" stop="{}" channel="c1"><title>Åska över Öresund {i}</title></programme>"#,
+        write!(programmes, r#"<programme start="{}" stop="{}" channel="c1"><title>Åska över Öresund {i}</title></programme>"#,
             stamp(now + TimeDelta::minutes(10+30*i)),
             stamp(now + TimeDelta::minutes(40+30*i))).unwrap();
     }
-    epg.push_str("</tv>");
+    let (catalog, directory) = started(host, &channels, &programmes);
+    (Guide::new(catalog, Pixels::new(), SIZE), directory)
+}
+
+/// An active catalog that holds `channels`, as Channel Group and name.
+fn started(
+    host: Option<Arc<dyn sparrow_guide_session::PlaybackHost>>,
+    channels: &[(String, String)],
+    programmes: &str,
+) -> (Arc<Catalog>, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let catalog = Arc::new(Catalog::new(host));
+    catalog.start(directory.path().to_owned());
+    load(&catalog, channels, programmes);
+    catalog.set_active(HOST, true);
+    (catalog, directory)
+}
+
+/// Replaces what the catalog holds with `channels`, the first of which has
+/// `programmes`.
+fn load(catalog: &Catalog, channels: &[(String, String)], programmes: &str) {
+    let worker = catalog.runtime().unwrap();
+    let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut m3u = String::from("#EXTM3U\n");
+    for (i, (group, name)) in (1..).zip(channels) {
+        writeln!(
+            m3u,
+            "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"{group}\",{name}\n{origin}/{i}.ts"
+        )
+        .unwrap();
+    }
+    let epg = format!(
+        r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel>{programmes}</tv>"#
+    );
     worker.spawn(async move {
         for _ in 0..2 {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -55,7 +82,7 @@ pub(super) fn seeded(
             let body = if request.contains("/guide.xml") {
                 &epg
             } else {
-                &channels
+                &m3u
             };
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -72,12 +99,24 @@ pub(super) fn seeded(
         )
         .unwrap();
     assert!(ready.blocking_recv().unwrap());
-    catalog.set_active(HOST, true);
-    (Guide::new(catalog, Pixels::new(), SIZE), directory)
 }
 
+/// The app on the Guide.
 fn open() -> (Runtime<Guide>, tempfile::TempDir) {
-    let (mut guide, directory) = seeded(None);
+    let (mut rt, directory) = open_home();
+    rt.state.show(Shown::Guide, rt.clock());
+    rt.frame(0.);
+    rt.settle_all();
+    (rt, directory)
+}
+
+/// The app as it opens: on Home.
+fn open_home() -> (Runtime<Guide>, tempfile::TempDir) {
+    let (guide, directory) = seeded(None);
+    (runtime(guide, SIZE), directory)
+}
+
+fn runtime(mut guide: Guide, size: (f32, f32)) -> Runtime<Guide> {
     let now = guide
         .now
         .with_second(0)
@@ -85,11 +124,11 @@ fn open() -> (Runtime<Guide>, tempfile::TempDir) {
         .with_nanosecond(0)
         .unwrap();
     guide.prepare_snapshot().unwrap();
-    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    let mut rt = guide.app().headless_runtime(size, Env::default());
     rt.set_wall_time(now.into());
     rt.frame(0.);
     rt.settle_all();
-    (rt, directory)
+    rt
 }
 
 fn key(rt: &mut Runtime<Guide>, key: Key) {
@@ -109,6 +148,7 @@ fn until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
     }
 }
 
+mod home;
 mod watch_history;
 
 #[test]
@@ -484,12 +524,12 @@ mod player {
         let (mut rt, _dir) = television();
         let state = snapshot(&rt, false);
         publish(&mut rt, &state);
-        for k in [Key::Up, Key::Up, Key::Left] {
+        for k in [Key::Up, Key::Up, Key::Left, Key::Left] {
             key(&mut rt, k);
         }
         rt.frame(0.);
-        assert_eq!(rt.state.catalog.guide_diagnostics().0.focus, "Dock");
-        for k in [Key::Right, Key::Right, Key::Enter] {
+        assert_eq!(rt.state.catalog.guide_diagnostics().0.focus, Some("Dock"));
+        for k in [Key::Right, Key::Right, Key::Right, Key::Enter] {
             key(&mut rt, k);
         }
         rt.frame(0.);
@@ -1629,6 +1669,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
 #[test]
 fn failed_first_page_retries_from_the_loading_screen() {
     let (mut guide, _dir) = seeded(None);
+    guide.show(Shown::Guide, 0.);
     let request = loop {
         let msg = guide.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
         if let Message::Guide(request, _) = msg {
@@ -1754,8 +1795,6 @@ fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
     ));
     key(&mut rt, Key::Text("g".into()));
     assert!(rt.state.source.sheet.is_none());
-    key(&mut rt, Key::Escape);
-    assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(_)));
 }
 
 fn resize(rt: &mut Runtime<Guide>, size: (f32, f32)) {
@@ -1820,6 +1859,7 @@ fn television_relaunch_uses_the_new_activity_and_keeps_tv_geometry() {
         let mut guide =
             Guide::for_host(Arc::clone(&catalog), None, SIZE, id, FormFactor::Television);
         guide.prepare_snapshot().unwrap();
+        guide.show(Shown::Guide, 0.);
         let mut rt = guide.app().headless_runtime((960., 540.), Env::default());
         rt.frame(0.);
         rt.settle_all();
@@ -1870,6 +1910,7 @@ fn television() -> (Runtime<Guide>, tempfile::TempDir) {
     drop(first);
     let mut guide = Guide::for_host(catalog, None, SIZE, HOST, FormFactor::Television);
     guide.prepare_snapshot().unwrap();
+    guide.show(Shown::Guide, 0.);
     let mut rt = guide.app().headless_runtime(SIZE, Env::default());
     rt.frame(0.);
     rt.settle_all();
@@ -1897,9 +1938,9 @@ fn television_held_center_does_not_submit_and_back_blurs_before_closing_search()
     key(&mut rt, Key::Escape);
     rt.frame(0.);
     assert_eq!(catalog.guide_diagnostics().1.search, SearchView::Closed);
-    assert_eq!(catalog.guide_diagnostics().0.focus, "Search");
+    assert_eq!(catalog.guide_diagnostics().0.focus, Some("Search"));
     key(&mut rt, Key::Escape);
-    assert_eq!(catalog.guide_diagnostics().0.focus, "Channel");
+    assert_eq!(catalog.guide_diagnostics().0.focus, Some("Channel"));
 }
 
 #[test]

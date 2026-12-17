@@ -14,6 +14,7 @@ use sparrow_core::{ChannelIcon, ProgrammeSearchHit};
 use sparrow_guide_session::search_flow::{SearchFlow, SearchFocus};
 use sparrow_tv_guide::{
     GuideFamily,
+    guide_screen::ToolbarFocus,
     search::{SearchChannelRow, SearchState, SearchStatus, SearchView},
     time::minutes_left,
 };
@@ -481,14 +482,17 @@ fn inline_bounds(l: Layout, s: &Guide) -> (f32, f32, f32) {
         return (POCKET_GUTTER, super::pocket::search_width(l.width), w);
     }
     let (left, panel) = super::band::panel_bounds(l, s.playback.shown().is_some());
-    let w = panel
-        - super::band::INLINE_TRAILING_WIDTH
-        - if super::band::fits_update(s) && s.update.shows_indicator() {
-            super::band::UPDATE_PILL_RESERVED
+    let reserved = |control, width| {
+        if s.toolbar().contains(control) {
+            width
         } else {
             0.
-        };
-    (left, w, w)
+        }
+    };
+    let switch = reserved(ToolbarFocus::Switch, super::band::SWITCH_RESERVED);
+    let update = reserved(ToolbarFocus::Update, super::band::UPDATE_PILL_RESERVED);
+    let w = panel - super::band::INLINE_TRAILING_WIDTH - switch - update;
+    (left + switch, w, w)
 }
 
 pub(crate) fn render(s: &Guide) -> El {

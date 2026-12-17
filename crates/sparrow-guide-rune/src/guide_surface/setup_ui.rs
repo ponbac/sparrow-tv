@@ -1,6 +1,7 @@
 use super::Guide;
 use rune::{Key, Tx};
 use sparrow_core::CatalogStatus;
+use sparrow_guide_session::Shown;
 use sparrow_tv_guide::{
     now_focus::Direction,
     setup::{CatalogProgress, SetupAction, SetupControl, SetupKey},
@@ -87,6 +88,9 @@ impl Guide {
             }
             SetupAction::OpenGuide => {
                 self.setup = None;
+                // Setup ends on the start screen, even when the Guide was
+                // shown before it opened.
+                self.show(Shown::Home, tx.clock());
                 self.close_sources(tx);
                 return;
             }

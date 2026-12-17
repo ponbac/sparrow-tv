@@ -11,7 +11,7 @@ use chrono::{DateTime, FixedOffset, Local, Timelike};
 use rune::{AppSpec, Pixels, Tx, Waker};
 use sparrow_core::{CatalogStatus, ChannelGroupView, CoreError, GuideWindowChannel, Page};
 use sparrow_guide_session::{
-    FormFactor,
+    FormFactor, Shown,
     catalog::{Catalog, Phase},
     channel_icons::AbortOnDrop,
 };
@@ -20,6 +20,7 @@ use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
+    home::{EventsCompletion, HomeScreen, HomeState},
     now_focus::NowFocus,
     setup::{Setup, SetupGate},
 };
@@ -28,10 +29,11 @@ use std::{
     time::Duration,
 };
 mod band;
+mod home;
 pub(crate) mod host;
 mod input;
 pub(crate) mod playback_ui;
-mod pocket_ui;
+pub(crate) mod pocket_ui;
 mod search_ui;
 mod setup_ui;
 mod shortcuts;
@@ -54,6 +56,9 @@ pub struct Guide {
     pub(crate) update: sparrow_guide_session::UpdateSnapshot,
     pub(crate) status: Option<Arc<CatalogStatus>>,
     pub(crate) watch_history: WatchHistoryState,
+    /// The screen under the toolbar.
+    pub(crate) shown: Shown,
+    pub(crate) home: HomeScreen,
     pub(crate) screen: GuideScreen,
     pub(crate) layout: Layout,
     pub(crate) now: DateTime<FixedOffset>,
@@ -139,6 +144,7 @@ pub(crate) enum Message {
         Result<Page<GuideWindowChannel>, CoreError>,
     ),
     Icon(Completion),
+    Home(EventsCompletion),
     Search(sparrow_tv_guide::search::SearchCompletion),
     Source(u64, source_flow::SourceResult),
     Tune(Tune),
@@ -196,6 +202,8 @@ impl Guide {
             watch_history: WatchHistoryState::Loading,
             count_text: rune::LiveText::new("0"),
             count: None,
+            shown: Shown::default(),
+            home: HomeScreen::new(now.to_utc()),
             screen,
             layout,
             now,
@@ -224,6 +232,7 @@ impl Guide {
             pocket: Default::default(),
             host: Default::default(),
         };
+        state.place_home();
         state.observe();
         state
     }
@@ -255,6 +264,7 @@ impl Guide {
     fn observe(&mut self) {
         let Some(rt) = self.catalog.runtime() else {
             self.screen.catalog_open_failed();
+            self.home.catalog_open_failed();
             return;
         };
 
@@ -318,6 +328,7 @@ impl Guide {
         while self.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
             || self.screen.group_roster_status() == Some(sparrow_tv_guide::PageStatus::Loading)
             || self.icons.pending()
+            || self.home.generation().is_some() && self.home.state() == HomeState::Loading
             || self.source.draft().busy
         {
             let msg = self
@@ -355,6 +366,7 @@ impl Guide {
             self.playback.menu = None;
         }
         self.screen.set_board_metrics(layout.m.board);
+        self.place_home();
         if layout.insets.ime > 0.
             && let Some(sheet) = &self.source.sheet
         {
@@ -366,7 +378,9 @@ impl Guide {
 
     fn publish_diagnostics(&self, text_focused: bool) {
         self.catalog.publish_guide(
+            self.shown,
             &self.screen,
+            &self.home,
             self.playback
                 .shown()
                 .filter(|_| self.playback.dock_focus)
@@ -468,6 +482,7 @@ impl Guide {
                 self.now = now;
                 self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
+                self.home.set_clock(now.to_utc());
                 self.sync(clock);
                 changed = true;
             }
@@ -521,6 +536,7 @@ impl Guide {
                 }
                 if phase == Phase::StartupFailed {
                     self.screen.catalog_open_failed();
+                    self.home.catalog_open_failed();
                     return true;
                 }
                 if activation.is_none() || (!resumed && self.status_revision == Some(revision)) {
@@ -535,6 +551,7 @@ impl Guide {
                 self.status_revision = Some(revision);
                 let previous = self.screen.generation();
                 self.screen.catalog_status(&status);
+                self.home.catalog_status(&status);
                 self.sync_search(clock);
                 self.setup_catalog(&status);
                 self.status = Some(status);
@@ -564,7 +581,9 @@ impl Guide {
                 PageUpdate::Applied
             }
             Message::WatchHistory(history) => {
+                self.home.set_history(home::home_history(&history));
                 self.watch_history = history;
+                self.sync(clock);
                 return true;
             }
             Message::SheetScrolled => {
@@ -573,6 +592,14 @@ impl Guide {
             }
             Message::Redraw => return true,
             Message::Icon(completion) => return self.icons.apply(completion),
+            Message::Home(completion) => {
+                let before = self.home.revision();
+                self.home.events_completed(completion);
+                if self.home.revision() == before {
+                    return false;
+                }
+                PageUpdate::Applied
+            }
             Message::Search(result) => self.finish_search(result, clock),
             Message::Source(session, result) => {
                 if !self.source_result(session, result) {
@@ -608,6 +635,7 @@ impl Guide {
         if self.screen.timeline().is_none() {
             self.wheel_pan = 0.;
         }
+        self.sync_home();
         self.sync_band(clock);
         if let Some(setup) = &mut self.setup {
             setup.roster(
@@ -630,8 +658,18 @@ impl Guide {
     pub(crate) fn reconcile_icons(&mut self) {
         let search_icons =
             guide_view::search_panel::visible_icons(&self.search.flow, self.search.visible.clone());
-        self.icons
-            .reconcile(&self.screen, search_icons, &self.catalog, &self.sender);
+        let l = self.layout.region(self.layout.m.guide);
+        let wanted = match self.shown {
+            Shown::Home => search_icons
+                .into_iter()
+                .chain(guide_view::home::visible_icons(l, &self.home))
+                .collect(),
+            Shown::Guide => search_icons
+                .into_iter()
+                .chain(guide_view::channel_icon::visible_icons(&self.screen))
+                .collect::<Vec<_>>(),
+        };
+        self.icons.reconcile(wanted, &self.catalog, &self.sender);
     }
 
     /// Run `work` off the UI thread and put its message in the inbox.
@@ -647,6 +685,7 @@ impl Guide {
     }
 
     fn dispatch_reads(&mut self) {
+        self.dispatch_home_reads();
         for read in self.screen.take_reads() {
             let task = match read {
                 GuideRead::Status => {

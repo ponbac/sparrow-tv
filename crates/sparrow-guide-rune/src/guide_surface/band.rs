@@ -1,12 +1,16 @@
 use super::*;
 use rune::TextEdit;
-use sparrow_core::GuideProgramme;
+use sparrow_core::{ChannelSummary, GuideProgramme};
+use sparrow_guide_session::Shown;
 use sparrow_installed_catalog::{GuideBackdrop, GuidePreferenceChange};
 use sparrow_tv_guide::{
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
-    guide_screen::{GroupVisibilityChange, ScreenAction, ScreenFocus, ScreenNotice, ToolbarFocus},
+    guide_screen::{GroupVisibilityChange, ScreenAction, ScreenFocus},
     preview::{DescriptionPage, PreviewProgramme, select_programme},
 };
+
+/// How long a line about something that did not work stays.
+const FEEDBACK: f64 = 3.;
 
 #[derive(Default)]
 pub(crate) struct Band {
@@ -17,7 +21,8 @@ pub(crate) struct Band {
     /// The Guide's entrance, while it plays.
     pub arrival: Deadline<()>,
     pub tint: Option<f32>,
-    pub error: Deadline<()>,
+    /// A line about something that did not work.
+    pub feedback: Deadline<&'static str>,
     pub slide: guide_view::group_slide::Slide,
     pending_write: Option<u64>,
     programme: Option<PreviewProgramme>,
@@ -38,18 +43,10 @@ impl Guide {
         )
     }
 
-    pub(super) fn sync_update_toolbar(&mut self) {
-        let mut controls = vec![ToolbarFocus::Search];
-        if self.update.shows_indicator() && guide_view::band::fits_update(self) {
-            controls.push(ToolbarFocus::Update);
-        }
-        controls.push(ToolbarFocus::Sources);
-        self.screen.set_toolbar(&controls);
-    }
     pub(super) fn sync_band(&mut self, clock: f64) {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;
-        self.sync_update_toolbar();
-        self.band.presented |= self.screen.notice() != Some(ScreenNotice::Loading);
+        self.place_toolbars();
+        self.band.presented |= !self.loading();
         let programme = self.screen.generation().and_then(|generation| {
             let (row, p) = self.programme()?;
             PreviewProgramme::for_row(generation, row, p)
@@ -68,21 +65,17 @@ impl Guide {
         if due(&mut self.band.dwell, clock, tx).is_some() {
             self.read_description();
         }
-        let mut changed = due(&mut self.band.error, clock, tx).is_some();
+        let mut changed = due(&mut self.band.feedback, clock, tx).is_some();
         if self.backdrop() == GuideBackdrop::ChannelTint {
-            let family = match &self.marker {
-                Some(marker) => self.screen.families().iter().find(|f| marker.matches(f)),
-                None => self.screen.preview_family(),
-            };
-            let target = family.map(|f| f.number());
+            let target = self.tint_channel().map(ChannelSummary::number);
             if target != self.band.tint_target {
                 self.band.tint_target = target;
                 self.band.tint_dwell = self.marker.is_none().then_some(((), clock + 0.38));
             }
             due(&mut self.band.tint_dwell, clock, tx);
             if self.band.tint_dwell.is_none() {
-                let tint = family
-                    .and_then(guide_view::channel_icon::family_icon)
+                let tint = (self.tint_channel())
+                    .and_then(ChannelSummary::icon)
                     .and_then(|i| self.icons.get(i))
                     .and_then(|i| i.tint);
                 changed |= self.band.tint != tint;
@@ -90,6 +83,28 @@ impl Guide {
             }
         }
         changed
+    }
+
+    /// The Channel whose icon tints the backdrop: the playing one where the
+    /// shown screen lists it, or the focused one.
+    fn tint_channel(&self) -> Option<&ChannelSummary> {
+        let marker = self.marker.as_ref();
+        match self.shown {
+            Shown::Home => match marker {
+                Some(marker) => (self.home.rows().iter())
+                    .flat_map(|row| &row.cards)
+                    .find(|card| card.holds(&marker.channel)),
+                None => self.home.focused_card(),
+            }
+            .map(|card| card.shown_member().channel()),
+            Shown::Guide => match marker {
+                Some(marker) => {
+                    (self.screen.families().iter()).find(|family| marker.matches(family))
+                }
+                None => self.screen.preview_family(),
+            }
+            .and_then(|family| Some(family.variants().first()?.channel())),
+        }
     }
 
     fn read_description(&mut self) {
@@ -192,9 +207,18 @@ impl Guide {
         }
     }
 
+    /// Shows a line about something that did not work, for a few seconds.
+    pub(super) fn say(&mut self, line: &'static str, clock: f64) {
+        self.band.feedback = Some((line, clock + FEEDBACK));
+    }
+
     fn restore_groups(&mut self, saved: bool, clock: f64) -> bool {
-        let cleared = self.band.error.is_some();
-        self.band.error = (!saved).then_some(((), clock + 3.));
+        let cleared = self.band.feedback.is_some();
+        if saved {
+            self.band.feedback = None;
+        } else {
+            self.say("Couldn’t save channel groups.", clock);
+        }
         let changed = self
             .catalog
             .group_exclusions()

@@ -128,7 +128,7 @@ impl Guide {
             return false;
         }
         self.update = snapshot;
-        self.sync_update_toolbar();
+        self.place_toolbars();
         if !self.update.enabled()
             && let Some(sheet) = &mut self.source.sheet
             && sheet.focus == SourceFocus::Update
@@ -142,6 +142,12 @@ impl Guide {
         self.source.reset();
         self.source.sheet = Some(Sheet::default());
         self.hover = None;
+    }
+    pub(super) fn open_sources_on_update(&mut self) {
+        self.open_sources();
+        if let Some(sheet) = &mut self.source.sheet {
+            sheet.focus = SourceFocus::Update;
+        }
     }
     pub(crate) fn close_sources(&mut self, tx: &mut Tx) {
         self.source.reset();

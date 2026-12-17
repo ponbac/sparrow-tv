@@ -11,7 +11,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sparrow_core::{CatalogAccess, ChannelSummary, PageLimit, PageRequest, SearchTerm};
-use sparrow_guide_session::catalog::{Catalog, Phase};
+use sparrow_guide_session::{
+    GuideDiagnostics,
+    catalog::{Catalog, Phase},
+};
 use sparrow_installed_playback::tv::{
     TvPlaybackCommand, TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget,
 };
@@ -453,7 +456,12 @@ impl Dispatcher {
     }
 
     async fn snapshot(&self) -> Response {
-        let idle = || json!({ "_tag": "snapshot", "channelName": null, "diagnostics": null });
+        let guide = || guide_json(&self.catalog.guide_diagnostics().0);
+        let idle = || {
+            json!({
+                "_tag": "snapshot", "channelName": null, "diagnostics": null, "guide": guide(),
+            })
+        };
         let Some(runner) = self.catalog.runner() else {
             return Ok(idle());
         };
@@ -494,7 +502,7 @@ impl Dispatcher {
                 && current.transport_token == state.transport_token
             {
                 return Ok(
-                    json!({ "_tag": "snapshot", "channelName": name, "diagnostics": {
+                    json!({ "_tag": "snapshot", "channelName": name, "guide": guide(), "diagnostics": {
                         "version": 2, "phase": phase_name(&state), "engine": "embedded-libmpv",
                         "recoveryCount": state.recovery_attempts, "media": media,
                         "controls": {
@@ -595,6 +603,24 @@ fn phase_name(snapshot: &TvPlaybackSnapshot) -> &'static str {
         TvPlaybackPhase::Stopping => "stopping",
         TvPlaybackPhase::Failed { .. } => "failed",
     }
+}
+
+/// The shown screen and Home, as allowlisted names, counts and a Channel
+/// Number. Never Event, service, Channel or Watch History text.
+fn guide_json(guide: &GuideDiagnostics) -> Value {
+    let rows: serde_json::Map<String, Value> = guide
+        .home_rows()
+        .into_iter()
+        .map(|(row, cards)| (row.to_owned(), cards.into()))
+        .collect();
+    json!({
+        "screen": guide.screen,
+        "homeState": guide.home.state.name(),
+        "focus": guide.focus_name(),
+        "channel": guide.channel,
+        "rows": rows,
+        "history": guide.home.history,
+    })
 }
 
 #[cfg(test)]

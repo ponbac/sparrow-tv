@@ -1,6 +1,7 @@
 use super::Guide;
 use rune::{Key, KeyEvent, MediaKey, Tx};
 use sparrow_core::ChannelDirection;
+use sparrow_guide_session::Shown;
 use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
     group_chooser::GroupChooserIntent,
@@ -50,7 +51,7 @@ impl Guide {
         let searching =
             self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
         let control = event.mods.ctrl || event.mods.cmd;
-        let choosing = self.screen.group_chooser().is_some();
+        let choosing = self.screen.group_chooser().is_some() || self.choosing_carrier();
         let first = !tx.key_repeat();
         let text = match &event.key {
             Key::Text(text) => text.as_str(),
@@ -63,6 +64,10 @@ impl Guide {
             }
             if searching {
                 self.dismiss_search(tx);
+                return true;
+            }
+            if self.choosing_carrier() {
+                self.close_carriers(tx.clock());
                 return true;
             }
             if choosing {
@@ -121,6 +126,9 @@ impl Guide {
         }
         if self.fullscreen() || self.playback.menu.is_some() {
             return false;
+        }
+        if self.shown == Shown::Home {
+            return self.home_shortcut(event, tx);
         }
         match event.key {
             Key::PageUp | Key::PageDown => {

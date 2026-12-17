@@ -1,5 +1,6 @@
 use super::Guide;
 use rune::{Key, KeyEvent, Tx};
+use sparrow_guide_session::Shown;
 use sparrow_tv_guide::{
     guide_screen::{ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus},
     now_focus::{Direction, NowFocus},
@@ -7,7 +8,7 @@ use sparrow_tv_guide::{
 impl Guide {
     pub(crate) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.activation.is_none() {
-            return false;
+            return self.inactive_key(&event.key, tx);
         }
         if self.source.editor.is_some() {
             if event.key == Key::Escape && !tx.key_repeat() {
@@ -22,7 +23,7 @@ impl Guide {
         if self.source.sheet.is_some() {
             return self.sheet_key(&event.key, tx);
         }
-        if self.screen.group_chooser().is_none() {
+        if self.screen.group_chooser().is_none() && !self.choosing_carrier() {
             if self.search_key(event, tx) {
                 return true;
             }
@@ -46,6 +47,10 @@ impl Guide {
                     );
                     return true;
                 }
+                if self.choosing_carrier() {
+                    self.close_carriers(tx.clock());
+                    return true;
+                }
                 if self.pocket_mode(self.layout.profile)
                     == crate::guide_view::layout::PocketMode::Watch
                 {
@@ -56,19 +61,7 @@ impl Guide {
                 if self.hour_focus.take().is_some() {
                     return true;
                 }
-                if self.form == sparrow_guide_session::FormFactor::Television
-                    && (self.playback.dock_focus
-                        || self.screen.focus() != ScreenFocus::Toolbar(ToolbarFocus::Search))
-                {
-                    return false;
-                }
-                if !matches!(self.screen.focus(), ScreenFocus::Toolbar(_)) {
-                    return false;
-                }
-                self.screen
-                    .restore_playback_focus(self.marker.as_ref().map(|m| &m.channel), false);
-                self.sync(tx.clock());
-                return true;
+                return self.screen_back(tx.clock());
             }
             _ if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.logo => {
                 return false;
@@ -90,6 +83,9 @@ impl Guide {
     }
 
     pub(super) fn press(&mut self, key: ScreenKey, tx: &mut Tx) {
+        if self.shown == Shown::Home {
+            return self.home_press(key, tx);
+        }
         if self.hour_key(key, tx) {
             return;
         }
@@ -102,15 +98,12 @@ impl Guide {
         if key == ScreenKey::Activate && action == ScreenAction::Unavailable {
             match self.screen.focus() {
                 ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => self.tune(),
-                ScreenFocus::Toolbar(ToolbarFocus::Search) => self.open_search(tx),
-                ScreenFocus::Toolbar(target) => {
-                    self.open_sources();
-                    if target == ToolbarFocus::Update
-                        && let Some(sheet) = &mut self.source.sheet
-                    {
-                        sheet.focus = super::source_flow::SourceFocus::Update;
-                    }
+                ScreenFocus::Toolbar(ToolbarFocus::Switch) => {
+                    return self.show(Shown::Home, tx.clock());
                 }
+                ScreenFocus::Toolbar(ToolbarFocus::Search) => self.open_search(tx),
+                ScreenFocus::Toolbar(ToolbarFocus::Update) => self.open_sources_on_update(),
+                ScreenFocus::Toolbar(ToolbarFocus::Sources) => self.open_sources(),
                 _ => {}
             }
         }

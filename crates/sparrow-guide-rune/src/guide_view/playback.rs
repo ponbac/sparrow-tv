@@ -7,7 +7,7 @@ use rune::{
     Anim, Beat, Color, Curve, Easing, El, LoopSpec, Pixels, Sequence, SurfaceFit, Transition, el,
     row,
 };
-use sparrow_guide_session::playback::quality_name;
+use sparrow_core::ChannelQuality;
 use std::sync::LazyLock;
 mod corner;
 mod fullscreen;

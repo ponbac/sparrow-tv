@@ -3,9 +3,11 @@ mod arrival;
 mod backdrop;
 pub(crate) mod band;
 pub mod board;
+pub(crate) mod carrier_sheet;
 pub mod channel_icon;
 pub(crate) mod group_slide;
 mod groups;
+pub(crate) mod home;
 pub mod icons;
 pub(crate) mod lane;
 pub mod layout;
@@ -25,6 +27,8 @@ use chrono::{DateTime, Local, Utc};
 pub use layout::Layout;
 use rune::{Anim, Cx, El, Spring};
 use sparrow_core::GuideProgramme;
+use sparrow_guide_session::Shown;
+use sparrow_tv_guide::guide_screen::ToolbarFocus;
 
 pub const INK: u32 = 0x100f1e;
 pub const SCRIM: u32 = 0x090812;
@@ -80,11 +84,45 @@ impl ControlStyle for El {
     }
 }
 
+/// The controls the toolbar draws over `shown` in this layout and the keys
+/// step along, left to right.
+pub(crate) fn toolbar_controls(s: &Guide, shown: Shown) -> Vec<ToolbarFocus> {
+    use ToolbarFocus::{Search, Sources, Switch, Update};
+    let l = s.layout.region(s.layout.m.guide);
+    if l.compact_pocket() {
+        // Where Home draws the Switch, the Guide draws its group lane's Choose
+        // groups, which the keys reach from the lane.
+        return match shown {
+            Shown::Home => vec![Search, Switch, Sources],
+            Shown::Guide => vec![Search, Sources],
+        };
+    }
+    let mut controls = vec![Search];
+    if band::fits_switch(s) {
+        controls.insert(0, Switch);
+    }
+    if band::fits_update(s) && s.update.shows_indicator() {
+        controls.push(Update);
+    }
+    controls.push(Sources);
+    controls
+}
+
 fn programme_title(programme: &GuideProgramme) -> String {
     if programme.title_truncated() {
         format!("{}…", programme.title())
     } else {
         programme.title().into()
+    }
+}
+
+/// How far a wheel moves what is under it, sideways and down. Shift turns a
+/// wheel that only moves down sideways.
+fn wheel_travel(event: &rune::WheelEvent) -> (f32, f32) {
+    if event.mods.shift && event.dx == 0. {
+        (event.dy, 0.)
+    } else {
+        (event.dx, event.dy)
     }
 }
 
@@ -130,7 +168,8 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     let calm = s.source.sheet.is_some()
         || searching
         || cx.is_reduced_motion()
-        || s.screen.group_chooser().is_some();
+        || s.screen.group_chooser().is_some()
+        || s.choosing_carrier();
     let [grown, _] = s.playback.growth.shown(cx.is_reduced_motion());
     let uncovered = (1. - grown * 1.45).max(0.);
     let mut root = rune::el()
@@ -185,9 +224,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     if let Some(setup) = &s.setup {
         return root.child(setup::render(s, setup, calm, keyboard));
     }
-    if !s.band.presented
-        && s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
-    {
+    if !s.band.presented && s.loading() {
         return root.child(arrival::loading(s, l));
     }
     let mut ambient = stage("ambient").opacity(uncovered);
@@ -210,53 +247,61 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     if g.compact_pocket() {
         guide = guide.child(g.place(pocket::toolbar(s, g, calm)));
         if s.playback.shown().is_none() {
-            guide = guide.child(playback::pocket::idle(l));
+            guide = guide.child(playback::pocket::idle(s));
         }
     } else {
         guide = guide.child(g.place(band::render(s, g, calm)));
     }
-    let board = match s.screen.timeline() {
-        Some(axis) => timeline::render(s, axis),
-        None => board::render(s),
-    };
-    let board = rune::el()
-        .key("board-arrival")
-        .w_full()
-        .h_full()
-        .child(board);
-    guide = guide
-        .child(
-            g.place(
-                lane::render(s, g)
-                    .key("group-lane")
-                    .instant_changes()
-                    .transition(rune::Transition::identity()),
-            ),
-        )
-        .child(
-            g.place(
-                board
-                    .instant_changes()
-                    .transition(rune::Transition::identity()),
-            ),
-        );
+    if s.shown == Shown::Home {
+        guide = guide.child(g.place(home::render(s, g)));
+    } else {
+        let board = match s.screen.timeline() {
+            Some(axis) => timeline::render(s, axis),
+            None => board::render(s),
+        };
+        let board = rune::el()
+            .key("board-arrival")
+            .w_full()
+            .h_full()
+            .child(board);
+        guide = guide
+            .child(
+                g.place(
+                    lane::render(s, g)
+                        .key("group-lane")
+                        .instant_changes()
+                        .transition(rune::Transition::identity()),
+                ),
+            )
+            .child(
+                g.place(
+                    board
+                        .instant_changes()
+                        .transition(rune::Transition::identity()),
+                ),
+            );
+    }
     let content = rune::el().key("content").w_full().h_full().child(guide);
     let mut content = playback::render(content, s, cx.is_reduced_motion());
     if s.source.sheet.is_some() || searching {
         content = content.inert();
     }
-    if s.screen.group_chooser().is_some() {
-        let sheet = l.region(l.m.sheet);
+    let sheet = l.region(l.m.sheet);
+    if let Some((chooser, card)) = s.home.chooser() {
+        root = root
+            .child(content.inert())
+            .child(sheet.place(carrier_sheet::render(s, sheet, chooser, card)));
+    } else if s.screen.group_chooser().is_some() {
         root = root
             .child(content.inert())
             .child(sheet.place(groups::render(s, sheet)));
     } else {
         root = root.child(content);
     }
-    if s.band.error.is_some() {
+    if let Some((line, _)) = s.band.feedback {
         root = root.child(
             l.rect(0., l.height - 88., l.width, 64.).center().child(
-                l.text("Couldn’t save channel groups.", SAIRA, 22., 32., 600.)
+                l.text(line, SAIRA, 22., 32., 600.)
                     .fill(rune::Color::srgb(PANEL))
                     .px(l.px(18.)),
             ),

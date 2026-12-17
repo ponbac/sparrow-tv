@@ -226,11 +226,16 @@ impl<'a> Entry<'a> {
             slider: false,
         }
     }
-    fn action(c: Control, p: &'a PlaybackUi) -> Self {
+    fn action(c: Control, s: &'a Guide) -> Self {
+        let p = &s.playback;
+        let leave = match s.shown {
+            Shown::Home => "Back to Home",
+            Shown::Guide => "Back to Guide",
+        };
         let (label, icon, detail) = match c {
             Control::PictureInPicture => ("Picture in picture", &PIP, None),
             Control::Fullscreen if !p.fullscreen() => ("Fullscreen", &EXPAND, None),
-            Control::Fullscreen => ("Back to Guide", &SHRINK, None),
+            Control::Fullscreen => (leave, &SHRINK, None),
             Control::Mute if p.state.controls.muted => ("Unmute", &MUTED, None),
             Control::Mute => ("Mute", &VOLUME, None),
             Control::AudioTrack => (
@@ -241,7 +246,7 @@ impl<'a> Entry<'a> {
             Control::Quality => (
                 "Quality",
                 &QUALITY,
-                p.shown().and_then(|t| t.quality).map(quality_name),
+                p.shown().and_then(|t| t.quality).map(ChannelQuality::label),
             ),
             Control::Restart => ("Restart stream", &RESTART, None),
             Control::Stop => ("Stop", &STOP, None),
@@ -316,12 +321,13 @@ impl<'a> Entry<'a> {
     }
 }
 
-pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f32; 4]) -> El {
+pub(super) fn menu(s: &Guide, menu: PlayerMenu, [x, y, w, h]: [f32; 4]) -> El {
+    let (l, p) = (s.layout, &s.playback);
     let entries: Vec<_> = match menu {
         PlayerMenu::More(_) => p
             .more_actions()
             .into_iter()
-            .map(|a| Entry::action(a, p))
+            .map(|a| Entry::action(a, s))
             .collect(),
         PlayerMenu::Audio(_) => p
             .state
@@ -338,7 +344,7 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
                 Entry::choice(
                     channel
                         .variant()
-                        .map_or(channel.name(), |v| quality_name(v.quality())),
+                        .map_or(channel.name(), |v| v.quality().label()),
                 )
             })
             .collect(),

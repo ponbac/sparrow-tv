@@ -2,7 +2,12 @@ use super::*;
 use layout::PocketClass;
 use rune::{Tx, col};
 
-pub(in crate::guide_view) fn idle(l: Layout) -> El {
+pub(in crate::guide_view) fn idle(s: &Guide) -> El {
+    let l = s.layout;
+    let prompt = match s.shown {
+        Shown::Home => "Pick something to watch",
+        Shown::Guide => "Pick a channel",
+    };
     let [x, y, w, h] = l.m.dock;
     let Some([ix, iy, iw, ih]) = l.pocket().and_then(|p| p.info) else {
         return el();
@@ -24,10 +29,7 @@ pub(in crate::guide_view) fn idle(l: Layout) -> El {
                 col()
                     .w_full()
                     .gap(l.px(6.))
-                    .child(
-                        l.text("Pick a channel", SAIRA_TITLE, 28., 34., 650.)
-                            .truncate(),
-                    )
+                    .child(l.text(prompt, SAIRA_TITLE, 28., 34., 650.).truncate())
                     .child(
                         l.text("Tap a row to start watching.", SAIRA, 21., 28., 400.)
                             .color(l.secondary(DIM)),
@@ -77,8 +79,7 @@ pub(super) fn render(mut root: El, s: &Guide, station: &Station) -> El {
         .child(bar(l, p, controls));
     if let Some(menu) = p.menu {
         root = root.child(corner::menu(
-            l,
-            p,
+            s,
             menu,
             [ix, controls[1], iw.max(480.), controls[3]],
         ));
@@ -518,6 +519,10 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
             .child(l.text(title, SAIRA, 22., 28., 600.).truncate().shrink())
     };
     let [x, y, w, h] = inset(watch.channel_bar);
+    let screen = match s.shown {
+        Shown::Home => "Home",
+        Shown::Guide => "Guide",
+    };
     root = root.child(list).child(
         l.rect(x, y, w, h)
             .center_y()
@@ -526,7 +531,7 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
             .child(
                 el().key("watch-guide")
                     .role("button")
-                    .label("Guide")
+                    .label(screen)
                     .h(l.px(84.))
                     .px(l.px(26.))
                     .center()
@@ -535,14 +540,14 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
                     .pressable()
                     .on_press(Guide::leave_watch)
                     .child(
-                        l.text("Guide", SAIRA, 22., 28., 650.)
+                        l.text(screen, SAIRA, 22., 28., 650.)
                             .color(Color::srgb(ON_ACCENT)),
                     ),
             )
             .child(neighbour(1, Next, "Next")),
     );
     if let Some(menu) = p.menu {
-        root = root.child(corner::menu(l, p, menu, controls));
+        root = root.child(corner::menu(s, menu, controls));
     }
     root
 }

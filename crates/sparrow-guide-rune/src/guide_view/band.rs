@@ -5,12 +5,17 @@ use super::{
 };
 use rune::{Color, Tx, el};
 use sparrow_tv_guide::{
-    guide_screen::{ScreenFocus, ToolbarFocus},
     preview::{PreviewTiming, following_programmes, preview_timing},
     time::elapsed_fraction,
 };
 
 pub(super) use super::layout::TOOLBAR_HEIGHT;
+const GAP: f32 = 20.;
+/// One width for both of the Switch's labels.
+const SWITCH_WIDTH: f32 = 132.;
+pub(crate) const SWITCH_RESERVED: f32 = SWITCH_WIDTH + GAP;
+/// The narrowest Search field the Switch may leave beside it.
+const MIN_SEARCH_WIDTH: f32 = 160.;
 pub(crate) const UPDATE_PILL_RESERVED: f32 = 204.;
 pub(crate) const INLINE_TRAILING_WIDTH: f32 = 259.4;
 fn poster_width(l: Layout) -> f32 {
@@ -24,11 +29,20 @@ pub(crate) fn panel_bounds(l: Layout, docked: bool) -> (f32, f32) {
     };
     (x, l.width - GUTTER - x)
 }
+/// Whether the toolbar draws the Switch between Home and the Guide: only where
+/// Search keeps a usable width beside it. A narrow tablet's docked toolbar
+/// leaves it out.
+pub(crate) fn fits_switch(s: &Guide) -> bool {
+    let l = s.layout.region(s.layout.m.guide);
+    !l.compact_pocket()
+        && panel_bounds(l, s.playback.shown().is_some()).1
+            >= SWITCH_RESERVED + INLINE_TRAILING_WIDTH + MIN_SEARCH_WIDTH
+}
 pub(crate) fn fits_update(s: &Guide) -> bool {
     let l = s.layout.region(s.layout.m.guide);
     !l.compact_pocket()
         && panel_bounds(l, s.playback.shown().is_some()).1
-            >= INLINE_TRAILING_WIDTH + UPDATE_PILL_RESERVED + 220.
+            >= SWITCH_RESERVED + INLINE_TRAILING_WIDTH + UPDATE_PILL_RESERVED + 220.
 }
 
 pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
@@ -37,9 +51,21 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
     let mut band = l
         .rect(0., 0., l.width, l.band_bottom())
         .child(toolbar(s, l, x, w, still));
-    let family = s.screen.preview_family();
-    let icon = family.and_then(family_icon).and_then(|i| s.icons.get(i));
+    let card = (s.home.focused_card()).filter(|_| s.shown == Shown::Home);
+    let family = (s.screen.preview_family()).filter(|_| s.shown == Shown::Guide);
+    let icon = match card {
+        Some(card) => card.shown_member().channel().icon(),
+        None => family.and_then(family_icon),
+    }
+    .and_then(|i| s.icons.get(i));
     if !docked {
+        let subject = match card {
+            Some(card) => Some((
+                card.shown_member().channel().number(),
+                card.shown_entry().name(),
+            )),
+            None => family.map(|f| (f.number(), f.title())),
+        };
         let width = poster_width(l);
         let height = l.m.dock[3] + 44.;
         let mut poster = l
@@ -62,16 +88,16 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
             ));
         let mut art = l;
         art.geometry.unit *= ((width - 48.) / 276.).min(1.);
-        if let Some(f) = family {
+        if let Some((number, _)) = subject {
             poster = poster.child(
-                plate(art, Plate::Poster, f.number(), false, icon).absolute(l.px(30.), l.px(30.)),
+                plate(art, Plate::Poster, number, false, icon).absolute(l.px(30.), l.px(30.)),
             );
         }
-        let title = family.map_or("Zippa", |f| f.title());
+        let title = subject.map_or("Zippa", |(_, title)| title);
         poster = poster.child(
             l.rect(
                 30.,
-                if family.is_some() {
+                if subject.is_some() {
                     (height - 136.).max(40. + art.unit / l.unit * 207.)
                 } else {
                     height - 82.
@@ -87,17 +113,31 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
         );
         band = band.child(arrival::Section::Poster.enter(s, poster));
     }
+    let inset = if docked { 144. } else { 0. };
+    let pane = |number| {
+        let pane = l
+            .rect(x, 101., w, l.band_bottom() - 113.)
+            .key("preview")
+            .clip_soft(0.);
+        if docked {
+            pane.child(plate(l, Plate::Preview, number, false, icon).absolute(0., l.px(6.)))
+        } else {
+            pane
+        }
+    };
+    if let Some(card) = card {
+        let lines = l.rect(inset, 0., w - inset, l.band_bottom() - 113.);
+        let preview = pane(card.shown_member().channel().number()).child(home::preview(
+            l,
+            card,
+            s.now.to_utc(),
+            lines,
+        ));
+        return band.child(arrival::Section::Preview.enter(s, preview));
+    }
     let Some(f) = family else { return band };
     let dim = l.secondary(DIM);
-    let inset = if docked { 144. } else { 0. };
-    let mut preview = l
-        .rect(x, 101., w, l.band_bottom() - 113.)
-        .key("preview")
-        .clip_soft(0.);
-    if docked {
-        preview =
-            preview.child(plate(l, Plate::Preview, f.number(), false, icon).absolute(0., l.px(6.)));
-    }
+    let mut preview = pane(f.number());
     let mut meta = l
         .rect(inset, 0., w - inset, 30.)
         .center_y()
@@ -234,24 +274,31 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
     band.child(arrival::Section::Preview.enter(s, preview.child(meter)))
 }
 
+/// The focused toolbar control, while the keys act on the toolbar and the
+/// pointer has not hidden focus.
+pub(super) fn drawn_focus(s: &Guide) -> Option<ToolbarFocus> {
+    (s.toolbar_focus()).filter(|_| s.layout.focus_visible && !s.playback.dock_focus)
+}
+
 pub(crate) fn toolbar_action(target: ToolbarFocus) -> &'static str {
     match target {
+        ToolbarFocus::Switch => "screen-switch",
         ToolbarFocus::Search => "search-open",
         ToolbarFocus::Sources => "sources-open",
-        ToolbarFocus::Switch => "screen-switch",
         ToolbarFocus::Update => "update-open",
     }
 }
 
 fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
-    let focused = |target| l.shown_focus(s.screen.focus()) == ScreenFocus::Toolbar(target);
+    let focus = drawn_focus(s);
+    let focused = |target| focus == Some(target);
     let button = |target, rect: El| {
         rect.key(toolbar_action(target))
             .radius(l.px(29.))
             .center_y()
             .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| {
-                s.activate_control(ScreenFocus::Toolbar(target), tx);
+                s.activate_toolbar(target, tx);
             })
     };
     let dim = l.secondary(DIM);
@@ -283,9 +330,30 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
         .rect(x, BAND_TOP, w, TOOLBAR_HEIGHT)
         .key("toolbar")
         .center_y()
-        .gap(l.px(20.))
-        .child(search);
-    if fits_update(s)
+        .gap(l.px(GAP));
+    if s.toolbar().contains(ToolbarFocus::Switch) {
+        let active = focused(ToolbarFocus::Switch);
+        let label = match s.shown {
+            Shown::Home => "Guide",
+            Shown::Guide => "Home",
+        };
+        let switch = button(
+            ToolbarFocus::Switch,
+            el().size(l.px(SWITCH_WIDTH), l.px(48.)).center(),
+        )
+        .child(l.text(label, SAIRA, 20., 28., 600.).color(if active {
+            Color::srgb(ON_ACCENT)
+        } else {
+            l.guide_text()
+        }));
+        bar = bar.child(if active {
+            switch.fill(Color::srgb(ACCENT))
+        } else {
+            switch.fill(l.surface(CELL)).control_hover()
+        });
+    }
+    bar = bar.child(search);
+    if s.toolbar().contains(ToolbarFocus::Update)
         && let Some(label) = s.update.toolbar_pill_label()
     {
         let active = focused(ToolbarFocus::Update);
@@ -332,7 +400,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
     } else {
         sources.control_hover()
     };
-    if !fits_update(s) && s.update.shows_indicator() {
+    if !s.toolbar().contains(ToolbarFocus::Update) && s.update.shows_indicator() {
         sources = sources.child(
             l.rect(121., 6., 9., 9.)
                 .radius(l.px(4.5))

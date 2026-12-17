@@ -18,6 +18,7 @@ tokio = { version = "1", features = ["sync", "rt"] }
 [dev-dependencies]
 tempfile = "3"
 sparrow-guide-session = { path = "../sparrow-guide-session", features = ["fixture"] }
+sparrow-installed-playback = { path = "../sparrow-installed-playback", features = ["test-support"] }
 tokio = { version = "1", features = ["net","io-util"] }
 
 [lints]

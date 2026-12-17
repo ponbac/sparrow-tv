@@ -24,12 +24,21 @@ pub(super) fn search_width(width: f32) -> f32 {
     width - 2. * POCKET_GUTTER - TRAILING + if show_clock(width) { 0. } else { CLOCK + GAP }
 }
 
+/// The buttons right of Search. Home draws the way to the Guide where the Guide
+/// draws Choose groups.
+#[derive(Clone, Copy)]
+enum Tool {
+    Switch,
+    ChooseGroups,
+    Appearance,
+    Sources,
+}
+
+const CHOOSE_GROUPS: ScreenFocus = ScreenFocus::GroupLane(LaneFocus::ChooseGroups);
+
 pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
     static PALETTE: LazyLock<rune::Pixels> = LazyLock::new(|| icons::mask(APPEARANCE, 96));
-    let focus = l.shown_focus(s.screen.focus());
-    let search = ScreenFocus::Toolbar(ToolbarFocus::Search);
-    let sources = ScreenFocus::Toolbar(ToolbarFocus::Sources);
-    let groups = ScreenFocus::GroupLane(LaneFocus::ChooseGroups);
+    let focus = band::drawn_focus(s);
     let dim = l.secondary(DIM);
     let mut bar = l
         .rect(
@@ -54,7 +63,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
         .fill(l.surface(CELL))
         .border(
             l.px(3.),
-            if focus == search {
+            if focus == Some(ToolbarFocus::Search) {
                 Color::srgb(ACCENT)
             } else {
                 Color::srgba(0)
@@ -62,7 +71,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
         )
         .control_hover()
         .pressable()
-        .on_press(move |s: &mut Guide, tx: &mut Tx| s.activate_control(search, tx))
+        .on_press(|s: &mut Guide, tx: &mut Tx| s.activate_toolbar(ToolbarFocus::Search, tx))
         .child(l.icon(&icons::SEARCH, 24., dim))
         .child(
             l.text("Search", SAIRA, 22., 28., 400.)
@@ -71,23 +80,34 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
                 .shrink(),
         );
     bar = bar.child(field);
-    for (name, target, appearance) in [
-        ("choose-groups", groups, false),
-        ("appearance", sources, true),
-        (band::toolbar_action(ToolbarFocus::Sources), sources, false),
+    for tool in [
+        match s.shown {
+            Shown::Home => Tool::Switch,
+            Shown::Guide => Tool::ChooseGroups,
+        },
+        Tool::Appearance,
+        Tool::Sources,
     ] {
-        let active = focus == target && !appearance;
+        let toolbar = |control| (band::toolbar_action(control), focus == Some(control));
+        let (name, active) = match tool {
+            Tool::Switch => toolbar(ToolbarFocus::Switch),
+            Tool::ChooseGroups => (
+                "choose-groups",
+                l.shown_focus(s.screen.focus()) == CHOOSE_GROUPS,
+            ),
+            Tool::Appearance => ("appearance", false),
+            Tool::Sources => toolbar(ToolbarFocus::Sources),
+        };
         let ink = if active {
             Color::srgb(ON_ACCENT)
         } else {
             l.guide_text()
         };
-        let icon = if appearance {
-            l.icon(&PALETTE, 26., ink)
-        } else if target == groups {
-            l.icon(&icons::CHOOSE_GROUPS, 26., ink)
-        } else {
-            sources_mark::render(
+        let icon = match tool {
+            Tool::Switch => l.icon(&icons::GUIDE, 26., ink),
+            Tool::ChooseGroups => l.icon(&icons::CHOOSE_GROUPS, 26., ink),
+            Tool::Appearance => l.icon(&PALETTE, 26., ink),
+            Tool::Sources => sources_mark::render(
                 l,
                 if s.band.refresh && !active {
                     Color::srgb(ACCENT)
@@ -96,7 +116,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
                 },
                 s.band.refresh,
                 still,
-            )
+            ),
         };
         let mut button = el()
             .key(name)
@@ -107,8 +127,16 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
             .center()
             .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| {
-                s.activate_control(target, tx);
-                if appearance && let Some(sheet) = &mut s.source.sheet {
+                match tool {
+                    Tool::Switch => s.activate_toolbar(ToolbarFocus::Switch, tx),
+                    Tool::ChooseGroups => s.activate_control(CHOOSE_GROUPS, tx),
+                    Tool::Sources | Tool::Appearance => {
+                        s.activate_toolbar(ToolbarFocus::Sources, tx);
+                    }
+                }
+                if matches!(tool, Tool::Appearance)
+                    && let Some(sheet) = &mut s.source.sheet
+                {
                     sheet.focus = SourceFocus::Backdrop;
                 }
             })
@@ -118,7 +146,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
         } else {
             button = button.fill(l.surface(CELL_ELAPSED)).control_hover();
         }
-        if target == sources && !appearance && s.update.shows_indicator() {
+        if matches!(tool, Tool::Sources) && s.update.shows_indicator() {
             button = button.child(
                 l.rect(42., 6., 10., 10.)
                     .radius(l.px(5.))

@@ -46,7 +46,14 @@ impl Guide {
             .channel()
             .id()
             .clone();
-        self.tune_channel(channel, chip.is_some());
+        self.screen_tune(channel, chip.is_some());
+    }
+    /// Tunes what the viewer chose on the Guide, Search or Home, and opens
+    /// Watch on a portrait phone. It opens now, not when the owner selects the
+    /// Channel: the owner acknowledges no command, so no snapshot can be
+    /// matched to the tune that caused it.
+    pub(in super::super) fn screen_tune(&mut self, channel: ChannelId, prefer: bool) {
+        self.tune_channel(channel, prefer);
         self.show_watch();
     }
     pub(crate) fn tune_channel(&mut self, channel: ChannelId, prefer: bool) {

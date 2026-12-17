@@ -2,9 +2,16 @@ use super::{DIM, FOCUSED_PLATE, INK, Layout, PLATE, SAIRA_NUMBER, TEXT};
 use crate::channel_icons::IconImage;
 use rune::{Color, El, el};
 use sparrow_core::ChannelIcon;
-use sparrow_tv_guide::GuideFamily;
+use sparrow_tv_guide::{GuideFamily, guide_screen::GuideScreen};
 pub(crate) fn family_icon(family: &GuideFamily) -> Option<&ChannelIcon> {
     family.variants().first()?.channel().icon()
+}
+/// The icons the Guide draws on its board and in its preview.
+pub(crate) fn visible_icons(screen: &GuideScreen) -> impl Iterator<Item = &ChannelIcon> {
+    screen.families()[screen.visible_families(1)]
+        .iter()
+        .chain(screen.preview_family())
+        .filter_map(family_icon)
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Plate {

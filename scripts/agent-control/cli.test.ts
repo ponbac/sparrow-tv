@@ -156,6 +156,7 @@ describe("Agent Control CLI real Unix sockets", () => {
     const response = JSON.parse(snapshot(100, 10));
     response.result.diagnostics.extra = token;
     response.result.diagnostics.media.extra = token;
+    response.result.guide.extra = token;
     const result = await withSocket(
       (socket) => socket.end(JSON.stringify(response) + "\n"),
       ["snapshot"],
@@ -250,6 +251,27 @@ describe("Agent Control CLI real Unix sockets", () => {
     }, waitArgs);
     expect(result.code).toBe(0);
     expect(sample).toBe(2);
+  });
+
+  test("an app from before guide still answers snapshot and wait", async () => {
+    const older = (time: number, frames: number) => {
+      const response = JSON.parse(snapshot(time, frames));
+      delete response.result.guide;
+      return JSON.stringify(response) + "\n";
+    };
+    const shown = await withSocket(
+      (socket) => socket.end(older(100, 10)),
+      ["snapshot"],
+    );
+    expect(shown.code).toBe(0);
+    expect(JSON.parse(shown.stdout)).toEqual(JSON.parse(older(100, 10)));
+
+    let sample = 0;
+    const waited = await withSocket((socket) => {
+      sample += 1;
+      socket.end(older(sample * 100, sample * 10));
+    }, waitArgs);
+    expect(waited.code).toBe(0);
   });
 
   test("just passes metacharacters as literal argv, not shell code", async () => {
