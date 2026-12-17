@@ -942,14 +942,27 @@ fn a_file_that_could_not_be_read_is_neither_read_from_the_start_nor_written_over
     assert!(world.save(&hub, fake.address(), "").is_ok());
     world.settle(&hub);
     assert_eq!(world.history_permit(), None, "the same settings");
+    let clock = Clock::new();
+    let driver = clock.0.spawn(hub.history_driver(async { true }));
+    for wait in [HISTORY_FIRST_WAIT, READ_INTERVAL] {
+        clock.pass(wait);
+        world.settle(&hub);
+    }
+    driver.abort();
+    let driven = *hub.sides.shared.dispatch.driven().borrow();
+    assert_eq!(driven.asked, 0, "the driver asks for nothing");
     assert_eq!(std::fs::read(world.received_path()).unwrap(), kept);
     assert!(world.block_on(hub.clearing().received_forgotten()));
     assert_eq!(world.kept(), Some((vec![], true)), "the position stays");
     assert_eq!(history(&fake), before, "nothing asked of the Hub's history");
 
+    // The driver of a run that can read the file does ask by then.
     let hub = world.restart(hub);
-    world.contact(&hub);
-    assert_eq!(world.page(&hub), Some(DONE));
+    let clock = Clock::new();
+    clock.0.spawn(hub.history_driver(async { true }));
+    let moved = clock.driven(&world, &hub, |driven| driven.ended == 3);
+    assert_eq!(moved, HISTORY_FIRST_WAIT);
+    world.settle(&hub);
     assert_eq!(reads(&fake), ["?limit=200", "?after=c1&limit=200"]);
     assert_eq!(world.received(), Vec::<String>::new());
 }
