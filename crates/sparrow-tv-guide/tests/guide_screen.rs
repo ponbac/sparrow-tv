@@ -353,6 +353,45 @@ async fn arrows_back_into_the_group_lane_return_to_the_control_they_left() {
 }
 
 #[tokio::test]
+async fn switch_sits_left_of_search_only_where_the_toolbar_draws_it() {
+    let fixture = support::open(catalog(30), None).await;
+    let mut screen = open_screen(fixture.core(), HashSet::new());
+    browse_to_the_second_group(&mut screen);
+    let search = ScreenFocus::Toolbar(ToolbarFocus::Search);
+    let switch = ScreenFocus::Toolbar(ToolbarFocus::Switch);
+
+    // The compact toolbar has no Switch: Left from Search stays.
+    arrow(&mut screen, Direction::Up);
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), search);
+    assert!(!screen.set_focus(switch));
+
+    screen.set_toolbar(&[
+        ToolbarFocus::Switch,
+        ToolbarFocus::Search,
+        ToolbarFocus::Sources,
+    ]);
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), switch);
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), switch, "Switch is the leftmost control");
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), search);
+    arrow(&mut screen, Direction::Left);
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(
+        screen.focus(),
+        ScreenFocus::GroupLane(screen.selected_lane()),
+        "Down from Switch returns to the lane"
+    );
+
+    // A layout that stops drawing Switch moves its focus to Search.
+    assert!(screen.set_focus(switch));
+    screen.set_toolbar(&[ToolbarFocus::Search, ToolbarFocus::Sources]);
+    assert_eq!(screen.focus(), search);
+}
+
+#[tokio::test]
 async fn a_guide_refresh_keeps_the_lane_control_but_a_board_move_forgets_it() {
     let fixture = support::open(catalog(30), None).await;
     let core = fixture.core();
@@ -1582,7 +1621,11 @@ async fn update_toolbar_focus_only_exists_when_visible_and_never_steals_focus() 
     assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Search));
 
     // Async discovery makes the Update pill visible without stealing focus from Search.
-    screen.set_update_toolbar_visible(true);
+    screen.set_toolbar(&[
+        ToolbarFocus::Search,
+        ToolbarFocus::Update,
+        ToolbarFocus::Sources,
+    ]);
     assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Search));
     arrow(&mut screen, Direction::Right);
     assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Update));
@@ -1592,7 +1635,7 @@ async fn update_toolbar_focus_only_exists_when_visible_and_never_steals_focus() 
     assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Update));
 
     // Hiding the pill (for example resizing into compact Pocket) falls back cleanly to Sources.
-    screen.set_update_toolbar_visible(false);
+    screen.set_toolbar(&[ToolbarFocus::Search, ToolbarFocus::Sources]);
     assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Sources));
     assert!(!screen.set_focus(ScreenFocus::Toolbar(ToolbarFocus::Update)));
 }

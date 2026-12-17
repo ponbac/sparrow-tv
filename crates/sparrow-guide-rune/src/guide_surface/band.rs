@@ -4,7 +4,7 @@ use sparrow_core::GuideProgramme;
 use sparrow_installed_catalog::{GuideBackdrop, GuidePreferenceChange};
 use sparrow_tv_guide::{
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
-    guide_screen::{GroupVisibilityChange, ScreenAction, ScreenFocus, ScreenNotice},
+    guide_screen::{GroupVisibilityChange, ScreenAction, ScreenFocus, ScreenNotice, ToolbarFocus},
     preview::{DescriptionPage, PreviewProgramme, select_programme},
 };
 
@@ -39,9 +39,12 @@ impl Guide {
     }
 
     pub(super) fn sync_update_toolbar(&mut self) {
-        self.screen.set_update_toolbar_visible(
-            self.update.shows_indicator() && guide_view::band::fits_update(self),
-        );
+        let mut controls = vec![ToolbarFocus::Search];
+        if self.update.shows_indicator() && guide_view::band::fits_update(self) {
+            controls.push(ToolbarFocus::Update);
+        }
+        controls.push(ToolbarFocus::Sources);
+        self.screen.set_toolbar(&controls);
     }
     pub(super) fn sync_band(&mut self, clock: f64) {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;

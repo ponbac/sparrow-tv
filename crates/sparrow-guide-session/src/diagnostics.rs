@@ -81,6 +81,7 @@ pub(crate) fn guide_diagnostics(
     });
     let (focus, family, group_index, chip_index, programme_index) = match screen.focus() {
         ScreenFocus::None => ("None", None, None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Switch) => ("Switch", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None, None),

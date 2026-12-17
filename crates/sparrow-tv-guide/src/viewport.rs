@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 /// Vertical scroll state shared by Guide boards with different row geometry.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct VerticalViewport {
     pub(crate) height: f32,
     pub(crate) offset: f32,
@@ -17,7 +17,7 @@ impl VerticalViewport {
         bottom_margin: f32,
     ) {
         let limit = (content_height - self.height).max(0.);
-        self.offset = self.offset.min(limit);
+        self.offset = self.offset.clamp(0., limit);
         if let Some(target) = target.filter(|_| self.height > 0.) {
             let preferred_height = target.end - target.start + top_margin + bottom_margin;
             let view_bottom = self.offset + self.height;

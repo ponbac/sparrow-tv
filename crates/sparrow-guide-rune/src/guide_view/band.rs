@@ -238,6 +238,7 @@ pub(crate) fn toolbar_action(target: ToolbarFocus) -> &'static str {
     match target {
         ToolbarFocus::Search => "search-open",
         ToolbarFocus::Sources => "sources-open",
+        ToolbarFocus::Switch => "screen-switch",
         ToolbarFocus::Update => "update-open",
     }
 }
