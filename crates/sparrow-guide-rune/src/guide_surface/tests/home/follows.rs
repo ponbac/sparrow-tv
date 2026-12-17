@@ -191,9 +191,26 @@ impl Home {
 
     /// Delivers the next thing the catalog tells the Guide.
     fn next_message(&mut self) {
+        self.message_waits();
+        self.rt.frame(0.);
+    }
+
+    /// Waits for it, and leaves it for the next frame to deliver.
+    fn message_waits(&mut self) {
         let told = self.rt.state.inbox.recv_timeout(Duration::from_secs(30));
         self.rt.state.sender.send(told.unwrap());
-        self.rt.frame(0.);
+    }
+
+    /// The focused Follow row is followed until one frame brings both that it
+    /// no longer is and an OK, which the viewer meant for what they saw.
+    fn ok_meets_the_removal(&mut self, edits: &mut FollowEdits, target: &FollowTarget) {
+        edits.publish(kept([]));
+        self.message_waits();
+        self.keys([Key::Enter]);
+        assert!(edits.take().is_none(), "nothing is followed again");
+        self.keys([Key::Enter]);
+        let edit = edits.take().expect("the row now says it would be");
+        assert_eq!((&edit.target, edit.want), (target, FollowState::Active));
     }
 
     fn answer(&mut self, edit: FollowEdit, outcome: Result<Durability, FollowsError>) {
@@ -342,6 +359,18 @@ fn a_press_whose_row_changed_under_it_writes_nothing() {
     home.rt.pointer_up(x, y);
     home.rt.frame(0.);
     assert_eq!(edits.take().unwrap().want, FollowState::Removed);
+}
+
+#[test]
+fn a_press_in_an_events_sheet_means_the_row_on_screen() {
+    let title = FollowTarget::Phrase(text("Orbit Cup Final"));
+    for (listed, target) in [(matches(), team("Alpha FC")), (cup_final(), title)] {
+        let (mut home, mut edits) = answering(FormFactor::Television, TV, &listed);
+        edits.publish(kept([target.clone()]));
+        home.next_message();
+        home.open_follows(0);
+        home.ok_meets_the_removal(&mut edits, &target);
+    }
 }
 
 #[test]

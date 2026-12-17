@@ -30,6 +30,7 @@ use std::{
     time::Duration,
 };
 mod band;
+mod drawn;
 pub(crate) mod follows;
 pub(crate) mod follows_list;
 mod history;
@@ -43,6 +44,8 @@ mod search_ui;
 mod setup_ui;
 mod shortcuts;
 pub(crate) mod source_flow;
+use drawn::Drawn;
+use follows::FollowOrigin;
 use playback_ui::Tune;
 
 pub const HOST: u64 = 1;
@@ -66,6 +69,8 @@ pub struct Guide {
     history_clock: history::HistoryClock,
     pub(crate) hub: HubState,
     pub(crate) follows: FollowsState,
+    /// The Follow rows on screen: whose they are, and the Follows they show.
+    pub(crate) follows_drawn: Drawn<Option<(FollowOrigin, FollowsState)>>,
     /// Home has not been given `follows` yet: the list of Follows was open.
     follows_held: bool,
     /// A Follow press waits for its answer. One is written at a time.
@@ -236,6 +241,7 @@ impl Guide {
             history_clock: history::HistoryClock::new(now.to_utc()),
             hub: HubState::LOADING,
             follows: FollowsState::Loading,
+            follows_drawn: Drawn::default(),
             follows_held: false,
             follow_pending: false,
             count_text: rune::LiveText::new("0"),
@@ -476,8 +482,9 @@ impl Guide {
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         if let Some(sheet) = &mut self.source.sheet {
-            sheet.hub.shown();
+            sheet.hub.drawn.frame_begins();
         }
+        self.follows_drawn.frame_begins();
         let presented = self.band.presented;
         let activation = self.activation;
         let was_fullscreen = self.fullscreen();

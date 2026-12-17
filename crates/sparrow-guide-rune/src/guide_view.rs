@@ -160,6 +160,7 @@ impl Backdrop for El {
 
 pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     cx.press_cursor(rune::Cursor::Pointer);
+    s.follows_drawn.built(s.follow_rows());
     let l = s.layout;
     let searching = s.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
     let calm = s.source.sheet.is_some()

@@ -351,6 +351,12 @@ fn a_press_whose_row_changed_under_it_writes_nothing() {
 }
 
 #[test]
+fn a_press_in_the_list_means_the_row_on_screen() {
+    let (mut home, mut edits) = list(FormFactor::Television, TV, following(&["Alpha FC"]));
+    home.ok_meets_the_removal(&mut edits, &team("Alpha FC"));
+}
+
+#[test]
 fn one_press_is_written_at_a_time_in_the_list_and_in_an_event_sheet() {
     let (mut home, mut edits) = list(
         FormFactor::Television,

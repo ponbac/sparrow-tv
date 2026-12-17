@@ -5,7 +5,7 @@
 use super::{Guide, Message, band::Said, follows_list::FollowsSection, source_flow::SourceFocus};
 use crate::guide_view;
 use rune::Tx;
-use sparrow_core::EventKey;
+use sparrow_core::{EventKey, FollowState};
 use sparrow_guide_session::Shown;
 use sparrow_installed_catalog::{Durability, FollowsError, FollowsState};
 use sparrow_tv_guide::home::{FollowPress, HomeFocus, HomeFollows};
@@ -69,12 +69,36 @@ impl Guide {
         self.sync(tx.clock());
     }
 
+    /// The Follow rows the view is about to draw, as [`Self::press_follow`]
+    /// reads them.
+    pub(crate) fn follow_rows(&self) -> Option<(FollowOrigin, FollowsState)> {
+        let origin = match (self.open_list(), self.home.chooser()) {
+            (Some(open), _) => FollowOrigin::List(open.opening),
+            (None, Some((chooser, _))) => FollowOrigin::Event(chooser.event().clone()),
+            (None, None) => return None,
+        };
+        Some((origin, self.follows.clone()))
+    }
+
+    /// Whether `press` does what its row in `origin` said it would. A change
+    /// that reached the row after it was last drawn turns the press around: it
+    /// would follow again, everywhere, what was just removed.
+    fn means(&self, press: &FollowPress, origin: &FollowOrigin) -> bool {
+        match self.follows_drawn.shown() {
+            Some(Some((drawn, FollowsState::Ready(follows)))) => {
+                let followed = follows.is_active(&press.target);
+                drawn == origin && followed == (press.want == FollowState::Removed)
+            }
+            _ => false,
+        }
+    }
+
     /// Writes a Follow row's press. One is pending at a time, and a press on
     /// any Follow row meanwhile is ignored. The row changes once the catalog
     /// publishes the edit, never before. The press holds its own target, so it
     /// finishes as pressed whatever the sheet or the catalog do meanwhile.
     pub(super) fn press_follow(&mut self, press: FollowPress, origin: FollowOrigin, clock: f64) {
-        if self.follow_pending {
+        if self.follow_pending || !self.means(&press, &origin) {
             return;
         }
         let Some(answer) = self.catalog.set_follow(press.target, press.want) else {
