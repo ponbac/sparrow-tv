@@ -208,6 +208,24 @@ impl GuideWindowChannel {
     }
 }
 
+/// Rejects a guide window that is empty or longer than
+/// [`GuideWindowQuery::MAX_HOURS`].
+pub(crate) fn check_guide_window(
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+) -> Result<(), CoreError> {
+    if ends_at <= starts_at
+        || ends_at.signed_duration_since(starts_at)
+            > chrono::Duration::hours(GuideWindowQuery::MAX_HOURS)
+    {
+        return Err(CoreError::InvalidInput {
+            field: InputField::GuideWindowEndsAt,
+            reason: InputReason::OutOfRange,
+        });
+    }
+    Ok(())
+}
+
 /// Selects a bounded page of Channels and their Programmes in one UTC window.
 ///
 /// The page is the first or a continuing one of its Channel selection, or the
@@ -243,14 +261,7 @@ impl GuideWindowQuery {
         ends_at: DateTime<Utc>,
         channels: ChannelQuery,
     ) -> Result<Self, CoreError> {
-        if ends_at <= starts_at
-            || ends_at.signed_duration_since(starts_at) > chrono::Duration::hours(Self::MAX_HOURS)
-        {
-            return Err(CoreError::InvalidInput {
-                field: InputField::GuideWindowEndsAt,
-                reason: InputReason::OutOfRange,
-            });
-        }
+        check_guide_window(starts_at, ends_at)?;
         Ok(Self {
             starts_at,
             ends_at,

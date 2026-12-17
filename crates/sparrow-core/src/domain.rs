@@ -16,6 +16,7 @@ mod events;
 mod profile;
 mod programmes;
 mod text;
+mod watched;
 
 pub use events::{EventCarrier, EventKey, EventQuery, EventSides, EventSummary};
 pub use profile::{CarriedEvent, ChannelProfile};
@@ -24,6 +25,10 @@ pub use programmes::{
     GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit, ProgrammeSummary,
 };
 pub(crate) use text::{FrozenPageTextArena, PageTextArena, SharedText, TextSlot};
+pub use watched::{
+    WATCH_HISTORY_GROUP_BYTES, WATCH_HISTORY_NAME_BYTES, WatchedChannelKey, WatchedFamily,
+    WatchedFamilyQuery, watch_history_group, watch_history_name, watch_history_text,
+};
 
 const MAX_SOURCE_LOCATION_BYTES: usize = 16 * 1024;
 const PAGE_CURSOR_PREFIX: &str = "pc1";
@@ -292,6 +297,7 @@ pub enum InputField {
     SearchTerm,
     PageLimit,
     PageCursor,
+    WatchedChannels,
 }
 
 impl Display for InputField {
@@ -307,6 +313,7 @@ impl Display for InputField {
             InputField::SearchTerm => "search term",
             InputField::PageLimit => "page limit",
             InputField::PageCursor => "page cursor",
+            InputField::WatchedChannels => "watched channels",
         })
     }
 }

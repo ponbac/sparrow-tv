@@ -151,6 +151,7 @@ const fn input_field(field: InputField) -> &'static str {
         InputField::SearchTerm => "search-term",
         InputField::PageLimit => "page-limit",
         InputField::PageCursor => "page-cursor",
+        InputField::WatchedChannels => "watched-channels",
     }
 }
 
