@@ -170,12 +170,13 @@ impl Guide {
             },
         }
     }
-    /// Ends a first press, and reports whether there was one.
-    pub(crate) fn disarm_clear_history(&mut self) -> bool {
-        self.source
-            .sheet
-            .as_mut()
-            .is_some_and(|sheet| sheet.clear_armed.take().is_some())
+    /// Ends a first press. What ends it may be input that nothing handles, after
+    /// which Rune draws nothing, so the control asks for its own redraw.
+    pub(crate) fn disarm_clear_history(&mut self) {
+        let sheet = self.source.sheet.as_mut();
+        if sheet.is_some_and(|sheet| sheet.clear_armed.take().is_some()) {
+            self.sender.send(Message::Redraw);
+        }
     }
     pub(super) fn poll_sources(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.source

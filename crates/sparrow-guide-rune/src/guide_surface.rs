@@ -131,6 +131,8 @@ pub(crate) enum Message {
     Variants(Arc<VariantPreferences>),
     WatchHistory(WatchHistoryState),
     SheetScrolled,
+    /// Something Rune did not see change is drawn: draw again.
+    Redraw,
     Groups(GroupPageRequest, Result<Page<ChannelGroupView>, CoreError>),
     Guide(
         GuidePageRequest,
@@ -565,7 +567,11 @@ impl Guide {
                 self.watch_history = history;
                 return true;
             }
-            Message::SheetScrolled => return self.disarm_clear_history(),
+            Message::SheetScrolled => {
+                self.disarm_clear_history();
+                return false;
+            }
+            Message::Redraw => return true,
             Message::Icon(completion) => return self.icons.apply(completion),
             Message::Search(result) => self.finish_search(result, clock),
             Message::Source(session, result) => {

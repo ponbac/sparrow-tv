@@ -38,6 +38,11 @@ fn control(rt: &Runtime<Guide>) -> Control {
     rt.state.clear_history_control()
 }
 
+/// Whether the sheet on screen draws the control armed.
+fn drawn_armed(rt: &Runtime<Guide>) -> bool {
+    (rt.elements().iter()).any(|e| e.text.as_deref() == Some("Press again to clear"))
+}
+
 fn arm(rt: &mut Runtime<Guide>) {
     key(rt, Key::Enter);
     assert_eq!(control(rt), Control::Armed);
@@ -167,6 +172,32 @@ fn any_other_input_ends_a_first_press() {
     });
     assert_eq!(control(&rt), Control::Ready, "the window leaving the front");
     assert_eq!(feedback(&rt), None, "nothing was cleared");
+}
+
+/// Neither a key nothing handles nor the window leaving the front draws
+/// anything by itself.
+#[test]
+fn an_ended_first_press_is_not_left_drawn_as_armed() {
+    let (mut rt, _dir) = sheet();
+    for leaves in [false, true] {
+        arm(&mut rt);
+        assert!(drawn_armed(&rt));
+        if leaves {
+            rt.state.sender.send(Message::Catalog {
+                activation: None,
+                refreshing: false,
+                phase: Phase::Ready,
+                revision: 1,
+                status: None,
+            });
+        } else {
+            rt.key(KeyEvent::from(Key::Text("x".into())));
+        }
+        rt.frame(0.);
+        rt.frame(0.);
+        assert_eq!(control(&rt), Control::Ready);
+        assert!(!drawn_armed(&rt), "leaves the front: {leaves}");
+    }
 }
 
 /// The sheet follows keyboard focus, but a press must not move it, or a second
