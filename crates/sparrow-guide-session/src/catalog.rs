@@ -17,7 +17,7 @@ use sparrow_core::{
     CatalogStatus, CoreError, CoreEvent, CoreScheduleIntent, InputField, LifecycleSignal,
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
 };
-use sparrow_hub_client::{Hub, HubState};
+use sparrow_hub_client::{Hub, HubSetup, HubState};
 use sparrow_installed_catalog::{
     GuidePreferenceChange, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
     WatchHistoryState,
@@ -1108,7 +1108,8 @@ impl State {
     /// Reads the Hub settings, and checks a saved Hub once, a while after
     /// the first frame and the first catalog generation, so the check never
     /// competes with the first frames, the first tune or the first refresh.
-    /// The Hub's requests run on its own runtime.
+    /// Without a saved Hub nothing waits. The Hub's requests run on its own
+    /// runtime.
     fn start_hub(self: &Arc<Self>, catalog: &Arc<InstalledCatalog>) {
         // Its worker holds the catalog, so it runs on the catalog's runtime,
         // which this runs on, and ends with it.
@@ -1128,12 +1129,17 @@ impl State {
             return;
         }
         let state = Arc::clone(self);
+        let mut read = self.hub_state.subscribe();
         let mut presented = self.presented.subscribe();
         let mut generated = self.generated.subscribe();
         tokio::spawn(async move {
+            let saved = async {
+                let read = read.wait_for(|hub| !matches!(hub.setup(), HubSetup::Loading));
+                read.await.is_ok_and(|hub| hub.saved().is_some())
+            };
             let presented = async { presented.wait_for(|presented| *presented).await.is_ok() };
             let generated = async { generated.wait_for(|generated| *generated).await.is_ok() };
-            if start_up_check_due(presented, generated).await
+            if start_up_check_due(saved, presented, generated).await
                 && let Some(hub) = state.hub.get()
             {
                 hub.check_at_start_up();
@@ -1350,14 +1356,19 @@ fn fixture_ready(status: &CatalogStatus) -> bool {
         )
 }
 
-/// Whether the start-up check of a saved Hub may run, decided once. The clock
-/// starts when the Guide has drawn its first frame and the first catalog
+/// Whether the start-up check may run, decided once. Without a Hub saved when
+/// the settings are read there is nothing to check, and no clock starts. With
+/// one it starts when the Guide has drawn its first frame and the first catalog
 /// generation exists, both: a generation read from the cache does not start it
 /// before the window has drawn.
 async fn start_up_check_due(
+    saved: impl Future<Output = bool>,
     presented: impl Future<Output = bool>,
     generated: impl Future<Output = bool>,
 ) -> bool {
+    if !saved.await {
+        return false;
+    }
     let (presented, generated) = tokio::join!(presented, generated);
     if !(presented && generated) {
         return false;
@@ -1388,6 +1399,7 @@ mod tests {
         let (generation, mut generated) = tokio::sync::watch::channel(0_u32);
         let due = tokio::spawn(async move {
             start_up_check_due(
+                std::future::ready(true),
                 async { presented.wait_for(|drawn| *drawn).await.is_ok() },
                 async { generated.wait_for(|count| *count > 0).await.is_ok() },
             )
@@ -1413,6 +1425,7 @@ mod tests {
         let (generation, mut generated) = tokio::sync::watch::channel(0_u32);
         let due = tokio::spawn(async move {
             start_up_check_due(
+                std::future::ready(true),
                 async { presented.wait_for(|drawn| *drawn).await.is_ok() },
                 async { generated.wait_for(|count| *count > 0).await.is_ok() },
             )
@@ -1423,6 +1436,16 @@ mod tests {
         drop(generation);
         assert!(!due.await.unwrap());
         drop(frame);
+    }
+
+    /// With no Hub saved, nothing is left to wake the app for.
+    #[tokio::test(start_paused = true)]
+    async fn without_a_saved_hub_no_start_up_check_waits() {
+        let started = tokio::time::Instant::now();
+        let ready = || std::future::ready(true);
+        let due = start_up_check_due(std::future::ready(false), ready(), ready());
+        assert!(!due.await);
+        assert!(started.elapsed().is_zero());
     }
 
     #[test]

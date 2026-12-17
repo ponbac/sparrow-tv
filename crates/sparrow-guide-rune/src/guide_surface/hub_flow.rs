@@ -213,10 +213,13 @@ impl Guide {
         }
     }
 
-    /// Takes the state the Hub last published. Only `poll` does, which draws it
-    /// in the same frame, so a press always lands on the Hub the sheet showed.
-    pub(super) fn take_hub_state(&mut self) {
+    /// Takes the state the Hub last published, and reports whether the sheet
+    /// shows it. Only `poll` does, which draws it in the same frame, so a press
+    /// always lands on the Hub the sheet showed.
+    pub(super) fn take_hub_state(&mut self) -> bool {
+        let shown = (self.hub.revision(), self.hub.status());
         self.hub = self.catalog.hub_state().borrow().clone();
+        self.source.sheet.is_some() && shown != (self.hub.revision(), self.hub.status())
     }
 
     /// Hands focus on a control the section no longer shows to its first one.

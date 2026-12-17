@@ -206,6 +206,21 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeUpdat
     }
 }
 
+/// This Activity's Rune view has shown its first frame. Each Activity has its
+/// own view and its own Guide, so a later one in the same process tells its own.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeFirstFrame(
+    _: EnvUnowned,
+    _: JObject,
+    id: i64,
+) {
+    if let Some((owner, send)) = &*EVENTS.lock().unwrap_or_else(PoisonError::into_inner)
+        && *owner == id as u64
+    {
+        send(HostEvent::FirstFrame);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeUpdateActivityPaused(
     _: EnvUnowned,

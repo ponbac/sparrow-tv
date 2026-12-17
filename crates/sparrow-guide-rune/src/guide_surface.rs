@@ -431,6 +431,11 @@ impl Guide {
         );
     }
 
+    fn first_frame_shown(&mut self) {
+        self.drawn = true;
+        self.catalog.guide_presented();
+    }
+
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         let presented = self.band.presented;
@@ -445,12 +450,16 @@ impl Guide {
             .map(source_flow::Sheet::points_at);
         let selected = self.screen.selected_lane();
         let mut scrolls = false;
-        if !self.drawn {
+        // Rune's Android host never takes this callback, and one that waits keeps
+        // Rune from skipping a frame that changed nothing. There the view tells
+        // the host, which sends `Event::FirstFrame`.
+        if self.form == FormFactor::Desktop && !self.drawn {
             self.drawn = true;
             tx.after_presented(|s: &mut Guide, outcome, _| {
-                s.drawn = matches!(outcome, rune::PresentedOutcome::Presented(_));
-                if s.drawn {
-                    s.catalog.guide_presented();
+                if matches!(outcome, rune::PresentedOutcome::Presented(_)) {
+                    s.first_frame_shown();
+                } else {
+                    s.drawn = false;
                 }
             });
         }
@@ -641,9 +650,9 @@ impl Guide {
                 return true;
             }
             Message::Hub => {
-                self.take_hub_state();
+                let shown = self.take_hub_state();
                 self.reconcile_hub_focus();
-                return true;
+                return shown;
             }
             Message::Disarm => {
                 if let Some(sheet) = &mut self.source.sheet {

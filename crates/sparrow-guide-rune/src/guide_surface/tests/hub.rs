@@ -735,3 +735,41 @@ fn without_a_client_each_press_says_it_failed() {
     assert_eq!(failure(&rt.state), Some("Couldn’t save the Hub settings."));
     assert!(!saving(&rt.state) && says(&rt, "Token entered"));
 }
+
+/// The Hub's messages redraw the sheet when they change it, and nothing else.
+#[test]
+fn a_hub_message_that_changes_nothing_drawn_redraws_nothing() {
+    for saved in [None, Some(SAVED)] {
+        let (mut rt, _dir) = desktop(saved);
+        for open in [true, false] {
+            if !open {
+                key(&mut rt, Key::Escape);
+                rt.settle_all();
+                rt.frame(0.);
+            }
+            rt.frame(0.);
+            let commits = rt.present_view_commits();
+            rt.state.sender.send(Message::Hub);
+            rt.frame(0.);
+            rt.frame(0.);
+            assert_eq!(rt.present_view_commits(), commits, "open: {open}");
+        }
+    }
+}
+
+/// Android's Rune view reports its first frame to the host. Rune never takes
+/// the callback there, so none may wait.
+#[test]
+fn on_android_the_host_reports_the_first_frame() {
+    for form in [FormFactor::Television, FormFactor::Handheld] {
+        let mut guide = Guide::for_host(Arc::new(Catalog::new(None)), None, SIZE, HOST, form);
+        let send = guide.attach_host(Default::default(), |_| {});
+        let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+        rt.frame(0.);
+        rt.frame(0.);
+        assert!(!rt.state.drawn, "{form:?}");
+        send(host::Event::FirstFrame);
+        rt.frame(0.);
+        assert!(rt.state.drawn, "{form:?}");
+    }
+}

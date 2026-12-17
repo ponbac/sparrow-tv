@@ -94,6 +94,7 @@ public final class ShieldActivity extends Activity {
             root.addView(cover);
             guide.setOnFirstFrame(() -> {
                 root.removeView(cover);
+                nativeFirstFrame(hostId);
                 return kotlin.Unit.INSTANCE;
             });
             if (Build.VERSION.SDK_INT >= 33) {
@@ -110,6 +111,10 @@ public final class ShieldActivity extends Activity {
         }
         setContentView(root);
         if (!isTelevision) {
+            guide.setOnFirstFrame(() -> {
+                nativeFirstFrame(hostId);
+                return kotlin.Unit.INSTANCE;
+            });
             handheld = new HandheldWindow(this, root);
         }
         guide.requestFocus();
@@ -321,6 +326,7 @@ public final class ShieldActivity extends Activity {
             String versionName,
             boolean releaseBuild);
     private native void nativeRegisterHost(long id, boolean television, boolean supportsPip);
+    private native void nativeFirstFrame(long id);
     private native void nativeUpdateActivityResumed(long id, boolean canInstall);
     private native void nativeUpdateActivityPaused(long id);
     private static native boolean nativeRegisterInstallSession(int sessionId);
