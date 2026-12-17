@@ -1035,7 +1035,7 @@ fn a_hub_field_takes_no_paste_of_more_than_one_line() {
             assert_eq!(text(&rt), "", "{field:?} {inside:?}");
             assert!(says(
                 &rt,
-                "Nothing was pasted. Copy only the address or only the token."
+                "Nothing was pasted. Copy the address or the token alone, without a line break."
             ));
             // The line a keyboard inserts by itself.
             rt.key(KeyEvent::from(Key::Text(format!("{SAVED}\n{TYPED}"))));
@@ -1044,13 +1044,28 @@ fn a_hub_field_takes_no_paste_of_more_than_one_line() {
             key(&mut rt, Key::Escape);
         }
     }
-    // What surrounds a copied line is no part of it.
-    click_on(&mut rt, HubAddress);
-    rt.paste(format!("\r\n {}\n", fake.address));
+    // Nor a line break at an end, where the field already holds text: with the
+    // caret after it, and in the middle of it.
+    click_and_type(&mut rt, HubAddress, &fake.address);
+    for _ in 0..2 {
+        for pasted in [format!("\n{TYPED}"), format!("{TYPED}\r\n"), "\n".into()] {
+            rt.paste(pasted.clone());
+            rt.frame(0.);
+            let (_, edit) = rt.state.source.editor.as_ref().unwrap();
+            assert_eq!(edit.text, fake.address, "{pasted:?}");
+            assert!(failure(&rt.state).is_some());
+        }
+        for _ in 0..4 {
+            key(&mut rt, Key::Left);
+        }
+    }
+    // Spaces around it are no part of it.
+    select_all(&mut rt);
+    rt.paste(format!(" {} ", fake.address));
     rt.frame(0.);
     assert_eq!(failure(&rt.state), None);
     click_on(&mut rt, HubToken);
-    rt.paste(format!("{TYPED}\n"));
+    rt.paste(TYPED.to_owned());
     rt.frame(0.);
     click_on(&mut rt, HubSave);
     until(&mut rt, |s| feedback(s).is_some());

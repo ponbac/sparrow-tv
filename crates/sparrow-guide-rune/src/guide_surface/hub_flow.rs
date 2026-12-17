@@ -14,7 +14,8 @@ use sparrow_installed_catalog::{HubDraft, TokenEdit};
 
 const TOKEN_FOR_NEW_ADDRESS: &str = "Enter the device token again for the new address.";
 const TOKEN_FORGOTTEN: &str = "Enter the device token again.";
-const NOTHING_PASTED: &str = "Nothing was pasted. Copy only the address or only the token.";
+const NOTHING_PASTED: &str =
+    "Nothing was pasted. Copy the address or the token alone, without a line break.";
 const SAVE_FAILED: &str = "Couldn’t save the Hub settings.";
 const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
 const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
@@ -252,13 +253,13 @@ impl Guide {
         shown != (self.hub.revision(), self.hub.status())
     }
 
-    /// Refuses text with a line break or another control character inside a
-    /// Hub field. Rune joins the lines of what it puts in a field, so an
-    /// address and a token copied together would become one host name.
+    /// Refuses text for a Hub field with a line break or another control
+    /// character anywhere, its ends included. Rune joins the lines of what it
+    /// puts in a field, also with what the field holds, so a token could become
+    /// part of a host name.
     pub(crate) fn refuse_hub_text(&mut self, text: &str) -> bool {
-        let refused = text
-            .trim_ascii()
-            .contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+        let refused =
+            text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
         if let Some(sheet) = &mut self.source.sheet {
             sheet.hub.failure = refused.then_some(NOTHING_PASTED);
         }
