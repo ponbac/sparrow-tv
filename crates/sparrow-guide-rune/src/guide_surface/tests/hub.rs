@@ -773,3 +773,66 @@ fn on_android_the_host_reports_the_first_frame() {
         assert!(rt.state.drawn, "{form:?}");
     }
 }
+
+/// What was said or armed about one Hub does not stand under another.
+#[test]
+fn a_new_hub_ends_the_confirmation_and_the_failure_of_the_one_before() {
+    let refusing = Fake::start(REFUSED);
+    let accepting = Fake::start(ACCEPTED);
+    let (mut rt, dir) = desktop(Some(SAVED));
+    type_into(&mut rt, HubAddress, &accepting.address);
+    type_into(&mut rt, HubToken, TOKEN);
+    let held = accepting.hold();
+    press_all(&mut rt, &[HubSave, HubRemove]);
+    assert!(says(&rt, "Press again to remove"));
+    drop(held);
+    until(&mut rt, |s| feedback(s) == Some("Hub saved."));
+    assert!(!says(&rt, "Press again to remove"));
+    press(&mut rt, HubRemove);
+    assert!(says(&rt, "Press again to remove"), "a first press again");
+    assert!(is_stored(&dir));
+
+    type_into(&mut rt, HubAddress, &refusing.address);
+    type_into(&mut rt, HubToken, TOKEN);
+    press(&mut rt, HubSave);
+    until(&mut rt, |s| failure(s).is_some());
+    let shown = rt.state.hub.revision();
+    let third = Fake::start(ACCEPTED);
+    save_elsewhere(&rt, &third.address);
+    until(&mut rt, |s| s.hub.revision() != shown);
+    assert_eq!(failure(&rt.state), None);
+}
+
+/// What ended one confirmation is heard later. It must not end the next.
+#[test]
+fn a_confirmation_armed_after_another_ended_stays_armed() {
+    let (mut rt, _dir) = sheet(FormFactor::Desktop, (960., 400.), Some(SAVED));
+    press(&mut rt, HubRemove);
+    rt.update(|s, tx| {
+        s.disarm_confirmation();
+        s.source_action(HubRemove, false, tx);
+    });
+    rt.frame(0.);
+    rt.frame(0.);
+    assert!(says(&rt, "Press again to remove"));
+
+    let (x, y) = rt.find("sources-viewport").unwrap();
+    let scroll = |rt: &mut Runtime<Guide>, dy: f32| {
+        let before = rt.scroll_offset_f64("sources-viewport").unwrap().1;
+        rt.wheel_event(rune::WheelEvent::new(0., dy).at(x, y));
+        rt.frame(0.);
+        let now = rt.scroll_offset_f64("sources-viewport").unwrap().1;
+        assert!((now - before).abs() > 1., "{before} to {now}");
+    };
+    scroll(&mut rt, -20.);
+    rt.update(|s, tx| {
+        s.source_action(HubTest, false, tx);
+        s.source_action(HubRemove, false, tx);
+    });
+    rt.frame(0.);
+    rt.frame(0.);
+    assert!(says(&rt, "Press again to remove"), "a scroll before it");
+    scroll(&mut rt, 20.);
+    rt.frame(0.);
+    assert!(!says(&rt, "Press again to remove"), "a scroll after it");
+}

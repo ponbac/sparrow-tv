@@ -55,6 +55,13 @@ impl From<SetupField> for EditField {
     }
 }
 
+/// The first press of a control that confirms. Each press has its own number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Confirmation {
+    control: SourceFocus,
+    press: u64,
+}
+
 /// What the Watch history control shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ClearHistoryControl {
@@ -87,7 +94,7 @@ pub(crate) struct Sheet {
     pub feedback: Option<&'static str>,
     pub hub: HubForm,
     /// The control a first press armed.
-    armed: Deadline<SourceFocus>,
+    armed: Deadline<Confirmation>,
     /// The field a failed Save points at, while an editor still holds focus.
     waiting: Option<SourceFocus>,
     /// The offset and height of the drawn part, in logical pixels.
@@ -96,12 +103,19 @@ pub(crate) struct Sheet {
 
 impl Sheet {
     pub(crate) fn armed(&self, control: SourceFocus) -> bool {
-        self.armed.is_some_and(|(armed, _)| armed == control)
+        self.armed
+            .is_some_and(|(armed, _)| armed.control == control)
     }
 
     /// Ends a first press, and reports whether there was one.
     pub(super) fn disarm(&mut self) -> bool {
         self.armed.take().is_some()
+    }
+
+    /// Ends `confirmation`, if it is still the one armed.
+    pub(super) fn end(&mut self, confirmation: Confirmation) -> bool {
+        let armed = self.armed.map(|(armed, _)| armed);
+        armed == Some(confirmation) && self.disarm()
     }
 
     /// What the sheet wants in view: the focus, and why a Hub Save failed.
@@ -252,7 +266,7 @@ impl Guide {
     /// which Rune draws nothing, so the control asks for its own redraw.
     pub(crate) fn disarm_confirmation(&mut self) {
         if self.source.sheet.as_mut().is_some_and(Sheet::disarm) {
-            self.sender.send(Message::Disarm);
+            self.sender.send(Message::Redraw);
         }
     }
     pub(super) fn poll_sources(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -280,19 +294,18 @@ impl Guide {
     /// movement ends a first press.
     pub(crate) fn sheet_scrolled(&self) -> impl Fn(ScrollPos) + 'static {
         let shown = self.source.sheet.as_ref().map(|s| Rc::clone(&s.shown));
-        let armed = self
-            .source
-            .sheet
-            .as_ref()
-            .is_some_and(|sheet| sheet.armed.is_some());
-        let sender = armed.then(|| self.sender.clone());
+        // This hears of a scroll after the press that may come next, so it
+        // names the confirmation it was drawn with.
+        let armed = (self.source.sheet.as_ref())
+            .and_then(|sheet| sheet.armed)
+            .map(|(armed, _)| (armed, self.sender.clone()));
         move |at| {
             let Some(shown) = &shown else { return };
             let previous = shown.replace((at.offset[1], at.viewport[1]));
             if previous.0 != at.offset[1]
-                && let Some(sender) = &sender
+                && let Some((armed, sender)) = &armed
             {
-                sender.send(Message::Disarm);
+                sender.send(Message::Scrolled(*armed));
             }
         }
     }
@@ -687,9 +700,13 @@ impl Guide {
         let confirmed = sheet
             .armed
             .take()
-            .is_some_and(|(armed, until)| armed == focus && tx.clock() < until);
+            .is_some_and(|(armed, until)| armed.control == focus && tx.clock() < until);
         self.source.sequence += 1;
         let id = self.source.sequence;
+        let confirmation = Confirmation {
+            control: focus,
+            press: id,
+        };
         match focus {
             Close => self.close_sources(tx),
             Backdrop => {
@@ -721,7 +738,7 @@ impl Guide {
                 if confirmed {
                     self.clear_watch_history();
                 } else {
-                    sheet.armed = Some((focus, tx.clock() + CONFIRM));
+                    sheet.armed = Some((confirmation, tx.clock() + CONFIRM));
                 }
             }
             HubSetUp => {
@@ -734,7 +751,7 @@ impl Guide {
                 if confirmed {
                     self.remove_hub(id);
                 } else {
-                    sheet.armed = Some((focus, tx.clock() + CONFIRM));
+                    sheet.armed = Some((confirmation, tx.clock() + CONFIRM));
                 }
             }
             HubAddress => self.source_edit(EditField::Hub(HubField::Address), tx),

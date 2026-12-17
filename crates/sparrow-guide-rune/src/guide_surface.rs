@@ -142,9 +142,10 @@ pub(crate) enum Message {
     WatchHistory(WatchHistoryState),
     /// The Hub published a new state.
     Hub,
-    /// Something other than a second press ended a first one. Rune did not see
-    /// that, so the sheet is drawn again.
-    Disarm,
+    /// Something changed that Rune did not see.
+    Redraw,
+    /// The sheet scrolled while this first press was armed.
+    Scrolled(source_flow::Confirmation),
     Groups(GroupPageRequest, Result<Page<ChannelGroupView>, CoreError>),
     Guide(
         GuidePageRequest,
@@ -654,11 +655,10 @@ impl Guide {
                 self.reconcile_hub_focus();
                 return shown;
             }
-            Message::Disarm => {
-                if let Some(sheet) = &mut self.source.sheet {
-                    sheet.disarm();
-                }
-                return true;
+            Message::Redraw => return true,
+            Message::Scrolled(armed) => {
+                let sheet = self.source.sheet.as_mut();
+                return sheet.is_some_and(|sheet| sheet.end(armed));
             }
             Message::Icon(completion) => return self.icons.apply(completion),
             Message::Home(complete) => {

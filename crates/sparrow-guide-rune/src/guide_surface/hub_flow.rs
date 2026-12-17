@@ -219,7 +219,17 @@ impl Guide {
     pub(super) fn take_hub_state(&mut self) -> bool {
         let shown = (self.hub.revision(), self.hub.status());
         self.hub = self.catalog.hub_state().borrow().clone();
-        self.source.sheet.is_some() && shown != (self.hub.revision(), self.hub.status())
+        let Some(sheet) = &mut self.source.sheet else {
+            return false;
+        };
+        if self.hub.revision() != shown.0 {
+            // Both spoke of the Hub that was saved before.
+            if sheet.armed(SourceFocus::HubRemove) {
+                sheet.disarm();
+            }
+            sheet.hub.failure = None;
+        }
+        shown != (self.hub.revision(), self.hub.status())
     }
 
     /// Hands focus on a control the section no longer shows to its first one.
