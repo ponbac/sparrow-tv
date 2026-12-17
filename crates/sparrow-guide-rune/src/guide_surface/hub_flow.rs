@@ -3,14 +3,18 @@
 //! nothing here runs unless the viewer presses one of these controls.
 
 use super::{
-    Guide,
+    Guide, Message,
+    hub_draft::HubDraft,
     source_flow::{EditField, SourceFocus, SourceResult},
 };
 use sparrow_hub_client::{
     Durability, HubChecking, HubDraftError, HubError, HubRevision, HubSaveError, HubSetup,
-    HubState, HubStatus,
+    HubState, HubStatus, SavedHub,
 };
 
+const TOKEN_FOR_NEW_ADDRESS: &str = "Enter the device token again for the new address.";
+const TOKEN_FORGOTTEN: &str = "Enter the device token again.";
+const NOTHING_PASTED: &str = "Nothing was pasted. Copy only the address or only the token.";
 const SAVE_FAILED: &str = "Couldn’t save the Hub settings.";
 const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
 const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
@@ -74,50 +78,31 @@ enum HubPress {
 pub(crate) struct HubForm {
     /// "Set up a Hub" was pressed. A saved Hub always shows its form.
     revealed: bool,
-    address: String,
-    token: String,
-    /// The Hub shown when the first edit of the empty form began. What was
-    /// typed is for that Hub, whatever the sheet shows since.
-    typed_for: Option<HubRevision>,
+    draft: HubDraft,
     /// The newest Save or Remove still waiting for its answer. An answer to an
     /// older press has nothing left to say here.
     pending: Option<(u64, HubPress)>,
-    /// Why the last Save failed. The section shows it with the fields.
+    /// Why the last Save failed, or what the form asks for. The section shows
+    /// it with the fields.
     pub(crate) failure: Option<&'static str>,
 }
 
 impl HubForm {
-    const fn holds_text(&self) -> bool {
-        !self.address.is_empty() || !self.token.is_empty()
-    }
-
     pub(super) const fn text(&self, field: HubField) -> &str {
-        match field {
-            HubField::Address => self.address.as_str(),
-            HubField::Token => self.token.as_str(),
-        }
+        self.draft.text(field)
     }
 
     pub(super) const fn edit_begins(&mut self, shown: HubRevision) {
-        if !self.holds_text() {
-            self.typed_for = Some(shown);
-        }
-    }
-
-    pub(super) fn commit(&mut self, field: HubField, text: String) {
-        match field {
-            HubField::Address => self.address = text,
-            HubField::Token => self.token = text,
-        }
+        self.draft.edit_begins(shown);
         self.failure = None;
     }
 
-    /// The Hub a Save is pressed on: the one the typed text was for, or with
-    /// nothing typed the one shown.
-    fn pressed_on(&self, shown: HubRevision) -> HubRevision {
-        self.typed_for
-            .filter(|_| self.holds_text())
-            .unwrap_or(shown)
+    /// Keeps what was typed, as it was typed. The failure line stays: a press
+    /// on Save ends the edit, and the button must not move under it.
+    pub(super) fn commit(&mut self, field: HubField, text: String, saved: Option<&SavedHub>) {
+        if self.draft.set(field, text, saved.map(SavedHub::address)) {
+            self.failure = Some(TOKEN_FOR_NEW_ADDRESS);
+        }
     }
 
     pub(crate) const fn saving(&self) -> bool {
@@ -166,9 +151,7 @@ const fn save_failure(error: Option<HubSaveError>) -> (&'static str, Option<Sour
                 ADDRESS,
             ),
             HubDraftError::TokenRequired => ("Enter the device token.", TOKEN),
-            HubDraftError::TokenForNewAddress => {
-                ("Enter the device token again for the new address.", TOKEN)
-            }
+            HubDraftError::TokenForNewAddress => (TOKEN_FOR_NEW_ADDRESS, TOKEN),
             HubDraftError::TokenInvalid => {
                 ("Enter the device token exactly as the Hub gave it.", TOKEN)
             }
@@ -200,9 +183,12 @@ impl Guide {
             HubSetup::Loading => HubSection::Loading,
             HubSetup::Saved(_) => HubSection::Saved,
             HubSetup::Off => {
-                let editing = matches!(self.source.editor, Some((EditField::Hub(_), _)));
+                let editing = self.source.editing_hub();
                 let in_use = self.source.sheet.as_ref().is_some_and(|sheet| {
-                    editing || sheet.hub.revealed || sheet.hub.holds_text() || sheet.hub.saving()
+                    editing
+                        || sheet.hub.revealed
+                        || sheet.hub.draft.holds_text()
+                        || sheet.hub.saving()
                 });
                 if in_use {
                     HubSection::Form
@@ -230,6 +216,55 @@ impl Guide {
             sheet.hub.failure = None;
         }
         shown != (self.hub.revision(), self.hub.status())
+    }
+
+    /// Refuses text with a line break or another control character inside a
+    /// Hub field. Rune joins the lines of what it puts in a field, so an
+    /// address and a token copied together would become one host name.
+    pub(crate) fn refuse_hub_text(&mut self, text: &str) -> bool {
+        let refused = text
+            .trim_ascii()
+            .contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+        if let Some(sheet) = &mut self.source.sheet {
+            sheet.hub.failure = refused.then_some(NOTHING_PASTED);
+        }
+        refused
+    }
+
+    /// The app left the front: it was paused or stopped, went into
+    /// Picture-in-Picture, or is no longer active. A token that was typed but
+    /// not saved goes, and an open Hub editor closes, so coming back raises no
+    /// keyboard on it. An address stays.
+    pub(super) fn leave_front(&mut self) {
+        let editor = (self.source.editor).take_if(|(field, _)| matches!(field, EditField::Hub(_)));
+        let Some(sheet) = &mut self.source.sheet else {
+            return;
+        };
+        let mut forgotten = false;
+        let closed = editor.is_some();
+        if let Some((field, edit)) = editor {
+            if field == EditField::Hub(HubField::Address) {
+                let address = edit.text.clone();
+                sheet
+                    .hub
+                    .commit(HubField::Address, address, self.hub.saved());
+            } else {
+                forgotten = !edit.text.is_empty();
+            }
+            if let Some(field) = sheet.waiting.take() {
+                sheet.focus = field;
+            }
+        }
+        forgotten |= sheet.hub.draft.drop_token();
+        if forgotten && !sheet.hub.saving() {
+            sheet.hub.failure = Some(TOKEN_FORGOTTEN);
+        }
+        if closed || forgotten {
+            // Rune did not see this, and an editor still drawn keeps its
+            // keyboard.
+            self.sender.send(Message::Redraw);
+        }
+        self.reconcile_hub_focus();
     }
 
     /// Hands focus on a control the section no longer shows to its first one.
@@ -272,10 +307,11 @@ impl Guide {
             return;
         };
         sheet.feedback = None;
-        let shown = sheet.hub.pressed_on(self.hub.revision());
+        let shown = sheet.hub.draft.pressed_on(self.hub.revision());
         let save = self.catalog.hub().and_then(|hub| {
             let save = hub.begin_save(shown)?;
-            Some(hub.save(save, sheet.hub.address.clone(), sheet.hub.token.clone()))
+            let typed = |field| sheet.hub.text(field).to_owned();
+            Some(hub.save(save, typed(HubField::Address), typed(HubField::Token)))
         });
         sheet.hub.failure = save.is_none().then_some(SAVE_FAILED);
         if let Some(save) = save {

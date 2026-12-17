@@ -32,6 +32,7 @@ use std::{
 mod band;
 mod home;
 pub(crate) mod host;
+mod hub_draft;
 pub(crate) mod hub_flow;
 mod input;
 pub(crate) mod playback_ui;
@@ -273,6 +274,12 @@ impl Guide {
             s.host.focused = focused;
             if !focused {
                 s.disarm_confirmation();
+                // On Android this is the Activity's pause, which a stop and
+                // Picture-in-Picture also begin with. A desktop window only
+                // lost focus: the viewer may be copying the token elsewhere.
+                if s.form != FormFactor::Desktop {
+                    s.leave_front();
+                }
                 tx.set_cursor(None);
             }
         })
@@ -590,6 +597,7 @@ impl Guide {
                 if resumed {
                     self.activation = activation;
                     self.disarm_confirmation();
+                    self.leave_front();
                     self.schedule_update(clock);
                     self.minute = activation.map(|_| ((), clock));
                     self.rollover = None;

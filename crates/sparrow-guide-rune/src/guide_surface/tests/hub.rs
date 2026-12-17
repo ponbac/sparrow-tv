@@ -90,10 +90,14 @@ impl Fake {
     }
 
     fn assert_checked_once_with_the_token(&self) {
+        self.assert_checked_once_with(TOKEN);
+    }
+
+    fn assert_checked_once_with(&self, token: &str) {
         let heard = self.heard();
         assert_eq!(heard.len(), 1, "{heard:?}");
         assert!(heard[0].starts_with("get /v1/events/enrich http/1.1\r\n"));
-        assert!(heard[0].contains(&format!("\r\nauthorization: bearer {TOKEN}\r\n")));
+        assert!(heard[0].contains(&format!("\r\nauthorization: bearer {token}\r\n")));
     }
 }
 
@@ -211,6 +215,50 @@ fn type_into(rt: &mut Runtime<Guide>, field: SourceFocus, text: &str) {
     key(rt, Key::Text(text.into()));
     key(rt, Key::Enter);
     assert!(rt.state.source.editor.is_none());
+}
+
+/// Presses a control where it is drawn, as a mouse does.
+fn click_on(rt: &mut Runtime<Guide>, control: SourceFocus) {
+    let name = format!("sources-{control:?}");
+    rt.update(|_, tx| {
+        tx.instant();
+        tx.scroll_into_view(&name);
+    });
+    rt.frame(0.);
+    let [x, y, w, h] = in_view(rt, &name);
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    // The button is held for a frame, which draws what the press ended.
+    rt.frame(1. / 60.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(0.);
+    rt.settle_all();
+}
+
+fn editing(rt: &Runtime<Guide>) -> Option<hub_flow::HubField> {
+    match rt.state.source.editor {
+        Some((EditField::Hub(field), _)) => Some(field),
+        _ => None,
+    }
+}
+
+/// Types into a field that a mouse opens, and leaves its editor open.
+fn click_and_type(rt: &mut Runtime<Guide>, field: SourceFocus, text: &str) {
+    click_on(rt, field);
+    assert!(editing(rt).is_some(), "{field:?}");
+    key(rt, Key::Text(text.into()));
+}
+
+/// Selects what an open editor holds, so typing replaces it.
+fn select_all(rt: &mut Runtime<Guide>) {
+    rt.key(KeyEvent {
+        key: Key::Text("a".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    });
+    rt.frame(0.);
 }
 
 /// Moves focus down to `control` by remote.
@@ -665,13 +713,7 @@ fn a_hub_removed_elsewhere_leaves_the_form_while_it_is_used() {
     key(&mut rt, Key::Enter);
     assert_eq!(rt.state.hub_section(), Form, "while it holds text");
     press(&mut rt, HubToken);
-    rt.key(KeyEvent {
-        key: Key::Text("a".into()),
-        mods: Mods {
-            ctrl: true,
-            ..Mods::NONE
-        },
-    });
+    select_all(&mut rt);
     key(&mut rt, Key::Backspace);
     key(&mut rt, Key::Enter);
     assert_eq!((rt.state.hub_section(), focus(&rt)), (Offer, HubSetUp));
@@ -736,42 +778,258 @@ fn without_a_client_each_press_says_it_failed() {
     assert!(!saving(&rt.state) && says(&rt, "Token entered"));
 }
 
-/// The Hub's messages redraw the sheet when they change it, and nothing else.
+/// Leaving a field keeps what was typed, so a token never goes to another Hub
+/// than the address in view names. Every step is a press or a Tab.
 #[test]
-fn a_hub_message_that_changes_nothing_drawn_redraws_nothing() {
-    for saved in [None, Some(SAVED)] {
-        let (mut rt, _dir) = desktop(saved);
-        for open in [true, false] {
-            if !open {
-                key(&mut rt, Key::Escape);
-                rt.settle_all();
-                rt.frame(0.);
-            }
-            rt.frame(0.);
-            let commits = rt.present_view_commits();
-            rt.state.sender.send(Message::Hub);
-            rt.frame(0.);
-            rt.frame(0.);
-            assert_eq!(rt.present_view_commits(), commits, "open: {open}");
+fn an_address_and_a_token_typed_without_enter_go_to_that_hub_only() {
+    for tab in [false, true] {
+        let saved = Fake::start(ACCEPTED);
+        let other = Fake::start(ACCEPTED);
+        let (mut rt, _dir) = desktop(Some(&saved.address));
+        click_and_type(&mut rt, HubAddress, &other.address);
+        if tab {
+            key(&mut rt, Key::Tab);
+            assert_eq!(editing(&rt), None);
+            assert!(says(&rt, "Address entered"));
         }
+        click_and_type(&mut rt, HubToken, TYPED);
+        if tab {
+            key(&mut rt, Key::Tab);
+            assert_eq!(editing(&rt), None);
+            assert!(says(&rt, "Token entered"));
+        }
+        click_on(&mut rt, HubSave);
+        until(&mut rt, |s| feedback(s).is_some());
+        assert_eq!(feedback(&rt.state), Some("Hub saved."));
+        other.assert_checked_once_with(TYPED);
+        assert!(saved.heard().is_empty());
     }
 }
 
-/// Android's Rune view reports its first frame to the host. Rune never takes
-/// the callback there, so none may wait.
+/// A press on Save ends the edit and saves, also where a line about an earlier
+/// Save stands between the field and the button.
 #[test]
-fn on_android_the_host_reports_the_first_frame() {
-    for form in [FormFactor::Television, FormFactor::Handheld] {
-        let mut guide = Guide::for_host(Arc::new(Catalog::new(None)), None, SIZE, HOST, form);
-        let send = guide.attach_host(Default::default(), |_| {});
-        let mut rt = guide.app().headless_runtime(SIZE, Env::default());
-        rt.frame(0.);
-        rt.frame(0.);
-        assert!(!rt.state.drawn, "{form:?}");
-        send(host::Event::FirstFrame);
-        rt.frame(0.);
-        assert!(rt.state.drawn, "{form:?}");
+fn a_press_on_save_sends_the_token_still_in_its_editor() {
+    let fake = Fake::start(REFUSED);
+    let (mut rt, _dir) = desktop(Some(&fake.address));
+    for (round, token) in (1..).zip([TYPED, "tok-typed-after-it"]) {
+        click_on(&mut rt, HubToken);
+        select_all(&mut rt);
+        key(&mut rt, Key::Text(token.into()));
+        click_on(&mut rt, HubSave);
+        assert_eq!(editing(&rt), None);
+        until(&mut rt, |s| !saving(s) && failure(s).is_some());
+        let heard = fake.heard();
+        assert_eq!(heard.len(), round);
+        assert!(heard[round - 1].contains(&format!("bearer {token}\r\n")));
     }
+}
+
+#[test]
+fn escape_and_closing_the_sheet_drop_what_was_being_typed() {
+    let (mut rt, _dir) = desktop(Some(SAVED));
+    click_and_type(&mut rt, HubToken, TYPED);
+    key(&mut rt, Key::Escape);
+    assert_eq!(editing(&rt), None);
+    assert!(!says(&rt, "Token entered"));
+    click_and_type(&mut rt, HubToken, TYPED);
+    click(&mut rt, "sources-Close");
+    assert!(rt.state.source.sheet.is_none() && rt.state.source.editor.is_none());
+    // A playlist field is as it was: only Enter keeps it.
+    rt.update(|s, _| s.open_sources());
+    rt.frame(0.);
+    press(&mut rt, M3u);
+    key(&mut rt, Key::Text("http://127.0.0.1:9/catalog.m3u".into()));
+    click_on(&mut rt, Ambient);
+    assert!(!rt.state.source.draft().has_m3u);
+}
+
+#[test]
+fn a_typed_token_goes_when_the_address_names_another_hub() {
+    let first = Fake::start(REFUSED);
+    let second = Fake::start(ACCEPTED);
+    for saved in [None, Some(SAVED)] {
+        let heard = first.heard().len();
+        let (mut rt, _dir) = desktop(saved);
+        if saved.is_none() {
+            press(&mut rt, HubSetUp);
+        }
+        click_and_type(&mut rt, HubAddress, &first.address);
+        click_and_type(&mut rt, HubToken, TYPED);
+        click_on(&mut rt, HubSave);
+        until(&mut rt, |s| failure(s).is_some());
+        assert_eq!(first.heard().len(), heard + 1);
+
+        // The same origin typed another way keeps it.
+        click_on(&mut rt, HubAddress);
+        key(&mut rt, Key::Text("/".into()));
+        key(&mut rt, Key::Enter);
+        assert!(says(&rt, "Token entered"));
+
+        click_on(&mut rt, HubAddress);
+        select_all(&mut rt);
+        key(&mut rt, Key::Text(second.address.clone()));
+        key(&mut rt, Key::Enter);
+        assert!(!says(&rt, "Token entered"));
+        assert!(says(
+            &rt,
+            "Enter the device token again for the new address."
+        ));
+        click_on(&mut rt, HubSave);
+        until(&mut rt, |s| !saving(s) && failure(s).is_some());
+        assert_eq!(focus(&rt), HubToken);
+        assert!(second.heard().is_empty());
+    }
+}
+
+/// Filling in the form from below is no change of Hub.
+#[test]
+fn a_token_typed_before_the_first_address_goes_with_it() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(None);
+    press(&mut rt, HubSetUp);
+    click_and_type(&mut rt, HubToken, TYPED);
+    click_and_type(&mut rt, HubAddress, "hub");
+    click_on(&mut rt, HubAddress);
+    click_on(&mut rt, HubToken);
+    click_on(&mut rt, HubAddress);
+    select_all(&mut rt);
+    key(&mut rt, Key::Text(fake.address.clone()));
+    click_on(&mut rt, HubSave);
+    until(&mut rt, |s| feedback(s).is_some());
+    fake.assert_checked_once_with(TYPED);
+}
+
+/// Pausing, which Rune reports as lost focus, and the end of the activation.
+#[test]
+fn a_token_that_was_not_saved_goes_when_the_app_leaves_the_front() {
+    let pause = |rt: &mut Runtime<Guide>| {
+        rt.window_focus(true);
+        rt.window_focus(false);
+        rt.window_focus(true);
+    };
+    let deactivate = |rt: &mut Runtime<Guide>| {
+        rt.state.sender.send(Message::Catalog {
+            activation: None,
+            refreshing: false,
+            phase: Phase::Ready,
+            revision: 1,
+            status: None,
+        });
+    };
+    let (television, phone) = (DEVICES[0], DEVICES[2]);
+    type Leave = fn(&mut Runtime<Guide>);
+    let ways: [(_, Leave); 4] = [
+        (television, pause),
+        (phone, pause),
+        (phone, deactivate),
+        ((FormFactor::Desktop, SIZE), deactivate),
+    ];
+    for ((form, size), leave) in ways {
+        for entered in [false, true] {
+            let (mut rt, _dir) = sheet(form, size, Some(SAVED));
+            press(&mut rt, HubToken);
+            key(&mut rt, Key::Text(TYPED.into()));
+            if entered {
+                key(&mut rt, Key::Enter);
+                assert!(says(&rt, "Token entered"));
+            }
+            leave(&mut rt);
+            rt.frame(0.);
+            rt.frame(0.);
+            assert_eq!(editing(&rt), None, "{form:?}");
+            assert!(rt.find("source-editor").is_none() && !rt.has_secure_focus());
+            assert!(!says(&rt, "Token entered"));
+            assert!(says(&rt, "Enter the device token again."));
+            let sheet = rt.state.source.sheet.as_ref().unwrap();
+            assert_eq!(sheet.hub.text(hub_flow::HubField::Token), "");
+        }
+    }
+
+    // An address is no secret.
+    let (mut rt, _dir) = sheet(phone.0, phone.1, Some(SAVED));
+    press(&mut rt, HubAddress);
+    key(&mut rt, Key::Text("https://other.example.invalid".into()));
+    pause(&mut rt);
+    rt.frame(0.);
+    assert_eq!(editing(&rt), None);
+    assert!(says(&rt, "Address entered"));
+}
+
+/// A desktop window that lost focus is still in front: the viewer may be
+/// copying the token from another one.
+#[test]
+fn a_desktop_window_keeps_the_form_while_another_has_focus() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(SAVED));
+    rt.window_focus(true);
+    type_into(&mut rt, HubAddress, &fake.address);
+    click_and_type(&mut rt, HubToken, TYPED);
+    rt.window_focus(false);
+    rt.frame(0.);
+    rt.window_focus(true);
+    rt.frame(0.);
+    click_on(&mut rt, HubSave);
+    until(&mut rt, |s| feedback(s).is_some());
+    fake.assert_checked_once_with(TYPED);
+}
+
+/// Rune joins the lines of a paste, which would make an address and a token
+/// one host name.
+#[test]
+fn a_hub_field_takes_no_paste_of_more_than_one_line() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(None);
+    press(&mut rt, HubSetUp);
+    for field in [HubAddress, HubToken] {
+        for inside in ["\n", "\r\n", "\t", "\u{2028}", "\u{b}"] {
+            click_on(&mut rt, field);
+            rt.paste(format!("{SAVED}{inside}{TYPED}"));
+            rt.frame(0.);
+            let text =
+                |rt: &Runtime<Guide>| rt.state.source.editor.as_ref().unwrap().1.text.clone();
+            assert_eq!(text(&rt), "", "{field:?} {inside:?}");
+            assert!(says(
+                &rt,
+                "Nothing was pasted. Copy only the address or only the token."
+            ));
+            // The line a keyboard inserts by itself.
+            rt.key(KeyEvent::from(Key::Text(format!("{SAVED}\n{TYPED}"))));
+            rt.frame(0.);
+            assert_eq!(text(&rt), "");
+            key(&mut rt, Key::Escape);
+        }
+    }
+    // What surrounds a copied line is no part of it.
+    click_on(&mut rt, HubAddress);
+    rt.paste(format!("\r\n {}\n", fake.address));
+    rt.frame(0.);
+    assert_eq!(failure(&rt.state), None);
+    click_on(&mut rt, HubToken);
+    rt.paste(format!("{TYPED}\n"));
+    rt.frame(0.);
+    click_on(&mut rt, HubSave);
+    until(&mut rt, |s| feedback(s).is_some());
+    fake.assert_checked_once_with(TYPED);
+}
+
+/// Only an empty token keeps the saved one.
+#[test]
+fn a_token_of_spaces_is_not_taken_for_none() {
+    let fake = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(&fake.address));
+    for blank in ["   ", "\u{a0}"] {
+        click_on(&mut rt, HubToken);
+        select_all(&mut rt);
+        key(&mut rt, Key::Text(blank.into()));
+        click_on(&mut rt, HubSave);
+        until(&mut rt, |s| !saving(s) && failure(s).is_some());
+        assert_eq!(
+            failure(&rt.state),
+            Some("Enter the device token exactly as the Hub gave it.")
+        );
+    }
+    assert!(fake.heard().is_empty());
 }
 
 /// What was said or armed about one Hub does not stand under another.
@@ -835,4 +1093,42 @@ fn a_confirmation_armed_after_another_ended_stays_armed() {
     scroll(&mut rt, 20.);
     rt.frame(0.);
     assert!(!says(&rt, "Press again to remove"), "a scroll after it");
+}
+
+/// The Hub's messages redraw the sheet when they change it, and nothing else.
+#[test]
+fn a_hub_message_that_changes_nothing_drawn_redraws_nothing() {
+    for saved in [None, Some(SAVED)] {
+        let (mut rt, _dir) = desktop(saved);
+        for open in [true, false] {
+            if !open {
+                key(&mut rt, Key::Escape);
+                rt.settle_all();
+                rt.frame(0.);
+            }
+            rt.frame(0.);
+            let commits = rt.present_view_commits();
+            rt.state.sender.send(Message::Hub);
+            rt.frame(0.);
+            rt.frame(0.);
+            assert_eq!(rt.present_view_commits(), commits, "open: {open}");
+        }
+    }
+}
+
+/// Android's Rune view reports its first frame to the host. Rune never takes
+/// the callback there, so none may wait.
+#[test]
+fn on_android_the_host_reports_the_first_frame() {
+    for form in [FormFactor::Television, FormFactor::Handheld] {
+        let mut guide = Guide::for_host(Arc::new(Catalog::new(None)), None, SIZE, HOST, form);
+        let send = guide.attach_host(Default::default(), |_| {});
+        let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+        rt.frame(0.);
+        rt.frame(0.);
+        assert!(!rt.state.drawn, "{form:?}");
+        send(host::Event::FirstFrame);
+        rt.frame(0.);
+        assert!(rt.state.drawn, "{form:?}");
+    }
 }

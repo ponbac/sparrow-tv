@@ -1,4 +1,4 @@
-use super::Guide;
+use super::{Guide, source_flow::EditEnd};
 use rune::{Key, KeyEvent, Tx};
 use sparrow_guide_session::Shown;
 use sparrow_tv_guide::{
@@ -12,7 +12,7 @@ impl Guide {
         }
         if self.source.editor.is_some() {
             if event.key == Key::Escape && !tx.key_repeat() {
-                self.finish_edit(false, tx);
+                self.finish_edit(EditEnd::Dropped, tx);
                 return true;
             }
             return false;

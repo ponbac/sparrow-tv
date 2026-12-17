@@ -1,4 +1,4 @@
-use super::Guide;
+use super::{Guide, source_flow::EditEnd};
 use rune::{Key, KeyEvent, MediaKey, Tx};
 use sparrow_core::ChannelDirection;
 use sparrow_guide_session::Shown;
@@ -23,7 +23,7 @@ impl Guide {
             }
             if tx.text_focused() {
                 if event.key == Key::Tab && !event.mods.shift && self.source.editor.is_some() {
-                    self.finish_edit(true, tx);
+                    self.finish_edit(EditEnd::Entered, tx);
                     return true;
                 }
                 if event.key == Key::Escape && self.source.editor.is_none() {
@@ -41,6 +41,12 @@ impl Guide {
                 }
                 return true;
             }
+        }
+        // Nothing else in the sheet takes Rune's focus, so Tab would leave a
+        // Hub field's editor open with what is typed.
+        if event.key == Key::Tab && self.source.editing_hub() {
+            self.finish_edit(EditEnd::Left, tx);
+            return true;
         }
         if self.setup.is_some() || self.source.editor.is_some() {
             return false;

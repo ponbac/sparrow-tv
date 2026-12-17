@@ -64,6 +64,16 @@ impl HubAddress {
         Self::parse(text.trim_ascii())
     }
 
+    /// The Hub an address field names as typed: with nothing typed, the saved
+    /// one.
+    pub fn in_draft(saved: Option<&Self>, typed: &str) -> Result<Self, HubDraftError> {
+        match (typed.trim_ascii().is_empty(), saved) {
+            (false, _) => Self::from_draft(typed),
+            (true, Some(saved)) => Ok(saved.clone()),
+            (true, None) => Err(HubDraftError::AddressRequired),
+        }
+    }
+
     /// A stored address, which `save` wrote in its serialized form.
     fn from_record(text: &str) -> Option<Self> {
         Self::parse(text)
@@ -213,11 +223,7 @@ impl HubSettings {
         address: &str,
         token: &str,
     ) -> Result<Self, HubDraftError> {
-        let address = match (address.trim_ascii().is_empty(), saved) {
-            (false, _) => HubAddress::from_draft(address)?,
-            (true, Some(saved)) => saved.address.clone(),
-            (true, None) => return Err(HubDraftError::AddressRequired),
-        };
+        let address = HubAddress::in_draft(saved.map(Self::address), address)?;
         let token = match (token.is_empty(), saved) {
             (false, _) => HubToken::from_draft(token)?,
             (true, Some(saved)) if saved.address == address => saved.token.clone(),

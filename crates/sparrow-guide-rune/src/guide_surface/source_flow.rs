@@ -55,6 +55,29 @@ impl From<SetupField> for EditField {
     }
 }
 
+/// How an edit ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EditEnd {
+    /// Enter, or Next on a remote's keyboard.
+    Entered,
+    /// A press elsewhere, Tab, or lost focus.
+    Left,
+    /// Escape, or the sheet closing.
+    Dropped,
+}
+
+impl EditEnd {
+    /// Whether `field` keeps what was typed. Leaving a Hub field keeps it: if
+    /// it went, an address left out would send the token to the saved Hub.
+    const fn keeps(self, field: EditField) -> bool {
+        match self {
+            Self::Entered => true,
+            Self::Left => matches!(field, EditField::Hub(_)),
+            Self::Dropped => false,
+        }
+    }
+}
+
 /// The first press of a control that confirms. Each press has its own number.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Confirmation {
@@ -93,10 +116,9 @@ pub(crate) struct Sheet {
     pub copy: DiagnosticCopy,
     pub feedback: Option<&'static str>,
     pub hub: HubForm,
-    /// The control a first press armed.
     armed: Deadline<Confirmation>,
     /// The field a failed Save points at, while an editor still holds focus.
-    waiting: Option<SourceFocus>,
+    pub(super) waiting: Option<SourceFocus>,
     /// The offset and height of the drawn part, in logical pixels.
     shown: Rc<Cell<(f32, f32)>>,
 }
@@ -172,6 +194,9 @@ impl SourceFlow {
             has_epg: !self.epg.is_empty(),
             busy: self.reading || self.saving || self.editor.is_some(),
         }
+    }
+    pub(super) const fn editing_hub(&self) -> bool {
+        matches!(self.editor, Some((EditField::Hub(_), _)))
     }
     /// Whether `field` holds text.
     pub(crate) fn holds(&self, field: EditField) -> bool {
@@ -345,15 +370,14 @@ impl Guide {
         self.source.editor = Some((field, edit));
         tx.focus_when_shown("source-editor", false);
     }
-    pub(crate) fn finish_edit(&mut self, commit: bool, tx: &mut Tx) {
+    pub(crate) fn finish_edit(&mut self, end: EditEnd, tx: &mut Tx) {
         let Some((field, edit)) = self.source.editor.take() else {
             return;
         };
-        if commit {
-            let text = edit.text.trim().to_owned();
+        if end.keeps(field) {
             match field {
                 EditField::Source(field) => {
-                    *self.source.field(field) = text;
+                    *self.source.field(field) = edit.text.trim().to_owned();
                     if let Some(sheet) = &mut self.source.sheet {
                         sheet.feedback = None;
                     }
@@ -363,7 +387,8 @@ impl Guide {
                 }
                 EditField::Hub(field) => {
                     if let Some(sheet) = &mut self.source.sheet {
-                        sheet.hub.commit(field, text);
+                        let text = edit.text.clone();
+                        sheet.hub.commit(field, text, self.hub.saved());
                     }
                 }
             }
@@ -686,7 +711,11 @@ impl Guide {
             if let Some(sheet) = &mut self.source.sheet {
                 sheet.waiting = None;
             }
-            self.finish_edit(false, tx);
+            let end = match focus {
+                Close => EditEnd::Dropped,
+                _ => EditEnd::Left,
+            };
+            self.finish_edit(end, tx);
         }
         let hub = self.hub_section();
         let Some(sheet) = &mut self.source.sheet else {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::guide_surface::source_flow::EditField;
+use crate::guide_surface::source_flow::{EditEnd, EditField};
 use rune::{Color, Easing, LoopSpec, Tx, el};
 use sparrow_tv_guide::setup::{
     FailureReason, FoundSummary, Setup, SetupControl, SetupField, SetupMessage, SetupStep,
@@ -18,7 +18,7 @@ pub(super) fn field_text(
     if let Some((active, edit)) = &s.source.editor
         && *active == field
     {
-        return l
+        let editor = l
             .text_field(edit, placeholder, size, size + 8.)
             .autofill(rune::Autofill::Off)
             .key("source-editor")
@@ -31,11 +31,22 @@ pub(super) fn field_text(
                         .as_ref()
                         .is_some_and(|(active, _)| *active == field)
                 {
-                    s.finish_edit(false, tx);
+                    s.finish_edit(EditEnd::Left, tx);
                 }
             })
-            .on_submit(|s: &mut Guide, tx: &mut Tx| s.finish_edit(true, tx))
-            .on_escape(|s: &mut Guide, tx| s.finish_edit(false, tx));
+            .on_submit(|s: &mut Guide, tx: &mut Tx| s.finish_edit(EditEnd::Entered, tx))
+            .on_escape(|s: &mut Guide, tx| s.finish_edit(EditEnd::Dropped, tx));
+        return match field {
+            EditField::Source(_) => editor,
+            EditField::Hub(_) => editor
+                // A dropped text has no hook that sees it whole.
+                .accepts_text_drop(false)
+                .on_input_paste(|s: &mut Guide, pasted, _| s.refuse_hub_text(pasted.text()))
+                // An Android keyboard inserts its own clipboard as typed text.
+                .on_input_key(|s: &mut Guide, event, _| {
+                    matches!(&event.key, rune::Key::Text(typed) if s.refuse_hub_text(typed))
+                }),
+        };
     }
     let filled = s.source.holds(field);
     l.text(
