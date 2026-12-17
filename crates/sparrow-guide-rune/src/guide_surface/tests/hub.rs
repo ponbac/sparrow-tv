@@ -356,7 +356,7 @@ fn save_elsewhere(rt: &Runtime<Guide>, address: &str) {
     assert!(matches!(saved, Some(Ok(_))));
 }
 
-fn remove_elsewhere(rt: &Runtime<Guide>) {
+pub(super) fn remove_elsewhere(rt: &Runtime<Guide>) {
     let shown = rt.state.catalog.hub_state().borrow().revision();
     let removed = block_on(rt.state.catalog.hub().unwrap().remove(shown));
     assert!(matches!(removed, Some(Ok(_))));

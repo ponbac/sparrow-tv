@@ -81,6 +81,18 @@ struct Home {
 
 /// The app on Home with `events`, and the Hub it has saved, if any.
 fn home(
+    screen: (FormFactor, (f32, f32)),
+    fake: Option<&Fake>,
+    events: &[(String, String)],
+    history: Vec<Viewed>,
+) -> Home {
+    let mut home = starting(screen, fake, events, history);
+    home.first_frame();
+    home
+}
+
+/// The same app before its first frame was presented.
+fn starting(
     (form, size): (FormFactor, (f32, f32)),
     fake: Option<&Fake>,
     events: &[(String, String)],
@@ -101,8 +113,6 @@ fn home(
     let clock = rt.clock();
     let history = HomeHistory::Ready(history.into());
     rt.update(|s, _| {
-        // No frame of a headless window is presented.
-        s.first_frame = FirstFrame::Presented;
         s.home.set_history(history);
         s.sync(clock);
     });
@@ -115,6 +125,15 @@ fn home(
 }
 
 impl Home {
+    /// What Android's view reports. No frame of a headless window is
+    /// presented, so the desktop tests take it from here too.
+    fn first_frame(&mut self) {
+        let shown = Message::Host(host::Event::FirstFrame);
+        self.rt.state.sender.send(shown);
+        self.rt.frame(0.);
+        assert_eq!(self.rt.state.first_frame, FirstFrame::Presented);
+    }
+
     /// Seconds until Home wants to ask, if it ever does.
     fn wait(&mut self) -> Option<f64> {
         let clock = self.rt.clock();
@@ -276,19 +295,75 @@ fn the_guide_asks_nothing_and_back_on_home_only_what_remains_is_waited() {
 }
 
 #[test]
-fn nothing_is_asked_without_a_hub_before_the_first_frame_or_while_hidden() {
-    assert_eq!(desktop(None).wait(), None);
+fn without_a_hub_home_never_wants_to_ask() {
+    let mut without = desktop(None);
+    assert_eq!(without.wait(), None);
+    without.rt.frame(60.);
+    assert_eq!(without.wait(), None);
 
-    let fake = answering(&[FOOTBALL, FOOTBALL]);
+    // One that was removed is asked no more either.
+    let fake = answering(&[PENDING, PENDING]);
     let mut home = desktop(Some(&fake));
-    home.rt.state.first_frame = FirstFrame::OnItsWay;
+    home.wait_out(5.);
+    home.answered();
+    hub::remove_elsewhere(&home.rt);
+    until(&mut home.rt, |s| s.hub.permit().is_none());
+    assert_eq!(home.wait(), None);
+    home.rt.frame(60.);
+    assert_eq!(home.wait(), None);
+    assert_eq!(fake.asked().len(), 1);
+}
+
+/// However long the first frame takes, the first wait starts with it.
+#[test]
+fn nothing_is_asked_before_the_first_frame() {
+    for screen in SIZES {
+        let fake = answering(&[FOOTBALL, FOOTBALL]);
+        let mut home = starting(screen, Some(&fake), &two_events(), Vec::new());
+        assert_ne!(home.rt.state.first_frame, FirstFrame::Presented);
+        home.rt.frame(60.);
+        home.rt.frame(60.);
+        assert!(fake.asked().is_empty(), "{:?}", screen.0);
+
+        home.first_frame();
+        home.wait_out(5.);
+        home.until_labelled(&[Some(Sport::Football); 2]);
+        assert_eq!(fake.asked().len(), 1, "{:?}", screen.0);
+    }
+}
+
+/// The first frame can be reported after the app was hidden again.
+#[test]
+fn a_first_frame_reported_while_hidden_starts_no_wait() {
+    let fake = answering(&[FOOTBALL, FOOTBALL]);
+    let mut home = starting(SIZES[0], Some(&fake), &two_events(), Vec::new());
+    home.rt.state.catalog.set_active(HOST, false);
+    until(&mut home.rt, |s| s.activation.is_none());
+    home.first_frame();
     home.rt.frame(60.);
     assert!(fake.asked().is_empty());
-    home.rt.state.first_frame = FirstFrame::Presented;
+    home.rt.state.catalog.set_active(HOST, true);
+    until(&mut home.rt, |s| s.activation.is_some());
+    home.wait_out(5.);
+    home.until_labelled(&[Some(Sport::Football); 2]);
+}
+
+#[test]
+fn a_wait_that_ends_while_the_app_is_hidden_asks_once_it_is_shown() {
+    let fake = answering(&[FOOTBALL, FOOTBALL]);
+    let mut home = desktop(Some(&fake));
+    assert!(home.wait().is_some());
     home.rt.state.catalog.set_active(HOST, false);
     until(&mut home.rt, |s| s.activation.is_none());
     home.rt.frame(60.);
+    home.rt.frame(60.);
+    let wait = home.wait().expect("a question under way waits for nothing");
+    assert!(wait < 0., "{wait}");
     assert!(fake.asked().is_empty());
+
+    home.rt.state.catalog.set_active(HOST, true);
+    home.until_labelled(&[Some(Sport::Football); 2]);
+    assert_eq!(fake.asked().len(), 1);
 }
 
 #[test]
