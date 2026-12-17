@@ -171,7 +171,9 @@ fn the_line_says_why_sending_stopped_and_diagnostics_name_nothing_sent() {
     fake.answer_questions(("200 OK", &accounted));
     press(&mut rt, HubTest);
     let sent = |s: &Guide| (s.hub.sharing()).is_some_and(|sharing| sharing.sent_age().is_some());
-    until(&mut rt, sent);
+    // The batch is accounted for before the pass ends, which is what takes the
+    // last one's failure away.
+    until(&mut rt, |s| sent(s) && failed(s).is_none());
     let confirmed = format!("{CONFIRMED} {SHARE_ON}");
     assert_eq!(share_line(&rt.state.hub), (confirmed.clone(), false));
     rt.frame(0.);
