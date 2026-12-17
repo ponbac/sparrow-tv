@@ -29,9 +29,13 @@ const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
 const HISTORY_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
 const HISTORY_ROW_Y: f32 = HISTORY_HEADING_Y + 38.;
+/// A control and the line under it that says what it does.
+const CONTROL_LINE_GAP: f32 = 6.;
+/// Three lines, which is what the longest takes. The line's height does not
+/// follow its text, so what is below stays in place whatever it says.
+const CONTROL_LINE_HEIGHT: f32 = 78.;
 /// The space around the Hub section, whose height depends on what it shows.
 const SECTION_GAP: f32 = 18.;
-const HUB_HEADING_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + SECTION_GAP;
 const HUB_STATUS_Y: f32 = 38.;
 /// Two lines, so the controls stay in place whatever the status says.
 const HUB_STATUS_HEIGHT: f32 = 52.;
@@ -93,13 +97,24 @@ impl SourcePositions {
         }
     }
 }
+/// Where Watch history ends. While it is shared, Clear has a line under it.
+const fn history_bottom(shared: bool) -> f32 {
+    let line = if shared {
+        CONTROL_LINE_GAP + CONTROL_LINE_HEIGHT
+    } else {
+        0.
+    };
+    HISTORY_ROW_Y + BUTTON_HEIGHT + line
+}
 impl Layout {
     /// The top and bottom of a control that confirms, Clear watch history or
-    /// Remove Hub, in the sheet's contents, in logical pixels.
-    pub(crate) fn confirming_row(self, control: SourceFocus) -> [f32; 2] {
+    /// Remove Hub, in the sheet's contents, in logical pixels. `shared` says
+    /// whether Watch History is shared with the Hub.
+    pub(crate) fn confirming_row(self, control: SourceFocus, shared: bool) -> [f32; 2] {
+        let hub = history_bottom(shared) + SECTION_GAP + HUB_CONTROLS_Y;
         let top = match control {
-            SourceFocus::HubRemove if self.hub_actions_paired() => HUB_HEADING_Y + HUB_CONTROLS_Y,
-            SourceFocus::HubRemove => HUB_HEADING_Y + HUB_CONTROLS_Y + BUTTON_HEIGHT + STACKED_GAP,
+            SourceFocus::HubRemove if self.hub_actions_paired() => hub,
+            SourceFocus::HubRemove => hub + BUTTON_HEIGHT + STACKED_GAP,
             _ => HISTORY_ROW_Y,
         };
         [top, top + BUTTON_HEIGHT].map(|y| self.px(y))
@@ -197,8 +212,9 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
     } else {
         refresh.opacity(0.55)
     };
+    let shared = hub_flow::clear_line(&s.hub);
     let top = el()
-        .size(l.px(w), l.px(HISTORY_ROW_Y + BUTTON_HEIGHT))
+        .size(l.px(w), l.px(history_bottom(shared.is_some())))
         .child(heading("Appearance"))
         .child(setting(
             Backdrop,
@@ -228,7 +244,14 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
                 .center_y()
                 .child(heading("Watch history")),
         )
-        .child(clear_history(l, w, sheet, s.clear_history_control()));
+        .child(
+            rune::col()
+                .absolute(0., l.px(HISTORY_ROW_Y))
+                .w(l.px(w))
+                .key("reveal-ClearHistory")
+                .child(clear_history(l, w, sheet, s.clear_history_control()))
+                .children(shared.map(|line| control_line(l, w, (line.to_owned(), false)))),
+        );
     let mut below = el()
         .size(l.px(w), l.px(p.save + BUTTON_HEIGHT + 12.))
         .child(app)
@@ -368,7 +391,7 @@ fn clear_history(l: Layout, w: f32, sheet: &Sheet, control: ClearHistoryControl)
         ClearHistoryControl::Off => "Watch history is off",
     };
     let armed = control == ClearHistoryControl::Armed;
-    let mut button = pill(l, sheet, focus, l.rect(0., HISTORY_ROW_Y, w, BUTTON_HEIGHT)).child(
+    let mut button = pill(l, sheet, focus, el().w(l.px(w))).child(
         l.text(label, SAIRA, 22., 30., 600.)
             .color(ink(armed || sheet.focus == focus)),
     );
@@ -382,16 +405,29 @@ fn clear_history(l: Layout, w: f32, sheet: &Sheet, control: ClearHistoryControl)
     }
 }
 
+/// What the Hub section or a control says of itself, in red when it `failed`.
+fn note(l: Layout, text: String, failed: bool) -> El {
+    l.text(text, SAIRA, 18., 26., 400.)
+        .w_full()
+        .wrap()
+        .color(if failed {
+            Color::srgb(ERROR)
+        } else {
+            Color::srgba(DIM)
+        })
+}
+
+/// The line under a control.
+fn control_line(l: Layout, w: f32, (text, failed): (String, bool)) -> El {
+    el().mt(l.px(CONTROL_LINE_GAP))
+        .size(l.px(w), l.px(CONTROL_LINE_HEIGHT))
+        .clip_soft(0.)
+        .child(note(l, text, failed))
+}
+
 fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
     use SourceFocus::*;
-    let line = |text: String| {
-        l.text(text, SAIRA, 18., 26., 400.)
-            .w_full()
-            .wrap()
-            .color(Color::srgba(DIM))
-    };
     let failed = matches!(s.hub.status(), HubStatus::Failed(_));
-    let status = line(hub_flow::status_line(&s.hub));
     let section = s.hub_section();
     let mut contents = rune::col()
         .w(l.px(w))
@@ -405,17 +441,10 @@ fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
         .child(
             el().size(l.px(w), l.px(HUB_STATUS_HEIGHT))
                 .clip_soft(0.)
-                .child(if failed {
-                    status.color(Color::srgb(ERROR))
-                } else {
-                    status
-                }),
+                .child(note(l, hub_flow::status_line(&s.hub), failed)),
         );
-    let failure = sheet.hub.failure.map(|failure| {
-        line(failure.to_owned())
-            .key("sources-HubFailure")
-            .color(Color::srgb(ERROR))
-    });
+    let failure = (sheet.hub.failure)
+        .map(|failure| note(l, failure.to_owned(), true).key("sources-HubFailure"));
     let controls = HUB_CONTROLS_Y - HUB_STATUS_Y - HUB_STATUS_HEIGHT;
     match section {
         HubSection::Loading | HubSection::Form => {}
@@ -460,6 +489,33 @@ fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
                         HubTest,
                     ))
                     .child(target(remove, HubRemove)),
+            );
+            let color = ink(sheet.focus == HubShare);
+            let share = pill(l, sheet, HubShare, el().w(l.px(w)))
+                .child(
+                    l.text("Share watch history", SAIRA, 18., 24., 600.)
+                        .color(color),
+                )
+                .child(
+                    l.text(
+                        if s.hub.sharing().is_some() {
+                            "On"
+                        } else {
+                            "Off"
+                        },
+                        SAIRA,
+                        18.,
+                        24.,
+                        500.,
+                    )
+                    .color(color),
+                );
+            contents = contents.child(
+                rune::col()
+                    .key("reveal-HubShare")
+                    .mt(l.px(SECTION_GAP))
+                    .child(target(share, HubShare))
+                    .child(control_line(l, w, hub_flow::share_line(&s.hub))),
             );
         }
     }

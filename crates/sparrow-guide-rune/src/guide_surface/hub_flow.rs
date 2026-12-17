@@ -8,7 +8,7 @@ use super::{
 };
 use sparrow_hub_client::{
     Durability, HubChecking, HubDraftError, HubError, HubRemoveError, HubRevision, HubSaveError,
-    HubSetup, HubState, HubStatus, SavedHub,
+    HubSetup, HubShareError, HubState, HubStatus, SavedHub,
 };
 use sparrow_installed_catalog::{HubDraft, TokenEdit};
 
@@ -20,6 +20,20 @@ const REMOVED_NOTHING: &str = "Another Hub was saved meanwhile. Nothing was remo
 const SAVE_FAILED: &str = "Couldn’t save the Hub settings.";
 const MISCONFIGURED: &str = "The Hub answered that it is not configured.";
 const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understand.";
+pub(super) const SHARE_OFF: &str = "Sends this device’s viewings to the Hub, including those already \
+     recorded. Nothing is sent while this is off.";
+pub(super) const SHARE_ON: &str = "Turning this off stops sending; what was sent stays on the Hub.";
+pub(super) const CLEAR_SHARED: &str = "Viewings already sent to the Hub stay there, and an upload \
+     already under way may still arrive.";
+pub(super) const SHARE_FAILED: &str = "Couldn’t change watch history sharing.";
+pub(super) const SHARE_CHANGED: &str = "The saved Hub changed. Sharing was not turned on or off.";
+/// Turning sharing off took effect, but the disk may not keep it.
+pub(super) const SHARE_OFF_UNCERTAIN: &str =
+    "Sharing is off, but it may come back on after a restart.";
+/// No id for this device could be read or kept, so none is made up. Test and
+/// Sport still reach the Hub, so it names only Watch History.
+pub(super) const DEVICE_UNKNOWN: &str =
+    "No watch history is sent: this device’s Hub details couldn’t be read or saved.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HubField {
@@ -50,7 +64,9 @@ impl HubSection {
     pub(crate) const fn shows(self, focus: SourceFocus) -> bool {
         match focus {
             SourceFocus::HubSetUp => matches!(self, Self::Offer),
-            SourceFocus::HubTest | SourceFocus::HubRemove => matches!(self, Self::Saved),
+            SourceFocus::HubTest | SourceFocus::HubRemove | SourceFocus::HubShare => {
+                matches!(self, Self::Saved)
+            }
             SourceFocus::HubAddress | SourceFocus::HubToken | SourceFocus::HubSave => {
                 self.has_form()
             }
@@ -72,9 +88,11 @@ impl HubSection {
 enum HubPress {
     Save,
     Remove,
+    /// Share watch history, on or off.
+    Share,
 }
 
-/// A Save or Remove that waits for its answer.
+/// A press that waits for its answer.
 #[derive(Clone, Copy)]
 struct Pending {
     press: u64,
@@ -95,8 +113,8 @@ pub(crate) struct HubForm {
     draft: HubDraft,
     /// The open edit of the token, which knows the Hub that token is for.
     token_edit: Option<TokenEdit>,
-    /// The newest Save or Remove still waiting for its answer. An answer to an
-    /// older press has nothing left to say here.
+    /// The newest press still waiting for its answer. An answer to an older
+    /// press has nothing left to say here.
     pending: Option<Pending>,
     /// Why the last Save failed, or what the form asks for. The section shows
     /// it with the fields.
@@ -148,6 +166,12 @@ impl HubForm {
             })
         )
     }
+
+    /// The press that waits for its answer.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> Option<u64> {
+        self.pending.map(|pending| pending.press)
+    }
 }
 
 /// The section's status line. It names the host, never the whole address.
@@ -161,14 +185,56 @@ pub(crate) fn status_line(state: &HubState) -> String {
         HubStatus::Checking(HubChecking::Saved) => format!("Checking {host}…"),
         HubStatus::Unchecked => format!("Set up for {host}. Not checked yet."),
         HubStatus::Connected => format!("Connected to {host}."),
-        // Nothing retries in this version, so the line does not promise it.
-        HubStatus::Failed(HubError::Unreachable) => "Can’t reach the Hub.".to_owned(),
-        HubStatus::Failed(HubError::Refused) => {
-            "The Hub refused this device’s token. Set it up again.".to_owned()
-        }
-        HubStatus::Failed(HubError::Misconfigured) => MISCONFIGURED.to_owned(),
-        HubStatus::Failed(HubError::Unexpected) => UNEXPECTED.to_owned(),
+        HubStatus::Failed(error) => failure_line(error).to_owned(),
     }
+}
+
+/// What the section says of a failure, on its status line and under Share watch
+/// history alike.
+const fn failure_line(error: HubError) -> &'static str {
+    match error {
+        // No retry is promised: the Hub is asked again only while sharing is
+        // on, on the upload backoff, or when the viewer presses Test.
+        HubError::Unreachable => "Can’t reach the Hub.",
+        HubError::Refused => "The Hub refused this device’s token. Set it up again.",
+        HubError::Misconfigured => MISCONFIGURED,
+        HubError::Unexpected => UNEXPECTED,
+    }
+}
+
+/// The line under Share watch history, and whether it reports a failure: what
+/// turning it on does, why sending stopped, or that nothing was sent yet. Why
+/// sending stopped is the share's own reason, never what the status line above
+/// already says (see `HubSharingStatus::failed`).
+///
+/// It carries no age: nothing redraws the sheet as one grows, and an age that
+/// is not kept current is a false statement.
+pub(crate) fn share_line(state: &HubState) -> (String, bool) {
+    let Some(sharing) = state.sharing() else {
+        return (SHARE_OFF.to_owned(), false);
+    };
+    if sharing.device_unknown() {
+        return (DEVICE_UNKNOWN.to_owned(), true);
+    }
+    if let Some(error) = sharing.failed() {
+        return (failure_line(error).to_owned(), true);
+    }
+    // Something sent before a restart counts: the Hub's account of it is kept.
+    if sharing.sent_age().is_none() && !sharing.accounted() {
+        return (format!("Nothing sent yet. {SHARE_ON}"), false);
+    }
+    (SHARE_ON.to_owned(), false)
+}
+
+/// The line Clear watch history gains while it is shared with the Hub.
+pub(crate) fn clear_line(state: &HubState) -> Option<&'static str> {
+    state.sharing().map(|_| CLEAR_SHARED)
+}
+
+/// Everything the sheet draws of `state`. While sharing is on the Hub publishes
+/// after every request, and most of those change no word here.
+fn drawn(state: &HubState) -> (HubRevision, HubStatus, (String, bool)) {
+    (state.revision(), state.status(), share_line(state))
 }
 
 /// What a Save that stored nothing says, and the field that needs a change.
@@ -242,7 +308,8 @@ impl Guide {
     /// Home follows the Hub's permit: a new one starts Sport over, none stops
     /// it.
     pub(super) fn take_hub_state(&mut self) -> bool {
-        let shown = (self.hub.revision(), self.hub.status());
+        let revision = self.hub.revision();
+        let shown = drawn(&self.hub);
         let followed = self.hub.permit();
         self.hub = self.catalog.hub_state().borrow().clone();
         let permit = self.hub.permit();
@@ -256,7 +323,7 @@ impl Guide {
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };
-        if self.hub.revision() != shown.0 {
+        if self.hub.revision() != revision {
             // All of these spoke of the Hub that was saved before.
             if sheet.armed(SourceFocus::HubRemove) {
                 sheet.disarm();
@@ -266,7 +333,7 @@ impl Guide {
                 .take_if(|field| matches!(field, SourceFocus::HubAddress | SourceFocus::HubToken));
             self.forget_token();
         }
-        shown != (self.hub.revision(), self.hub.status())
+        shown != drawn(&self.hub)
     }
 
     /// Refuses text for a Hub field with a line break or another control
@@ -302,8 +369,8 @@ impl Guide {
             // The form asks for it, also where no Hub is saved now.
             form.revealed = true;
             match &mut form.pending {
-                Some(pending) => pending.forgot = true,
-                None => form.failure = Some(TOKEN_FORGOTTEN),
+                Some(pending) if pending.kind != HubPress::Share => pending.forgot = true,
+                _ => form.failure = Some(TOKEN_FORGOTTEN),
             }
         }
         closed || forgotten
@@ -361,6 +428,67 @@ impl Guide {
             }
             None => Some("Couldn’t test the Hub."),
         };
+    }
+
+    /// Turns sharing Watch History with the shown Hub the other way from how
+    /// the sheet shows it. The Hub's state shows the change once it is written,
+    /// and the sheet says only when it could not be made or may not be kept.
+    ///
+    /// A waiting Save or Remove speaks for itself, so this leaves it alone, as
+    /// Test leaves a Save. The Hub refuses one from another sheet in the same
+    /// way. Asking for what already holds is no failure, so a second press
+    /// before the state arrives does no harm.
+    pub(super) fn share_history(&mut self, press: u64) {
+        let on = self.hub.sharing().is_none();
+        let Some(sheet) = (self.source.sheet.as_mut())
+            .filter(|s| s.hub.pending.is_none_or(|p| p.kind == HubPress::Share))
+        else {
+            return;
+        };
+        let Some(hub) = self.catalog.hub() else {
+            sheet.feedback = Some(SHARE_FAILED);
+            return;
+        };
+        let shown = self.hub.revision();
+        let Some(shared) = hub.share_history(shown, on) else {
+            return;
+        };
+        sheet.hub.failure = None;
+        sheet.feedback = None;
+        sheet.hub.pending = Some(Pending {
+            press,
+            kind: HubPress::Share,
+            shown,
+            forgot: false,
+        });
+        self.source_task(async move {
+            let shared = shared.await.ok_or(None);
+            let shared = shared.and_then(|shared| shared.map_err(Some));
+            SourceResult::HubShared { press, on, shared }
+        });
+    }
+
+    /// On `Err` sharing stands as it was.
+    pub(super) fn hub_shared(
+        &mut self,
+        press: u64,
+        on: bool,
+        shared: Result<Durability, Option<HubShareError>>,
+    ) -> bool {
+        let Some(no_other) = self.hub_answered(press) else {
+            return false;
+        };
+        if let Some(sheet) = &mut self.source.sheet {
+            sheet.feedback = match shared {
+                Err(Some(HubShareError::Changed)) => Some(SHARE_CHANGED),
+                Err(Some(HubShareError::Storage(_)) | None) => no_other.then_some(SHARE_FAILED),
+                Ok(Durability::Uncertain) if !on => Some(SHARE_OFF_UNCERTAIN),
+                // On is on now. Should a restart lose it, the control shows
+                // Off, which is what the disk then holds.
+                Ok(Durability::Durable | Durability::Uncertain) => None,
+            };
+        }
+        true
     }
 
     pub(super) fn save_hub(&mut self, press: u64) {
