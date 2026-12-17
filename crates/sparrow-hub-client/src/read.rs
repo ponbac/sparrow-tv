@@ -8,7 +8,7 @@ use sparrow_core::ReceivedViewing;
 use crate::{
     HubError, Model, Sides,
     pace::{Paged, Passed, ReadOutcome, ReadTicket},
-    transport::{ReadAnswer, RequestError},
+    transport::{Failure, ReadAnswer, RequestError},
     upload::HistoryFailure,
 };
 
@@ -57,7 +57,7 @@ impl Sides {
                 Err(RequestError::Refused) => {
                     return side.end(began, Err(HistoryFailure { wait: None }), Model::refusal);
                 }
-                Err(RequestError::Failed { error, wait }) => return failed(error, wait),
+                Err(RequestError::Failed(Failure { error, wait })) => return failed(error, wait),
             };
             let page = match answer {
                 ReadAnswer::Page(page) => page,

@@ -15,6 +15,7 @@ use sparrow_core::HubBackoff;
 
 use crate::{
     HubError, HubState,
+    transport::LONGEST_RETRY,
     upload::{HistoryFailure, HistoryPermit, UploadOutcome},
 };
 
@@ -25,9 +26,9 @@ pub(crate) const HISTORY_FIRST_WAIT: Duration = Duration::from_secs(5);
 /// The wait from the last growth of Watch History to a pass: a burst of
 /// channel changes is one pass, 30 s after it stops.
 pub(crate) const UPLOAD_GREW_WAIT: Duration = Duration::from_secs(30);
-/// How uploads and reads that fail back off, each on its own. Kept in
-/// memory only.
-pub(crate) const HISTORY_BACKOFF: HubBackoff = HubBackoff {
+/// How uploads, reads and rounds of Follows that fail back off, each on
+/// its own. Kept in memory only.
+pub(crate) const SIDE_BACKOFF: HubBackoff = HubBackoff {
     shortest: Duration::from_secs(30),
     longest: Duration::from_secs(30 * 60),
 };
@@ -137,15 +138,25 @@ enum Kind {
     Read,
 }
 
+/// How a lane that failed takes a wait the Hub stated.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Stated {
+    /// Believed within [`SIDE_BACKOFF`], as for Watch History.
+    Within(Option<Duration>),
+    /// Taken whole, however long, as for Follows: never asked again sooner
+    /// than the Hub said.
+    Whole(Option<Duration>),
+}
+
 /// When one kind of request is next due, and its backoff.
 #[derive(Debug, Default)]
-struct Lane {
+pub(crate) struct Lane {
     /// Due without waiting for anything else: the first, one after a
     /// check, the next page, or one after a backoff or an interval.
     soon: Option<Instant>,
     /// The backoff after the last one failed, until one succeeds.
     wait: Duration,
-    /// None before this: the backoff's end.
+    /// None before this: the backoff's end, or the end of a hold.
     not_before: Option<Instant>,
     /// None before this either: the shortest wait after one that ended
     /// unanswered while leave stood. Unlike a backoff it goes when leave
@@ -156,7 +167,7 @@ struct Lane {
 
 impl Lane {
     /// Due at `soon`, with nothing else held against it.
-    fn starting(soon: Option<Instant>) -> Self {
+    pub(crate) fn starting(soon: Option<Instant>) -> Self {
         Self {
             soon,
             ..Self::default()
@@ -164,8 +175,8 @@ impl Lane {
     }
 
     /// When it is due, at `soon` or at `also`, the sooner, but never before
-    /// a backoff ends.
-    fn due(&self, also: Option<Instant>) -> Option<Instant> {
+    /// a backoff or a hold ends.
+    pub(crate) fn due(&self, also: Option<Instant>) -> Option<Instant> {
         let due = match (self.soon, also) {
             (Some(soon), Some(also)) => soon.min(also),
             (due, None) | (None, due) => due?,
@@ -178,43 +189,251 @@ impl Lane {
         )
     }
 
-    /// Due at once, a backoff notwithstanding.
-    const fn again_at(&mut self, now: Instant) {
+    /// Due at `at`, unless a backoff or a hold ends later.
+    pub(crate) const fn due_at(&mut self, at: Instant) {
+        self.soon = Some(at);
+    }
+
+    /// A ticket for it went out: nothing is due until it ends.
+    pub(crate) const fn fired(&mut self) {
+        self.soon = None;
+    }
+
+    /// Due at once, a backoff or a hold notwithstanding.
+    pub(crate) const fn again_at(&mut self, now: Instant) {
         self.soon = Some(now);
         self.not_before = None;
         self.unanswered_until = None;
     }
 
-    const fn succeeded(&mut self) {
+    pub(crate) const fn succeeded(&mut self) {
         self.wait = Duration::ZERO;
         self.not_before = None;
         self.unanswered_until = None;
     }
 
-    /// Backs off, believing a wait the Hub stated within
-    /// [`HISTORY_BACKOFF`], and is due again then.
-    fn failed(&mut self, stated: Option<Duration>, now: Instant) {
-        let not_before = now + HISTORY_BACKOFF.failed(self.wait, stated);
-        self.wait = not_before - now;
-        self.unanswered_until = None;
-        self.not_before = Some(not_before);
-        self.soon = Some(not_before);
+    /// Due at `until` and not before, whatever else asks for it, without
+    /// backing off: the Hub answered.
+    pub(crate) const fn held_until(&mut self, until: Instant) {
+        self.not_before = Some(until);
+        self.soon = Some(until);
     }
 
-    /// Ended unanswered while leave stood: due again after the shortest
-    /// wait.
-    fn unanswered(&mut self, now: Instant) {
-        let until = now + HISTORY_BACKOFF.shortest;
-        self.unanswered_until = Some(until);
-        self.soon = Some(until);
+    /// One that began with the last successful check before
+    /// `checked_since` failed. A check that succeeded since, whether the
+    /// request saw it or the driver took it in first, makes it due again at
+    /// once: the Hub was just shown to answer. Else it backs off, taking
+    /// the Hub's stated wait as `stated` says, and is due again then.
+    pub(crate) fn failed(&mut self, checked_since: bool, stated: Stated, now: Instant) {
+        if checked_since {
+            self.again_at(now);
+            return;
+        }
+        let wait = match stated {
+            Stated::Within(stated) => SIDE_BACKOFF.failed(self.wait, stated),
+            Stated::Whole(stated) => {
+                let doubled = SIDE_BACKOFF.doubled(self.wait);
+                stated.map_or(doubled, |stated| stated.max(doubled))
+            }
+        };
+        self.back_off(wait, now);
+    }
+
+    /// No wait is longer than the longest the transport takes a stated
+    /// wait as, a day, so the deadline is always one a clock can hold.
+    fn back_off(&mut self, wait: Duration, now: Instant) {
+        self.wait = wait.min(LONGEST_RETRY);
+        self.unanswered_until = None;
+        self.not_before = Some(now + self.wait);
+        self.soon = self.not_before;
+    }
+
+    /// One ended unanswered: due again at once when a check succeeded
+    /// meanwhile, when leave returns if it was withdrawn, which is no
+    /// failure, and else after the shortest wait.
+    pub(crate) fn unanswered(&mut self, checked_meanwhile: bool, withdrawn: bool, now: Instant) {
+        if checked_meanwhile {
+            self.again_at(now);
+        } else if withdrawn {
+            self.soon = Some(now);
+        } else {
+            let until = now + SIDE_BACKOFF.shortest;
+            self.unanswered_until = Some(until);
+            self.soon = Some(until);
+        }
     }
 
     /// Leave was withdrawn with no ticket out: what ended unanswered is due
     /// when it returns.
-    const fn withdrawn(&mut self, now: Instant) {
+    pub(crate) const fn withdrawn(&mut self, now: Instant) {
         if self.unanswered_until.take().is_some() {
             self.soon = Some(now);
         }
+    }
+}
+
+/// What a pace keeps of leave, of checks and of its ticket out, the same
+/// for Watch History and for Follows: leave withdrawn and given again
+/// unchanged keeps what was due and the backoffs, and a new one starts
+/// over.
+#[derive(Debug)]
+pub(crate) struct Leave<P, T> {
+    /// Leave as last published.
+    current: Option<P>,
+    /// The last leave given.
+    last: Option<P>,
+    /// The earliest anything of the run goes: the first wait after the
+    /// first catalog, which nothing is asked for before.
+    earliest: Option<Instant>,
+    /// The last successful check of the saved Hub taken in.
+    last_contact: Option<Instant>,
+    /// A successful check was taken in while a ticket was out.
+    contact_while_asking: bool,
+    /// The ticket out.
+    asking: Option<T>,
+    /// Leave was withdrawn while the ticket was out, whether or not it
+    /// came back before the ticket ended.
+    withdrawn_while_asking: bool,
+}
+
+impl<P, T> Default for Leave<P, T> {
+    fn default() -> Self {
+        Self {
+            current: None,
+            last: None,
+            earliest: None,
+            last_contact: None,
+            contact_while_asking: false,
+            asking: None,
+            withdrawn_while_asking: false,
+        }
+    }
+}
+
+/// What following the Hub's state asks of a pace's lanes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Followed {
+    /// A later successful check, with no ticket out once the catalog is
+    /// in: what is due goes at once, a backoff notwithstanding. One taken
+    /// in while a ticket is out is kept for the ticket's end to weigh.
+    pub(crate) contact: bool,
+    pub(crate) leave: Given,
+}
+
+/// What became of leave.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Given {
+    /// As it was, or withdrawn while a ticket was out, which the ticket's
+    /// end weighs.
+    Same,
+    /// Withdrawn with no ticket out.
+    Withdrawn,
+    /// Given anew: the lanes start over, the first due at `first`.
+    New { first: Option<Instant> },
+}
+
+impl<P: Copy + Eq, T: Copy + Eq> Leave<P, T> {
+    /// Follows the Hub's last successful check and the leave it gives now.
+    /// New leave is first due `first_wait` after `now`, once the catalog
+    /// is in.
+    pub(crate) fn follow(
+        &mut self,
+        contact: Option<Instant>,
+        permit: Option<P>,
+        first_wait: Duration,
+        now: Instant,
+    ) -> Followed {
+        let mut later = self.took_in(contact);
+        if later && self.asking.is_some() {
+            self.contact_while_asking = true;
+            later = false;
+        }
+        let contact = later && self.ready();
+        if permit == self.current {
+            return Followed {
+                contact,
+                leave: Given::Same,
+            };
+        }
+        self.current = permit;
+        let leave = match permit {
+            // What ended unanswered and then saw leave withdrawn was ended
+            // by the withdrawal, whichever the driver took in first: it is
+            // due when leave returns.
+            None if self.asking.is_some() => {
+                self.withdrawn_while_asking = true;
+                Given::Same
+            }
+            None => Given::Withdrawn,
+            Some(permit) if self.last != Some(permit) => {
+                self.last = Some(permit);
+                self.asking = None;
+                self.withdrawn_while_asking = false;
+                self.contact_while_asking = false;
+                Given::New {
+                    first: self.ready().then_some(now + first_wait),
+                }
+            }
+            Some(_) => Given::Same,
+        };
+        Followed { contact, leave }
+    }
+
+    /// Takes in a successful check: whether it is a later one than any
+    /// taken in before.
+    pub(crate) fn took_in(&mut self, contact: Option<Instant>) -> bool {
+        let later = contact > self.last_contact;
+        self.last_contact = self.last_contact.max(contact);
+        later
+    }
+
+    pub(crate) const fn last_contact(&self) -> Option<Instant> {
+        self.last_contact
+    }
+
+    const fn ready(&self) -> bool {
+        self.earliest.is_some()
+    }
+
+    /// The first catalog is in: when the first request is due, `first_wait`
+    /// from `now`. `None` for any later catalog.
+    pub(crate) fn catalog_ready(&mut self, first_wait: Duration, now: Instant) -> Option<Instant> {
+        if self.ready() {
+            return None;
+        }
+        self.earliest = Some(now + first_wait);
+        self.earliest
+    }
+
+    /// The earliest anything may be due, while leave stands and no ticket
+    /// is out: `None` otherwise, so no timer runs.
+    pub(crate) fn open(&self) -> Option<Instant> {
+        self.current?;
+        let earliest = self.earliest?;
+        self.asking.is_none().then_some(earliest)
+    }
+
+    /// The leave in force.
+    pub(crate) const fn current(&self) -> Option<P> {
+        self.current
+    }
+
+    /// `ticket` went out.
+    pub(crate) fn ask(&mut self, ticket: T) {
+        self.asking = Some(ticket);
+        self.withdrawn_while_asking = false;
+    }
+
+    /// The ticket out ended: whether it was `ticket`, and whether a check
+    /// succeeded or leave was withdrawn while it was out.
+    pub(crate) fn ended(&mut self, ticket: T) -> Option<(bool, bool)> {
+        if self.asking != Some(ticket) {
+            return None;
+        }
+        self.asking = None;
+        let checked_meanwhile = std::mem::take(&mut self.contact_while_asking);
+        let withdrawn = std::mem::take(&mut self.withdrawn_while_asking);
+        Some((checked_meanwhile, withdrawn))
     }
 }
 
@@ -230,29 +449,15 @@ struct ReadPass {
 /// host follows.
 #[derive(Debug, Default)]
 pub(crate) struct Pace {
-    /// Leave to upload and read as last published.
-    current: Option<HistoryPermit>,
-    /// The last leave given. Leave withdrawn and given again unchanged, as
-    /// around a clear, a Save that fails or the host's windows going and
-    /// coming back, keeps what was due and the backoffs; a new one starts
-    /// over.
-    last: Option<HistoryPermit>,
-    /// The earliest anything of the run goes: [`HISTORY_FIRST_WAIT`] after
-    /// the first catalog, which nothing is asked for before.
-    earliest: Option<Instant>,
-    /// The last successful check of the saved Hub taken in.
-    last_contact: Option<Instant>,
+    /// Leave to upload and read, checks and the ticket out. Leave
+    /// withdrawn and given again unchanged, as around a clear, a Save that
+    /// fails or the host's windows going and coming back, keeps what was
+    /// due and the backoffs; a new one starts over.
+    leave: Leave<HistoryPermit, Ticket>,
     /// A check of the saved settings has succeeded in this run, as last
     /// published. No read is asked for before one: the upload pass asks
     /// for the check.
     contacted: bool,
-    /// A successful check was taken in while a ticket was out.
-    contact_while_asking: bool,
-    /// The ticket out.
-    asking: Option<Ticket>,
-    /// Leave was withdrawn while the ticket was out, whether or not it
-    /// came back before the ticket ended.
-    withdrawn_while_asking: bool,
     upload: Lane,
     /// The pass a growth of Watch History asks for, which each growth
     /// moves later.
@@ -269,64 +474,39 @@ impl Pace {
     /// once, a backoff notwithstanding. One taken in while a ticket is out
     /// is kept for the ticket's end to weigh.
     pub(crate) fn follow(&mut self, state: &HubState, now: Instant) {
-        if self.took_in(state.last_contact()) {
-            if self.asking.is_some() {
-                self.contact_while_asking = true;
-            } else if self.ready() {
-                self.upload.again_at(now);
-                self.read.again_at(now);
-            }
+        let followed = self.leave.follow(
+            state.last_contact(),
+            state.history_permit(),
+            HISTORY_FIRST_WAIT,
+            now,
+        );
+        if followed.contact {
+            self.upload.again_at(now);
+            self.read.again_at(now);
         }
         self.contacted = state.last_contact().is_some();
-        let permit = state.history_permit();
-        if permit == self.current {
-            return;
-        }
-        self.current = permit;
-        match permit {
-            // What ended unanswered and then saw leave withdrawn was ended
-            // by the withdrawal, whichever the driver took in first: it is
-            // due when leave returns.
-            None if self.asking.is_some() => self.withdrawn_while_asking = true,
-            None => {
+        match followed.leave {
+            Given::Same => {}
+            Given::Withdrawn => {
                 self.upload.withdrawn(now);
                 self.read.withdrawn(now);
             }
-            Some(permit) if self.last != Some(permit) => {
-                self.last = Some(permit);
-                self.asking = None;
-                self.withdrawn_while_asking = false;
-                self.contact_while_asking = false;
+            Given::New { first } => {
                 self.grew_due = None;
                 self.reading = None;
                 self.capped = 0;
-                let first = self.ready().then_some(now + HISTORY_FIRST_WAIT);
                 self.upload = Lane::starting(first);
                 self.read = Lane::starting(first);
             }
-            Some(_) => {}
         }
-    }
-
-    /// Takes in a successful check: whether it is a later one than any
-    /// taken in before.
-    fn took_in(&mut self, contact: Option<Instant>) -> bool {
-        let later = contact > self.last_contact;
-        self.last_contact = self.last_contact.max(contact);
-        later
-    }
-
-    const fn ready(&self) -> bool {
-        self.earliest.is_some()
     }
 
     /// The first catalog is in: the first pass and the first read wait
     /// [`HISTORY_FIRST_WAIT`], the pass first.
     pub(crate) fn catalog_ready(&mut self, now: Instant) {
-        if !self.ready() {
-            self.earliest = Some(now + HISTORY_FIRST_WAIT);
-            self.upload.soon = self.earliest;
-            self.read.soon = self.earliest;
+        if let Some(first) = self.leave.catalog_ready(HISTORY_FIRST_WAIT, now) {
+            self.upload.due_at(first);
+            self.read.due_at(first);
         }
     }
 
@@ -349,11 +529,7 @@ impl Pace {
     /// while a ticket is out, so no timer runs. Nothing is due before the
     /// first catalog, a growth of Watch History included.
     pub(crate) fn due(&self) -> Option<Instant> {
-        self.current?;
-        let earliest = self.earliest?;
-        if self.asking.is_some() {
-            return None;
-        }
+        let earliest = self.leave.open()?;
         let due = [self.upload_due(), self.read_due()]
             .into_iter()
             .flatten()
@@ -364,17 +540,17 @@ impl Pace {
     /// The timer fired: a ticket for what is due, an upload pass before a
     /// page.
     pub(crate) fn fired(&mut self, now: Instant) -> Option<Ticket> {
-        let permit = self.current?;
+        let permit = self.leave.current()?;
         if self.due()? > now {
             return None;
         }
         let is_due = |due: Option<Instant>| due.is_some_and(|due| due <= now);
         let ticket = if is_due(self.upload_due()) {
-            self.upload.soon = None;
+            self.upload.fired();
             self.grew_due = None;
             Ticket::Upload(UploadTicket(permit))
         } else {
-            self.read.soon = None;
+            self.read.fired();
             let first = self.reading.is_none();
             let pass = self.reading.get_or_insert_default();
             Ticket::Read(ReadTicket {
@@ -383,8 +559,7 @@ impl Pace {
                 may_forget: !pass.forgot,
             })
         };
-        self.asking = Some(ticket);
-        self.withdrawn_while_asking = false;
+        self.leave.ask(ticket);
         Some(ticket)
     }
 
@@ -393,12 +568,7 @@ impl Pace {
     /// succeeded meanwhile makes the other kind due at once, as it would
     /// have with no ticket out.
     fn ended(&mut self, ticket: Ticket, now: Instant) -> Option<(bool, bool)> {
-        if self.asking != Some(ticket) {
-            return None;
-        }
-        self.asking = None;
-        let checked_meanwhile = std::mem::take(&mut self.contact_while_asking);
-        let withdrawn = std::mem::take(&mut self.withdrawn_while_asking);
+        let (checked_meanwhile, withdrawn) = self.leave.ended(ticket)?;
         if checked_meanwhile {
             self.lane(Self::other(ticket)).again_at(now);
         }
@@ -422,7 +592,7 @@ impl Pace {
     /// Takes in a successful check a ticket reported: when it is a later
     /// one than any before, the other kind is due at once.
     fn reported(&mut self, contact: Option<Instant>, ticket: Ticket, now: Instant) {
-        if self.took_in(contact) {
+        if self.leave.took_in(contact) {
             self.lane(Self::other(ticket)).again_at(now);
         }
     }
@@ -452,8 +622,9 @@ impl Pace {
             }
             // A check asked for only when none had succeeded in this run,
             // so one taken in meanwhile is a later one.
-            Some(Ran::Checked(Err(_))) if checked_meanwhile => self.upload.again_at(now),
-            Some(Ran::Checked(Err(_))) => self.upload.failed(None, now),
+            Some(Ran::Checked(Err(_))) => {
+                (self.upload).failed(checked_meanwhile, Stated::Within(None), now);
+            }
             Some(Ran::Passed(passed)) => {
                 self.reported(passed.contact_ended, ticket, now);
                 match passed.outcome {
@@ -463,7 +634,7 @@ impl Pace {
                     }
                 }
             }
-            None => self.unanswered(Kind::Upload, checked_meanwhile, withdrawn, now),
+            None => self.upload.unanswered(checked_meanwhile, withdrawn, now),
         }
     }
 
@@ -491,7 +662,7 @@ impl Pace {
         };
         let pass = self.reading.take();
         let Some(passed) = read else {
-            self.unanswered(Kind::Read, checked_meanwhile, withdrawn, now);
+            self.read.unanswered(checked_meanwhile, withdrawn, now);
             return;
         };
         self.reported(passed.contact_ended, ticket, now);
@@ -517,17 +688,16 @@ impl Pace {
             }
         } else {
             self.reading = Some(pass);
-            self.read.soon = Some(now);
+            self.read.due_at(now);
             return;
         };
         self.read.succeeded();
-        self.read.soon = Some(now + next);
+        self.read.due_at(now + next);
     }
 
     /// A pass or page that `began` with that check as the last successful
-    /// one failed. One that succeeded after, whether the request saw it or
-    /// the driver took it in first, makes it due again at once; else it
-    /// backs off.
+    /// one failed: due again at once if one succeeded after, whether the
+    /// request saw it or the driver took it in first; else it backs off.
     fn failed(
         &mut self,
         kind: Kind,
@@ -535,27 +705,8 @@ impl Pace {
         failure: HistoryFailure,
         now: Instant,
     ) {
-        let later = self.last_contact > began;
-        let lane = self.lane(kind);
-        if later {
-            lane.again_at(now);
-        } else {
-            lane.failed(failure.wait, now);
-        }
-    }
-
-    /// A request of `kind` ended unanswered: due again at once when a check
-    /// succeeded meanwhile, when leave returns if it was withdrawn, which
-    /// is no failure, and else after the shortest wait.
-    fn unanswered(&mut self, kind: Kind, checked_meanwhile: bool, withdrawn: bool, now: Instant) {
-        let lane = self.lane(kind);
-        if checked_meanwhile {
-            lane.again_at(now);
-        } else if withdrawn {
-            lane.soon = Some(now);
-        } else {
-            lane.unanswered(now);
-        }
+        let checked_since = self.leave.last_contact() > began;
+        (self.lane(kind)).failed(checked_since, Stated::Within(failure.wait), now);
     }
 }
 
