@@ -421,6 +421,45 @@ fn wake_then_key(rt: &mut Runtime<Guide>, key: Key) {
     rt.frame(0.);
 }
 
+/// The control shows the change, so its answer has nothing to add.
+#[test]
+fn a_change_that_went_well_leaves_a_newer_line_and_draws_nothing() {
+    const NEWER: &str = "Couldn’t refresh sources.";
+    let (mut rt, _dir) = desktop(Some(SAVED));
+    rt.frame(0.);
+    rt.update(|s, tx| {
+        s.source_action(HubShare, false, tx);
+    });
+    // The answer waits while all else is taken and drawn.
+    let mut first = Vec::new();
+    let answer = loop {
+        let told = rt.state.inbox.recv_timeout(DEADLINE).unwrap();
+        if matches!(told, Message::Source(_, SourceResult::HubShared { .. })) {
+            break told;
+        }
+        first.push(told);
+    };
+    let newer = SourceResult::Refreshed(NEWER);
+    first.extend([
+        Message::Hub,
+        Message::Source(rt.state.source.session, newer),
+    ]);
+    for told in first {
+        rt.state.sender.send(told);
+    }
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.);
+    assert!(waits(&rt.state) && sharing(&rt.state) && says(&rt, NEWER));
+    let drawn = rt.present_view_commits();
+    rt.state.sender.send(answer);
+    rt.frame(0.);
+    rt.frame(0.);
+    assert!(!waits(&rt.state));
+    assert_eq!(feedback(&rt.state), Some(NEWER));
+    assert_eq!(rt.present_view_commits(), drawn);
+}
+
 /// The press that confirms a clear ends an upload under way at once, though the
 /// clear itself waits its turn behind other work.
 #[test]

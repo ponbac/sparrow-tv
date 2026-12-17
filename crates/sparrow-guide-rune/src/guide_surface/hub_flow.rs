@@ -513,27 +513,34 @@ impl Guide {
         });
     }
 
-    /// On `Err` sharing stands as it was.
+    /// On `Err` sharing stands as it was. A change that went well says nothing,
+    /// and leaves what the sheet says since the press. Returns whether anything
+    /// drawn changed.
     pub(super) fn hub_shared(
         &mut self,
         press: u64,
         on: bool,
         shared: Result<Durability, Option<HubShareError>>,
     ) -> bool {
+        let shown = (drawn(&self.hub), self.home.revision());
         let Some(no_other) = self.hub_answered(press) else {
             return false;
         };
-        if let Some(sheet) = &mut self.source.sheet {
-            sheet.feedback = match shared {
-                Err(Some(HubShareError::Changed)) => Some(SHARE_CHANGED),
-                Err(Some(HubShareError::Storage(_)) | None) => no_other.then_some(SHARE_FAILED),
-                Ok(Durability::Uncertain) if !on => Some(SHARE_OFF_UNCERTAIN),
-                // On is on now. Should a restart lose it, the control shows
-                // Off, which is what the disk then holds.
-                Ok(Durability::Durable | Durability::Uncertain) => None,
-            };
+        self.reconcile_hub_focus();
+        let line = match shared {
+            Err(Some(HubShareError::Changed)) => Some(SHARE_CHANGED),
+            Err(Some(HubShareError::Storage(_)) | None) => no_other.then_some(SHARE_FAILED),
+            Ok(Durability::Uncertain) if !on => Some(SHARE_OFF_UNCERTAIN),
+            // On is on now. Should a restart lose it, the control shows Off,
+            // which is what the disk then holds.
+            Ok(Durability::Durable | Durability::Uncertain) => None,
+        };
+        if let Some(sheet) = &mut self.source.sheet
+            && line.is_some()
+        {
+            sheet.feedback = line;
         }
-        true
+        line.is_some() || shown != (drawn(&self.hub), self.home.revision())
     }
 
     pub(super) fn save_hub(&mut self, press: u64) {
