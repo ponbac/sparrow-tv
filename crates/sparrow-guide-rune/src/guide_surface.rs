@@ -69,6 +69,10 @@ pub struct Guide {
     history_clock: history::HistoryClock,
     pub(crate) hub: HubState,
     pub(crate) follows: FollowsState,
+    /// The count of the viewer's edits, here or through another holder of the
+    /// catalog, that made `follows`. Follows that change without it are the
+    /// Hub's.
+    follows_edits: u64,
     /// The Follow rows on screen: whose they are, and the Follows they show.
     pub(crate) follows_drawn: Drawn<Option<(FollowOrigin, FollowsState)>>,
     /// The list of Follows opened, and Home was given none since.
@@ -241,6 +245,7 @@ impl Guide {
             history_clock: history::HistoryClock::new(now.to_utc()),
             hub: HubState::LOADING,
             follows: FollowsState::Loading,
+            follows_edits: 0,
             follows_drawn: Drawn::default(),
             follows_held: false,
             follow_pending: false,

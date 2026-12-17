@@ -176,8 +176,10 @@ Reading a snapshot:
    "guide":{"screen":"home","homeState":"ready","focus":"home:nextUp:0",
    "channel":412,"rows":{"forYou":2,"watched":3,"startedRecently":0,"nextUp":5,"later":11},
    "history":"ready","followed":1,"hub":{"state":"ok","contactAgeSeconds":180,
-   "sports":2,"sharing":true,"sentAgeSeconds":60,"readAgeSeconds":30},
-   "follows":{"state":"ready","teams":3,"phrases":1,"records":5}}
+   "sports":2,"sharing":true,"sentAgeSeconds":60,"readAgeSeconds":30,
+   "follows":"ok","followsAgeSeconds":45,"followsCounts":{"over":0,"other":0,
+   "unresolved":0,"unkept":0,"unreadable":0,"unrepresentable":0}},
+   "follows":{"state":"ready","teams":3,"phrases":1,"records":5,"waiting":0}}
   screen is the screen under the toolbar, home or guide. homeState is loading,
   ready, empty or readFailed; rows counts Home's cards per row. On Home, focus
   is a row and card (home:nextUp:0, :more on a "+N" chip), a Carrier sheet
@@ -196,16 +198,25 @@ Reading a snapshot:
   History with the Hub, sentAgeSeconds how long ago a send last succeeded
   in this run, and readAgeSeconds how long ago reading the other devices'
   viewings last succeeded in this run; an app from before sharing leaves the
-  three out, and one from before reading leaves out readAgeSeconds. guide
+  three out, and one from before reading leaves out readAgeSeconds. hub.follows
+  says how syncing Follows stands, the first that holds: none (no Hub saved),
+  follows-off, over (the Hub's list held more than this device read or
+  keeps), failed, ok (synced, nothing waiting) or waiting. followsAgeSeconds
+  is how long ago a round last went through in this run, and followsCounts
+  counts what that round did not take in: over the bound, other kinds,
+  unresolved, unkept and unreadable items, and unrepresentable replies. An
+  app from before Follows sync leaves the three out. guide
   holds no Event, service or Channel text, no Sport per Event, no Hub
   address or token, no device id, no read position and no Watch History
   record or count.
   followed counts Home's cards drawn with the mark of a followed Event.
   follows is this device's list: state is loading, ready or off (it could
   not be read, so it is off for this run), teams and phrases count active
-  team and title Follows, and records counts what the list keeps, removed
-  Follows among them. An app from before Follows leaves both out. Neither
-  holds a Follow's text or which Events are followed.
+  team and title Follows, records counts what the list keeps, removed
+  Follows among them, and waiting counts the teams and titles a Hub has yet
+  to hold (an app from before Follows sync leaves it out). An app from
+  before Follows leaves both out. Neither holds a Follow's text or which
+  Events are followed.
 
 Phases:
 ${table(PHASES)}

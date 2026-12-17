@@ -172,10 +172,11 @@ fn until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
 /// which its controls stay as they are.
 fn sections_are_read(s: &Guide) -> bool {
     s.clear_history_control().enabled()
-        && follows_list::FollowsSection::of(&s.follows).opens()
+        && !matches!(s.follows, FollowsState::Loading)
         && s.hub.status() != sparrow_hub_client::HubStatus::Loading
 }
 
+mod follow_sync;
 mod home;
 mod hub;
 mod received;

@@ -308,6 +308,53 @@ describe("Agent Control CLI real Unix sockets", () => {
     });
   });
 
+  test("an app from before Follows sync still answers snapshot", async () => {
+    const response = JSON.parse(snapshot(100, 10));
+    const { follows: _sync, followsAgeSeconds: _age, followsCounts: _counts, ...hub } =
+      response.result.guide.hub;
+    const { waiting: _waiting, ...follows } = response.result.guide.follows;
+    response.result.guide.hub = hub;
+    response.result.guide.follows = follows;
+    expect(hub).not.toHaveProperty("follows");
+    const result = await withSocket(
+      (socket) => socket.end(JSON.stringify(response) + "\n"),
+      ["snapshot"],
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(response);
+  });
+
+  test("snapshots say how syncing Follows stands, in counts", async () => {
+    const response = JSON.parse(snapshot(100, 10));
+    response.result.guide.hub.follows = "over";
+    response.result.guide.hub.followsAgeSeconds = 45;
+    response.result.guide.hub.followsCounts = {
+      over: 1,
+      other: 2,
+      unresolved: 0,
+      unkept: 3,
+      unreadable: 0,
+      unrepresentable: 0,
+    };
+    response.result.guide.follows.waiting = 2;
+    const result = await withSocket(
+      (socket) => socket.end(JSON.stringify(response) + "\n"),
+      ["snapshot"],
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(response);
+  });
+
+  test("a sync word this CLI does not know is refused", async () => {
+    const response = JSON.parse(snapshot(100, 10));
+    response.result.guide.hub.follows = "Alpha FC";
+    const result = await withSocket(
+      (socket) => socket.end(JSON.stringify(response) + "\n"),
+      ["snapshot"],
+    );
+    expect(result.code).not.toBe(0);
+  });
+
   test("an app from before reading other devices' viewings still answers snapshot", async () => {
     const response = JSON.parse(snapshot(100, 10));
     response.result.guide.hub = {

@@ -145,11 +145,14 @@ impl Sheet {
     }
 
     /// The element to scroll to for `focus`. A control comes with the line
-    /// under it, and a Hub field with the one that says why its Save failed.
+    /// that says what it does, and a Hub field with the one that says why its Save failed.
     pub(super) fn reveal(&self, focus: SourceFocus, hub: &HubState) -> String {
         match focus {
             SourceFocus::DiagnosticText => "diagnostics-body".into(),
-            SourceFocus::ClearHistory | SourceFocus::SeeFollows | SourceFocus::HubShare => {
+            SourceFocus::ClearHistory
+            | SourceFocus::SeeFollows
+            | SourceFocus::HubShare
+            | SourceFocus::HubSave => {
                 format!("reveal-{focus:?}")
             }
             SourceFocus::HubAddress | SourceFocus::HubToken if self.hub.failure.is_some() => {
@@ -250,11 +253,15 @@ pub(crate) enum SourceResult {
 
 impl Guide {
     /// What the sheet brings into view when it changes: the focus, why a Hub
-    /// Save failed, and whether Clear has its line, which moves what is below.
-    /// Nothing while the list of Follows is drawn in its place.
-    pub(super) fn sheet_points_at(&self) -> Option<(SourceFocus, Option<&'static str>, bool)> {
+    /// Save failed, and where the Hub section is, which the lines above it move
+    /// with what is below. Nothing while the list of Follows is drawn in its
+    /// place.
+    pub(super) fn sheet_points_at(&self) -> Option<(SourceFocus, Option<&'static str>, f32)> {
         let sheet = (self.source.sheet.as_ref()).filter(|sheet| sheet.follows.is_none())?;
-        Some((sheet.focus, sheet.hub.failure, self.hub.sharing().is_some()))
+        let shared = self.hub.sharing().is_some();
+        let follows = FollowsSection::of(&self.follows, &self.hub);
+        let [hub, _] = (self.layout).confirming_row(SourceFocus::HubRemove, shared, follows);
+        Some((sheet.focus, sheet.hub.failure, hub))
     }
 
     /// Apply the host updater's publication. Revision zero is an unversioned snapshot.
@@ -650,7 +657,7 @@ impl Guide {
         if self.open_list().is_some() {
             return self.follows_key(key, tx);
         }
-        let follows = FollowsSection::of(&self.follows);
+        let follows = FollowsSection::of(&self.follows, &self.hub);
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };

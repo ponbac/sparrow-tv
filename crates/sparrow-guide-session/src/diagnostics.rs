@@ -1,4 +1,4 @@
-use sparrow_hub_client::HubState;
+use sparrow_hub_client::{FollowsCounts, FollowsWord, HubState};
 use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::{
     PageStatus,
@@ -73,11 +73,40 @@ pub struct HubDiagnostics {
     /// Whole seconds since a read of the other devices' viewings last succeeded
     /// in this run.
     pub read_age_seconds: Option<u64>,
+    /// How syncing Follows stands, first that holds: `none` (no Hub saved),
+    /// `follows-off`, `over` (the Hub's list held more than this device read or
+    /// keeps), `failed` (the last round failed, or could not keep Follows
+    /// safely), `ok` (synced, nothing waiting) or `waiting`.
+    pub follows: &'static str,
+    /// Whole seconds since a round of Follows last went through in this run,
+    /// under the Hub's current permit.
+    pub follows_age_seconds: Option<u64>,
+    /// What the last round that went through did not take in.
+    pub follows_counts: FollowsCounts,
+}
+
+/// The word [`HubDiagnostics::follows`] gives.
+fn follows_sync_word(state: &HubState, follows: &FollowsState) -> &'static str {
+    let Some(sync) = state.follows_sync() else {
+        return "none";
+    };
+    let waiting = match follows {
+        FollowsState::Off => return "follows-off",
+        FollowsState::Ready(follows) => Some(follows.waiting()),
+        FollowsState::Loading => None,
+    };
+    match sync.word(waiting) {
+        FollowsWord::Over => "over",
+        FollowsWord::Failed => "failed",
+        FollowsWord::Ok => "ok",
+        FollowsWord::Waiting => "waiting",
+    }
 }
 
 impl HubDiagnostics {
-    pub(crate) fn of(state: &HubState, sports: u16) -> Self {
+    pub(crate) fn of(state: &HubState, follows: &FollowsState, sports: u16) -> Self {
         let sharing = state.sharing();
+        let sync = state.follows_sync().unwrap_or_default();
         Self {
             state: state.status().name(),
             contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
@@ -89,32 +118,60 @@ impl HubDiagnostics {
             read_age_seconds: sharing
                 .and_then(|sharing| sharing.read_age())
                 .map(|age| age.as_secs()),
+            follows: follows_sync_word(state, follows),
+            follows_age_seconds: sync.synced_age().map(|age| age.as_secs()),
+            follows_counts: sync.counts(),
         }
+    }
+
+    /// The counts of the last round, as both texts name them.
+    const fn follows_counted(self) -> [(&'static str, usize); 6] {
+        let counts = self.follows_counts;
+        [
+            ("over", counts.over),
+            ("other", counts.other),
+            ("unresolved", counts.unresolved),
+            ("unkept", counts.unkept),
+            ("unreadable", counts.unreadable),
+            ("unrepresentable", counts.unrepresentable),
+        ]
     }
 
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(self) -> String {
-        format!(
-            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={} hub_read_age={}",
+        let mut fields = format!(
+            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={} hub_read_age={} \
+             hub_follows={} hub_follows_age={}",
             self.state,
             age(self.contact_age_seconds),
             self.sports,
             on_off(self.sharing),
             age(self.sent_age_seconds),
             age(self.read_age_seconds),
-        )
+            self.follows,
+            age(self.follows_age_seconds),
+        );
+        for (name, count) in self.follows_counted() {
+            fields.push_str(&format!(" hub_follows_{name}={count}"));
+        }
+        fields
     }
 
     /// The Hub's lines of Copy diagnostics.
-    pub(crate) fn copied_lines(self) -> [String; 6] {
-        [
+    pub(crate) fn copied_lines(self) -> Vec<String> {
+        let mut lines = vec![
             format!("hub.state={}", self.state),
             format!("hub.contact-age-seconds={}", age(self.contact_age_seconds)),
             format!("hub.sports={}", self.sports),
             format!("hub.sharing={}", on_off(self.sharing)),
             format!("hub.sent-age-seconds={}", age(self.sent_age_seconds)),
             format!("hub.read-age-seconds={}", age(self.read_age_seconds)),
-        ]
+            format!("hub.follows={}", self.follows),
+            format!("hub.follows-age-seconds={}", age(self.follows_age_seconds)),
+        ];
+        let counts = self.follows_counted().into_iter();
+        lines.extend(counts.map(|(name, count)| format!("hub.follows-{name}={count}")));
+        lines
     }
 }
 
@@ -130,6 +187,8 @@ pub struct FollowsDiagnostics {
     pub phrases: usize,
     /// Records kept, removed Follows among them.
     pub records: usize,
+    /// Teams and titles a Hub has yet to hold: never offered, or pending.
+    pub waiting: usize,
 }
 
 impl FollowsDiagnostics {
@@ -144,24 +203,26 @@ impl FollowsDiagnostics {
             teams: follows.map_or(0, |follows| follows.active_teams().count()),
             phrases: follows.map_or(0, |follows| follows.active_phrases().count()),
             records: follows.map_or(0, |follows| follows.records().len()),
+            waiting: follows.map_or(0, |follows| follows.waiting()),
         }
     }
 
     /// The Follows fields of the Shield Activity dump.
     pub fn follows_fields(self) -> String {
         format!(
-            "follows={} follows_teams={} follows_phrases={} follows_records={}",
-            self.state, self.teams, self.phrases, self.records,
+            "follows={} follows_teams={} follows_phrases={} follows_records={} follows_waiting={}",
+            self.state, self.teams, self.phrases, self.records, self.waiting,
         )
     }
 
     /// The Follows lines of Copy diagnostics.
-    pub(crate) fn copied_lines(self) -> [String; 4] {
+    pub(crate) fn copied_lines(self) -> [String; 5] {
         [
             format!("follows.state={}", self.state),
             format!("follows.teams={}", self.teams),
             format!("follows.phrases={}", self.phrases),
             format!("follows.records={}", self.records),
+            format!("follows.waiting={}", self.waiting),
         ]
     }
 }

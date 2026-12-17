@@ -482,9 +482,12 @@ fn home_waits_under_the_list_and_takes_the_newest_follows_after_it() {
         assert_ne!(home.rt.state.home.revision(), revision, "{way}");
         let followed = |home: &Home, index| home.star(NEXT, index).is_some();
         assert!(!followed(&home, 0) && followed(&home, 1), "{way}");
+        edits.publish_pulled(kept([]));
+        home.next_message();
+        assert!(home.marks(NEXT), "{way}: the Hub's wait for the minute");
         edits.publish(kept([]));
         home.next_message();
-        assert!(!home.marks(NEXT), "{way}: and then each one at once");
+        assert!(!home.marks(NEXT), "{way}: and a press changes it at once");
     }
 }
 
@@ -521,6 +524,62 @@ fn home_and_sources_agree_as_the_list_closes() {
             assert_eq!(home.drawn(), drawn, "{way}: it was taken already");
         }
     }
+}
+
+/// What the list showed, Home shows too, without waiting for the minute.
+#[test]
+fn closing_the_list_gives_home_what_the_hub_brought_before_it_opened() {
+    let (mut home, edits) = sources(FormFactor::Desktop, DESKTOP, kept([]));
+    edits.publish_pulled(following(&["Alpha FC"]));
+    home.next_message();
+    assert!(!home.marks(NEXT));
+    home.see_follows();
+    home.keys([Key::Escape]);
+    assert!(home.marks(NEXT));
+
+    // Also what comes while it is open, and is still on its way as it closes.
+    home.see_follows();
+    edits.publish_pulled(kept([]));
+    home.message_waits();
+    home.rt.update(|s, tx| s.close_follows(tx));
+    draw(&mut home.rt);
+    assert!(!home.marks(NEXT));
+}
+
+/// A removal on another device reads as one made here, and what that device
+/// followed adds no row under the viewer's finger.
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "builds what the store's merge would publish"
+)]
+fn what_the_hub_changed_shows_in_the_rows_the_list_opened_with() {
+    let item = |value: &str, state: &str, revision: u64| {
+        sparrow_core::HubFollow::read(&format!(
+            r#"{{"kind":"team","value":"{value}","state":"{state}","revision":{revision},"updatedAt":"2026-12-08T10:00:00.000Z"}}"#
+        ))
+    };
+    let FollowsState::Ready(opened) = kept([phrase("Orbit Cup"), team("Alpha FC")]) else {
+        unreachable!()
+    };
+    let mut held = (*opened).clone();
+    held.merge_hub(&[item("Alpha FC", "active", 1)]);
+    let mut pulled = held.clone();
+    pulled.merge_hub(&[
+        item("Alpha FC", "removed", 2),
+        item("Gamma FC", "active", 1),
+    ]);
+    assert!(!pulled.is_active(&team("Alpha FC")) && pulled.is_active(&team("Gamma FC")));
+
+    let held = FollowsState::Ready(Arc::new(held));
+    let (mut home, edits) = list(FormFactor::Television, TV, held);
+    let drawn = home.drawn();
+    edits.publish_pulled(FollowsState::Ready(Arc::new(pulled)));
+    home.next_message();
+    assert!(home.drawn() > drawn);
+    assert_eq!(home.rt.state.open_list().unwrap().list.rows().len(), 2);
+    let mark = home.line(" · Removed").rect;
+    assert!(inside(home.row(0).rect, mark), "in the row of Alpha FC");
 }
 
 #[test]
@@ -635,7 +694,7 @@ fn a_secondary_press_on_an_event_card_opens_its_follow_rows() {
     let mut listed = matches();
     listed.push((LINEAR.to_owned(), "Orbit One".to_owned()));
     let mut home = home(FormFactor::Desktop, DESKTOP, &listed);
-    home.until(|s| !matches!(s.catalog.current_follows(), FollowsState::Loading));
+    home.until(|s| !matches!(s.catalog.published_follows().state, FollowsState::Loading));
     home.watch(LINEAR, "Orbit One");
     home.dock();
     home.sent_by_now();

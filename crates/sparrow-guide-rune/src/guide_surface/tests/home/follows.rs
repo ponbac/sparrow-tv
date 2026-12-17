@@ -77,7 +77,7 @@ fn answering(
     listed: &[(String, String)],
 ) -> (Home, FollowEdits) {
     let mut home = home(form, size, listed);
-    let loading = |s: &Guide| matches!(s.catalog.current_follows(), FollowsState::Loading);
+    let loading = |s: &Guide| matches!(s.catalog.published_follows().state, FollowsState::Loading);
     until(&mut home.rt, |s| !loading(s));
     let edits = home.rt.state.catalog.take_follow_edits();
     (home, edits)
@@ -246,7 +246,7 @@ fn inside(outer: [f32; 4], inner: [f32; 4]) -> bool {
 #[test]
 fn a_click_on_a_follow_row_follows_the_side_and_a_second_one_stops() {
     let mut home = home(FormFactor::Desktop, DESKTOP, &matches());
-    home.until(|s| !matches!(s.catalog.current_follows(), FollowsState::Loading));
+    home.until(|s| !matches!(s.catalog.published_follows().state, FollowsState::Loading));
     home.choose(0);
     let follow = home.follow_key(0);
     assert!(home.says("Follow Alpha FC") && home.says("Follow Beta United"));
@@ -711,7 +711,7 @@ fn the_star_leads_the_time_line_inside_every_followed_card() {
 fn the_menu_key_and_i_open_the_sheet_on_its_follow_rows_without_tuning() {
     let listed = channels(&[(ORBIT, event("Alpha FC", "Beta United", -10))]);
     let mut home = home(FormFactor::Desktop, DESKTOP, &listed);
-    home.until(|s| !matches!(s.catalog.current_follows(), FollowsState::Loading));
+    home.until(|s| !matches!(s.catalog.published_follows().state, FollowsState::Loading));
     for k in [Key::ContextMenu, Key::Text("i".into())] {
         home.keys([k]);
         assert_eq!(home.sheet_focus(), Some(CarrierFocus::Follow(0)));
@@ -728,7 +728,7 @@ fn the_follow_keys_do_nothing_away_from_homes_event_cards() {
     let mut listed = matches();
     listed.push((LINEAR.to_owned(), "Orbit One".to_owned()));
     let mut home = home(FormFactor::Handheld, PORTRAIT, &listed);
-    home.until(|s| !matches!(s.catalog.current_follows(), FollowsState::Loading));
+    home.until(|s| !matches!(s.catalog.published_follows().state, FollowsState::Loading));
     home.watch(LINEAR, "Orbit One");
     let keys = [Key::ContextMenu, Key::Text("i".into())];
     let shut = |home: &mut Home, place: &str| {
@@ -777,6 +777,75 @@ fn the_follow_keys_do_nothing_away_from_homes_event_cards() {
     assert!(home.sheet_focus().is_some(), "and there it opens");
 }
 
+impl Home {
+    /// The minute, at which Home builds itself again.
+    fn next_minute(&mut self) {
+        self.rt.frame(61.);
+        self.rt.settle_all();
+    }
+}
+
+/// What the Hub brings comes at a moment the viewer did not choose: no card
+/// moves, and nothing is drawn, until Home builds itself again.
+#[test]
+fn what_the_hub_changed_waits_for_homes_next_minute() {
+    let (mut home, edits) = answering(FormFactor::Television, TV, &matches());
+    let drawn = home.drawn();
+    edits.publish_pulled(following(&["Alpha FC"]));
+    home.next_message();
+    assert!(!home.marks(NEXT));
+    assert_eq!(home.drawn(), drawn, "nothing to draw");
+    home.next_minute();
+    assert!(home.marks(NEXT));
+    home.next_minute();
+    assert!(home.marks(NEXT), "and it stays");
+}
+
+/// The answer to a press wakes the Guide too, and a failed one changed nothing.
+#[test]
+fn a_press_that_failed_does_not_bring_the_hubs_change_to_home_early() {
+    let (mut home, mut edits) = answering(FormFactor::Television, TV, &matches());
+    home.open_follows(0);
+    home.keys([Key::Enter]);
+    let edit = edits.take().unwrap();
+    assert!(back(&mut home.rt));
+    edits.publish_pulled(following(&["Alpha FC"]));
+    home.next_message();
+    home.answer(edit, Err(FollowsError::Unavailable));
+    assert!(!home.marks(NEXT));
+    home.next_minute();
+    assert!(home.marks(NEXT));
+}
+
+/// A press anywhere, also one made through another holder of the catalog,
+/// changes Home at once and takes what the Hub brought before it along.
+#[test]
+fn a_press_changes_home_at_once_with_what_the_hub_brought_before_it() {
+    let (mut home, edits) = answering(FormFactor::Desktop, DESKTOP, &matches());
+    edits.publish_pulled(following(&["Gamma FC"]));
+    home.next_message();
+    assert!(!home.marks(NEXT));
+    edits.publish(following(&["Alpha FC", "Gamma FC"]));
+    home.next_message();
+    assert!(home.marks(NEXT));
+}
+
+/// The star in an Event's sheet is the newest, and what it showed reaches Home
+/// as it closes, not behind it.
+#[test]
+fn an_events_sheet_opened_before_the_minute_shows_what_the_hub_changed() {
+    let (mut home, edits) = answering(FormFactor::Television, TV, &matches());
+    edits.publish_pulled(following(&["Alpha FC"]));
+    home.next_message();
+    home.open_follows(0);
+    assert!(home.says("Following Alpha FC"));
+    home.next_minute();
+    assert!(!home.marks(NEXT), "not behind the sheet");
+    assert!(back(&mut home.rt));
+    home.rt.frame(0.);
+    assert!(home.marks(NEXT));
+}
+
 /// What the diagnostics say of Follows: how many there are, and no name.
 #[test]
 fn the_diagnostics_count_follows_and_name_none() {
@@ -791,7 +860,8 @@ fn the_diagnostics_count_follows_and_name_none() {
     let dump = format!("{} {}", guide.home_fields(), follows.follows_fields());
     assert!(
         dump.ends_with(
-            " home_followed=4 follows=ready follows_teams=1 follows_phrases=1 follows_records=3"
+            " home_followed=4 follows=ready follows_teams=1 follows_phrases=1 follows_records=3 \
+             follows_waiting=2"
         ),
         "{dump}"
     );
@@ -811,6 +881,8 @@ fn the_diagnostics_count_follows_and_name_none() {
             "follows.teams=1",
             "follows.phrases=1",
             "follows.records=3",
+            // The team and the title: no device sends a Sport.
+            "follows.waiting=2",
         ]
     );
     let told = format!("{dump}\n{copied}\n{follows:?}").to_lowercase();
