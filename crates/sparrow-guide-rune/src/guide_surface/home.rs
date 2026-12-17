@@ -5,14 +5,15 @@
 use super::{Guide, Message};
 use crate::guide_view;
 use rune::{Key, KeyEvent, Tx};
+use sparrow_core::CatalogAccess;
 use sparrow_guide_session::Shown;
 use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_installed_playback::tv::{TvPlaybackCommand as Command, TvPlaybackPhase};
 use sparrow_tv_guide::{
     guide_screen::{ScreenFocus, ScreenKey, ToolbarControls, ToolbarFocus},
     home::{
-        CarrierFocus, HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeRow, HomeTune,
-        Viewed, ViewedSubject,
+        CarrierFocus, HomeAction, HomeFocus, HomeHistory, HomeJump, HomeRead, HomeRow, HomeScreen,
+        HomeTune, Viewed, ViewedSubject,
     },
 };
 
@@ -29,6 +30,7 @@ pub(super) fn home_history(state: &WatchHistoryState) -> HomeHistory {
             ended_at: record.ended_at(),
             watched_seconds: record.watched_seconds(),
             group: channel.group().to_owned(),
+            name: channel.name().to_owned(),
             subject: channel.subject().map(|subject| ViewedSubject {
                 title: subject.title().to_owned(),
                 sides: subject
@@ -73,6 +75,12 @@ impl Guide {
                 self.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
             }
         }
+    }
+
+    /// Whether Home has Channel cards, which show how far a Programme is.
+    pub(super) fn home_has_channels(&self) -> bool {
+        let mut rows = self.home.rows().iter();
+        rows.any(|row| row.kind == HomeRow::Watched)
     }
 
     /// Whether Home's Carrier sheet is open over Home.
@@ -279,17 +287,37 @@ impl Guide {
 
     pub(super) fn dispatch_home_reads(&mut self) {
         for read in self.home.take_reads() {
-            let HomeRead::Events(read) = read else {
-                self.catalog.reconcile_status();
-                continue;
-            };
-            let unavailable = read.unavailable();
-            let Some(task) = self.catalog.read(move |core| read.run(core)) else {
-                self.home.events_completed(unavailable);
-                continue;
-            };
-            self.deliver(async move { Some(Message::Home(task.await.unwrap_or(unavailable))) });
+            match read {
+                HomeRead::Status => self.catalog.reconcile_status(),
+                HomeRead::Events(read) => {
+                    let unavailable = read.unavailable();
+                    let run = move |core: &CatalogAccess| read.run(core);
+                    self.dispatch_home_read(run, unavailable, HomeScreen::events_completed);
+                }
+                HomeRead::Watched(read) => {
+                    let unavailable = read.unavailable();
+                    let run = move |core: &CatalogAccess| read.run(core);
+                    self.dispatch_home_read(run, unavailable, HomeScreen::watched_completed);
+                }
+            }
         }
+    }
+
+    /// Runs one of Home's reads on the catalog worker and hands Home what it
+    /// found, or `unavailable` when the read cannot start or is lost.
+    fn dispatch_home_read<C: Send + 'static>(
+        &mut self,
+        run: impl FnOnce(&CatalogAccess) -> C + Send + 'static,
+        unavailable: C,
+        complete: fn(&mut HomeScreen, C),
+    ) {
+        let Some(task) = self.catalog.read(run) else {
+            return complete(&mut self.home, unavailable);
+        };
+        self.deliver(async move {
+            let found = task.await.unwrap_or(unavailable);
+            Some(Message::Home(Box::new(move |home| complete(home, found))))
+        });
     }
 
     /// The selected Channel while it plays or starts: Home's cards tune it in
@@ -324,9 +352,10 @@ impl Guide {
                 self.send_playback(Command::Fullscreen);
             }
             _ if selected && watch => self.show_watch(),
-            // Home stores no Quality Variant choice: a preference is keyed by
-            // a Channel's base name, and an Event Channel's name changes with
-            // every listing, so a stored choice would never apply again.
+            // Home stores no Quality Variant choice. A preference is keyed by a
+            // Channel's base name: an Event Channel's name changes with every
+            // listing, so a stored choice would never apply again, and a
+            // Channel card already tunes the variant the Guide's choice picks.
             _ => self.screen_tune(tune.channel, false),
         }
     }

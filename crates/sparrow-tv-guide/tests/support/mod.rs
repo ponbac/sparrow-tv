@@ -73,6 +73,42 @@ pub async fn open(m3u: String, epg: Option<String>) -> Fixture {
     }
 }
 
+/// A catalog that loads `first`, and `then` on every refresh, under one
+/// Source Configuration: Channel Identifiers carry across the refresh.
+#[allow(dead_code, reason = "only the Home tests refresh a catalog")]
+pub async fn open_refreshing(first: String, then: String) -> Fixture {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut body = first;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            stream.write_all(body.as_bytes()).await.unwrap();
+            body.clone_from(&then);
+        }
+    });
+    let fixture = open_unconfigured().await;
+    let change = SourceConfigurationUpdate::parse(format!("{origin}/catalog.m3u"), None).unwrap();
+    let status = timeout(
+        Duration::from_secs(5),
+        fixture.catalog.replace_configuration(change),
+    )
+    .await
+    .expect("synthetic Source Configuration finishes")
+    .unwrap();
+    assert!(status.generation().is_some(), "fixture publishes a catalog");
+    fixture
+}
+
 /// A catalog opened on an empty device, before any Source Configuration.
 #[allow(dead_code, reason = "only the Setup tests open an empty device")]
 pub async fn open_unconfigured() -> Fixture {

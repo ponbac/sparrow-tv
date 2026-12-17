@@ -35,8 +35,8 @@ pub struct GuideDiagnostics {
     /// The Guide's focus, the dock's or the group sheet's: `None` while
     /// Home's own focus holds the keys, which `home` names.
     pub focus: Option<&'static str>,
-    /// The focused Channel's number: on Home, the focused card's default
-    /// member's.
+    /// The focused Channel's number: on Home, the focused Event card's
+    /// default member's, or the focused Channel card's.
     pub channel: Option<u32>,
     pub group_index: Option<usize>,
     pub chip_index: Option<usize>,
@@ -79,7 +79,7 @@ impl Default for WorkflowDiagnostics {
 
 impl GuideDiagnostics {
     /// Home's cards per row, by row name.
-    pub fn home_rows(&self) -> [(&'static str, u16); 4] {
+    pub fn home_rows(&self) -> [(&'static str, u16); 5] {
         std::array::from_fn(|slot| (HomeRow::ALL[slot].name(), self.home.rows[slot]))
     }
 
@@ -130,7 +130,7 @@ impl Default for GuideDiagnostics {
             screen: Shown::default().name(),
             home: HomeDiagnostics {
                 state: HomeState::Loading,
-                rows: [0; 4],
+                rows: [0; 5],
                 focus: HomeFocus::None,
                 carriers: None,
                 history: HomeHistory::Loading.name(),

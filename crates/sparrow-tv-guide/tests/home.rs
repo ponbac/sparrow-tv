@@ -1,15 +1,18 @@
 mod support;
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
-use chrono::{DateTime, Datelike, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, TimeDelta, Utc};
 use chrono_tz::Europe::Stockholm;
-use sparrow_core::{CatalogAccess, ChannelId};
+use sparrow_core::{CatalogAccess, ChannelId, ChannelQuality, RefreshTrigger};
+use sparrow_installed_catalog::WatchedChannel;
 use sparrow_tv_guide::{
+    VariantPreferences,
     guide_screen::{ScreenKey, ToolbarFocus},
     home::{
-        CarrierFocus, ChipLines, HomeAction, HomeFocus, HomeHistory, HomeJump, HomeMetrics,
-        HomeRead, HomeRow, HomeScreen, HomeState, HomeTune, Viewed, ViewedSubject,
+        CarrierFocus, ChannelCard, ChipLines, HomeAction, HomeCard, HomeFocus, HomeHistory,
+        HomeJump, HomeMetrics, HomeRead, HomeRow, HomeScreen, HomeState, HomeTune, Viewed,
+        ViewedSubject, WatchedRead,
     },
     now_focus::Direction,
 };
@@ -18,6 +21,7 @@ const ORBIT: &str = "Orbit Play XYZ SE";
 const TIDE: &str = "Tidecast XYZ SE";
 const PLAIN: &str = "XYZ Events SE";
 const SOLO: &str = "Solo XYZ SE";
+const UTC: FixedOffset = FixedOffset::east_opt(0).unwrap();
 /// Television geometry: four cards to a row, about 2.7 rows.
 const METRICS: HomeMetrics = HomeMetrics {
     height: 636.,
@@ -87,6 +91,7 @@ fn settle(home: &mut HomeScreen, core: &CatalogAccess) -> usize {
                     events += 1;
                     home.events_completed(read.run(core));
                 }
+                HomeRead::Watched(read) => home.watched_completed(read.run(core)),
             }
         }
     }
@@ -112,6 +117,7 @@ fn titles(home: &HomeScreen, row: HomeRow) -> Vec<String> {
         .map(|view| {
             view.cards
                 .iter()
+                .filter_map(HomeCard::event)
                 .map(|card| {
                     card.sides()
                         .map_or_else(|| card.title().to_owned(), |(home, _)| home.to_owned())
@@ -134,7 +140,11 @@ fn arrow(home: &mut HomeScreen, direction: Direction) {
 }
 
 fn channel(home: &HomeScreen, row: HomeRow, entry: usize, member: usize) -> ChannelId {
-    home.card(row, 0).unwrap().entries()[entry].members()[member]
+    home.card(row, 0)
+        .and_then(HomeCard::event)
+        .unwrap()
+        .entries()[entry]
+        .members()[member]
         .channel()
         .id()
         .clone()
@@ -159,6 +169,7 @@ fn watched(
         ended_at: now - TimeDelta::days(days_ago),
         watched_seconds: 3_600,
         group: group.into(),
+        name: format!("{home} {away}"),
         subject: Some(ViewedSubject {
             title: format!("{home} {away}"),
             sides: Some((home.into(), away.into())),
@@ -209,7 +220,7 @@ async fn only_rows_with_cards_are_drawn_and_each_holds_its_starts() {
     );
     assert_eq!(titles(&home, HomeRow::NextUp), ["Soon FC", "Two FC"]);
     assert_eq!(titles(&home, HomeRow::Later), ["After FC", "Day FC"]);
-    assert_eq!(home.diagnostics().rows, [0, 3, 2, 2]);
+    assert_eq!(home.diagnostics().rows, [0, 0, 3, 2, 2]);
 }
 
 #[tokio::test]
@@ -233,7 +244,7 @@ async fn carriers_fold_by_service_and_quality_and_every_feed_stays_reachable() {
     let row = HomeRow::StartedRecently;
     assert_eq!(titles(&home, row), ["Alpha FC", "Gamma FC"]);
 
-    let alpha = home.card(row, 0).unwrap();
+    let alpha = home.card(row, 0).and_then(HomeCard::event).unwrap();
     let entries = alpha.entries();
     assert_eq!(
         entries.len(),
@@ -258,7 +269,7 @@ async fn carriers_fold_by_service_and_quality_and_every_feed_stays_reachable() {
     assert_eq!(alpha.more(), 2);
 
     // Two unlabelled feeds of one quality are two numbered entries.
-    let gamma = home.card(row, 1).unwrap();
+    let gamma = home.card(row, 1).and_then(HomeCard::event).unwrap();
     let numbers: Vec<_> = gamma.entries().iter().map(|entry| entry.number()).collect();
     assert_eq!(numbers.len(), 2);
     assert!(numbers.iter().all(Option::is_some));
@@ -290,7 +301,10 @@ async fn one_group_with_two_services_holds_two_entries() {
     )
     .await;
     let home = open_home(fixture.core(), now);
-    let card = home.card(HomeRow::StartedRecently, 0).unwrap();
+    let card = home
+        .card(HomeRow::StartedRecently, 0)
+        .and_then(HomeCard::event)
+        .unwrap();
     let labels: Vec<_> = card.entries().iter().map(|entry| entry.label()).collect();
     assert_eq!(labels, [Some("Orbit Play"), Some("Tidecast")]);
 }
@@ -316,6 +330,7 @@ async fn a_started_member_is_the_default_and_hiding_it_moves_the_card() {
     let row = HomeRow::StartedRecently;
     let card = home
         .card(row, 0)
+        .and_then(HomeCard::event)
         .expect("the card starts with its earliest Carrier");
     assert_eq!(card.starts_at(), early);
     assert_eq!(card.entries().len(), 2);
@@ -326,7 +341,10 @@ async fn a_started_member_is_the_default_and_hiding_it_moves_the_card() {
     // no member to tune yet.
     home.set_exclusions(HashSet::from([ORBIT.to_owned()]));
     assert_eq!(kinds(&home), [HomeRow::NextUp]);
-    let card = home.card(HomeRow::NextUp, 0).unwrap();
+    let card = home
+        .card(HomeRow::NextUp, 0)
+        .and_then(HomeCard::event)
+        .unwrap();
     assert_eq!(card.starts_at(), late);
     assert!(card.default_member().is_none());
     // Its footer still names the member the rules would pick.
@@ -530,7 +548,7 @@ async fn a_new_generation_leaves_old_rows_unavailable_and_drops_old_reads() {
     assert!(home.rows().is_empty());
     assert_eq!(home.state(), HomeState::Loading);
     // An answer that never comes is asked for again on the next tick.
-    home.set_clock(now + TimeDelta::minutes(1));
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
     assert!(
         home.take_reads()
             .iter()
@@ -562,26 +580,26 @@ async fn reads_are_made_again_hourly_and_once_after_a_long_gap() {
     home.catalog_status(&core.status());
     assert_eq!(settle(&mut home, core), 1);
 
-    home.set_clock(now + TimeDelta::minutes(1));
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
     assert_eq!(settle(&mut home, core), 0, "no read a minute later");
-    home.set_clock(now + TimeDelta::hours(1));
+    home.set_clock(now + TimeDelta::hours(1), UTC);
     assert_eq!(settle(&mut home, core), 1, "a read an hour later");
-    home.set_clock(now + TimeDelta::hours(11));
-    home.set_clock(now + TimeDelta::hours(11) + TimeDelta::minutes(1));
+    home.set_clock(now + TimeDelta::hours(11), UTC);
+    home.set_clock(now + TimeDelta::hours(11) + TimeDelta::minutes(1), UTC);
     assert_eq!(settle(&mut home, core), 1, "one read after a long gap");
 
     // A failed read is made again on the next tick.
     let later = now + TimeDelta::hours(12) + TimeDelta::minutes(2);
-    home.set_clock(later);
+    home.set_clock(later, UTC);
     let Some(HomeRead::Events(read)) = home.take_reads().into_iter().next() else {
         panic!("an Events read");
     };
     home.events_completed(read.unavailable());
-    home.set_clock(later + TimeDelta::minutes(1));
+    home.set_clock(later + TimeDelta::minutes(1), UTC);
     assert_eq!(settle(&mut home, core), 1, "a failed read again");
 
     // A clock set back reads again.
-    home.set_clock(now + TimeDelta::hours(12));
+    home.set_clock(now + TimeDelta::hours(12), UTC);
     assert_eq!(
         settle(&mut home, core),
         1,
@@ -615,6 +633,7 @@ async fn a_cold_read_finds_an_event_whose_hidden_carrier_started_before_the_wind
     settle(&mut home, fixture.core());
     let card = home
         .card(HomeRow::StartedRecently, 0)
+        .and_then(HomeCard::event)
         .expect("the visible Carrier");
     assert_eq!(card.starts_at(), now - TimeDelta::minutes(170));
 }
@@ -640,7 +659,7 @@ async fn a_failed_start_or_read_shows_the_failure_and_the_next_tick_retries() {
     // A read whose worker cannot start completes as failed.
     home.events_completed(read.unavailable());
     assert_eq!(home.state(), HomeState::ReadFailed);
-    home.set_clock(now + TimeDelta::minutes(1));
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
     settle(&mut home, fixture.core());
     assert_eq!(home.state(), HomeState::Ready);
 }
@@ -783,6 +802,7 @@ async fn for_you_orders_the_same_with_a_viewing_after_the_clock() {
         ended_at,
         watched_seconds: minutes * 60,
         group: PLAIN.into(),
+        name: title.into(),
         subject: Some(ViewedSubject {
             title: title.into(),
             sides: None,
@@ -1030,7 +1050,7 @@ async fn debug_output_and_diagnostics_hold_no_event_or_service_text() {
         1,
     )]));
     let row = HomeRow::StartedRecently;
-    let card = home.card(row, 0).unwrap().clone();
+    let card = home.card(row, 0).and_then(HomeCard::event).unwrap().clone();
     assert!(home.set_focus(HomeFocus::More { row, index: 0 }));
     press(&mut home, ScreenKey::Activate);
     let (chooser, _) = home.chooser().unwrap();
@@ -1083,7 +1103,7 @@ fn first_read(home: &mut HomeScreen) -> sparrow_tv_guide::home::EventsRead {
     let reads = home.take_reads();
     let mut events = reads.into_iter().filter_map(|read| match read {
         HomeRead::Events(read) => Some(read),
-        HomeRead::Status => None,
+        HomeRead::Status | HomeRead::Watched(_) => None,
     });
     let read = events.next().expect("an Events read");
     assert!(events.next().is_none(), "one Events read at a time");
@@ -1160,7 +1180,7 @@ async fn a_new_generations_failed_first_read_shows_the_failure_and_a_failed_rere
     assert_eq!(home.state(), HomeState::Ready);
 
     // A failed re-read of the same generation keeps its rows.
-    home.set_clock(now + TimeDelta::hours(1));
+    home.set_clock(now + TimeDelta::hours(1), UTC);
     let read = first_read(&mut home);
     home.events_completed(read.unavailable());
     assert_eq!(home.state(), HomeState::Ready);
@@ -1179,7 +1199,7 @@ async fn a_new_generations_failed_first_read_shows_the_failure_and_a_failed_rere
     assert_eq!(press(&mut home, ScreenKey::Activate), HomeAction::ShowGuide);
 
     // The next tick reads again.
-    home.set_clock(now + TimeDelta::hours(1) + TimeDelta::minutes(1));
+    home.set_clock(now + TimeDelta::hours(1) + TimeDelta::minutes(1), UTC);
     settle(&mut home, second.core());
     assert_eq!(titles(&home, HomeRow::StartedRecently), ["Gamma FC"]);
 }
@@ -1228,8 +1248,8 @@ async fn a_stale_first_read_stays_loading_and_waits_for_the_status() {
             .iter()
             .any(|read| matches!(read, HomeRead::Status))
     );
-    home.set_clock(now + TimeDelta::minutes(1));
-    home.set_clock(now + TimeDelta::minutes(2));
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
+    home.set_clock(now + TimeDelta::minutes(2), UTC);
     assert_eq!(
         events_reads(&mut home),
         0,
@@ -1251,11 +1271,11 @@ async fn a_failed_reread_is_retried_after_the_clock_steps_back() {
     )
     .await;
     let mut home = open_home(fixture.core(), now);
-    home.set_clock(now + TimeDelta::hours(1));
+    home.set_clock(now + TimeDelta::hours(1), UTC);
     let read = first_read(&mut home);
     home.events_completed(read.unavailable());
     // Back inside the hour after the accepted read.
-    home.set_clock(now + TimeDelta::minutes(30));
+    home.set_clock(now + TimeDelta::minutes(30), UTC);
     assert_eq!(events_reads(&mut home), 1);
 }
 
@@ -1270,7 +1290,7 @@ async fn a_tick_that_moves_nothing_leaves_every_row_where_it_was() {
         row: started,
         index: 3
     }));
-    home.set_clock(now + TimeDelta::minutes(1));
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
     assert_eq!(home.rows()[0].first, 1.5);
 
     // The last card brings the row to its end and no further.
@@ -1285,7 +1305,7 @@ async fn a_tick_that_moves_nothing_leaves_every_row_where_it_was() {
         }
     );
     let end = home.rows()[0].first;
-    home.set_clock(now + TimeDelta::minutes(2));
+    home.set_clock(now + TimeDelta::minutes(2), UTC);
     assert_eq!(home.rows()[0].first, end, "no snap back on the next tick");
 }
 
@@ -1438,7 +1458,7 @@ async fn focus_on_plus_n_does_not_pass_to_the_card_that_takes_its_place() {
     // Focus on the chip of an Event that stays, stays.
     home.set_exclusions(HashSet::new());
     assert!(home.set_focus(HomeFocus::More { row, index: 1 }));
-    home.set_clock(now + TimeDelta::minutes(1));
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
     assert_eq!(home.focus(), HomeFocus::More { row, index: 1 });
 }
 
@@ -1454,7 +1474,10 @@ async fn a_carrier_without_group_or_label_reads_ungrouped() {
     )
     .await;
     let home = open_home(fixture.core(), now);
-    let card = home.card(HomeRow::StartedRecently, 0).unwrap();
+    let card = home
+        .card(HomeRow::StartedRecently, 0)
+        .and_then(HomeCard::event)
+        .unwrap();
     assert_eq!(card.shown_entry().name(), "Ungrouped");
 }
 
@@ -1486,6 +1509,7 @@ async fn for_you_breaks_ties_by_start_then_event_keeps_twelve_and_looks_seventy_
         ended_at: now - TimeDelta::days(1),
         watched_seconds: minutes * 60,
         group: PLAIN.into(),
+        name: title.into(),
         subject: Some(ViewedSubject {
             title: title.into(),
             sides: None,
@@ -1537,6 +1561,7 @@ async fn for_you_ties_go_to_the_latest_viewing_then_the_visible_start_then_the_k
         ended_at,
         watched_seconds: minutes * 60,
         group: PLAIN.into(),
+        name: title.into(),
         subject: Some(ViewedSubject {
             title: title.into(),
             sides: None,
@@ -1577,7 +1602,11 @@ async fn for_you_ties_go_to_the_latest_viewing_then_the_visible_start_then_the_k
     let row = titles(&home, HomeRow::ForYou);
     let key = |title: &str| {
         let index = row.iter().position(|shown| shown == title).unwrap();
-        home.card(HomeRow::ForYou, index).unwrap().key().clone()
+        home.card(HomeRow::ForYou, index)
+            .and_then(HomeCard::event)
+            .unwrap()
+            .key()
+            .clone()
     };
     // Keys are digests, so which twin's is smaller depends on the dates
     // in the listing: read it rather than assume it.
@@ -1625,7 +1654,7 @@ async fn without_a_switch_open_the_guide_follows_the_last_row() {
     assert_eq!(home.focus(), HomeFocus::OpenGuide);
     let bottom = 2. * METRICS.row_pitch + METRICS.footer - METRICS.height;
     assert_eq!(home.scroll_offset(), bottom.max(0.), "the button shows");
-    home.set_clock(now + TimeDelta::minutes(1));
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
     assert_eq!(home.focus(), HomeFocus::OpenGuide, "a tick keeps it");
     assert_eq!(press(&mut home, ScreenKey::Activate), HomeAction::ShowGuide);
     arrow(&mut home, Direction::Up);
@@ -1863,4 +1892,868 @@ async fn a_resize_that_would_leave_only_a_rows_heading_shows_its_card() {
         offset <= row.start && offset + height >= row.end,
         "{offset}"
     );
+}
+
+const LINEAR: &str = "XYZ SE";
+const OTHER: &str = "Other XYZ SE";
+
+/// A viewing of an ordinary Channel: no Event, and its base name.
+fn tuned_to(now: DateTime<Utc>, group: &str, name: &str, minutes: u32, days_ago: i64) -> Viewed {
+    Viewed {
+        ended_at: now - TimeDelta::days(days_ago),
+        watched_seconds: minutes * 60,
+        group: group.into(),
+        name: name.into(),
+        subject: None,
+    }
+}
+
+/// Watched before's cards, by family title.
+fn watched_titles(home: &HomeScreen) -> Vec<String> {
+    home.rows()
+        .iter()
+        .find(|view| view.kind == HomeRow::Watched)
+        .map(|view| {
+            view.cards
+                .iter()
+                .map(|card| card.channel().unwrap().family().title().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn watched_card(home: &HomeScreen, index: usize) -> &ChannelCard {
+    home.card(HomeRow::Watched, index)
+        .and_then(HomeCard::channel)
+        .expect("a Watched before card")
+}
+
+/// Takes the queued reads and returns the Watched before ones.
+fn watched_reads(home: &mut HomeScreen) -> Vec<WatchedRead> {
+    home.take_reads()
+        .into_iter()
+        .filter_map(|read| match read {
+            HomeRead::Watched(read) => Some(read),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ordinary Channels: a family of two Quality Variants and three others,
+/// one in a second group, and an Event in Next up.
+fn linear(now: DateTime<Utc>) -> Vec<(&'static str, String)> {
+    vec![
+        (LINEAR, "Orbit One HD".to_owned()),
+        (LINEAR, "Orbit One 4K".to_owned()),
+        (LINEAR, "Tide News".to_owned()),
+        (LINEAR, "Gamma Arena".to_owned()),
+        (OTHER, "Delta Plus".to_owned()),
+        (
+            ORBIT,
+            listing(now + TimeDelta::minutes(5), "Alpha FC ‧ Beta FC Orbit Play"),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn watched_before_holds_the_most_watched_ordinary_channels_after_for_you() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![
+        watched(now, "Alpha FC", "One FC", ORBIT, "Orbit Play", 1),
+        watched(now, "Alpha FC", "Two FC", ORBIT, "Orbit Play", 2),
+        tuned_to(now, LINEAR, "Orbit One", 30, 1),
+        tuned_to(now, LINEAR, "Tide News", 60, 1),
+        // A name no Channel has.
+        tuned_to(now, LINEAR, "Retired Channel", 90, 1),
+    ]));
+    assert!(watched_titles(&home).is_empty(), "the read is outstanding");
+    settle(&mut home, fixture.core());
+
+    assert_eq!(
+        kinds(&home),
+        [HomeRow::ForYou, HomeRow::Watched, HomeRow::NextUp]
+    );
+    assert_eq!(watched_titles(&home), ["Tide News", "Orbit One"]);
+    assert_eq!(home.diagnostics().rows, [1, 2, 0, 1, 0]);
+    let orbit = watched_card(&home, 1);
+    assert_eq!(orbit.family().variants().len(), 2, "every Quality Variant");
+}
+
+#[tokio::test]
+async fn a_channel_card_tunes_what_the_guide_would_and_the_playing_variant_wins() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Orbit One", 30, 1)]));
+    settle(&mut home, fixture.core());
+    let variant = |home: &HomeScreen, index: usize| {
+        watched_card(home, 0).family().variants()[index]
+            .channel()
+            .id()
+            .clone()
+    };
+    let (hd, uhd) = (variant(&home, 0), variant(&home, 1));
+    let card = HomeFocus::Card {
+        row: HomeRow::Watched,
+        index: 0,
+    };
+    assert!(home.set_focus(card));
+    assert_eq!(
+        tuned(press(&mut home, ScreenKey::Activate)),
+        uhd,
+        "the highest quality"
+    );
+    assert_eq!(
+        home.diagnostics().channel,
+        Some(watched_card(&home, 0).family().number())
+    );
+
+    let mut preferences = VariantPreferences::default();
+    preferences.choose(LINEAR, "Orbit One", ChannelQuality::Hd);
+    home.set_variant_preferences(Arc::new(preferences));
+    assert_eq!(
+        tuned(press(&mut home, ScreenKey::Activate)),
+        hd,
+        "the chosen quality"
+    );
+
+    home.set_variant_preferences(Arc::default());
+    let action = home.press(ScreenKey::Activate, Some(&hd));
+    assert_eq!(tuned(action), hd, "the playing variant");
+}
+
+#[tokio::test]
+async fn a_refresh_that_renumbers_a_watched_channel_keeps_its_card_and_focus() {
+    let now = fixture_now();
+    // The family moves, gains a Quality Variant, and the Channel before it
+    // in the row leaves.
+    let mut renumbered: Vec<_> = linear(now)
+        .into_iter()
+        .filter(|(_, name)| name != "Tide News")
+        .collect();
+    renumbered.insert(2, (LINEAR, "Orbit One SD".to_owned()));
+    renumbered.rotate_left(3);
+    let fixture = support::open_refreshing(m3u(&linear(now)), m3u(&renumbered)).await;
+    let core = fixture.core();
+    let mut home = open_home(core, now);
+    home.set_history(history(vec![
+        tuned_to(now, LINEAR, "Tide News", 60, 1),
+        tuned_to(now, LINEAR, "Orbit One", 30, 1),
+        tuned_to(now, LINEAR, "Gamma Arena", 20, 1),
+    ]));
+    settle(&mut home, core);
+    assert!(home.set_focus(HomeFocus::Card {
+        row: HomeRow::Watched,
+        index: 1,
+    }));
+    let number = watched_card(&home, 1).family().number();
+
+    let before = core.status().generation();
+    core.refresh(RefreshTrigger::Manual).await;
+    assert_ne!(core.status().generation(), before);
+    home.catalog_status(&core.status());
+    assert_eq!(
+        watched_titles(&home),
+        ["Tide News", "Orbit One", "Gamma Arena"],
+        "kept until the read"
+    );
+    assert_eq!(
+        press(&mut home, ScreenKey::Activate),
+        HomeAction::Unavailable
+    );
+    settle(&mut home, core);
+    assert_eq!(watched_titles(&home), ["Orbit One", "Gamma Arena"]);
+    assert_eq!(
+        home.focus(),
+        HomeFocus::Card {
+            row: HomeRow::Watched,
+            index: 0,
+        },
+        "focus follows the Channel, not the slot"
+    );
+    let card = watched_card(&home, 0);
+    assert_ne!(card.family().number(), number);
+    assert_eq!(card.family().variants().len(), 3);
+    assert!(matches!(
+        press(&mut home, ScreenKey::Activate),
+        HomeAction::Tune(_)
+    ));
+}
+
+#[tokio::test]
+async fn a_watched_channel_that_leaves_the_catalog_leaves_the_row() {
+    let now = fixture_now();
+    let all = support::open(m3u(&linear(now)), None).await;
+    let without_tide: Vec<_> = linear(now)
+        .into_iter()
+        .filter(|(_, name)| name != "Tide News")
+        .collect();
+    let fewer = support::open(m3u(&without_tide), None).await;
+    let none = support::open(m3u(&linear(now)[4..]), None).await;
+    let mut home = open_home(all.core(), now);
+    home.set_history(history(vec![
+        tuned_to(now, LINEAR, "Tide News", 60, 1),
+        tuned_to(now, LINEAR, "Orbit One", 30, 1),
+    ]));
+    settle(&mut home, all.core());
+    assert_eq!(watched_titles(&home), ["Tide News", "Orbit One"]);
+
+    home.catalog_status(&fewer.core().status());
+    settle(&mut home, fewer.core());
+    assert_eq!(watched_titles(&home), ["Orbit One"]);
+
+    home.catalog_status(&none.core().status());
+    settle(&mut home, none.core());
+    assert_eq!(
+        kinds(&home),
+        [HomeRow::NextUp],
+        "the row leaves with its last card"
+    );
+}
+
+#[tokio::test]
+async fn removed_channels_at_the_top_of_the_ranking_do_not_empty_the_row() {
+    let now = fixture_now();
+    let present: Vec<String> = (0..14).map(|index| format!("Kept {index:02}")).collect();
+    let channels: Vec<(&str, String)> = present.iter().map(|name| (LINEAR, name.clone())).collect();
+    let fixture = support::open(m3u(&channels), None).await;
+    let mut home = open_home(fixture.core(), now);
+    // Ninety-six removed Channels outrank every present one: the 97th
+    // candidate and those after it fill the row.
+    let mut records: Vec<Viewed> = (0..96)
+        .map(|index| tuned_to(now, LINEAR, &format!("Gone {index:02}"), 90, 1))
+        .collect();
+    records.extend(
+        present
+            .iter()
+            .enumerate()
+            .map(|(index, name)| tuned_to(now, LINEAR, name, 60 - index as u32, 1)),
+    );
+    home.set_history(history(records));
+    settle(&mut home, fixture.core());
+    assert_eq!(watched_titles(&home), present[..12]);
+}
+
+/// A viewing as Watch History records it: the recorder's own types store
+/// the Channel's name and group.
+fn recorded(now: DateTime<Utc>, group: &str, name: &str) -> Viewed {
+    let channel = WatchedChannel::new(name, group, None).expect("a recordable Channel");
+    tuned_to(now, channel.group(), channel.name(), 30, 1)
+}
+
+/// A group whose name starts with a byte order mark, which the M3U keeps
+/// and Watch History does not store.
+const MARKED: &str = "\u{feff}Other XYZ SE";
+
+/// A viewing in [`MARKED`] is stored under [`OTHER`]'s name, so it names
+/// both groups' Channels; hiding [`MARKED`] hides it.
+#[tokio::test]
+async fn a_recorded_group_names_every_group_it_stores_as() {
+    let now = fixture_now();
+    let mut channels = linear(now);
+    channels.extend([
+        (MARKED, "Delta Plus".to_owned()),
+        (MARKED, "Echo Plus".to_owned()),
+    ]);
+    let fixture = support::open(m3u(&channels), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![
+        recorded(now, MARKED, "Delta Plus"),
+        recorded(now, MARKED, "Echo Plus"),
+    ]));
+    settle(&mut home, fixture.core());
+    // Either group's Delta Plus could be the one watched.
+    assert_eq!(watched_titles(&home), ["Echo Plus"]);
+
+    home.set_exclusions(HashSet::from([MARKED.to_owned()]));
+    assert!(watched_titles(&home).is_empty(), "before any read");
+    settle(&mut home, fixture.core());
+    assert!(watched_titles(&home).is_empty());
+}
+
+/// Two groups the recorder stores alike once it cuts the longer at its
+/// byte limit and trims the marks the cut leaves at its edge.
+fn cut_groups() -> (String, String) {
+    let shorter = "p".repeat(144);
+    let longer = format!("\u{feff}\u{feff}{shorter}x");
+    (shorter, longer)
+}
+
+#[tokio::test]
+async fn groups_the_recorder_cuts_alike_name_each_others_channels() {
+    let now = fixture_now();
+    let (shorter, longer) = cut_groups();
+    assert_eq!(recorded(now, &longer, "Orbit One").group, shorter);
+
+    // Both groups hold the name: a viewing in either answers nothing.
+    let mut channels = linear(now)[..5].to_vec();
+    channels.extend([
+        (shorter.as_str(), "Orbit One".to_owned()),
+        (longer.as_str(), "Orbit One".to_owned()),
+    ]);
+    let fixture = support::open(m3u(&channels), None).await;
+    for group in [&shorter, &longer] {
+        let mut home = open_home(fixture.core(), now);
+        home.set_history(history(vec![recorded(now, group, "Orbit One")]));
+        settle(&mut home, fixture.core());
+        assert!(watched_titles(&home).is_empty());
+    }
+
+    // Only the shorter holds it: hiding the longer hides its card.
+    let mut channels = linear(now)[..5].to_vec();
+    channels.extend([
+        (shorter.as_str(), "Orbit One".to_owned()),
+        (longer.as_str(), "Echo Plus".to_owned()),
+    ]);
+    let fixture = support::open(m3u(&channels), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![recorded(now, &shorter, "Orbit One")]));
+    settle(&mut home, fixture.core());
+    assert_eq!(watched_titles(&home), ["Orbit One"]);
+    home.set_exclusions(HashSet::from([longer.clone()]));
+    assert!(watched_titles(&home).is_empty(), "before any read");
+    settle(&mut home, fixture.core());
+    assert!(watched_titles(&home).is_empty());
+}
+
+/// A base name longer than the recorder keeps is stored cut, and its
+/// record finds the Channel only while no other Channel stores alike.
+#[tokio::test]
+async fn a_cut_name_finds_its_channel_unless_another_stores_alike() {
+    let now = fixture_now();
+    let long = format!("Orbit {}", "o".repeat(320));
+    let cut = recorded(now, LINEAR, &long).name;
+    assert!(cut.len() < long.len(), "the recorder cut the name");
+    let watched = |channels: Vec<(&'static str, String)>, name: String| async move {
+        let fixture = support::open(m3u(&channels), None).await;
+        let mut home = open_home(fixture.core(), now);
+        home.set_history(history(vec![recorded(now, LINEAR, &name)]));
+        settle(&mut home, fixture.core());
+        watched_titles(&home)
+    };
+    let mut alone = linear(now)[..5].to_vec();
+    alone.push((LINEAR, long.clone()));
+    assert_eq!(watched(alone.clone(), long.clone()).await, [long.as_str()]);
+
+    // Another Channel's whole name is the cut prefix.
+    let mut beside = alone;
+    beside.push((LINEAR, cut));
+    assert!(watched(beside, long).await.is_empty());
+
+    // The cut lands in whitespace, which the recorder then trims.
+    let spaced = format!("{} tail", "a".repeat(299));
+    let mut channels = linear(now)[..5].to_vec();
+    channels.extend([(LINEAR, spaced.clone()), (LINEAR, "a".repeat(299))]);
+    assert_eq!(recorded(now, LINEAR, &spaced).name, "a".repeat(299));
+    assert!(watched(channels, spaced).await.is_empty());
+}
+
+/// Watched before's cards after one viewing, settled.
+async fn watched_after(
+    channels: &[(&str, String)],
+    viewing: Viewed,
+    exclusions: &[&str],
+) -> Vec<String> {
+    let now = fixture_now();
+    let fixture = support::open(m3u(channels), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_exclusions(exclusions.iter().map(|group| (*group).to_owned()).collect());
+    home.set_history(history(vec![viewing]));
+    settle(&mut home, fixture.core());
+    watched_titles(&home)
+}
+
+/// A name the recorder refuses is no Channel's stored name, though its
+/// first 300 bytes are another's whole name.
+#[tokio::test]
+async fn a_name_the_recorder_refuses_neither_matches_nor_rivals() {
+    let now = fixture_now();
+    let valid = "a".repeat(300);
+    let refused = format!("{valid}x://y");
+    assert!(WatchedChannel::new(&refused, LINEAR, None).is_none());
+    let viewing = || recorded(now, LINEAR, &valid);
+    let only_refused = [(LINEAR, refused.clone())];
+    assert!(
+        watched_after(&only_refused, viewing(), &[])
+            .await
+            .is_empty()
+    );
+    let both = [(LINEAR, refused), (LINEAR, valid.clone())];
+    assert_eq!(watched_after(&both, viewing(), &[]).await, [valid]);
+}
+
+/// A group the recorder refuses stores as no group: its Channels are not
+/// found from a record in the group it begins with, and hiding it hides
+/// nothing.
+#[tokio::test]
+async fn a_group_the_recorder_refuses_neither_holds_nor_hides_a_channel() {
+    let now = fixture_now();
+    let valid = "g".repeat(150);
+    let refused = format!("{valid}x://y");
+    assert!(WatchedChannel::new("Orbit One", &refused, None).is_none());
+    let viewing = || recorded(now, &valid, "Orbit One");
+    let only_refused = [(refused.as_str(), "Orbit One".to_owned())];
+    assert!(
+        watched_after(&only_refused, viewing(), &[])
+            .await
+            .is_empty()
+    );
+    let both = [
+        (refused.as_str(), "Orbit One".to_owned()),
+        (valid.as_str(), "Orbit One".to_owned()),
+    ];
+    assert_eq!(watched_after(&both, viewing(), &[]).await, ["Orbit One"]);
+    assert_eq!(
+        watched_after(&both, viewing(), &[refused.as_str()]).await,
+        ["Orbit One"],
+        "hiding the refused group"
+    );
+}
+
+/// A Channel whose name stores as nothing is never recorded, and a record
+/// without a name, which the recorder never makes, finds nothing.
+#[tokio::test]
+async fn an_empty_name_finds_no_channel() {
+    let now = fixture_now();
+    assert!(WatchedChannel::new("\u{feff}", LINEAR, None).is_none());
+    let channels = [(LINEAR, "\u{feff}".to_owned())];
+    let viewing = tuned_to(now, LINEAR, "", 30, 1);
+    assert!(watched_after(&channels, viewing, &[]).await.is_empty());
+}
+
+/// Quality Variants join a family by their normalized base names, which
+/// can store different names past the cut: U+0130 and `i` with U+0307
+/// lowercase alike in two and three bytes. A record of either finds the
+/// family, and one of the second rivals a Channel named as its record.
+#[tokio::test]
+async fn a_record_of_any_variant_finds_its_family() {
+    let now = fixture_now();
+    let dotted = format!("Orbit {}", "\u{130}".repeat(200));
+    let combining = format!("Orbit {}", "i\u{307}".repeat(200));
+    let family = [
+        (LINEAR, format!("{dotted} HD")),
+        (LINEAR, format!("{combining} 4K")),
+    ];
+    let records = [
+        recorded(now, LINEAR, &dotted),
+        recorded(now, LINEAR, &combining),
+    ];
+    assert_ne!(records[0].name, records[1].name, "the cuts store apart");
+    let fixture = support::open(m3u(&family), None).await;
+    for record in &records {
+        let mut home = open_home(fixture.core(), now);
+        home.set_history(history(vec![record.clone()]));
+        settle(&mut home, fixture.core());
+        assert_eq!(watched_card(&home, 0).family().variants().len(), 2);
+    }
+
+    let mut channels = family.to_vec();
+    channels.push((LINEAR, records[1].name.clone()));
+    let [_, second] = records;
+    assert!(watched_after(&channels, second, &[]).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_hidden_group_removes_its_card_at_once_and_a_late_answer_cannot_return_it() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = open_home(fixture.core(), now);
+    let records = || {
+        history(vec![
+            tuned_to(now, OTHER, "Delta Plus", 60, 1),
+            tuned_to(now, LINEAR, "Tide News", 30, 1),
+        ])
+    };
+    home.set_history(records());
+    settle(&mut home, fixture.core());
+    assert_eq!(watched_titles(&home), ["Delta Plus", "Tide News"]);
+
+    home.set_exclusions(HashSet::from([OTHER.to_owned()]));
+    assert_eq!(watched_titles(&home), ["Tide News"], "before any read");
+    // The read for the new keys fails: the eligible card stays, and the
+    // next tick tries again.
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.unavailable());
+    assert_eq!(watched_titles(&home), ["Tide News"]);
+    assert!(watched_reads(&mut home).is_empty());
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
+    assert_eq!(watched_reads(&mut home).len(), 1);
+
+    // A read made before the group was hidden answers after it.
+    let mut late = open_home(fixture.core(), now);
+    late.set_history(records());
+    let [before] = <[_; 1]>::try_from(watched_reads(&mut late)).unwrap();
+    late.set_exclusions(HashSet::from([OTHER.to_owned()]));
+    late.watched_completed(before.run(fixture.core()));
+    assert!(
+        watched_titles(&late).is_empty(),
+        "only the current request publishes"
+    );
+    settle(&mut late, fixture.core());
+    assert_eq!(watched_titles(&late), ["Tide News"]);
+}
+
+#[tokio::test]
+async fn a_cleared_history_empties_the_row_at_once_and_a_late_answer_is_dropped() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let records = || history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]);
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(records());
+    settle(&mut home, fixture.core());
+    assert_eq!(watched_titles(&home), ["Tide News"]);
+    home.set_history(history(Vec::new()));
+    assert!(watched_titles(&home).is_empty());
+    assert!(watched_reads(&mut home).is_empty(), "nothing to look up");
+
+    // A read made before a clear or turning Watch History off answers
+    // after it.
+    for emptied in [history(Vec::new()), HomeHistory::Off] {
+        home.set_history(records());
+        let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+        home.set_history(emptied);
+        home.watched_completed(read.run(fixture.core()));
+        assert!(watched_titles(&home).is_empty());
+        assert_eq!(kinds(&home), [HomeRow::NextUp]);
+    }
+}
+
+#[tokio::test]
+async fn the_guide_window_rolling_reads_watched_before_again_once() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]));
+    settle(&mut home, fixture.core());
+    let minute = TimeDelta::minutes(1);
+
+    home.set_clock(now + minute * 29, UTC);
+    assert!(watched_reads(&mut home).is_empty(), "the same window");
+    home.set_clock(now + minute * 30, UTC);
+    let reads = watched_reads(&mut home);
+    assert_eq!(reads.len(), 1, "the window rolled");
+    home.watched_completed(reads.into_iter().next().unwrap().run(fixture.core()));
+    home.set_clock(now + minute * 31, UTC);
+    assert!(watched_reads(&mut home).is_empty());
+    assert_eq!(watched_titles(&home), ["Tide News"]);
+    // Another offset places the half hour elsewhere.
+    home.set_clock(now + minute * 31, FixedOffset::east_opt(15 * 60).unwrap());
+    assert_eq!(watched_reads(&mut home).len(), 1);
+}
+
+#[tokio::test]
+async fn a_watched_read_that_finds_the_catalog_moved_asks_for_the_status() {
+    let now = fixture_now();
+    let first = support::open(m3u(&linear(now)), None).await;
+    let second = support::open(m3u(&linear(now)[2..]), None).await;
+    let mut home = open_home(first.core(), now);
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]));
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.run(second.core()));
+    let asks_status =
+        |reads: &[HomeRead]| reads.iter().any(|read| matches!(read, HomeRead::Status));
+    assert!(asks_status(&home.take_reads()));
+    // Until the status answers, no read is made for a generation known to
+    // be stale, and each tick asks again.
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
+    let reads = home.take_reads();
+    assert!(asks_status(&reads), "{reads:?}");
+    assert!(
+        !reads
+            .iter()
+            .any(|read| matches!(read, HomeRead::Watched(_))),
+        "{reads:?}"
+    );
+    home.catalog_status(&first.core().status());
+    assert_eq!(watched_reads(&mut home).len(), 1);
+}
+
+#[tokio::test]
+async fn watched_before_arriving_and_leaving_above_focus_keeps_the_card_in_place() {
+    let now = fixture_now();
+    let mut channels = linear(now);
+    channels.extend([
+        (
+            PLAIN,
+            listing(now - TimeDelta::minutes(5), "Gamma FC ‧ Delta FC"),
+        ),
+        (
+            PLAIN,
+            listing(now + TimeDelta::hours(3), "Omega FC ‧ Sigma FC"),
+        ),
+        (
+            PLAIN,
+            listing(now + TimeDelta::hours(4), "Kappa FC ‧ Rho FC"),
+        ),
+    ]);
+    let fixture = support::open(m3u(&channels), None).await;
+    let mut home = open_home(fixture.core(), now);
+    assert_eq!(
+        kinds(&home),
+        [HomeRow::StartedRecently, HomeRow::NextUp, HomeRow::Later]
+    );
+    let focus = HomeFocus::Card {
+        row: HomeRow::Later,
+        index: 1,
+    };
+    assert!(home.set_focus(focus));
+    let place = |home: &HomeScreen| {
+        let position = home
+            .rows()
+            .iter()
+            .position(|row| row.kind == HomeRow::Later)
+            .unwrap();
+        position as f32 * METRICS.row_pitch - home.scroll_offset()
+    };
+    let bounded = |home: &HomeScreen| {
+        let content = home.rows().len() as f32 * METRICS.row_pitch;
+        (0. ..=(content - METRICS.height).max(0.)).contains(&home.scroll_offset())
+    };
+    let before = place(&home);
+
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]));
+    settle(&mut home, fixture.core());
+    assert_eq!(kinds(&home)[0], HomeRow::Watched);
+    assert_eq!(home.focus(), focus);
+    assert_eq!(place(&home), before, "the card keeps its place");
+    assert!(bounded(&home), "{}", home.scroll_offset());
+
+    home.set_history(history(Vec::new()));
+    assert_eq!(home.focus(), focus);
+    assert_eq!(place(&home), before);
+    assert!(bounded(&home), "{}", home.scroll_offset());
+}
+
+#[tokio::test]
+async fn a_channel_card_shows_a_programme_only_while_one_is_airing() {
+    let now = fixture_now();
+    let stamp = |at: DateTime<Utc>| at.format("%Y%m%d%H%M%S +0000").to_string();
+    let hour = TimeDelta::hours(1);
+    let guide = format!(
+        r#"<tv>
+    <channel id="tide"><display-name>Tide News</display-name></channel>
+    <channel id="gamma"><display-name>Gamma Arena</display-name></channel>
+    <programme start="{}" stop="{}" channel="tide"><title>Noon Desk</title></programme>
+    <programme start="{}" stop="{}" channel="gamma"><title>Later Match</title></programme>
+</tv>"#,
+        stamp(now - hour / 2),
+        stamp(now + hour / 2),
+        stamp(now + hour),
+        stamp(now + hour * 2),
+    );
+    let fixture = support::open(m3u(&linear(now)), Some(guide)).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![
+        tuned_to(now, LINEAR, "Tide News", 60, 1),
+        tuned_to(now, LINEAR, "Gamma Arena", 30, 1),
+    ]));
+    settle(&mut home, fixture.core());
+    let preferences = VariantPreferences::default();
+    let airing = |index: usize| {
+        watched_card(&home, index)
+            .programme_at(&preferences, now)
+            .map(|programme| programme.title().to_owned())
+    };
+    assert_eq!(airing(0).as_deref(), Some("Noon Desk"));
+    assert_eq!(airing(1), None, "the next Programme is not shown");
+}
+
+#[tokio::test]
+async fn watched_before_debug_output_holds_no_channel_text() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]));
+    let read = watched_reads(&mut home).pop().unwrap();
+    let reads = format!("{read:?}");
+    home.watched_completed(read.run(fixture.core()));
+    let shown = format!("{reads} {:?} {:?}", home.rows(), home.diagnostics());
+    assert!(shown.contains("ChannelCard"), "{shown}");
+    for text in ["Tide", "XYZ"] {
+        assert!(!shown.contains(text), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn watched_before_waits_for_the_generations_first_events_read() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = HomeScreen::new(now);
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]));
+    home.catalog_status(&fixture.core().status());
+    let reads = home.take_reads();
+    assert_eq!(reads.len(), 1, "the Events read goes first: {reads:?}");
+    let Some(HomeRead::Events(read)) = reads.into_iter().next() else {
+        panic!("an Events read");
+    };
+    home.events_completed(read.run(fixture.core()));
+    assert_eq!(watched_reads(&mut home).len(), 1);
+}
+
+#[tokio::test]
+async fn a_card_stays_while_any_key_that_names_it_is_eligible() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = open_home(fixture.core(), now);
+    let spelling = |name, minutes| tuned_to(now, LINEAR, name, minutes, 1);
+    home.set_history(history(vec![
+        spelling("Orbit One", 60),
+        spelling("ORBIT  one", 30),
+    ]));
+    settle(&mut home, fixture.core());
+    assert_eq!(watched_titles(&home), ["Orbit One"]);
+    // The better-ranked spelling ages out and the refresh fails: the other
+    // spelling still names the card.
+    home.set_history(history(vec![spelling("ORBIT  one", 30)]));
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.unavailable());
+    assert_eq!(watched_titles(&home), ["Orbit One"]);
+}
+
+/// Opens Home on `first` with Tide News watched, then moves it to the
+/// generation of `second`, whose Events read is queued.
+async fn moved_on(first: &CatalogAccess, second: &CatalogAccess, now: DateTime<Utc>) -> HomeScreen {
+    let mut home = open_home(first, now);
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]));
+    settle(&mut home, first);
+    assert_eq!(watched_titles(&home), ["Tide News"]);
+    home.catalog_status(&second.status());
+    assert_eq!(watched_titles(&home), ["Tide News"], "kept until the reads");
+    home
+}
+
+#[tokio::test]
+async fn an_older_generations_cards_go_once_the_new_generations_reads_settle() {
+    let now = fixture_now();
+    let first = support::open(m3u(&linear(now)), None).await;
+    let second = support::open(m3u(&linear(now)), None).await;
+    let third = support::open(m3u(&linear(now)), None).await;
+    let (first, second) = (first.core(), second.core());
+
+    // The new generation's Watched read fails.
+    let mut home = moved_on(first, second, now).await;
+    let read = first_read(&mut home);
+    home.events_completed(read.run(second));
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.unavailable());
+    assert!(watched_titles(&home).is_empty());
+
+    // It finds the catalog moved on again.
+    let mut home = moved_on(first, second, now).await;
+    let read = first_read(&mut home);
+    home.events_completed(read.run(second));
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.run(third.core()));
+    assert!(watched_titles(&home).is_empty());
+
+    // The new generation's Events read fails: nothing of the old
+    // generation stays, and Home shows the failure.
+    let mut home = moved_on(first, second, now).await;
+    let read = first_read(&mut home);
+    home.events_completed(read.unavailable());
+    assert!(watched_titles(&home).is_empty());
+    assert_eq!(home.state(), HomeState::ReadFailed);
+
+    // Or finds the catalog moved on.
+    let mut home = moved_on(first, second, now).await;
+    let read = first_read(&mut home);
+    home.events_completed(read.run(third.core()));
+    assert!(watched_titles(&home).is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_request_is_made_again_once_another_was_wanted() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![
+        tuned_to(now, OTHER, "Delta Plus", 60, 1),
+        tuned_to(now, LINEAR, "Tide News", 30, 1),
+    ]));
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.unavailable());
+    assert!(watched_reads(&mut home).is_empty(), "not before the tick");
+    // Another request succeeds, and within the same minute the first is
+    // wanted again: the catalog just answered, so it is asked.
+    home.set_exclusions(HashSet::from([OTHER.to_owned()]));
+    settle(&mut home, fixture.core());
+    assert_eq!(watched_titles(&home), ["Tide News"]);
+    home.set_exclusions(HashSet::new());
+    assert_eq!(watched_reads(&mut home).len(), 1);
+}
+
+#[tokio::test]
+async fn home_without_events_loads_until_watched_before_settles() {
+    let now = fixture_now();
+    let channels: Vec<_> = linear(now)[..5].to_vec();
+    let fixture = support::open(m3u(&channels), None).await;
+    let mut home = open_home(fixture.core(), now);
+    assert_eq!(home.state(), HomeState::Empty, "nothing to look up");
+
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Retired", 30, 1)]));
+    assert_eq!(home.state(), HomeState::Loading);
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.run(fixture.core()));
+    assert_eq!(home.state(), HomeState::Empty, "found nothing");
+
+    let mut failing = open_home(fixture.core(), now);
+    failing.set_history(history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]));
+    assert_eq!(failing.state(), HomeState::Loading);
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut failing)).unwrap();
+    failing.watched_completed(read.unavailable());
+    assert_eq!(failing.state(), HomeState::Empty, "failed");
+    failing.set_clock(now + TimeDelta::minutes(1), UTC);
+    assert_eq!(failing.state(), HomeState::Empty, "while it tries again");
+    settle(&mut failing, fixture.core());
+    assert_eq!(failing.state(), HomeState::Ready);
+}
+
+/// A Watched before read that finds the catalog moved on settles nothing:
+/// without Events, Home loads until the new generation's read answers.
+#[tokio::test]
+async fn a_stale_watched_read_without_events_stays_loading_and_waits_for_the_status() {
+    let now = fixture_now();
+    let first = support::open(m3u(&linear(now)[..5]), None).await;
+    let second = support::open(m3u(&linear(now)[..4]), None).await;
+    let mut home = open_home(first.core(), now);
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Tide News", 30, 1)]));
+    let [read] = <[_; 1]>::try_from(watched_reads(&mut home)).unwrap();
+    home.watched_completed(read.run(second.core()));
+    assert_eq!(home.state(), HomeState::Loading);
+    assert!(
+        home.take_reads()
+            .iter()
+            .any(|read| matches!(read, HomeRead::Status))
+    );
+    assert_eq!(
+        home.state(),
+        HomeState::Loading,
+        "while the status is awaited"
+    );
+
+    home.catalog_status(&second.core().status());
+    settle(&mut home, second.core());
+    assert_eq!(home.state(), HomeState::Ready);
+    assert_eq!(watched_titles(&home), ["Tide News"]);
+}
+
+/// Once its generation's lookup has answered, Home without Events stays
+/// empty while a group hidden and shown again is looked up anew.
+#[tokio::test]
+async fn an_answered_lookup_stays_answered_while_a_group_is_hidden_and_shown() {
+    let now = fixture_now();
+    let fixture = support::open(m3u(&linear(now)[..5]), None).await;
+    let mut home = open_home(fixture.core(), now);
+    home.set_history(history(vec![tuned_to(now, LINEAR, "Retired", 30, 1)]));
+    settle(&mut home, fixture.core());
+    assert_eq!(home.state(), HomeState::Empty);
+
+    home.set_exclusions(HashSet::from([LINEAR.to_owned()]));
+    assert_eq!(home.state(), HomeState::Empty);
+    home.set_exclusions(HashSet::new());
+    assert_eq!(watched_reads(&mut home).len(), 1, "the lookup runs again");
+    assert_eq!(home.state(), HomeState::Empty);
+    assert!(home.offers_open_guide());
 }

@@ -3,7 +3,7 @@
 use sparrow_core::{CatalogGeneration, ChannelId};
 
 use super::{
-    CarrierChooser, CarrierFocus, ChipLines, Content, EventCard, HomeRow, HomeRowView, HomeScreen,
+    CarrierChooser, CarrierFocus, ChipLines, Content, HomeCard, HomeRow, HomeRowView, HomeScreen,
     HomeState,
 };
 use crate::{
@@ -123,14 +123,14 @@ impl HomeScreen {
     }
 
     /// The card focus is on, or was last on while the toolbar holds it.
-    pub fn focused_card(&self) -> Option<&EventCard> {
+    pub fn focused_card(&self) -> Option<&HomeCard> {
         match &self.content {
             Some(Content::Card { row, index, .. }) => self.card(*row, *index),
             _ => None,
         }
     }
 
-    pub fn card(&self, row: HomeRow, index: usize) -> Option<&EventCard> {
+    pub fn card(&self, row: HomeRow, index: usize) -> Option<&HomeCard> {
         self.rows
             .iter()
             .find(|view| view.kind == row)?
@@ -302,7 +302,7 @@ impl HomeScreen {
                 }
                 Content::Card {
                     row,
-                    key: card.key().clone(),
+                    key: card.key(),
                     index,
                     more,
                 }
@@ -398,8 +398,33 @@ impl HomeScreen {
                 row, index, more, ..
             }) => (*row, *index, *more),
         };
-        let Some(card) = self.card(row, index) else {
-            return HomeAction::None;
+        let card = match self.card(row, index) {
+            None => return HomeAction::None,
+            Some(HomeCard::Channel(card)) => {
+                // A card from an older generation, kept until the new one's
+                // read, cannot be tuned in this one.
+                return match self.generation {
+                    Some(generation) if generation == card.generation() => {
+                        // The playing Channel wins, then the Quality Variant
+                        // the Guide would tune for the family.
+                        let channel = playing
+                            .filter(|playing| card.holds(playing))
+                            .unwrap_or_else(|| {
+                                card.family()
+                                    .preferred_variant(&self.preferences)
+                                    .channel()
+                                    .id()
+                            })
+                            .clone();
+                        HomeAction::Tune(HomeTune {
+                            generation,
+                            channel,
+                        })
+                    }
+                    _ => HomeAction::Unavailable,
+                };
+            }
+            Some(HomeCard::Event(card)) => card,
         };
         if self.stale() {
             return HomeAction::Unavailable;
@@ -520,7 +545,7 @@ impl HomeScreen {
         let row = &self.rows[position];
         self.content = Some(Content::Card {
             row: row.kind,
-            key: row.cards[index].key().clone(),
+            key: row.cards[index].key(),
             index,
             more,
         });
@@ -556,7 +581,7 @@ impl HomeScreen {
         match self.rows.first() {
             Some(row) => Some(Content::Card {
                 row: row.kind,
-                key: row.cards[0].key().clone(),
+                key: row.cards[0].key(),
                 index: 0,
                 more: false,
             }),
@@ -657,14 +682,14 @@ impl HomeScreen {
             // The row shifts by as many cards as the card moved along it,
             // and moves up or down with the rows above it.
             let view = &mut self.rows[position];
-            let found = view.cards.iter().position(|card| card.key() == &key);
+            let found = view.cards.iter().position(|card| key.finds(card));
             let new_index = found.unwrap_or(index.min(view.cards.len() - 1));
             view.first = (old_first + (new_index as f32 - index as f32))
                 .clamp(0., metrics.max_first(view.cards.len()));
             let card = &view.cards[new_index];
             self.content = Some(Content::Card {
                 row,
-                key: card.key().clone(),
+                key: card.key(),
                 index: new_index,
                 // "+N" belongs to the Event that had focus, not to the one
                 // that takes its place.

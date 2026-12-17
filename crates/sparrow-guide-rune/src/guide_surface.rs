@@ -20,7 +20,7 @@ use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
-    home::{EventsCompletion, HomeScreen, HomeState},
+    home::{HomeScreen, HomeState},
     now_focus::NowFocus,
     setup::{Setup, SetupGate},
 };
@@ -144,7 +144,8 @@ pub(crate) enum Message {
         Result<Page<GuideWindowChannel>, CoreError>,
     ),
     Icon(Completion),
-    Home(EventsCompletion),
+    /// What one of Home's reads found, taken by Home.
+    Home(Box<dyn FnOnce(&mut HomeScreen) + Send>),
     Search(sparrow_tv_guide::search::SearchCompletion),
     Source(u64, source_flow::SourceResult),
     Tune(Tune),
@@ -494,16 +495,19 @@ impl Guide {
             if self.now.timestamp().div_euclid(60) != now.timestamp().div_euclid(60)
                 || self.now.offset() != now.offset()
             {
-                // Only the Guide draws how its cards take the new minute.
-                if self.shown == Shown::Guide {
-                    self.rollover = Rollover::at(&self.screen, self.now, now)
-                        .map(|roll| (roll, clock + Rollover::SECONDS));
-                    self.minute_turn = self.rollover.is_none().then_some(((), clock + 0.6));
-                }
+                // Only the shown screen takes the new minute in what it draws.
+                // Home announces no Programme, but its meters glide too.
+                let guide = self.shown == Shown::Guide;
+                self.rollover = guide
+                    .then(|| Rollover::at(&self.screen, self.now, now))
+                    .flatten()
+                    .map(|roll| (roll, clock + Rollover::SECONDS));
+                let glides = self.rollover.is_none() && (guide || self.home_has_channels());
+                self.minute_turn = glides.then_some(((), clock + 0.6));
                 self.now = now;
                 self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
-                self.home.set_clock(now.to_utc());
+                self.home.set_clock(now.to_utc(), *now.offset());
                 self.sync(clock);
                 changed = true;
             }
@@ -602,6 +606,7 @@ impl Guide {
                 if self.screen.variant_preferences() == &preferences {
                     return false;
                 }
+                self.home.set_variant_preferences(Arc::clone(&preferences));
                 self.screen.set_variant_preferences(preferences);
                 self.sync_search(clock);
                 PageUpdate::Applied
@@ -618,9 +623,9 @@ impl Guide {
             }
             Message::Redraw => return true,
             Message::Icon(completion) => return self.icons.apply(completion),
-            Message::Home(completion) => {
+            Message::Home(complete) => {
                 let before = self.home.revision();
-                self.home.events_completed(completion);
+                complete(&mut self.home);
                 if self.home.revision() == before {
                     return false;
                 }

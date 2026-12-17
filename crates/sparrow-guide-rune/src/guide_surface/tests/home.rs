@@ -16,7 +16,7 @@ use sparrow_installed_playback::{
 };
 use sparrow_tv_guide::{
     guide_screen::ToolbarFocus,
-    home::{EventCard, HomeFocus, HomeRow, HomeState},
+    home::{ChannelCard, EventCard, HomeCard, HomeFocus, HomeHistory, HomeRow, HomeState, Viewed},
     search::SearchView,
 };
 use std::sync::Mutex;
@@ -30,6 +30,10 @@ const LANDSCAPE: (f32, f32) = (915., 412.);
 const NEXT: HomeRow = HomeRow::NextUp;
 const FIRST: HomeFocus = card(0);
 const SECOND: HomeFocus = card(1);
+const WATCHED: HomeFocus = HomeFocus::Card {
+    row: HomeRow::Watched,
+    index: 0,
+};
 const MORE: HomeFocus = HomeFocus::More {
     row: NEXT,
     index: 0,
@@ -125,9 +129,15 @@ fn awaits_an_answer(s: &Guide) -> bool {
 }
 
 fn wait_for_answers(s: &Guide) {
+    wait_until(|| !awaits_an_answer(s));
+}
+
+/// Waits for what another thread does, which no frame shows.
+#[track_caller]
+fn wait_until(done: impl Fn() -> bool) {
     let started = rune::time::now();
-    while awaits_an_answer(s) {
-        assert!(started.elapsed() < Duration::from_secs(5), "no answer");
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(5), "timed out");
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -139,12 +149,22 @@ struct Home {
 }
 
 fn home(form: FormFactor, size: (f32, f32), channels: &[(String, String)]) -> Home {
+    home_with_guide(form, size, channels, "")
+}
+
+/// [`home`] with an XMLTV guide's Channels and Programmes.
+fn home_with_guide(
+    form: FormFactor,
+    size: (f32, f32),
+    channels: &[(String, String)],
+    xmltv: &str,
+) -> Home {
     let (sent, commands) = mpsc::channel();
     let host = TakesCommands(Mutex::new(Some(sent)));
-    let (catalog, directory) = started(Some(Arc::new(host)), channels, "");
+    let (catalog, directory) = started(Some(Arc::new(host)), channels, xmltv);
     let guide = Guide::for_host(catalog, None, size, HOST, form);
     let mut rt = runtime(guide, size);
-    until(&mut rt, |s| s.home.state() == HomeState::Ready);
+    until(&mut rt, |s| s.home.state() != HomeState::Loading);
     draw(&mut rt);
     Home {
         rt,
@@ -174,7 +194,8 @@ fn back(rt: &mut Runtime<Guide>) -> bool {
 
 impl Home {
     fn card(&self, index: usize) -> &EventCard {
-        self.rt.state.home.card(NEXT, index).unwrap()
+        let card = self.rt.state.home.card(NEXT, index);
+        card.and_then(HomeCard::event).unwrap()
     }
 
     /// The first service's Channel of the card at `index`.
@@ -184,7 +205,43 @@ impl Home {
     }
 
     fn key_of(&self, index: usize) -> String {
-        card_key(&self.rt.state.home, self.card(index))
+        self.key_at(NEXT, index)
+    }
+
+    fn key_at(&self, row: HomeRow, index: usize) -> String {
+        let home = &self.rt.state.home;
+        card_key(home, home.card(row, index).unwrap())
+    }
+
+    /// Watch History names the ordinary Channel `name` in `group`, which
+    /// Watched before finds through the catalog worker.
+    fn watch(&mut self, group: &str, name: &str) {
+        self.watch_all(&[(group, name)]);
+    }
+
+    fn watch_all(&mut self, watched: &[(&str, &str)]) {
+        let viewed = watched.iter().map(|&(group, name)| Viewed {
+            ended_at: Local::now().to_utc(),
+            watched_seconds: 1_800,
+            group: group.to_owned(),
+            name: name.to_owned(),
+            subject: None,
+        });
+        let home = &mut self.rt.state.home;
+        home.set_history(HomeHistory::Ready(viewed.collect()));
+        self.rt.state.dispatch_home_reads();
+        until(&mut self.rt, |s| s.home.card(HomeRow::Watched, 0).is_some());
+        draw(&mut self.rt);
+    }
+
+    /// The first Watched before card.
+    fn watched(&self) -> &ChannelCard {
+        let card = self.rt.state.home.card(HomeRow::Watched, 0);
+        card.and_then(HomeCard::channel).unwrap()
+    }
+
+    fn says(&self, text: &str) -> bool {
+        (self.rt.elements().iter()).any(|e| e.text.as_deref() == Some(text))
     }
 
     fn focus(&self) -> HomeFocus {
@@ -346,8 +403,8 @@ fn the_app_opens_on_home_and_back_returns_there_before_it_leaves() {
     assert!(!back(&mut home.rt), "Back on the rows leaves the app");
 }
 
-/// The diagnostics name what is shown and hold no Event, service or Channel
-/// text.
+/// The diagnostics name what is shown and hold no Event, service, Channel or
+/// Watch History text.
 #[test]
 fn the_diagnostics_report_home_by_name_only() {
     let mut home = home(
@@ -362,16 +419,18 @@ fn the_diagnostics_report_home_by_name_only() {
                 "Marker Play XYZ SE",
                 event("Markerthird FC", "Markerfourth FC", 10),
             ),
+            ("Marker Linear XYZ SE", "Markerlinear One".to_owned()),
         ]),
     );
-    draw(&mut home.rt);
+    home.watch("Marker Linear XYZ SE", "Markerlinear One");
+    home.set_focus(WATCHED);
     let guide = home.rt.state.catalog.guide_diagnostics().0;
-    let number = home.card(0).shown_member().channel().number();
-    assert_eq!(guide.focus_name(), "home:nextUp:0");
+    let number = home.watched().family().number();
+    assert_eq!(guide.focus_name(), "home:watched:0");
     assert_eq!(guide.channel, Some(number));
     let fields = guide.home_fields();
     assert!(fields.starts_with(
-        "screen=home home_state=ready home_rows=0,0,2,0 home_focus=home:nextUp:0 history="
+        "screen=home home_state=ready home_rows=0,1,0,2,0 home_focus=home:watched:0 history="
     ));
     assert!(!fields.to_lowercase().contains("marker"), "{fields}");
 }
@@ -540,6 +599,31 @@ fn a_press_whose_card_changed_under_it_tunes_nothing() {
     home.sent_nothing();
 }
 
+/// The same holds for the Channels watched before, where the cards close up.
+#[test]
+fn a_press_whose_channel_card_changed_under_it_tunes_nothing() {
+    let linear = [(LINEAR, "Orbit One"), ("Tide XYZ SE", "Tide Two")];
+    let listed = linear.map(|(group, name)| (group, name.to_owned()));
+    let mut home = home(FormFactor::Desktop, DESKTOP, &channels(&listed));
+    home.watch_all(&linear);
+    let shown = |home: &Home| {
+        let channel = home.watched().family().variants()[0].channel();
+        (channel.group().to_owned(), channel.id().clone())
+    };
+    let (group, held) = shown(&home);
+    let (x, y) = home.rt.find(&home.key_at(HomeRow::Watched, 0)).unwrap();
+    home.rt.pointer_down(x, y);
+    home.hide(&group);
+    let (_, moved_in) = shown(&home);
+    assert_ne!(moved_in, held, "another Channel under the press");
+    home.rt.pointer_up(x, y);
+    home.sent_nothing();
+
+    home.rt.pointer_down(x, y);
+    home.rt.pointer_up(x, y);
+    assert_eq!(home.tuned(), moved_in);
+}
+
 /// The same holds in the Carrier sheet, where the services close up.
 #[test]
 fn a_press_whose_carrier_changed_under_it_tunes_nothing() {
@@ -572,8 +656,15 @@ fn a_press_whose_carrier_changed_under_it_tunes_nothing() {
 /// what it covers. Playback keys and Search still work over it.
 #[test]
 fn keys_on_watch_leave_the_screen_and_the_dock_under_it_alone() {
-    for shown in [Shown::Home, Shown::Guide] {
-        let mut home = home(FormFactor::Handheld, PORTRAIT, &three_rows());
+    for (shown, card) in [
+        (Shown::Home, None),
+        (Shown::Home, Some(WATCHED)),
+        (Shown::Guide, None),
+    ] {
+        let mut listed = three_rows();
+        listed.push((LINEAR.to_owned(), "Orbit One".to_owned()));
+        let mut home = home(FormFactor::Handheld, PORTRAIT, &listed);
+        home.watch(LINEAR, "Orbit One");
         let clock = home.rt.clock();
         home.rt.state.show(shown, clock);
         home.dock();
@@ -583,6 +674,9 @@ fn keys_on_watch_leave_the_screen_and_the_dock_under_it_alone() {
         draw(&mut home.rt);
         assert!(home.watching(), "a tap on the dock");
         assert!(!home.rt.state.playback.dock_focus);
+        if let Some(card) = card {
+            home.set_focus(card);
+        }
 
         let focus = |home: &Home| (home.focus(), home.rt.state.screen.focus());
         let before = focus(&home);
@@ -604,7 +698,7 @@ fn keys_on_watch_leave_the_screen_and_the_dock_under_it_alone() {
             Key::Enter,
         ] {
             home.keys([k.clone()]);
-            assert_eq!(focus(&home), before, "{shown:?}, {k:?}");
+            assert_eq!(focus(&home), before, "{shown:?}, {card:?}, {k:?}");
             assert!(home.watching());
             assert!(!home.rt.state.playback.dock_focus);
         }
@@ -1091,4 +1185,160 @@ fn home_without_events_offers_the_guide() {
     );
     key(&mut rt, Key::Enter);
     assert_eq!(rt.state.shown, Shown::Guide);
+}
+
+const LINEAR: &str = "XYZ SE";
+
+/// Two Events, and an ordinary Channel in two Quality Variants.
+fn with_watched_channel() -> Vec<(String, String)> {
+    let mut channels = events();
+    for name in ["Orbit One HD", "Orbit One 4K"] {
+        channels.push((LINEAR.to_owned(), name.to_owned()));
+    }
+    channels
+}
+
+/// Different Programmes on the ordinary Channel's two Quality Variants: the HD
+/// one ten minutes in, the 4K one fifty.
+fn variant_guide() -> String {
+    let now = Local::now().to_utc();
+    let programme = |channel, starts: i64, title| {
+        let stamp = |minutes| {
+            let at = now + TimeDelta::minutes(minutes);
+            at.format("%Y%m%d%H%M%S +0000").to_string()
+        };
+        format!(
+            r#"<channel id="{channel}"><display-name>{channel}</display-name></channel>
+               <programme start="{}" stop="{}" channel="{channel}"><title>{title}</title><desc>About {title}</desc></programme>"#,
+            stamp(starts),
+            stamp(starts + 60),
+        )
+    };
+    programme("c4", -10, "Harbour Desk") + &programme("c5", -50, "Summit Live")
+}
+
+fn with_guide(form: FormFactor, size: (f32, f32)) -> Home {
+    let mut home = home_with_guide(form, size, &with_watched_channel(), &variant_guide());
+    home.watch(LINEAR, "Orbit One");
+    home
+}
+
+#[test]
+fn a_click_on_a_watched_channel_tunes_the_variant_the_guide_would() {
+    let mut home = home(FormFactor::Desktop, DESKTOP, &with_watched_channel());
+    home.watch(LINEAR, "Orbit One");
+    let variants = home.watched().family().variants();
+    let uhd = variants
+        .iter()
+        .find(|row| row.channel().name().ends_with("4K"))
+        .unwrap()
+        .channel()
+        .id()
+        .clone();
+    let key = home.key_at(HomeRow::Watched, 0);
+    click(&mut home.rt, &key);
+    assert_eq!(home.tuned(), uhd, "the highest quality");
+    assert_eq!(home.focus(), WATCHED);
+}
+
+/// The card shows what is on the Quality Variant it would tune, so a choice
+/// made on the Guide changes it.
+#[test]
+fn a_quality_variant_choice_changes_what_the_channel_card_shows() {
+    let mut home = with_guide(FormFactor::Desktop, DESKTOP);
+    let key = home.key_at(HomeRow::Watched, 0);
+    let elapsed = |home: &Home| {
+        let share = home.rt.presented(&format!("{key}-progress")).unwrap().0[2];
+        share / home.rt.presented(&key).unwrap().0[2]
+    };
+    assert!(home.says("Summit Live"));
+    assert!(elapsed(&home) > 0.8, "{}", elapsed(&home));
+    let saved = home.rt.state.catalog.prefer_variant(
+        LINEAR.to_owned(),
+        sparrow_tv_guide::normalize_preference_title("Orbit One"),
+        sparrow_core::ChannelQuality::Hd,
+    );
+    assert_eq!(saved.unwrap().blocking_recv(), Ok(true));
+    until(&mut home.rt, |s| {
+        let preferences = s.home.variant_preferences();
+        preferences.quality(LINEAR, "Orbit One").is_some()
+    });
+    draw(&mut home.rt);
+    assert!(home.says("Harbour Desk") && !home.says("Summit Live"));
+    assert!(elapsed(&home) < 0.2, "{}", elapsed(&home));
+}
+
+/// The band previews a focused Channel card as the Guide does, with the
+/// description of that Programme and never one read for the other screen's.
+#[test]
+fn the_band_previews_the_shown_screens_channel() {
+    let mut home = with_guide(FormFactor::Television, TV);
+    home.set_focus(WATCHED);
+    let described = |home: &mut Home, title: &str| {
+        home.rt.frame(0.4);
+        until(&mut home.rt, |s| s.band.description.is_some());
+        draw(&mut home.rt);
+        assert!(home.says(&format!("About {title}")), "{title}");
+    };
+    described(&mut home, "Summit Live");
+    home.set_focus(FIRST);
+    assert!(
+        !home.says("About Summit Live"),
+        "an Event has its own preview"
+    );
+    home.rt.frame(0.4);
+    assert!(
+        !awaits_an_answer(&home.rt.state),
+        "nothing is read for the hidden Guide's row"
+    );
+
+    home.set_focus(WATCHED);
+    described(&mut home, "Summit Live");
+    let clock = home.rt.clock();
+    home.rt.state.show(Shown::Guide, clock);
+    draw(&mut home.rt);
+    assert!(
+        !home.says("About Summit Live"),
+        "the Guide is on the first Channel"
+    );
+}
+
+/// The fill of a Channel card glides into the new minute, as the Guide's do.
+/// Home without one has no fill to wait for.
+#[test]
+fn home_takes_the_new_minute_in_its_channel_cards() {
+    let listed = with_watched_channel();
+    let mut home = home_with_guide(FormFactor::Television, TV, &listed, &variant_guide());
+    for watched in [false, true] {
+        if watched {
+            home.watch(LINEAR, "Orbit One");
+        }
+        let minute = home.rt.state.now;
+        while home.rt.state.now == minute {
+            let wake = home.rt.next_wake().unwrap();
+            home.rt.frame(wake.as_secs_f64() + 0.001);
+        }
+        assert_eq!(home.rt.state.minute_turn.is_some(), watched);
+        assert!(home.rt.state.rollover.is_none());
+        draw(&mut home.rt);
+    }
+}
+
+/// A card kept from the previous catalog generation, until the new one is
+/// read, tunes nothing.
+#[test]
+fn a_channel_card_of_an_older_generation_is_unavailable() {
+    let mut home = home(FormFactor::Television, TV, &with_watched_channel());
+    home.watch(LINEAR, "Orbit One");
+    home.set_focus(WATCHED);
+    let (newer, _directory) = started(None, &with_watched_channel(), "");
+    // The catalog publishes what it loaded a moment after it says so.
+    wait_until(|| newer.status().is_some_and(|s| s.generation().is_some()));
+    let status = newer.status().unwrap();
+    home.rt.state.home.catalog_status(&status);
+    home.rt.state.home.take_reads();
+    home.rt.update(|s, tx| s.activate_home(WATCHED, tx));
+    draw(&mut home.rt);
+    assert!(home.says("This action is unavailable."));
+    home.sent_nothing();
 }

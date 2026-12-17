@@ -101,7 +101,7 @@ fn load(catalog: &Catalog, channels: &[(String, String)], programmes: &str) {
     assert!(ready.blocking_recv().unwrap());
 }
 
-/// The app on the Guide.
+/// The app on the Guide, its focused Programme's description read.
 fn open() -> (Runtime<Guide>, tempfile::TempDir) {
     let (mut guide, directory) = seeded(None);
     guide.show(Shown::Guide, 0.);
