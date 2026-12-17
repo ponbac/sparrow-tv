@@ -12,6 +12,12 @@ use super::{
     received::{MAX_SAFE_INTEGER, hub_instant},
 };
 
+mod merge;
+mod sync;
+
+pub use merge::{HubAcknowledged, HubCounts, HubMerge, ReplyMismatch};
+pub use sync::{HubFollow, HubFollowKind};
+
 /// Normalizes a side, title or Service Label for comparison: the Hub's
 /// `normalizeText`, so a Follow made here has the identity the Hub computes
 /// from the value it is sent.
@@ -232,7 +238,7 @@ impl Debug for FollowTarget {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum Kind {
     Team,
     Phrase,
@@ -240,7 +246,15 @@ enum Kind {
     Channel,
 }
 
-#[derive(Clone, Eq, Hash, PartialEq)]
+impl Kind {
+    /// Whether this build sends Follows of this kind to a Hub and takes
+    /// them from one: teams and titles.
+    const fn sent(self) -> bool {
+        matches!(self, Self::Team | Self::Phrase)
+    }
+}
+
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct Identity {
     kind: Kind,
     group: String,
@@ -403,7 +417,9 @@ pub struct Follows {
 
 impl Follows {
     /// The most records kept, whatever their kind or state: as many as one
-    /// request to the Hub takes.
+    /// request to the Hub takes. A new Follow at the bound takes the place
+    /// of the oldest removal a Hub already holds, never of one no Hub has
+    /// been told.
     pub const MAX: usize = 500;
 
     /// `None` past [`Self::MAX`] or with two records of one identity.
@@ -453,8 +469,11 @@ impl Follows {
     /// never "toggle", so a command delivered twice changes nothing the
     /// second time.
     ///
-    /// - Following what has no record adds it, never offered to a Hub;
-    ///   past [`Self::MAX`] that is [`FollowEditError::Full`].
+    /// - Following what has no record adds it, never offered to a Hub. At
+    ///   [`Self::MAX`] it takes the place of the team or title tombstone a
+    ///   Hub holds with the oldest stamp, then the first by identity; with
+    ///   none that is [`FollowEditError::Full`]. A pending tombstone is a
+    ///   removal no Hub has been told, and is never given up.
     /// - Unfollowing what no Hub was offered deletes it: nothing has to be
     ///   told.
     /// - Any other edit moves the record to its next revision, stamped
@@ -477,10 +496,14 @@ impl Follows {
             if want == FollowState::Removed {
                 return Ok(false);
             }
-            if self.records.len() >= Self::MAX {
-                return Err(FollowEditError::Full);
-            }
             let stamp = FollowStamp::at(now).ok_or(FollowEditError::CannotAdvance)?;
+            if self.records.len() >= Self::MAX {
+                let oldest = (self.records.iter().enumerate())
+                    .filter(|(_, record)| record.gives_way())
+                    .min_by(|(_, a), (_, b)| a.gives_way_before(b))
+                    .ok_or(FollowEditError::Full)?;
+                self.records.remove(oldest.0);
+            }
             self.records
                 .push(Follow::never_offered(target.clone(), stamp));
             return Ok(true);
@@ -523,4 +546,8 @@ impl Debug for Follows {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the merge's own tests run it on Follows directly, without a store"
+)]
 mod tests;
