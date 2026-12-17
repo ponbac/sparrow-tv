@@ -109,6 +109,49 @@ fn a_press_does_nothing_once_something_came_between() {
     assert_eq!(home.tuned(), home.channel(0), "the next press tunes");
 }
 
+/// OK with a modifier other than Shift is no press, also when the modifier came
+/// after OK went down. Shift makes no difference, as for the other keys.
+#[test]
+fn ok_does_nothing_on_an_event_card_while_a_modifier_is_held() {
+    let mut home = home(FormFactor::Television, TV, &matches());
+    let with = |mods| {
+        let mut ok = OK();
+        ok.mods = mods;
+        ok
+    };
+    let none = Mods::NONE;
+    for mods in [
+        Mods { ctrl: true, ..none },
+        Mods { alt: true, ..none },
+        Mods { logo: true, ..none },
+        Mods { cmd: true, ..none },
+    ] {
+        let ends: [fn(&mut Runtime<Guide>, KeyEvent); 2] =
+            [|rt, ok| _ = rt.key_up(ok), |rt, ok| rt.repeat_key(ok)];
+        for end in ends {
+            home.set_focus(FIRST);
+            home.ok_down();
+            end(&mut home.rt, with(mods));
+            draw(&mut home.rt);
+            // The modifier comes up first, and then OK.
+            home.ok_up();
+            home.sent_nothing();
+            assert_eq!(home.sheet_focus(), None, "{mods:?}");
+        }
+        home.rt.key(with(mods));
+        home.ok_up();
+        home.sent_nothing();
+    }
+    let shifted = with(Mods {
+        shift: true,
+        ..none
+    });
+    home.rt.key(shifted.clone());
+    home.rt.key_up(shifted);
+    draw(&mut home.rt);
+    assert_eq!(home.tuned(), home.channel(0));
+}
+
 /// Closing a sheet with OK leaves the key down on the card behind it.
 #[test]
 fn a_hold_that_began_elsewhere_does_nothing_on_a_card() {

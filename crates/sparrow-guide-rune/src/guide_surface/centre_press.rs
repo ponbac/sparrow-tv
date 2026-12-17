@@ -8,7 +8,7 @@ use rune::{Key, KeyEvent, Tx};
 use sparrow_core::{CatalogGeneration, EventKey};
 use sparrow_tv_guide::home::HomeFocus;
 
-use super::Guide;
+use super::{Guide, input::chorded};
 
 /// The card OK went down on and has not come up from. The press acts only if
 /// this is still what is focused.
@@ -31,7 +31,8 @@ impl Guide {
         })
     }
 
-    /// Hears every key come up. OK's release does what its press put off.
+    /// Hears every key come up. OK's release does what its press put off, unless
+    /// a modifier is held by then: the press would not have counted with one.
     ///
     /// Rune's Android host does not tell a release that Android canceled, as it
     /// does when a system window takes the keys without pausing the app. OK
@@ -43,7 +44,7 @@ impl Guide {
         let Some(pressed) = self.centre_press.take() else {
             return false;
         };
-        if self.centre_card() == Some(pressed) {
+        if !chorded(event) && self.centre_card() == Some(pressed) {
             self.key(event, tx);
         }
         true

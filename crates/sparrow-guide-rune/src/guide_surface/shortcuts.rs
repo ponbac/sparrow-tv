@@ -1,4 +1,4 @@
-use super::{Guide, source_flow::EditEnd};
+use super::{Guide, input::chorded, source_flow::EditEnd};
 use rune::{Key, KeyEvent, MediaKey, Tx};
 use sparrow_core::ChannelDirection;
 use sparrow_guide_session::Shown;
@@ -29,7 +29,7 @@ impl Guide {
             if event.key == Key::Enter && tx.key_repeat() {
                 // The first repeat spends the press that waited, so the rest of
                 // the hold and its release press nothing in the sheet it opens.
-                if pressed.is_some() && pressed == self.centre_card() {
+                if pressed.is_some() && !chorded(event) && pressed == self.centre_card() {
                     self.open_follow_sheet(tx);
                 }
                 return true;
@@ -49,7 +49,7 @@ impl Guide {
                 event.key,
                 Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter
             ) {
-                if !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
+                if !chorded(event) {
                     if event.key == Key::Enter {
                         self.centre_press = self.centre_card();
                     }
