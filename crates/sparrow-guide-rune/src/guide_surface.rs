@@ -58,6 +58,8 @@ pub struct Guide {
     /// Fraction of a half-hour accumulated from horizontal mouse wheel notches.
     pub(crate) hour_focus: Option<usize>,
     wheel_pan: f32,
+    /// Where the Channel Group lane is held while a drag scrolls it.
+    pub(crate) lane_grab: Option<guide_view::lane::Grab>,
 
     pub(crate) hover: Option<NowFocus>,
     pub(crate) icons: ChannelIcons,
@@ -192,6 +194,7 @@ impl Guide {
             now,
             hour_focus: None,
             wheel_pan: 0.,
+            lane_grab: None,
 
             hover: None,
             icons: ChannelIcons::new(form),
