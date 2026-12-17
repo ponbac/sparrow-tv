@@ -17,7 +17,7 @@ pub mod playing_marker;
 mod pocket;
 pub(crate) mod search_panel;
 mod setup;
-mod sources;
+pub(crate) mod sources;
 mod sources_mark;
 mod text_field;
 pub(crate) mod timeline;

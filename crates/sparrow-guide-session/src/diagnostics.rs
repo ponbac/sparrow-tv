@@ -50,7 +50,7 @@ pub struct GuideDiagnostics {
 }
 
 /// How the connection to the Hub stands, for diagnostics. Never its address or
-/// token, an Event or which Sport.
+/// token, this device's id there, an Event or which Sport.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HubDiagnostics {
     /// [`sparrow_hub_client::HubStatus::name`].
@@ -59,32 +59,56 @@ pub struct HubDiagnostics {
     pub contact_age_seconds: Option<u64>,
     /// Home's cards drawn with a Sport label.
     pub sports: u16,
+    /// Whether this device shares its Watch History with the Hub.
+    pub sharing: bool,
+    /// Whole seconds since an upload last succeeded in this run.
+    pub sent_age_seconds: Option<u64>,
 }
 
 impl HubDiagnostics {
     pub(crate) fn of(state: &HubState, sports: u16) -> Self {
+        let sharing = state.sharing();
         Self {
             state: state.status().name(),
             contact_age_seconds: state.contact_age().map(|age| age.as_secs()),
             sports,
+            sharing: sharing.is_some(),
+            sent_age_seconds: sharing
+                .and_then(|sharing| sharing.sent_age())
+                .map(|age| age.as_secs()),
         }
-    }
-
-    /// The contact age as Copy diagnostics and the Activity dump write it.
-    pub(crate) fn age(self) -> String {
-        self.contact_age_seconds
-            .map_or_else(|| "none".to_owned(), |age| age.to_string())
     }
 
     /// The Hub fields of the Shield Activity dump.
     pub fn hub_fields(self) -> String {
         format!(
-            "hub={} hub_age={} hub_sports={}",
+            "hub={} hub_age={} hub_sports={} hub_sharing={} hub_sent_age={}",
             self.state,
-            self.age(),
-            self.sports
+            age(self.contact_age_seconds),
+            self.sports,
+            on_off(self.sharing),
+            age(self.sent_age_seconds),
         )
     }
+
+    /// The Hub's lines of Copy diagnostics.
+    pub(crate) fn copied_lines(self) -> [String; 5] {
+        [
+            format!("hub.state={}", self.state),
+            format!("hub.contact-age-seconds={}", age(self.contact_age_seconds)),
+            format!("hub.sports={}", self.sports),
+            format!("hub.sharing={}", on_off(self.sharing)),
+            format!("hub.sent-age-seconds={}", age(self.sent_age_seconds)),
+        ]
+    }
+}
+
+fn age(seconds: Option<u64>) -> String {
+    seconds.map_or_else(|| "none".to_owned(), |age| age.to_string())
+}
+
+const fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 #[derive(Clone, Copy)]

@@ -157,7 +157,12 @@ fn key(rt: &mut Runtime<Guide>, key: Key) {
 /// Deliver what the catalog sends until `done`.
 fn until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
     while !done(&rt.state) {
-        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Only bounds a hang: the first request of a run waits 5 s by itself.
+        let msg = rt
+            .state
+            .inbox
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
         rt.state.sender.send(msg);
         rt.frame(0.);
     }
@@ -165,6 +170,7 @@ fn until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
 
 mod home;
 mod hub;
+mod share;
 mod sport;
 mod watch_history;
 

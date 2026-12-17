@@ -5,6 +5,8 @@ use std::{
     time::Duration,
 };
 
+use chrono::{DateTime, Datelike, SecondsFormat, Timelike, Utc};
+use serde::{Serialize, Serializer};
 use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
@@ -111,6 +113,57 @@ impl SportsFailure {
 /// of each Event it settled, or why it settled none.
 pub type SportsOutcome = Result<Vec<(EventText, SportAnswer)>, SportsFailure>;
 
+/// How long a request to a Hub waits after one that settled nothing: twice
+/// the last wait, within `shortest` and `longest`. A wait the Hub stated is
+/// believed within the same bounds, and never shortens the doubling, so a
+/// Hub that keeps asking for a short wait is still asked less and less.
+#[derive(Clone, Copy, Debug)]
+pub struct HubBackoff {
+    pub shortest: Duration,
+    pub longest: Duration,
+}
+
+impl HubBackoff {
+    /// Twice `last`, within the bounds.
+    pub fn doubled(self, last: Duration) -> Duration {
+        last.saturating_mul(2).clamp(self.shortest, self.longest)
+    }
+
+    /// The wait after a request that failed, the last wait having been
+    /// `last`, when the Hub `stated` one or not.
+    pub fn failed(self, last: Duration, stated: Option<Duration>) -> Duration {
+        let doubled = self.doubled(last);
+        stated.map_or(doubled, |stated| {
+            stated.clamp(self.shortest, self.longest).max(doubled)
+        })
+    }
+}
+
+/// Text that passed the outbound screen ([`outbound`]): the only text a
+/// body bound for a Hub holds. Only the screen makes one, so a plain
+/// `String` cannot take its place. `Debug` shows its length, never its
+/// text.
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub struct Screened(String);
+
+impl Screened {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Serialize for Screened {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl Debug for Screened {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Screened({} bytes)", self.0.len())
+    }
+}
+
 /// The text of one Event as Sparrow asks its Hub about it: the Event's
 /// title, its two sides when it has them, and the Service Label and
 /// Channel Group of the Carrier it is asked for. It is made only through
@@ -119,10 +172,10 @@ pub type SportsOutcome = Result<Vec<(EventText, SportAnswer)>, SportsFailure>;
 /// text.
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct EventText {
-    title: String,
-    sides: Option<(String, String)>,
-    label: Option<String>,
-    group: String,
+    title: Screened,
+    sides: Option<(Screened, Screened)>,
+    label: Option<Screened>,
+    group: Screened,
 }
 
 /// The Hub's limits for an Event's fields, in UTF-8 bytes.
@@ -141,18 +194,7 @@ impl EventText {
         label: Option<&str>,
         group: &str,
     ) -> Option<Self> {
-        let title = outbound(title, TITLE_BYTES).filter(|title| !title.is_empty())?;
-        let sides = match sides {
-            Some((home, away)) => Some((
-                outbound(home, SIDE_BYTES).filter(|side| !side.is_empty())?,
-                outbound(away, SIDE_BYTES).filter(|side| !side.is_empty())?,
-            )),
-            None => None,
-        };
-        let label = match label {
-            Some(label) => Some(outbound(label, LABEL_BYTES)?).filter(|label| !label.is_empty()),
-            None => None,
-        };
+        let (title, sides, label) = screen_subject(title, sides, label)?;
         let group = outbound(group, GROUP_BYTES)?;
         Some(Self {
             title,
@@ -162,22 +204,20 @@ impl EventText {
         })
     }
 
-    pub fn title(&self) -> &str {
+    pub const fn title(&self) -> &Screened {
         &self.title
     }
 
-    pub fn sides(&self) -> Option<(&str, &str)> {
-        self.sides
-            .as_ref()
-            .map(|(home, away)| (home.as_str(), away.as_str()))
+    pub fn sides(&self) -> Option<(&Screened, &Screened)> {
+        self.sides.as_ref().map(|(home, away)| (home, away))
     }
 
-    pub fn label(&self) -> Option<&str> {
-        self.label.as_deref()
+    pub const fn label(&self) -> Option<&Screened> {
+        self.label.as_ref()
     }
 
     /// The Channel Group, empty for a Channel without one.
-    pub fn group(&self) -> &str {
+    pub const fn group(&self) -> &Screened {
         &self.group
     }
 }
@@ -190,6 +230,177 @@ impl Debug for EventText {
             .field("label", &self.label.is_some())
             .finish_non_exhaustive()
     }
+}
+
+/// One Watch History record as Sparrow shares it with its Hub, in the
+/// Hub's wire form but for the device's id, which the sender adds. Every
+/// text in it passed the outbound screen, its instants are in the one form
+/// the Hub reads (`2026-12-06T18:00:00.000Z`), and its confirmed playing
+/// fits in its span, so the Hub has no reason to refuse it. `subject.sport`
+/// is never sent: a Sport is the Hub's guess, not the device's record.
+/// `Debug` shows its shape, never its id or text.
+#[derive(Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedViewing {
+    id: String,
+    started_at: UtcStamp,
+    ended_at: UtcStamp,
+    watched_seconds: u32,
+    channel_name: Screened,
+    group: Screened,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subject: Option<SharedSubject>,
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedSubject {
+    title: Screened,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home: Option<Screened>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    away: Option<Screened>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<Screened>,
+    starts_at: UtcStamp,
+}
+
+/// A viewing's fields as Watch History holds them, before the screen.
+#[derive(Clone, Copy)]
+pub struct ViewingFields<'a> {
+    /// The record's id: a lowercase UUID.
+    pub id: &'a str,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub watched_seconds: u32,
+    pub channel_name: &'a str,
+    pub group: &'a str,
+    pub subject: Option<SubjectText<'a>>,
+}
+
+/// The Event text of a viewing on an Event Channel, as Watch History takes
+/// it and holds it, before the outbound screen.
+#[derive(Clone, Copy)]
+pub struct SubjectText<'a> {
+    pub title: &'a str,
+    pub sides: Option<(&'a str, &'a str)>,
+    pub label: Option<&'a str>,
+    pub starts_at: DateTime<Utc>,
+}
+
+/// The Hub's limit for a viewing's Channel name, in UTF-8 bytes. Its other
+/// text has an Event's limits.
+const CHANNEL_NAME_BYTES: usize = 300;
+
+impl SharedViewing {
+    /// The viewing as it may be sent, or `None` when the device itself
+    /// refuses to send it: the screen refuses any of its texts, the Channel
+    /// name or the Event's title or a side is left empty, the id is not a
+    /// lowercase UUID, an instant has no four-digit year or is a leap
+    /// second, it ends before it starts, or more was watched than its span
+    /// holds. The span is judged on the milliseconds written, as the Hub
+    /// reads them. A refused viewing is never sent, in part or in whole. A
+    /// Service Label left empty is left out, and a Channel Group may be
+    /// empty.
+    pub fn screen(fields: ViewingFields<'_>) -> Option<Self> {
+        let span = fields.ended_at.timestamp_millis() - fields.started_at.timestamp_millis();
+        if !lowercase_uuid(fields.id)
+            || span < 0
+            || span < i64::from(fields.watched_seconds) * 1_000
+        {
+            return None;
+        }
+        let subject = match fields.subject {
+            Some(subject) => {
+                let (title, sides, label) =
+                    screen_subject(subject.title, subject.sides, subject.label)?;
+                let (home, away) = sides.unzip();
+                Some(SharedSubject {
+                    title,
+                    home,
+                    away,
+                    label,
+                    starts_at: UtcStamp::new(subject.starts_at)?,
+                })
+            }
+            None => None,
+        };
+        Some(Self {
+            id: fields.id.to_owned(),
+            started_at: UtcStamp::new(fields.started_at)?,
+            ended_at: UtcStamp::new(fields.ended_at)?,
+            watched_seconds: fields.watched_seconds,
+            channel_name: outbound(fields.channel_name, CHANNEL_NAME_BYTES)
+                .filter(|name| !name.as_str().is_empty())?,
+            group: outbound(fields.group, GROUP_BYTES)?,
+            subject,
+        })
+    }
+
+    /// The record's id, which the Hub names in its answer.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl Debug for SharedViewing {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SharedViewing")
+            .field("watched_seconds", &self.watched_seconds)
+            .field("subject", &self.subject.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// `8-4-4-4-12` lowercase hex digits, as the Hub stores an id.
+fn lowercase_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+/// An instant as the Hub reads one: RFC 3339 in UTC with milliseconds and a
+/// four-digit year, and never a leap second (`:60`), which the Hub refuses.
+#[derive(Clone, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+struct UtcStamp(String);
+
+impl UtcStamp {
+    fn new(instant: DateTime<Utc>) -> Option<Self> {
+        ((0..=9_999).contains(&instant.year()) && instant.nanosecond() < 1_000_000_000)
+            .then(|| Self(instant.to_rfc3339_opts(SecondsFormat::Millis, true)))
+    }
+}
+
+/// A subject's title, its sides and its label, screened.
+type ScreenedSubject = (Screened, Option<(Screened, Screened)>, Option<Screened>);
+
+/// The one screen of a subject, for an Event's text and a shared viewing
+/// alike: `None` when any field is refused, the title is left empty, or a
+/// side is. A label left empty is left out.
+fn screen_subject(
+    title: &str,
+    sides: Option<(&str, &str)>,
+    label: Option<&str>,
+) -> Option<ScreenedSubject> {
+    let filled = |text, max_bytes| {
+        outbound(text, max_bytes).filter(|screened: &Screened| !screened.as_str().is_empty())
+    };
+    let title = filled(title, TITLE_BYTES)?;
+    let sides = match sides {
+        Some((home, away)) => Some((filled(home, SIDE_BYTES)?, filled(away, SIDE_BYTES)?)),
+        None => None,
+    };
+    let label = match label {
+        Some(label) => {
+            Some(outbound(label, LABEL_BYTES)?).filter(|label| !label.as_str().is_empty())
+        }
+        None => None,
+    };
+    Some((title, sides, label))
 }
 
 /// The outbound screen, which every text sent to a Hub passes through.
@@ -244,7 +455,7 @@ impl Debug for EventText {
 /// missing label; a location sent would reach the Hub's model. Each scan of
 /// the words is linear in the text's length, and the raw bound caps what
 /// normalizing costs.
-fn outbound(text: &str, max_bytes: usize) -> Option<String> {
+fn outbound(text: &str, max_bytes: usize) -> Option<Screened> {
     if text.len() > RAW_BYTES {
         return None;
     }
@@ -273,7 +484,7 @@ fn outbound(text: &str, max_bytes: usize) -> Option<String> {
         end -= 1;
     }
     let cut = trimmed[..end].trim_end_matches(trimmed_by_hub);
-    (!locates(cut)).then(|| cut.to_owned())
+    (!locates(cut)).then(|| Screened(cut.to_owned()))
 }
 
 /// The longest field the screen reads, in UTF-8 bytes: far beyond any
@@ -509,7 +720,279 @@ impl Token {
 
 #[cfg(test)]
 mod tests {
-    use super::{EventText, Sport, outbound};
+    use std::time::Duration;
+
+    use chrono::{DateTime, TimeDelta, Utc};
+    use serde_json::json;
+
+    use super::{
+        EventText, HubBackoff, Screened, SharedViewing, Sport, SubjectText, ViewingFields, outbound,
+    };
+
+    const ID: &str = "0b9d2c4e-6f1a-4c3b-9a8d-2e7f5b1c3d4a";
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text).unwrap().to_utc()
+    }
+
+    /// A viewing of a match with every field, as Watch History holds it.
+    fn fields() -> ViewingFields<'static> {
+        ViewingFields {
+            id: ID,
+            started_at: at("2026-12-06T18:00:00.250Z"),
+            ended_at: at("2026-12-06T19:30:00Z"),
+            watched_seconds: 5_399,
+            channel_name: "Orbit Play 1",
+            group: "XYZ SE",
+            subject: Some(SubjectText {
+                title: "Alpha FC - Beta FC",
+                sides: Some(("Alpha FC", "Beta FC")),
+                label: Some("Coral Sound"),
+                starts_at: at("2026-12-06T18:00:00Z"),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_shared_viewing_is_the_hubs_wire_form() {
+        let shared = SharedViewing::screen(fields()).unwrap();
+        assert_eq!(shared.id(), ID);
+        assert_eq!(
+            serde_json::to_value(&shared).unwrap(),
+            json!({
+                "id": ID,
+                "startedAt": "2026-12-06T18:00:00.250Z",
+                "endedAt": "2026-12-06T19:30:00.000Z",
+                "watchedSeconds": 5_399,
+                "channelName": "Orbit Play 1",
+                "group": "XYZ SE",
+                "subject": {
+                    "title": "Alpha FC - Beta FC",
+                    "home": "Alpha FC",
+                    "away": "Beta FC",
+                    "label": "Coral Sound",
+                    "startsAt": "2026-12-06T18:00:00.000Z",
+                },
+            })
+        );
+
+        // What may be left out is; text is sent as the screen makes it.
+        let bare = SharedViewing::screen(ViewingFields {
+            channel_name: "ＯＲＢＩＴ\u{200b} Play",
+            group: "",
+            subject: Some(SubjectText {
+                sides: None,
+                label: Some(" "),
+                ..fields().subject.unwrap()
+            }),
+            ..fields()
+        })
+        .unwrap();
+        let wire = serde_json::to_value(&bare).unwrap();
+        assert_eq!(wire["channelName"], "ORBIT Play");
+        assert_eq!(wire["group"], "");
+        assert_eq!(
+            wire["subject"],
+            json!({"title": "Alpha FC - Beta FC", "startsAt": "2026-12-06T18:00:00.000Z"})
+        );
+        let none = SharedViewing::screen(ViewingFields {
+            subject: None,
+            ..fields()
+        })
+        .unwrap();
+        assert!(
+            serde_json::to_value(&none)
+                .unwrap()
+                .get("subject")
+                .is_none()
+        );
+    }
+
+    /// One refused text refuses the whole viewing: none of it is sent.
+    #[test]
+    fn a_viewing_with_any_text_the_screen_refuses_is_not_shared() {
+        let subject = fields().subject.unwrap();
+        for located in ["orbit.invalid/live", "10.0.0.1", "viewer@orbit.invalid"] {
+            let refused = [
+                ViewingFields {
+                    channel_name: located,
+                    ..fields()
+                },
+                ViewingFields {
+                    group: located,
+                    ..fields()
+                },
+                ViewingFields {
+                    subject: Some(SubjectText {
+                        title: located,
+                        ..subject
+                    }),
+                    ..fields()
+                },
+                ViewingFields {
+                    subject: Some(SubjectText {
+                        sides: Some((located, "Beta FC")),
+                        ..subject
+                    }),
+                    ..fields()
+                },
+                ViewingFields {
+                    subject: Some(SubjectText {
+                        sides: Some(("Alpha FC", located)),
+                        ..subject
+                    }),
+                    ..fields()
+                },
+                ViewingFields {
+                    subject: Some(SubjectText {
+                        label: Some(located),
+                        ..subject
+                    }),
+                    ..fields()
+                },
+            ];
+            for (field, viewing) in refused.into_iter().enumerate() {
+                assert!(
+                    SharedViewing::screen(viewing).is_none(),
+                    "{field}: {located}"
+                );
+            }
+        }
+        // The Hub takes no empty name, title or side.
+        for empty in [
+            ViewingFields {
+                channel_name: " ",
+                ..fields()
+            },
+            ViewingFields {
+                subject: Some(SubjectText {
+                    title: "\u{feff}",
+                    ..subject
+                }),
+                ..fields()
+            },
+            ViewingFields {
+                subject: Some(SubjectText {
+                    sides: Some(("Alpha FC", "")),
+                    ..subject
+                }),
+                ..fields()
+            },
+        ] {
+            assert!(SharedViewing::screen(empty).is_none());
+        }
+    }
+
+    /// What the Hub would refuse, with a 400 for the whole batch, is never
+    /// sent.
+    #[test]
+    fn a_viewing_the_hub_would_refuse_is_not_shared() {
+        let start = fields().started_at;
+        let span = TimeDelta::seconds(100);
+        let fits = |watched: u32| ViewingFields {
+            ended_at: start + span,
+            watched_seconds: watched,
+            ..fields()
+        };
+        assert!(SharedViewing::screen(fits(100)).is_some());
+        assert!(SharedViewing::screen(fits(101)).is_none());
+        for ended_at in [
+            start - TimeDelta::milliseconds(1),
+            // Less than a millisecond early: the span written is -1 ms.
+            start - TimeDelta::microseconds(1),
+        ] {
+            assert!(
+                SharedViewing::screen(ViewingFields {
+                    ended_at,
+                    watched_seconds: 0,
+                    ..fields()
+                })
+                .is_none()
+            );
+        }
+        // A leap second, which would be written as `:60.000Z`.
+        let day = chrono::NaiveDate::from_ymd_opt(2016, 12, 31).unwrap();
+        let before = day.and_hms_opt(23, 59, 50).unwrap().and_utc();
+        let leap = day.and_hms_milli_opt(23, 59, 59, 1_000).unwrap().and_utc();
+        let ordinary = day.and_hms_milli_opt(23, 59, 59, 999).unwrap().and_utc();
+        let ending = |ended_at| ViewingFields {
+            started_at: before,
+            ended_at,
+            watched_seconds: 0,
+            ..fields()
+        };
+        assert!(SharedViewing::screen(ending(ordinary)).is_some());
+        assert!(SharedViewing::screen(ending(leap)).is_none());
+        for id in [
+            "0B9D2C4E-6F1A-4C3B-9A8D-2E7F5B1C3D4A",
+            "0b9d2c4e6f1a4c3b9a8d2e7f5b1c3d4a",
+            "0b9d2c4e-6f1a-4c3b-9a8d-2e7f5b1c3d4",
+            "",
+        ] {
+            assert!(
+                SharedViewing::screen(ViewingFields { id, ..fields() }).is_none(),
+                "{id}"
+            );
+        }
+        let far = chrono::NaiveDate::from_ymd_opt(10_000, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        assert!(
+            SharedViewing::screen(ViewingFields {
+                ended_at: far,
+                ..fields()
+            })
+            .is_none()
+        );
+        assert!(
+            SharedViewing::screen(ViewingFields {
+                subject: Some(SubjectText {
+                    starts_at: far,
+                    ..fields().subject.unwrap()
+                }),
+                ..fields()
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_shared_viewing_prints_neither_its_id_nor_its_text() {
+        let shared = SharedViewing::screen(fields()).unwrap();
+        let text = EventText::screen("Alpha FC", None, None, "XYZ SE").unwrap();
+        let shown = format!("{shared:?} {:?} {:?}", text.title(), text.group());
+        for private in [ID, "Orbit", "XYZ", "Alpha", "Beta", "Coral"] {
+            assert!(!shown.contains(private), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_failed_request_waits_twice_as_long_and_believes_a_stated_wait_within_bounds() {
+        let seconds = Duration::from_secs;
+        let backoff = HubBackoff {
+            shortest: seconds(30),
+            longest: seconds(1_800),
+        };
+        let mut wait = Duration::ZERO;
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            wait = backoff.failed(wait, None);
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(waits, [30, 60, 120, 240, 480, 960, 1_800, 1_800]);
+        assert_eq!(
+            backoff.failed(seconds(30), Some(seconds(300))),
+            seconds(300)
+        );
+        assert_eq!(backoff.failed(seconds(30), Some(seconds(1))), seconds(60));
+        assert_eq!(
+            backoff.failed(seconds(30), Some(seconds(86_400))),
+            seconds(1_800)
+        );
+        assert_eq!(backoff.doubled(seconds(10)), seconds(30));
+    }
 
     #[test]
     fn every_hub_id_maps_to_its_sport_and_an_unknown_id_to_other_sport() {
@@ -556,7 +1039,10 @@ mod tests {
     fn the_screen_removes_control_characters_before_it_looks() {
         // A control character cannot hide a location from the check.
         assert_eq!(outbound("http:\u{0}//x", 300), None);
-        assert_eq!(outbound("Alpha\u{7}FC", 300).as_deref(), Some("AlphaFC"));
+        assert_eq!(
+            outbound("Alpha\u{7}FC", 300).as_ref().map(Screened::as_str),
+            Some("AlphaFC")
+        );
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -754,17 +1240,27 @@ mod tests {
                 assert!(screened(field, plain).is_some(), "{field:?}: {plain}");
             }
             assert_eq!(
-                outbound(plain, 300).as_deref(),
+                outbound(plain, 300).as_ref().map(Screened::as_str),
                 Some(plain),
                 "sent as it is"
             );
         }
         // Format characters go, so a byte order mark hides nothing.
-        assert_eq!(outbound("\u{feff}@Handle", 300).as_deref(), Some("@Handle"));
-        // Whitespace is sent as a space, and a gap stays a gap.
-        assert_eq!(outbound("Alpha\tFC", 300).as_deref(), Some("Alpha FC"));
         assert_eq!(
-            outbound("Alpha\u{3164}FC", 300).as_deref(),
+            outbound("\u{feff}@Handle", 300)
+                .as_ref()
+                .map(Screened::as_str),
+            Some("@Handle")
+        );
+        // Whitespace is sent as a space, and a gap stays a gap.
+        assert_eq!(
+            outbound("Alpha\tFC", 300).as_ref().map(Screened::as_str),
+            Some("Alpha FC")
+        );
+        assert_eq!(
+            outbound("Alpha\u{3164}FC", 300)
+                .as_ref()
+                .map(Screened::as_str),
             Some("Alpha FC")
         );
         assert!(screened(Field::Home, "Alpha\tFC").is_some());
@@ -804,22 +1300,33 @@ mod tests {
     #[test]
     fn the_screen_sends_the_text_it_judged() {
         assert_eq!(
-            outbound("ＡＬＰＨＡ　ＦＣ", 300).as_deref(),
+            outbound("ＡＬＰＨＡ　ＦＣ", 300)
+                .as_ref()
+                .map(Screened::as_str),
             Some("ALPHA FC")
         );
         assert_eq!(
-            outbound("Al\u{200b}pha\u{ad} FC", 300).as_deref(),
+            outbound("Al\u{200b}pha\u{ad} FC", 300)
+                .as_ref()
+                .map(Screened::as_str),
             Some("Alpha FC")
         );
-        assert_eq!(outbound("Bu\u{308}cher", 300).as_deref(), Some("Bücher"));
+        assert_eq!(
+            outbound("Bu\u{308}cher", 300)
+                .as_ref()
+                .map(Screened::as_str),
+            Some("Bücher")
+        );
         // Removed before NFKC, a format character parts no letter from
         // its mark.
         assert_eq!(
-            outbound("Bu\u{200b}\u{308}cher", 300).as_deref(),
+            outbound("Bu\u{200b}\u{308}cher", 300)
+                .as_ref()
+                .map(Screened::as_str),
             Some("Bücher")
         );
         let text = EventText::screen("ｔｉｔｌｅ", None, None, "").unwrap();
-        assert_eq!(text.title(), "title");
+        assert_eq!(text.title().as_str(), "title");
     }
 
     #[test]
@@ -839,11 +1346,13 @@ mod tests {
         }
         // The cut keeps whole characters and trims what it exposes.
         let cut = outbound(&format!("{}é rest", "a".repeat(149)), 150).unwrap();
-        assert_eq!(cut, "a".repeat(149));
+        assert_eq!(cut.as_str(), "a".repeat(149));
         let spaced = outbound(&format!("{} b", "a".repeat(149)), 150).unwrap();
-        assert_eq!(spaced, "a".repeat(149));
+        assert_eq!(spaced.as_str(), "a".repeat(149));
         assert_eq!(
-            outbound("\u{feff}\u{a0} Alpha FC \u{2003}", 150).as_deref(),
+            outbound("\u{feff}\u{a0} Alpha FC \u{2003}", 150)
+                .as_ref()
+                .map(Screened::as_str),
             Some("Alpha FC")
         );
     }
@@ -873,10 +1382,14 @@ mod tests {
             "XYZ SE",
         )
         .unwrap();
-        assert_eq!(text.title(), "Alpha FC - Beta FC");
-        assert_eq!(text.sides(), Some(("Alpha FC", "Beta FC")));
+        assert_eq!(text.title().as_str(), "Alpha FC - Beta FC");
+        assert_eq!(
+            text.sides()
+                .map(|(home, away)| (home.as_str(), away.as_str())),
+            Some(("Alpha FC", "Beta FC"))
+        );
         assert_eq!(text.label(), None, "an empty label is left out");
-        assert_eq!(text.group(), "XYZ SE");
+        assert_eq!(text.group().as_str(), "XYZ SE");
         assert!(EventText::screen("", None, None, "").is_none());
         assert!(EventText::screen("x", Some(("Alpha FC", " ")), None, "").is_none());
         assert!(EventText::screen("x", None, Some("orbit.invalid/a"), "").is_none());

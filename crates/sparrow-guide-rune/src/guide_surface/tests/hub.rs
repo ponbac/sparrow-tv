@@ -1,4 +1,5 @@
 use super::*;
+use guide_view::sources::control_key;
 use hub_flow::HubSection::{Form, Offer, Saved};
 use source_flow::{
     EditField,
@@ -6,7 +7,7 @@ use source_flow::{
     SourceResult,
 };
 use sparrow_hub_client::HubStatus;
-use sparrow_installed_catalog::{HubDraft, HubSettings, InstalledCatalog};
+use sparrow_installed_catalog::{HubDraft, HubSettings, InstalledCatalog, StoredHub};
 use std::{
     io::{Read, Write as _},
     net::{TcpListener as Listener, TcpStream},
@@ -113,7 +114,7 @@ impl Fake {
     }
 
     /// Keeps every answer back while the guard lives.
-    fn hold(&self) -> MutexGuard<'_, ()> {
+    pub fn hold(&self) -> MutexGuard<'_, ()> {
         self.gate.lock().unwrap()
     }
 
@@ -132,7 +133,7 @@ impl Fake {
         heard
     }
 
-    fn heard(&self) -> Vec<String> {
+    pub fn heard(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
 
@@ -157,7 +158,7 @@ impl Drop for Fake {
     }
 }
 
-fn block_on<T>(future: impl Future<Output = T>) -> T {
+pub(super) fn block_on<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -165,18 +166,26 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
         .block_on(future)
 }
 
+/// The catalog kept in `root`, to seed before the app starts.
+pub(super) async fn open_catalog(root: &Path) -> Arc<InstalledCatalog> {
+    let catalog = InstalledCatalog::prepare(root).unwrap();
+    catalog.finish_open().await.unwrap()
+}
+
+/// The Hub at `address` with [`TOKEN`], as a Save stores it.
+pub(super) fn stored(address: &str) -> StoredHub {
+    StoredHub::new(HubSettings::from_draft(None, &HubDraft::filled(None, address, TOKEN)).unwrap())
+}
+
 pub(super) fn save_settings(root: &Path, address: &str) {
     block_on(async {
-        let catalog = InstalledCatalog::prepare(root).unwrap();
-        let catalog = catalog.finish_open().await.unwrap();
-        let settings =
-            HubSettings::from_draft(None, &HubDraft::filled(None, address, TOKEN)).unwrap();
+        let catalog = open_catalog(root).await;
         // `allow`: the Rune crates are also linted with a list without it.
         #[allow(
             clippy::disallowed_methods,
             reason = "a saved Hub is seeded before the app starts"
         )]
-        let saved = catalog.save_hub_settings(settings).await;
+        let saved = catalog.save_hub_settings(stored(address)).await;
         assert!(saved.is_ok());
     });
 }
@@ -187,15 +196,26 @@ fn is_stored(dir: &tempfile::TempDir) -> bool {
 
 /// The Sources sheet of an app with one Channel, and a Hub saved at `saved`
 /// before it started.
-fn sheet(
+pub(super) fn sheet(
     form: FormFactor,
     size: (f32, f32),
     saved: Option<&str>,
 ) -> (Runtime<Guide>, tempfile::TempDir) {
+    sheet_with(form, size, |root| {
+        if let Some(address) = saved {
+            save_settings(root, address);
+        }
+    })
+}
+
+/// The same, over what `seed` left in the app's directory.
+pub(super) fn sheet_with(
+    form: FormFactor,
+    size: (f32, f32),
+    seed: impl FnOnce(&Path),
+) -> (Runtime<Guide>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    if let Some(address) = saved {
-        save_settings(dir.path(), address);
-    }
+    seed(dir.path());
     let catalog = Arc::new(Catalog::new(None));
     catalog.start(dir.path().to_owned());
     load(
@@ -220,11 +240,11 @@ pub(super) fn desktop(saved: Option<&str>) -> (Runtime<Guide>, tempfile::TempDir
     sheet(FormFactor::Desktop, SIZE, saved)
 }
 
-fn focus(rt: &Runtime<Guide>) -> SourceFocus {
+pub(super) fn focus(rt: &Runtime<Guide>) -> SourceFocus {
     rt.state.source.sheet.as_ref().unwrap().focus
 }
 
-fn feedback(s: &Guide) -> Option<&'static str> {
+pub(super) fn feedback(s: &Guide) -> Option<&'static str> {
     s.source.sheet.as_ref().unwrap().feedback
 }
 
@@ -248,7 +268,9 @@ pub(super) fn press(rt: &mut Runtime<Guide>, control: SourceFocus) {
 }
 
 /// Presses controls in turn, the last before an answer to the first can come.
-fn press_all(rt: &mut Runtime<Guide>, controls: &[SourceFocus]) {
+pub(super) fn press_all(rt: &mut Runtime<Guide>, controls: &[SourceFocus]) {
+    // Input runs in a frame after the one that drew what it is about.
+    rt.frame(0.);
     rt.update(|s, tx| {
         for control in controls {
             s.source_action(*control, false, tx);
@@ -265,20 +287,28 @@ fn type_into(rt: &mut Runtime<Guide>, field: SourceFocus, text: &str) {
     assert!(rt.state.source.editor.is_none());
 }
 
-/// Presses a control where it is drawn, as a mouse does.
-fn click_on(rt: &mut Runtime<Guide>, control: SourceFocus) {
-    let name = format!("sources-{control:?}");
+/// Brings a control into view and presses the mouse on it. Returns where, for
+/// the release.
+pub(super) fn hold_on(rt: &mut Runtime<Guide>, control: SourceFocus) -> (f32, f32) {
+    let name = control_key(control, &rt.state.hub);
     rt.update(|_, tx| {
         tx.instant();
         tx.scroll_into_view(&name);
     });
     rt.frame(0.);
     let [x, y, w, h] = in_view(rt, &name);
-    rt.pointer_move(x + w / 2., y + h / 2.);
-    rt.pointer_down(x + w / 2., y + h / 2.);
+    let at = (x + w / 2., y + h / 2.);
+    rt.pointer_move(at.0, at.1);
+    rt.pointer_down(at.0, at.1);
+    at
+}
+
+/// Presses a control where it is drawn, as a mouse does.
+fn click_on(rt: &mut Runtime<Guide>, control: SourceFocus) {
+    let (x, y) = hold_on(rt, control);
     // The button is held for a frame, which draws what the press ended.
     rt.frame(1. / 60.);
-    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.pointer_up(x, y);
     rt.frame(0.);
     rt.settle_all();
 }
@@ -318,7 +348,7 @@ fn select_all(rt: &mut Runtime<Guide>) {
 }
 
 /// Moves focus down to `control` by remote.
-fn down_to(rt: &mut Runtime<Guide>, control: SourceFocus) {
+pub(super) fn down_to(rt: &mut Runtime<Guide>, control: SourceFocus) {
     for _ in 0..12 {
         if focus(rt) == control {
             return;
@@ -329,7 +359,7 @@ fn down_to(rt: &mut Runtime<Guide>, control: SourceFocus) {
 }
 
 /// The drawn rectangle of an element, which must be all in view.
-fn in_view(rt: &mut Runtime<Guide>, name: &str) -> [f32; 4] {
+pub(super) fn in_view(rt: &mut Runtime<Guide>, name: &str) -> [f32; 4] {
     rt.settle_all();
     rt.frame(0.);
     let ([x, y, w, h], _) = rt
@@ -348,7 +378,7 @@ fn control(control: SourceFocus) -> String {
 }
 
 /// Another window's Save of the Hub at `address`.
-fn save_elsewhere(rt: &Runtime<Guide>, address: &str) {
+pub(super) fn save_elsewhere(rt: &Runtime<Guide>, address: &str) {
     let hub = rt.state.catalog.hub().unwrap();
     let shown = rt.state.catalog.hub_state().borrow().revision();
     let press = hub.begin_save(shown).unwrap();
@@ -364,7 +394,7 @@ pub(super) fn remove_elsewhere(rt: &Runtime<Guide>) {
 
 /// The last is a phone too narrow for Test connection and Remove Hub side by
 /// side.
-const DEVICES: [(FormFactor, (f32, f32)); 4] = [
+pub(super) const DEVICES: [(FormFactor, (f32, f32)); 4] = [
     (FormFactor::Television, (960., 540.)),
     (FormFactor::Desktop, SIZE),
     (FormFactor::Handheld, (412., 915.)),
@@ -397,6 +427,19 @@ fn set_up_a_hub_reveals_the_form_and_each_control_comes_into_view() {
     }
 }
 
+/// The sheet finds a control that a key has to bring back where it is drawn.
+pub(super) fn assert_confirming_rows_are_where_drawn(rt: &mut Runtime<Guide>) {
+    let ([_, top, ..], _) = rt.presented("sources-viewport").unwrap();
+    let scrolled = rt.scroll_offset_f64("sources-viewport").unwrap().1 as f32;
+    let shared = rt.state.hub.sharing().is_some();
+    for confirms in [ClearHistory, HubRemove] {
+        let ([_, drawn, ..], _) = rt.presented(&control(confirms)).unwrap();
+        let [row, _] = rt.state.layout.confirming_row(confirms, shared);
+        let found = row - scrolled + top;
+        assert!((found - drawn).abs() < 1., "{confirms:?}: {found}, {drawn}");
+    }
+}
+
 #[test]
 fn a_saved_hub_shows_test_and_remove_in_a_row_where_they_fit() {
     for (form, size) in DEVICES {
@@ -407,11 +450,12 @@ fn a_saved_hub_shows_test_and_remove_in_a_row_where_they_fit() {
             "Set up for hub.example.invalid. Not checked yet."
         ));
         down_to(&mut rt, HubTest);
-        let test = in_view(&mut rt, "sources-HubTest");
+        let test = control_key(HubTest, &rt.state.hub);
+        let test = in_view(&mut rt, &test);
         let paired = size.0 != 320.;
         if paired {
             key(&mut rt, Key::Down);
-            assert_eq!(focus(&rt), HubAddress, "Down passes Remove");
+            assert_eq!(focus(&rt), HubShare, "Down passes Remove");
             key(&mut rt, Key::Up);
             key(&mut rt, Key::Right);
         } else {
@@ -420,11 +464,7 @@ fn a_saved_hub_shows_test_and_remove_in_a_row_where_they_fit() {
         assert_eq!(focus(&rt), HubRemove);
         let remove = in_view(&mut rt, "sources-HubRemove");
         assert_eq!(test[1] == remove[1], paired, "{form:?} {size:?}");
-        // The sheet finds the control a key has to bring back where it is drawn.
-        let ([_, top, ..], _) = rt.presented("sources-viewport").unwrap();
-        let scrolled = rt.scroll_offset_f64("sources-viewport").unwrap().1 as f32;
-        let [row, _] = rt.state.layout.confirming_row(HubRemove);
-        assert!((row - scrolled + top - remove[1]).abs() < 1., "{size:?}");
+        assert_confirming_rows_are_where_drawn(&mut rt);
         key(&mut rt, if paired { Key::Left } else { Key::Up });
         assert_eq!(focus(&rt), HubTest);
         key(&mut rt, Key::Up);
@@ -624,12 +664,20 @@ fn copied_diagnostics_name_the_hubs_state_but_not_the_hub() {
         (copied, dump)
     };
     let (copied, dump) = report(false);
-    assert!(copied.ends_with("\nhub.state=unchecked\nhub.contact-age-seconds=none\nhub.sports=0"));
-    assert_eq!(dump, "hub=unchecked hub_age=none hub_sports=0");
+    assert!(copied.ends_with(
+        "\nhub.state=unchecked\nhub.contact-age-seconds=none\nhub.sports=0\
+         \nhub.sharing=off\nhub.sent-age-seconds=none"
+    ));
+    assert_eq!(
+        dump,
+        "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none"
+    );
     let (copied, dump) = report(true);
     assert!(copied.contains("\nhub.state=ok\nhub.contact-age-seconds="));
     let age = dump.strip_prefix("hub=ok hub_age=").unwrap();
-    let age = age.strip_suffix(" hub_sports=0").unwrap();
+    let age = age
+        .strip_suffix(" hub_sports=0 hub_sharing=off hub_sent_age=none")
+        .unwrap();
     assert!(age.parse::<u64>().unwrap() < 60);
 }
 

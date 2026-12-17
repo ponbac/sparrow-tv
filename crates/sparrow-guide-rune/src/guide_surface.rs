@@ -409,7 +409,7 @@ impl Guide {
         if layout.insets.ime > 0.
             && let Some(sheet) = &self.source.sheet
         {
-            tx.scroll_into_view(sheet.reveal(sheet.focus));
+            tx.scroll_into_view(sheet.reveal(sheet.focus, &self.hub));
         }
         self.viewports(tx.scale());
         self.sync(tx.clock());
@@ -456,16 +456,15 @@ impl Guide {
 
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
+        if let Some(sheet) = &mut self.source.sheet {
+            sheet.hub.shown();
+        }
         let presented = self.band.presented;
         let activation = self.activation;
         let was_fullscreen = self.fullscreen();
         let handoff = self.playback.state.still_handoff.clone();
         let search_focus = self.search.flow.focus();
-        let source_focus = self
-            .source
-            .sheet
-            .as_ref()
-            .map(source_flow::Sheet::points_at);
+        let source_focus = self.sheet_points_at();
         let selected = self.screen.selected_lane();
         let mut scrolls = false;
         // Rune's Android host never takes this callback, and one that waits keeps
@@ -505,9 +504,9 @@ impl Guide {
             scrolls = true;
         }
         if let Some(sheet) = &self.source.sheet
-            && source_focus != Some(sheet.points_at())
+            && source_focus != self.sheet_points_at()
         {
-            tx.scroll_into_view(sheet.reveal(sheet.focus));
+            tx.scroll_into_view(sheet.reveal(sheet.focus, &self.hub));
             scrolls = true;
         }
         if selected != self.screen.selected_lane()

@@ -1,13 +1,13 @@
 use super::DiagnosticCopy;
 use super::hub_flow::{HubField, HubForm};
-use super::{Deadline, Guide, Message, due};
+use super::{Deadline, Guide, Message, due, guide_view};
 use rune::{Key, KeyEvent, Mods, ScrollPos, TextEdit, Tx};
 use sparrow_core::CatalogStatus;
 use sparrow_guide_session::{
     catalog::{SourceSaveFailure, refresh_summary},
     safe_source_diagnostics,
 };
-use sparrow_hub_client::{Durability, HubRemoveError, HubSaveError};
+use sparrow_hub_client::{Durability, HubRemoveError, HubSaveError, HubShareError, HubState};
 use sparrow_installed_catalog::{GuideBackdrop, SavedSourceLocations, WatchHistoryState};
 use sparrow_tv_guide::setup::{CatalogProgress, DraftView, SetupField, SetupMessage};
 use std::{cell::Cell, rc::Rc};
@@ -22,6 +22,7 @@ pub(crate) enum SourceFocus {
     HubSetUp,
     HubTest,
     HubRemove,
+    HubShare,
     HubAddress,
     HubToken,
     HubSave,
@@ -140,20 +141,16 @@ impl Sheet {
         armed == Some(confirmation) && self.disarm()
     }
 
-    /// What the sheet wants in view: the focus, and why a Hub Save failed.
-    pub(super) const fn points_at(&self) -> (SourceFocus, Option<&'static str>) {
-        (self.focus, self.hub.failure)
-    }
-
-    /// The element to scroll to for `focus`. A Hub field comes with the line
-    /// that says why its Save failed.
-    pub(super) fn reveal(&self, focus: SourceFocus) -> String {
+    /// The element to scroll to for `focus`. A control comes with the line
+    /// under it, and a Hub field with the one that says why its Save failed.
+    pub(super) fn reveal(&self, focus: SourceFocus, hub: &HubState) -> String {
         match focus {
             SourceFocus::DiagnosticText => "diagnostics-body".into(),
+            SourceFocus::ClearHistory | SourceFocus::HubShare => format!("reveal-{focus:?}"),
             SourceFocus::HubAddress | SourceFocus::HubToken if self.hub.failure.is_some() => {
                 format!("reveal-{focus:?}")
             }
-            _ => format!("sources-{focus:?}"),
+            _ => guide_view::sources::control_key(focus, hub),
         }
     }
 }
@@ -167,7 +164,7 @@ async fn preference_saved(result: Option<tokio::sync::oneshot::Receiver<bool>>) 
 
 #[derive(Default)]
 pub(crate) struct SourceFlow {
-    session: u64,
+    pub(super) session: u64,
     sequence: u64,
     pub sheet: Option<Sheet>,
     m3u: String,
@@ -239,9 +236,21 @@ pub(crate) enum SourceResult {
     Ambient(u64, bool),
     HubSaved(u64, Result<Durability, Option<HubSaveError>>),
     HubRemoved(u64, Result<Durability, Option<HubRemoveError>>),
+    HubShared {
+        press: u64,
+        on: bool,
+        shared: Result<Durability, Option<HubShareError>>,
+    },
 }
 
 impl Guide {
+    /// What the sheet brings into view when it changes: the focus, why a Hub
+    /// Save failed, and whether Clear has its line, which moves what is below.
+    pub(super) fn sheet_points_at(&self) -> Option<(SourceFocus, Option<&'static str>, bool)> {
+        let sheet = self.source.sheet.as_ref()?;
+        Some((sheet.focus, sheet.hub.failure, self.hub.sharing().is_some()))
+    }
+
     /// Apply the host updater's publication. Revision zero is an unversioned snapshot.
     pub(crate) fn set_update_snapshot(
         &mut self,
@@ -432,7 +441,7 @@ impl Guide {
     fn reveal_focused_source(&self, tx: &mut Tx) {
         if let Some(sheet) = &self.source.sheet {
             tx.instant();
-            tx.scroll_into_view(sheet.reveal(sheet.focus));
+            tx.scroll_into_view(sheet.reveal(sheet.focus, &self.hub));
         }
     }
     pub(super) fn source_task(&self, task: impl Future<Output = SourceResult> + Send + 'static) {
@@ -616,6 +625,9 @@ impl Guide {
             SourceResult::HubRemoved(press, removed) if current => {
                 return self.hub_removed(press, removed);
             }
+            SourceResult::HubShared { press, on, shared } if current => {
+                return self.hub_shared(press, on, shared);
+            }
             _ => return false,
         }
         true
@@ -630,7 +642,8 @@ impl Guide {
             Key::Escape if !tx.key_repeat() => self.close_sources(tx),
             Key::Enter if focus.confirms() && !tx.key_repeat() => {
                 let (offset, height) = sheet.shown.get();
-                let [top, bottom] = self.layout.confirming_row(focus);
+                let shared = self.hub.sharing().is_some();
+                let [top, bottom] = self.layout.confirming_row(focus, shared);
                 if top < offset || bottom > offset + height {
                     // The viewer has to see the confirmation a key answers, so a
                     // control that was scrolled away comes back first.
@@ -672,6 +685,7 @@ impl Guide {
                     HubSetUp,
                     HubTest,
                     HubRemove,
+                    HubShare,
                     HubAddress,
                     HubToken,
                     HubSave,
@@ -795,6 +809,7 @@ impl Guide {
                     sheet.armed = Some((confirmation, tx.clock() + CONFIRM));
                 }
             }
+            HubShare => self.share_history(id),
             HubAddress => self.source_edit(EditField::Hub(HubField::Address), tx),
             HubToken => self.source_edit(EditField::Hub(HubField::Token), tx),
             HubSave if !sheet.hub.saving() => self.save_hub(id),
