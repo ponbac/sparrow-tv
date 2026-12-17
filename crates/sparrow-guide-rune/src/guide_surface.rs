@@ -71,7 +71,7 @@ pub struct Guide {
     pub(crate) follows: FollowsState,
     /// The Follow rows on screen: whose they are, and the Follows they show.
     pub(crate) follows_drawn: Drawn<Option<(FollowOrigin, FollowsState)>>,
-    /// Home has not been given `follows` yet: the list of Follows was open.
+    /// The list of Follows opened, and Home was given none since.
     follows_held: bool,
     /// A Follow press waits for its answer. One is written at a time.
     follow_pending: bool,
@@ -768,6 +768,11 @@ impl Guide {
         }
         if self.screen.timeline().is_none() {
             self.wheel_pan = 0.;
+        }
+        // Whatever closed the list of Follows ends here. What changed under it
+        // may still be on its way, and Sources is drawn from it at once.
+        if self.follows_held && self.open_list().is_none() {
+            self.take_follows(clock);
         }
         self.sync_home();
         self.sync_band(clock);

@@ -88,6 +88,7 @@ impl Guide {
         {
             let list = FollowsList::new(follows);
             sheet.follows = Some(OpenFollows { list, opening });
+            self.follows_held = true;
         }
     }
 

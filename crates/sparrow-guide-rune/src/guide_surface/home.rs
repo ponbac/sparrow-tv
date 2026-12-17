@@ -131,10 +131,6 @@ impl Guide {
         if self.home.exclusions() != self.screen.exclusions() {
             self.home.set_exclusions(self.screen.exclusions().clone());
         }
-        // Whatever closed the list of Follows ends here.
-        if self.follows_held && self.open_list().is_none() {
-            self.rank_follows();
-        }
     }
 
     /// Before the catalog activates the Guide, as when it failed to start,

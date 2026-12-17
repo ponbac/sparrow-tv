@@ -150,9 +150,7 @@ impl Guide {
             && let (FollowsState::Ready(before), FollowsState::Ready(after)) =
                 (&before, &self.follows)
         {
-            let changed = !open.list.reads_alike(before, after);
-            self.follows_held = true;
-            return changed;
+            return !open.list.reads_alike(before, after);
         }
         let home = self.rank_follows();
         if home {

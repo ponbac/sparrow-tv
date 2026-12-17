@@ -451,6 +451,41 @@ fn home_waits_under_the_list_and_takes_the_newest_follows_after_it() {
     }
 }
 
+/// Home and the sheet under the list read what was published, also when its own
+/// message is late: the star would stand beside "Nothing followed yet."
+#[test]
+fn home_and_sources_agree_as_the_list_closes() {
+    for way in ["back", "new sheet"] {
+        for off in [false, true] {
+            let (mut home, edits) = list(FormFactor::Television, TV, following(&["Alpha FC"]));
+            assert!(home.marks(NEXT));
+            edits.publish_unseen(if off { FollowsState::Off } else { kept([]) });
+            match way {
+                "back" => assert!(back(&mut home.rt)),
+                _ => home.rt.update(|s, tx| {
+                    s.close_sources(tx);
+                    s.open_sources();
+                }),
+            }
+            draw(&mut home.rt);
+            let line = if off {
+                FOLLOWS_OFF
+            } else {
+                "Nothing followed yet."
+            };
+            assert!(home.says(line), "{way}");
+            assert!(!home.marks(NEXT), "{way}");
+            if way == "back" && off {
+                assert_eq!(home.source_focus(), Some(SourceFocus::Ambient));
+            }
+            let drawn = home.drawn();
+            edits.wake();
+            home.next_message();
+            assert_eq!(home.drawn(), drawn, "{way}: it was taken already");
+        }
+    }
+}
+
 #[test]
 fn opening_lists_follows_whose_message_is_still_on_its_way() {
     let (mut home, edits) = sources(FormFactor::Television, TV, kept([]));
