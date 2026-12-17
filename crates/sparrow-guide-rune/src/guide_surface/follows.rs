@@ -135,9 +135,16 @@ impl Guide {
     /// Takes the Follows last published. Returns whether that changed anything
     /// drawn. Home stands still under the open list: it would move its cards
     /// at each press, unseen. It takes the Follows once the list is gone.
+    ///
+    /// What only the Hub's writes changed came at a moment the viewer did not
+    /// choose, so Home keeps it for its next rebuild and no card moves under
+    /// them. An edit of the viewer's applies at once, with whatever the Hub
+    /// wrote meanwhile, and so do Follows that were just read.
     pub(super) fn take_follows(&mut self, clock: f64) -> bool {
-        let before = std::mem::replace(&mut self.follows, self.catalog.current_follows());
-        let section = FollowsSection::of(&self.follows);
+        let published = self.catalog.published_follows();
+        let edited = published.edits != std::mem::replace(&mut self.follows_edits, published.edits);
+        let before = std::mem::replace(&mut self.follows, published.state);
+        let section = FollowsSection::of(&self.follows, &self.hub);
         if let Some(sheet) = &mut self.source.sheet
             && !section.opens()
         {
@@ -152,21 +159,37 @@ impl Guide {
         {
             return !open.list.reads_alike(before, after);
         }
-        let home = self.rank_follows();
+        // The list of Follows showed what the Hub brought, so Home does too.
+        let listed = self.follows_held;
+        let pulled = !edited
+            && !listed
+            && matches!(
+                (&before, &self.follows),
+                (FollowsState::Ready(_), FollowsState::Ready(_))
+            );
+        let home = if pulled {
+            self.home.stage_follows(home_follows(&self.follows))
+        } else {
+            self.rank_follows()
+        };
         if home {
             self.sync(clock);
         }
         home && self.home_in_view()
-            || self.source.sheet.is_some() && section != FollowsSection::of(&before)
+            || self.source.sheet.is_some() && section != FollowsSection::of(&before, &self.hub)
     }
 
     /// Gives Home the Follows held here. Returns whether it changed.
     pub(super) fn rank_follows(&mut self) -> bool {
         self.follows_held = false;
-        self.home.set_follows(match &self.follows {
-            FollowsState::Loading => HomeFollows::Loading,
-            FollowsState::Ready(follows) => HomeFollows::ready(follows),
-            FollowsState::Off => HomeFollows::Off,
-        })
+        self.home.set_follows(home_follows(&self.follows))
+    }
+}
+
+fn home_follows(follows: &FollowsState) -> HomeFollows {
+    match follows {
+        FollowsState::Loading => HomeFollows::Loading,
+        FollowsState::Ready(follows) => HomeFollows::ready(follows),
+        FollowsState::Off => HomeFollows::Off,
     }
 }

@@ -5,13 +5,14 @@
 use super::{
     Guide, Message,
     drawn::Drawn,
+    follows_list::FollowsSection,
     source_flow::{EditField, SourceFocus, SourceResult},
 };
 use sparrow_hub_client::{
     Durability, HubChecking, HubDraftError, HubError, HubRemoveError, HubRevision, HubSaveError,
     HubSetup, HubShareError, HubState, HubStatus, SavedHub,
 };
-use sparrow_installed_catalog::{HubDraft, TokenEdit};
+use sparrow_installed_catalog::{FollowsState, HubDraft, TokenEdit};
 
 const TOKEN_FOR_NEW_ADDRESS: &str = "Enter the device token again for the new address.";
 const TOKEN_FORGOTTEN: &str = "Enter the device token again.";
@@ -215,8 +216,8 @@ pub(crate) fn status_line(state: &HubState) -> String {
 /// history alike.
 const fn failure_line(error: HubError) -> &'static str {
     match error {
-        // No retry is promised: the Hub is asked again only while sharing is
-        // on, on the history backoff, or when the viewer presses Test.
+        // No retry is promised: when the Hub is asked again depends on sharing
+        // and on Follows, each with its own wait, or on a press on Test.
         HubError::Unreachable => "Can’t reach the Hub.",
         HubError::Refused => "The Hub refused this device’s token. Set it up again.",
         HubError::Misconfigured => MISCONFIGURED,
@@ -261,10 +262,18 @@ pub(crate) fn clear_line(state: &HubState) -> Option<&'static str> {
     state.sharing().map(|_| CLEAR_SHARED)
 }
 
-/// Everything the sheet draws of `state`. While sharing is on the Hub publishes
-/// after every request, and most of those change no word here.
-fn drawn(state: &HubState) -> (HubRevision, HubStatus, (String, bool)) {
-    (state.revision(), state.status(), share_line(state))
+/// Everything the sheet draws of `state`. The Hub publishes after every request
+/// for Watch History or Follows, and most of those change no word here.
+fn drawn(
+    state: &HubState,
+    follows: &FollowsState,
+) -> (HubRevision, HubStatus, (String, bool), FollowsSection) {
+    (
+        state.revision(),
+        state.status(),
+        share_line(state),
+        FollowsSection::of(follows, state),
+    )
 }
 
 /// What a Save that stored nothing says, and the field that needs a change.
@@ -338,7 +347,7 @@ impl Guide {
     /// it.
     pub(super) fn take_hub_state(&mut self) -> bool {
         let revision = self.hub.revision();
-        let shown = drawn(&self.hub);
+        let shown = drawn(&self.hub, &self.follows);
         let followed = self.hub.permit();
         let received = self.hub.received().cloned();
         self.hub = self.catalog.hub_state().borrow().clone();
@@ -364,7 +373,8 @@ impl Guide {
                 .take_if(|field| matches!(field, SourceFocus::HubAddress | SourceFocus::HubToken));
             self.forget_token();
         }
-        shown != drawn(&self.hub)
+        // The list of Follows is drawn in the sheet's place.
+        self.open_list().is_none() && shown != drawn(&self.hub, &self.follows)
     }
 
     /// Refuses text for a Hub field with a line break or another control
@@ -520,7 +530,7 @@ impl Guide {
         on: bool,
         shared: Result<Durability, Option<HubShareError>>,
     ) -> bool {
-        let shown = (drawn(&self.hub), self.home.revision());
+        let shown = (drawn(&self.hub, &self.follows), self.home.revision());
         let Some(no_other) = self.hub_answered(press) else {
             return false;
         };
@@ -538,7 +548,7 @@ impl Guide {
         {
             sheet.feedback = line;
         }
-        line.is_some() || shown != (drawn(&self.hub), self.home.revision())
+        line.is_some() || shown != (drawn(&self.hub, &self.follows), self.home.revision())
     }
 
     pub(super) fn save_hub(&mut self, press: u64) {

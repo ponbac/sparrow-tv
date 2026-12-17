@@ -34,6 +34,7 @@ pub(super) const REFUSED: (&str, &str) = (
 );
 const FORGOTTEN: &str = "Enter the device token again.";
 const NOTHING_TO_READ: &str = r#"{"records":[],"cursor":"start","hasMore":false}"#;
+const NO_FOLLOWS: &str = r#"{"follows":[]}"#;
 const CHANGED: &str = "The saved Hub changed. Enter its address and token.";
 
 /// A Hub on loopback that keeps each request in lower case, head and body. Its
@@ -48,10 +49,11 @@ pub(super) struct Fake {
 }
 
 /// What a [`Fake`] answers: a check's GET, a read of the Watch History of other
-/// devices, and everything else.
+/// devices or of the Follows, and everything else.
 struct Answers {
     check: String,
     read: String,
+    follows: String,
     question: String,
 }
 
@@ -69,6 +71,7 @@ impl Fake {
         let answers = Arc::new(Mutex::new(Answers {
             check: response(answer),
             read: response(("200 OK", NOTHING_TO_READ)),
+            follows: response(("200 OK", NO_FOLLOWS)),
             question: response(answer),
         }));
         let given = Arc::clone(&answers);
@@ -94,16 +97,17 @@ impl Fake {
                     .map_or(0, |length| length.parse().unwrap());
                 let mut body = vec![0; length];
                 stream.read_exact(&mut body).unwrap();
-                let (check, read) = (
-                    head.starts_with("get "),
-                    head.starts_with("get /v1/history"),
-                );
+                let is = |start: &str| head.starts_with(start);
+                let (check, read) = (is("get "), is("get /v1/history"));
+                let follows = is("get /v1/follows");
                 let body = String::from_utf8(body).unwrap().to_ascii_lowercase();
                 log.lock().unwrap().push(head + &body);
                 drop(opened.lock().unwrap());
                 let answers = given.lock().unwrap();
                 let answer = if read {
                     answers.read.clone()
+                } else if follows {
+                    answers.follows.clone()
                 } else if check {
                     answers.check.clone()
                 } else {
@@ -135,6 +139,10 @@ impl Fake {
 
     pub fn answer_reads(&self, body: &str) {
         self.answers.lock().unwrap().read = response(("200 OK", body));
+    }
+
+    pub fn answer_follows(&self, answer: (&str, &str)) {
+        self.answers.lock().unwrap().follows = response(answer);
     }
 
     pub fn answer_questions(&self, answer: (&str, &str)) {
@@ -445,7 +453,7 @@ pub(super) fn assert_confirming_rows_are_where_drawn(rt: &mut Runtime<Guide>) {
     let ([_, top, ..], _) = rt.presented("sources-viewport").unwrap();
     let scrolled = rt.scroll_offset_f64("sources-viewport").unwrap().1 as f32;
     let shared = rt.state.hub.sharing().is_some();
-    let follows = FollowsSection::of(&rt.state.follows);
+    let follows = FollowsSection::of(&rt.state.follows, &rt.state.hub);
     for confirms in [ClearHistory, HubRemove] {
         let ([_, drawn, ..], _) = rt.presented(&control(confirms)).unwrap();
         let [row, _] = rt.state.layout.confirming_row(confirms, shared, follows);
@@ -699,15 +707,25 @@ fn copied_diagnostics_name_the_hubs_state_but_not_the_hub() {
     let (copied, dump) = report(false);
     assert!(copied.ends_with(
         "\nhub.state=unchecked\nhub.contact-age-seconds=none\nhub.sports=0\
-         \nhub.sharing=off\nhub.sent-age-seconds=none\nhub.read-age-seconds=none"
+         \nhub.sharing=off\nhub.sent-age-seconds=none\nhub.read-age-seconds=none\
+         \nhub.follows=waiting\nhub.follows-age-seconds=none\nhub.follows-over=0\
+         \nhub.follows-other=0\nhub.follows-unresolved=0\nhub.follows-unkept=0\
+         \nhub.follows-unreadable=0\nhub.follows-unrepresentable=0"
     ));
+    // No round runs before the first picture.
+    const FOLLOWS: &str = " hub_follows=waiting hub_follows_age=none hub_follows_over=0 \
+         hub_follows_other=0 hub_follows_unresolved=0 hub_follows_unkept=0 \
+         hub_follows_unreadable=0 hub_follows_unrepresentable=0";
     assert_eq!(
         dump,
-        "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none \
-         hub_read_age=none"
+        format!(
+            "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none \
+             hub_read_age=none{FOLLOWS}"
+        )
     );
     let (copied, dump) = report(true);
     assert!(copied.contains("\nhub.state=ok\nhub.contact-age-seconds="));
+    let dump = dump.strip_suffix(FOLLOWS).unwrap();
     let age = dump.strip_prefix("hub=ok hub_age=").unwrap();
     let age = age
         .strip_suffix(" hub_sports=0 hub_sharing=off hub_sent_age=none hub_read_age=none")

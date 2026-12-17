@@ -9,6 +9,7 @@ use super::{
 };
 use crate::guide_view;
 use rune::{Key, ScrollPos, Tx};
+use sparrow_hub_client::{FollowsLine, HubState};
 use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::{
     follows_list::{FollowsList, FollowsListFocus},
@@ -23,18 +24,22 @@ pub(crate) enum FollowsSection {
     Ready {
         teams: usize,
         titles: usize,
+        /// How they stand with the saved Hub; `None` without one, when the
+        /// line is as if there were no Hub at all.
+        hub: Option<FollowsLine>,
     },
     /// Couldn't be read: no button.
     Off,
 }
 
 impl FollowsSection {
-    pub(crate) fn of(follows: &FollowsState) -> Self {
+    pub(crate) fn of(follows: &FollowsState, hub: &HubState) -> Self {
         match follows {
             FollowsState::Loading => Self::Loading,
             FollowsState::Ready(follows) => Self::Ready {
                 teams: follows.active_teams().count(),
                 titles: follows.active_phrases().count(),
+                hub: (hub.follows_sync()).map(|sync| sync.line(follows.waiting())),
             },
             FollowsState::Off => Self::Off,
         }
@@ -46,21 +51,37 @@ impl FollowsSection {
     }
 
     pub(crate) fn line(self) -> String {
-        let (teams, titles) = match self {
+        let (teams, titles, hub) = match self {
             Self::Loading => return "Reading Follows…".to_owned(),
             Self::Off => return FOLLOWS_OFF.to_owned(),
-            Self::Ready { teams, titles } => (teams, titles),
+            Self::Ready { teams, titles, hub } => (teams, titles, hub),
         };
         let counted = |count: usize, name: &str| match count {
             0 => None,
             1 => Some(format!("1 {name}")),
             _ => Some(format!("{count} {name}s")),
         };
-        match (counted(teams, "team"), counted(titles, "title")) {
+        let followed = match (counted(teams, "team"), counted(titles, "title")) {
             (None, None) => "Nothing followed yet.".to_owned(),
             (Some(teams), Some(titles)) => format!("{teams} and {titles} followed."),
             (Some(one), None) | (None, Some(one)) => format!("{one} followed."),
+        };
+        match hub {
+            Some(hub) => format!("{followed} {}", sentence(hub)),
+            None => followed,
         }
+    }
+}
+
+/// What the line adds once a Hub is saved.
+const fn sentence(line: FollowsLine) -> &'static str {
+    match line {
+        FollowsLine::Storage => "This device couldn’t save Follows safely, so they aren’t synced.",
+        FollowsLine::Unread => "This device couldn’t read all Follows from your Hub.",
+        FollowsLine::Over => "Your Hub holds more Follows than this device keeps.",
+        FollowsLine::Failed => "Couldn’t sync with your Hub. This device will try again.",
+        FollowsLine::Synced => "Synced with your Hub.",
+        FollowsLine::Waiting => "Waiting to sync with your Hub.",
     }
 }
 
@@ -104,6 +125,8 @@ impl Guide {
                 opening,
                 view: Viewport::default(),
             });
+            // Also what the Hub brought and Home was keeping for the minute:
+            // the list has shown it.
             self.follows_held = true;
         }
     }

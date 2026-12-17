@@ -17,6 +17,8 @@ pub use diagnostics::{
     step_name,
 };
 pub use source_diagnostics::safe_source_diagnostics;
+/// The counts in [`HubDiagnostics::follows_counts`].
+pub use sparrow_hub_client::FollowsCounts;
 /// The kind of device a Guide window runs on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormFactor {

@@ -23,7 +23,7 @@ fn copy_icon(copied: bool) -> &'static rune::Pixels {
     }
 }
 
-const PADDING: f32 = 30.;
+pub(crate) const PADDING: f32 = 30.;
 const CONTENT_Y: f32 = 116.;
 const BUTTON_HEIGHT: f32 = 48.;
 const BACKDROP_Y: f32 = 42.;
@@ -32,9 +32,10 @@ const HISTORY_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
 const HISTORY_ROW_Y: f32 = HISTORY_HEADING_Y + 38.;
 /// A control and the line under it that says what it does.
 const CONTROL_LINE_GAP: f32 = 6.;
-/// Three lines, which is what the longest takes. The line's height does not
-/// follow its text, so what is below stays in place whatever it says.
-const CONTROL_LINE_HEIGHT: f32 = 78.;
+/// Four lines, which the longest takes on a narrow tablet and on the smallest
+/// desktop. The line's height does not follow its text, so what is below stays
+/// in place whatever it says.
+pub(crate) const CONTROL_LINE_HEIGHT: f32 = 104.;
 /// The space around the Hub section, whose height depends on what it shows.
 const SECTION_GAP: f32 = 18.;
 /// Where the Follows and the Hub section say how they stand, under their
@@ -42,8 +43,9 @@ const SECTION_GAP: f32 = 18.;
 const STATUS_LINE_Y: f32 = 38.;
 /// Two lines, so the controls stay in place whatever the status says.
 const STATUS_HEIGHT: f32 = 52.;
-/// Three lines: there is no button to keep in place.
-const FOLLOWS_OFF_HEIGHT: f32 = 78.;
+/// Three lines: why Follows are off, or the longest counts with how they stand
+/// with the Hub.
+const FOLLOWS_LONG_HEIGHT: f32 = 78.;
 const STATUS_GAP: f32 = 6.;
 const HUB_CONTROLS_Y: f32 = STATUS_LINE_Y + STATUS_HEIGHT + STATUS_GAP;
 /// Test connection and Remove Hub share a row when each gets this width. A
@@ -112,12 +114,18 @@ const fn history_bottom(shared: bool) -> f32 {
     };
     HISTORY_ROW_Y + BUTTON_HEIGHT + line
 }
+pub(crate) const fn follows_line_height(section: FollowsSection) -> f32 {
+    match section {
+        FollowsSection::Off | FollowsSection::Ready { hub: Some(_), .. } => FOLLOWS_LONG_HEIGHT,
+        FollowsSection::Loading | FollowsSection::Ready { hub: None, .. } => STATUS_HEIGHT,
+    }
+}
 const fn follows_height(section: FollowsSection) -> f32 {
-    STATUS_LINE_Y
-        + match section {
-            FollowsSection::Off => FOLLOWS_OFF_HEIGHT,
-            _ => STATUS_HEIGHT + STATUS_GAP + BUTTON_HEIGHT,
-        }
+    let button = match section {
+        FollowsSection::Off => 0.,
+        _ => STATUS_GAP + BUTTON_HEIGHT,
+    };
+    STATUS_LINE_Y + follows_line_height(section) + button
 }
 impl Layout {
     /// The top and bottom of a control that confirms, Clear watch history or
@@ -370,7 +378,7 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
             rune::col()
                 .gap(l.px(SECTION_GAP))
                 .child(top)
-                .child(follows(l, w, FollowsSection::of(&s.follows), sheet))
+                .child(follows(l, w, FollowsSection::of(&s.follows, &s.hub), sheet))
                 .child(hub(l, w, s, sheet))
                 .child(below),
         );
@@ -443,7 +451,7 @@ fn clear_history(l: Layout, w: f32, sheet: &Sheet, control: ClearHistoryControl)
 }
 
 /// What the Hub section or a control says of itself, in red when it `failed`.
-fn note(l: Layout, text: String, failed: bool) -> El {
+pub(crate) fn note(l: Layout, text: String, failed: bool) -> El {
     l.text(text, SAIRA, 18., 26., 400.)
         .w_full()
         .wrap()
@@ -467,11 +475,7 @@ fn control_line(l: Layout, w: f32, (text, failed): (String, bool)) -> El {
 fn follows(l: Layout, w: f32, section: FollowsSection, sheet: &Sheet) -> El {
     let focus = SourceFocus::SeeFollows;
     let off = section == FollowsSection::Off;
-    let height = if off {
-        FOLLOWS_OFF_HEIGHT
-    } else {
-        STATUS_HEIGHT
-    };
+    let height = follows_line_height(section);
     let button = || action(l, sheet, focus, "See Follows").w(l.px(w));
     rune::col()
         .size(l.px(w), l.px(follows_height(section)))
