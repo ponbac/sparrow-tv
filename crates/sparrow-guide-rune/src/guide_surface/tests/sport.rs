@@ -107,8 +107,11 @@ fn starting(
     load(&catalog, events, "");
     catalog.set_active(HOST, true);
     let mut rt = runtime(Guide::for_host(catalog, None, size, HOST, form), size);
+    // The app's own Watch History, read late, would replace the test's.
     until(&mut rt, |s| {
-        s.home.state() == HomeState::Ready && s.hub.permit().is_some() == fake.is_some()
+        s.home.state() == HomeState::Ready
+            && s.hub.permit().is_some() == fake.is_some()
+            && s.clear_history_control().enabled()
     });
     let clock = rt.clock();
     let history = HomeHistory::Ready(history.into());
