@@ -9,8 +9,10 @@ use guide_view::home::card_key;
 use rune::TouchPhase::{Ended, Started};
 use sparrow_core::Sport;
 use sparrow_hub_client::{HubError, HubStatus};
-use sparrow_tv_guide::home::{
-    HomeCard, HomeFocus, HomeHistory, HomeRow, HomeState, Viewed, ViewedSubject,
+use sparrow_installed_playback::tv::{TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget};
+use sparrow_tv_guide::{
+    home::{HomeCard, HomeFocus, HomeHistory, HomeRow, HomeState, Viewed, ViewedSubject},
+    setup::{CatalogProgress, Setup},
 };
 
 const ORBIT: &str = "Orbit Play XYZ SE";
@@ -295,6 +297,74 @@ fn the_guide_asks_nothing_and_back_on_home_only_what_remains_is_waited() {
     home.show(Shown::Home);
     home.until_labelled(&[Some(Sport::Football); 2]);
     assert_eq!(fake.asked().len(), 3);
+}
+
+/// Video, Watch and Setup take Home's place while it is still the screen to come
+/// back to. Nobody sees its Events then, so none of them is asked about.
+#[test]
+fn home_asks_nothing_while_something_is_drawn_in_its_place() {
+    let playing = |home: &mut Home, fullscreen| {
+        let card = home.rt.state.home.card(HomeRow::NextUp, 0).unwrap();
+        let channel = card.event().unwrap().shown_entry().members()[0]
+            .channel()
+            .id()
+            .clone();
+        let mut state = TvPlaybackSnapshot {
+            selected: Some(TvTuneTarget::new(channel, 1)),
+            phase: TvPlaybackPhase::Playing,
+            ..Default::default()
+        };
+        state.controls.fullscreen = fullscreen;
+        let activation = home.rt.state.activation.unwrap();
+        let played = Message::Playback(activation, Box::new(state));
+        home.rt.state.sender.send(played);
+        home.rt.frame(0.);
+        home.rt.settle_all();
+    };
+    let cover = |home: &mut Home, place: &str, covered: bool| {
+        match place {
+            "fullscreen" => playing(home, covered),
+            "watch" if covered => {
+                playing(home, false);
+                home.rt.update(|s, _| s.show_watch());
+                assert!(home.rt.state.watching());
+            }
+            "watch" => home.rt.update(|s, _| s.leave_watch()),
+            _ => home.rt.update(|s, _| {
+                let setup = || Setup::start(CatalogProgress::NotConfigured).unwrap();
+                s.setup = covered.then(setup);
+            }),
+        }
+        home.rt.frame(0.);
+    };
+    for (screen, place) in [
+        (SIZES[0], "fullscreen"),
+        (SIZES[1], "fullscreen"),
+        (SIZES[2], "fullscreen"),
+        (SIZES[2], "watch"),
+        (SIZES[1], "setup"),
+    ] {
+        let case = format!("{:?} {place}", screen.0);
+        let fake = answering(&[PENDING, PENDING]);
+        let mut home = home(screen, Some(&fake), &two_events(), Vec::new());
+        cover(&mut home, place, true);
+        assert_eq!(home.rt.state.shown, Shown::Home, "{case}");
+        home.rt.frame(60.);
+        home.rt.frame(60.);
+        let wait = home.wait().expect("a question under way waits for nothing");
+        assert!(wait < 0., "{case}: {wait}");
+        assert!(fake.asked().is_empty(), "{case}");
+
+        cover(&mut home, place, false);
+        home.answered();
+        assert_eq!(fake.asked().len(), 1, "{case}: the first wait was over");
+        cover(&mut home, place, true);
+        home.rt.frame(20.);
+        cover(&mut home, place, false);
+        home.wait_out(10.);
+        home.answered();
+        assert_eq!(fake.asked().len(), 2, "{case}: only what remained");
+    }
 }
 
 #[test]

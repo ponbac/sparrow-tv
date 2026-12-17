@@ -320,15 +320,22 @@ impl Guide {
         }
     }
 
+    /// Whether the window draws Home: not the Guide, and neither Setup, nor
+    /// fullscreen video, nor Watch in its place. A sheet over it leaves it in
+    /// view.
+    pub(super) fn home_in_view(&self) -> bool {
+        self.shown == Shown::Home && self.setup.is_none() && !self.fullscreen() && !self.watching()
+    }
+
     /// Wakes Home at the moments it wants to ask about Sports, the only thing
     /// that makes such a read. None of it runs before the first frame, while
-    /// the app is hidden, or while the Guide is shown: a question is about what
+    /// the app is hidden, or while Home is not in view: a question is about what
     /// Home shows, so an Event that comes and goes unseen is never sent. Shown
     /// again, Home waits what then remains. An answer under way is still taken.
     pub(super) fn poll_sports(&mut self, clock: f64, tx: &mut Tx) {
         if self.activation.is_none()
             || self.first_frame != FirstFrame::Presented
-            || self.shown != Shown::Home
+            || !self.home_in_view()
         {
             return;
         }
