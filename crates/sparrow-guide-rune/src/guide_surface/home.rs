@@ -299,6 +299,8 @@ impl Guide {
                     let run = move |core: &CatalogAccess| read.run(core);
                     self.dispatch_home_read(run, unavailable, HomeScreen::watched_completed);
                 }
+                // Home makes none until it is told of a Hub.
+                HomeRead::Sports(_) => {}
             }
         }
     }

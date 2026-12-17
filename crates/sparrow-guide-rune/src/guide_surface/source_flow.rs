@@ -838,7 +838,7 @@ impl Guide {
                             status,
                             self.screen.families().len(),
                             self.screen.group_roster().len(),
-                            self.catalog.hub_diagnostics(),
+                            self.catalog.hub_diagnostics(self.home.diagnostics().sports),
                         )
                     });
                 }

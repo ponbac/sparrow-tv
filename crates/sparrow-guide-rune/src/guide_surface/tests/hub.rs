@@ -445,7 +445,7 @@ fn the_token_is_masked_while_typed_and_never_leaves_the_form() {
             for text in [
                 format!("{:?}", rt.elements()),
                 rt.accessibility_json().to_string(),
-                format!("{:?} {:?}", rt.state, rt.state.catalog.hub_diagnostics()),
+                format!("{:?} {:?}", rt.state, rt.state.catalog.hub_diagnostics(0)),
             ] {
                 assert!(!text.contains(TOKEN));
             }
@@ -572,18 +572,19 @@ fn copied_diagnostics_name_the_hubs_state_but_not_the_hub() {
         press(&mut rt, CopyDiagnostics);
         let copied = rt.take_copy_request().unwrap().content().text().to_owned();
         press(&mut rt, Diagnostics);
-        let dump = rt.state.catalog.hub_diagnostics().hub_fields();
+        let dump = rt.state.catalog.hub_diagnostics(0).hub_fields();
         for private in [fake.address.as_str(), "127.0.0.1", TOKEN] {
             assert!(!copied.contains(private) && !dump.contains(private));
         }
         (copied, dump)
     };
     let (copied, dump) = report(false);
-    assert!(copied.ends_with("\nhub.state=unchecked\nhub.contact-age-seconds=none"));
-    assert_eq!(dump, "hub=unchecked hub_age=none");
+    assert!(copied.ends_with("\nhub.state=unchecked\nhub.contact-age-seconds=none\nhub.sports=0"));
+    assert_eq!(dump, "hub=unchecked hub_age=none hub_sports=0");
     let (copied, dump) = report(true);
     assert!(copied.contains("\nhub.state=ok\nhub.contact-age-seconds="));
-    let (_, age) = dump.split_once("hub=ok hub_age=").unwrap();
+    let age = dump.strip_prefix("hub=ok hub_age=").unwrap();
+    let age = age.strip_suffix(" hub_sports=0").unwrap();
     assert!(age.parse::<u64>().unwrap() < 60);
 }
 

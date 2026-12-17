@@ -262,7 +262,11 @@ describe("Agent Control CLI real Unix sockets", () => {
 
   test("snapshots carry how long ago the Hub last answered", async () => {
     const response = JSON.parse(snapshot(100, 10));
-    response.result.guide.hub = { state: "ok", contactAgeSeconds: 180 };
+    response.result.guide.hub = {
+      state: "ok",
+      contactAgeSeconds: 180,
+      sports: 2,
+    };
     const result = await withSocket(
       (socket) => socket.end(JSON.stringify(response) + "\n"),
       ["snapshot"],
@@ -271,7 +275,19 @@ describe("Agent Control CLI real Unix sockets", () => {
     expect(JSON.parse(result.stdout).result.guide.hub).toEqual({
       state: "ok",
       contactAgeSeconds: 180,
+      sports: 2,
     });
+  });
+
+  test("an app from before Sport on Home still answers snapshot", async () => {
+    const response = JSON.parse(snapshot(100, 10));
+    response.result.guide.hub = { state: "ok", contactAgeSeconds: 180 };
+    const result = await withSocket(
+      (socket) => socket.end(JSON.stringify(response) + "\n"),
+      ["snapshot"],
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(response);
   });
 
   test("an app from before the Hub still answers snapshot", async () => {
