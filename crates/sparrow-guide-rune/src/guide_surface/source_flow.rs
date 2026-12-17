@@ -1,7 +1,7 @@
 use super::DiagnosticCopy;
 use super::hub_flow::{HubField, HubForm};
 use super::{Deadline, Guide, Message, due, guide_view};
-use rune::{Key, KeyEvent, Mods, ScrollPos, TextEdit, Tx};
+use rune::{Key, KeyEvent, Mods, ScrollPos, ScrollSource, TextEdit, Tx};
 use sparrow_core::CatalogStatus;
 use sparrow_guide_session::{
     catalog::{SourceSaveFailure, refresh_summary},
@@ -338,8 +338,8 @@ impl Guide {
                 .as_ref()
                 .is_some_and(|sheet| sheet.focus.confirms())
     }
-    /// Follows the sheet's scroll. The armed control may leave the view, so any
-    /// movement ends a first press.
+    /// Follows the sheet's scroll. The armed control may leave the view, so the
+    /// viewer moving it at all ends a first press.
     pub(crate) fn sheet_scrolled(&self) -> impl Fn(ScrollPos) + 'static {
         let shown = self.source.sheet.as_ref().map(|s| Rc::clone(&s.shown));
         // This hears of a scroll after the press that may come next, so it
@@ -349,8 +349,17 @@ impl Guide {
             .map(|(armed, _)| (armed, self.sender.clone()));
         move |at| {
             let Some(shown) = &shown else { return };
-            let previous = shown.replace((at.offset[1], at.viewport[1]));
-            if previous.0 != at.offset[1]
+            let offset = at.offset[1];
+            let moved = shown.replace((offset, at.viewport[1])).0 != offset;
+            // Rune moves the offset too: to a control it was asked to reveal,
+            // then to a whole device pixel, and back inside a shorter sheet.
+            // None of that is the viewer leaving the control.
+            let by_viewer = matches!(
+                at.source,
+                ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
+            );
+            if moved
+                && by_viewer
                 && let Some((armed, sender)) = &armed
             {
                 sender.send(Message::Scrolled(*armed));
