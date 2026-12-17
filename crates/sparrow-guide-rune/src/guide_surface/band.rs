@@ -16,6 +16,8 @@ const FEEDBACK: f64 = 3.;
 
 pub(crate) enum Said {
     Plain(&'static str),
+    /// The newest Channel Group choice was not saved.
+    GroupsNotSaved,
     /// What became of a Follow press, and the Event in whose sheet it was made.
     Follow(&'static str, EventKey),
 }
@@ -259,16 +261,19 @@ impl Guide {
     /// What shows over the screen: the newest line, unless the open sheet
     /// shows it.
     pub(crate) fn toast(&self) -> Option<&'static str> {
-        let (Said::Plain(line) | Said::Follow(line, _), _) = self.band.feedback.as_ref()?;
+        let line = match &self.band.feedback.as_ref()?.0 {
+            Said::Plain(line) | Said::Follow(line, _) => line,
+            Said::GroupsNotSaved => "Couldn’t save channel groups.",
+        };
         self.sheet_words().is_none().then_some(line)
     }
 
     fn restore_groups(&mut self, saved: bool, clock: f64) -> bool {
-        let cleared = self.band.feedback.is_some();
-        if saved {
+        let said = matches!(self.band.feedback, Some((Said::GroupsNotSaved, _)));
+        if !saved {
+            self.band.feedback = Some((Said::GroupsNotSaved, clock + FEEDBACK));
+        } else if said {
             self.band.feedback = None;
-        } else {
-            self.say("Couldn’t save channel groups.", clock);
         }
         let changed = self
             .catalog
@@ -279,7 +284,7 @@ impl Guide {
             self.refresh_playback_subject();
             self.sync(clock);
         }
-        changed || !saved || cleared
+        changed || !saved || said
     }
 
     pub(super) fn group_saved(&mut self, revision: u64, saved: bool, clock: f64) -> bool {

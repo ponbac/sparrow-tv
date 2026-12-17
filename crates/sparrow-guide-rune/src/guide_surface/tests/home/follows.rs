@@ -12,7 +12,10 @@ use rune::ElementInfo;
 use sparrow_core::{FollowState, FollowTarget, FollowText, Follows};
 use sparrow_guide_session::catalog::{FollowEdit, FollowEdits};
 use sparrow_installed_catalog::{Durability, FollowsError, FollowsState};
-use sparrow_tv_guide::home::CarrierFocus;
+use sparrow_tv_guide::{
+    guide_screen::{GroupVisibilityChange, ScreenAction},
+    home::CarrierFocus,
+};
 
 const ALL_SIZES: [(FormFactor, (f32, f32)); 8] = [
     (FormFactor::Television, TV),
@@ -143,6 +146,27 @@ impl Home {
     fn star(&self, row: HomeRow, index: usize) -> Option<ElementInfo> {
         let mut card = self.card_in(row, index).into_iter();
         card.find(|e| e.label.as_deref() == Some("Followed"))
+    }
+
+    /// Saves a Channel Group choice, and has it answered with `saved`. Returns
+    /// whether the answer drew anything.
+    fn group_choice(&mut self, saved: bool) -> bool {
+        self.rt.update(|s, tx| {
+            let change = GroupVisibilityChange::ShowAll;
+            s.group_action(ScreenAction::GroupVisibilityChanged(change), tx);
+        });
+        loop {
+            let told = self.rt.state.inbox.recv_timeout(Duration::from_secs(30));
+            let told = told.unwrap();
+            if let Message::GroupSaved(write, _) = told {
+                let drawn = self.drawn();
+                self.rt.state.sender.send(Message::GroupSaved(write, saved));
+                self.rt.frame(0.);
+                return self.drawn() != drawn;
+            }
+            self.rt.state.sender.send(told);
+            self.rt.frame(0.);
+        }
     }
 
     /// Delivers what the catalog published or answered, until `done`.
@@ -404,6 +428,29 @@ fn follow_words_stand_in_their_own_events_sheet_and_else_in_the_toast() {
     assert_eq!(home.said(), (Some(FULL), None));
     home.rt.frame(4.);
     assert_eq!(home.said(), (None, None));
+}
+
+/// A Channel Group choice is saved from another sheet, and its answer can come
+/// after a Follow press was answered, or before one.
+#[test]
+fn a_group_choice_and_a_follow_press_end_only_their_own_words() {
+    const GROUPS: &str = "Couldn’t save channel groups.";
+    let (mut home, mut edits) = answering(FormFactor::Television, TV, &matches());
+    home.open_follows(0);
+    home.keys([Key::Enter]);
+    home.answer(edits.take().unwrap(), Err(FollowsError::Full));
+    assert!(!home.group_choice(true), "nothing to draw");
+    assert_eq!(home.said(), (Some(FULL), None));
+
+    assert!(home.group_choice(false));
+    assert_eq!(home.said(), (None, Some(GROUPS)), "the newest");
+    home.keys([Key::Enter]);
+    home.answer(edits.take().unwrap(), Ok(Durability::Durable));
+    assert_eq!(home.said(), (None, Some(GROUPS)));
+    assert!(home.says(GROUPS));
+    assert!(home.group_choice(true));
+    assert_eq!(home.said(), (None, None));
+    assert!(!home.says(GROUPS));
 }
 
 /// On every size a Follow press's words stay clear of the heading, the close
