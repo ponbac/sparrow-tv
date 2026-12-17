@@ -988,8 +988,9 @@ impl State {
         tokio::spawn(async move {
             let outcome = record_watch_history(recorded, signals, WatchPolicy::STANDARD).await;
             if let Err(error) = outcome {
-                // Logged from the Guide so that Android's log filter passes
-                // it. The error holds no Channel text.
+                // Logged here because Android's log filter passes this crate
+                // and not the recorder's. Every message of the error is fixed
+                // text, so it names no Channel and no file.
                 log::warn!("Watch History recording is off for this run: {error}");
             }
             #[cfg(test)]
