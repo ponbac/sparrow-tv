@@ -15,6 +15,8 @@ use url::{Host, Position, Url};
 
 use std::fs::File;
 
+use crate::hub_draft::HubDraft;
+
 use crate::config_store::{
     ConfigurationStoreError, activate_private_file, open_private_directory, read_private_file,
     remove_abandoned_pending, sync_private_directory, unlink_private_file,
@@ -64,10 +66,14 @@ impl HubAddress {
         Self::parse(text.trim_ascii())
     }
 
+    pub(crate) fn is_blank(typed: &str) -> bool {
+        typed.trim_ascii().is_empty()
+    }
+
     /// The Hub an address field names as typed: with nothing typed, the saved
     /// one.
-    pub fn in_draft(saved: Option<&Self>, typed: &str) -> Result<Self, HubDraftError> {
-        match (typed.trim_ascii().is_empty(), saved) {
+    pub(crate) fn in_draft(saved: Option<&Self>, typed: &str) -> Result<Self, HubDraftError> {
+        match (Self::is_blank(typed), saved) {
             (false, _) => Self::from_draft(typed),
             (true, Some(saved)) => Ok(saved.clone()),
             (true, None) => Err(HubDraftError::AddressRequired),
@@ -210,25 +216,21 @@ pub struct HubSettings {
 }
 
 impl HubSettings {
-    /// The settings a Save would store, from the two fields as typed. It
-    /// alone decides what is blank.
+    /// The settings a Save would send and store, from the fields as typed.
+    /// Nothing else makes them, so a token is sent nowhere but to the Hub it
+    /// was typed for, whatever the caller believes: see [`HubDraft`].
     ///
     /// An address field that is empty or holds only ASCII whitespace keeps
-    /// the saved address. Only an empty token
-    /// field keeps the saved token, and only for the address it was entered
-    /// for: the token is never sent to an origin it was not entered for. A
-    /// token field holding only spaces is an invalid token.
-    pub fn from_draft(
-        saved: Option<&Self>,
-        address: &str,
-        token: &str,
-    ) -> Result<Self, HubDraftError> {
-        let address = HubAddress::in_draft(saved.map(Self::address), address)?;
-        let token = match (token.is_empty(), saved) {
-            (false, _) => HubToken::from_draft(token)?,
-            (true, Some(saved)) if saved.address == address => saved.token.clone(),
-            (true, Some(_)) => return Err(HubDraftError::TokenForNewAddress),
-            (true, None) => return Err(HubDraftError::TokenRequired),
+    /// the saved address. Only an empty token field keeps the saved token,
+    /// and only for the address it was entered for. A token field holding
+    /// only spaces is an invalid token.
+    pub fn from_draft(saved: Option<&Self>, draft: &HubDraft) -> Result<Self, HubDraftError> {
+        let address = HubAddress::in_draft(saved.map(Self::address), draft.address())?;
+        let token = match (draft.token_for(&address)?, saved) {
+            (Some(typed), _) => HubToken::from_draft(typed)?,
+            (None, Some(saved)) if saved.address == address => saved.token.clone(),
+            (None, Some(_)) => return Err(HubDraftError::TokenForNewAddress),
+            (None, None) => return Err(HubDraftError::TokenRequired),
         };
         Ok(Self { address, token })
     }
@@ -253,6 +255,8 @@ pub enum HubDraftError {
     AddressInsecure,
     #[error("the device token is missing")]
     TokenRequired,
+    /// No token was typed for this address: none at all, or one typed for
+    /// another.
     #[error("a new Hub address needs its device token")]
     TokenForNewAddress,
     #[error("the device token has characters the Hub does not accept")]
@@ -379,8 +383,17 @@ mod tests {
 
     const TOKEN: &str = "tok-3f9a!~private";
 
+    fn fresh(address: &str, token: &str) -> Result<HubSettings, HubDraftError> {
+        HubSettings::from_draft(None, &HubDraft::filled(None, address, token))
+    }
+
+    fn over(saved: &HubSettings, address: &str, token: &str) -> Result<HubSettings, HubDraftError> {
+        let draft = HubDraft::filled(Some(saved.address()), address, token);
+        HubSettings::from_draft(Some(saved), &draft)
+    }
+
     fn settings(address: &str, token: &str) -> HubSettings {
-        HubSettings::from_draft(None, address, token).expect("valid settings")
+        fresh(address, token).expect("valid settings")
     }
 
     #[test]
@@ -589,7 +602,7 @@ mod tests {
     fn a_new_address_needs_its_token_and_empty_fields_keep_what_is_saved() {
         let saved = settings("https://hub.example.invalid", TOKEN);
         let draft = |address: &str, token: &str| {
-            HubSettings::from_draft(Some(&saved), address, token).map(|kept| {
+            over(&saved, address, token).map(|kept| {
                 (
                     kept.address().host().to_owned(),
                     kept.token().authorization(),
@@ -634,12 +647,11 @@ mod tests {
 
         let local = settings("http://127.0.0.1:8787", TOKEN);
         assert_eq!(
-            HubSettings::from_draft(Some(&local), "https://127.0.0.1:8787", "").err(),
+            over(&local, "https://127.0.0.1:8787", "").err(),
             Some(HubDraftError::TokenForNewAddress),
             "another scheme is another origin"
         );
 
-        let fresh = |address: &str, token: &str| HubSettings::from_draft(None, address, token);
         assert_eq!(fresh("", TOKEN).err(), Some(HubDraftError::AddressRequired));
         assert_eq!(
             fresh("https://hub.example.invalid", "").err(),
@@ -654,8 +666,7 @@ mod tests {
     fn only_ascii_whitespace_is_blank_or_trimmed() {
         let saved = settings("https://hub.example.invalid", TOKEN);
         let draft = |address: &str| {
-            HubSettings::from_draft(Some(&saved), address, "new-token")
-                .map(|kept| kept.address().host().to_owned())
+            over(&saved, address, "new-token").map(|kept| kept.address().host().to_owned())
         };
         assert_eq!(draft(" \t\r\n"), Ok("hub.example.invalid".to_owned()));
         assert_eq!(draft("\u{a0}"), Err(HubDraftError::AddressInvalid));

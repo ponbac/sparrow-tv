@@ -4,6 +4,7 @@
 
 mod config_store;
 mod guide_preferences;
+mod hub_draft;
 mod hub_settings;
 mod retry_store;
 mod watch_history;
@@ -28,6 +29,7 @@ pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
     GuidePreferences,
 };
+pub use hub_draft::{HubDraft, TokenEdit};
 pub use hub_settings::{
     Durability, HubAddress, HubDraftError, HubSettings, HubSettingsUnavailable, HubToken,
 };

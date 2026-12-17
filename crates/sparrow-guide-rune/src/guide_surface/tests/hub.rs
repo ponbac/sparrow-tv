@@ -5,7 +5,7 @@ use source_flow::{
     SourceFocus::{self, *},
 };
 use sparrow_hub_client::HubStatus;
-use sparrow_installed_catalog::{HubSettings, InstalledCatalog};
+use sparrow_installed_catalog::{HubDraft, HubSettings, InstalledCatalog};
 use std::{
     io::{Read, Write as _},
     net::{TcpListener as Listener, TcpStream},
@@ -122,7 +122,8 @@ fn save_settings(root: &Path, address: &str) {
     block_on(async {
         let catalog = InstalledCatalog::prepare(root).unwrap();
         let catalog = catalog.finish_open().await.unwrap();
-        let settings = HubSettings::from_draft(None, address, TOKEN).unwrap();
+        let settings =
+            HubSettings::from_draft(None, &HubDraft::filled(None, address, TOKEN)).unwrap();
         // `allow`: the Rune crates are also linted with a list without it.
         #[allow(
             clippy::disallowed_methods,
@@ -296,7 +297,7 @@ fn save_elsewhere(rt: &Runtime<Guide>, address: &str) {
     let hub = rt.state.catalog.hub().unwrap();
     let shown = rt.state.catalog.hub_state().borrow().revision();
     let press = hub.begin_save(shown).unwrap();
-    let saved = block_on(hub.save(press, address.to_owned(), TOKEN.to_owned()));
+    let saved = block_on(hub.save(press, HubDraft::filled(None, address, TOKEN)));
     assert!(matches!(saved, Some(Ok(_))));
 }
 
@@ -890,6 +891,38 @@ fn a_typed_token_goes_when_the_address_names_another_hub() {
         until(&mut rt, |s| !saving(s) && failure(s).is_some());
         assert_eq!(focus(&rt), HubToken);
         assert!(second.heard().is_empty());
+    }
+}
+
+/// Two orders that ended with a token at the wrong Hub. Which Hub hears a token
+/// after every other order is tested with the Hub's client.
+#[test]
+fn a_token_for_a_hub_that_was_never_named_reaches_no_other() {
+    // Typed beside an address that does not parse, which is then cleared.
+    let saved = Fake::start(ACCEPTED);
+    let (mut rt, _dir) = desktop(Some(&saved.address));
+    click_and_type(&mut rt, HubAddress, "hub");
+    click_and_type(&mut rt, HubToken, TYPED);
+    click_on(&mut rt, HubAddress);
+    select_all(&mut rt);
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Tab);
+    assert!(!says(&rt, "Token entered"));
+    click_on(&mut rt, HubSave);
+    until(&mut rt, |s| feedback(s).is_some());
+    saved.assert_checked_once_with_the_token();
+
+    // Begun for one Hub, and finished over another saved meanwhile.
+    let newer = Fake::start(ACCEPTED);
+    let shown = rt.state.hub.revision();
+    click_and_type(&mut rt, HubToken, TYPED);
+    save_elsewhere(&rt, &newer.address);
+    until(&mut rt, |s| s.hub.revision() != shown);
+    click_and_type(&mut rt, HubAddress, &newer.address);
+    click_on(&mut rt, HubSave);
+    until(&mut rt, |s| !saving(s) && failure(s).is_some());
+    for fake in [&saved, &newer] {
+        assert!(fake.heard().iter().all(|request| !request.contains(TYPED)));
     }
 }
 

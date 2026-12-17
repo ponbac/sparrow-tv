@@ -4,13 +4,13 @@
 
 use super::{
     Guide, Message,
-    hub_draft::HubDraft,
     source_flow::{EditField, SourceFocus, SourceResult},
 };
 use sparrow_hub_client::{
     Durability, HubChecking, HubDraftError, HubError, HubRevision, HubSaveError, HubSetup,
     HubState, HubStatus, SavedHub,
 };
+use sparrow_installed_catalog::{HubDraft, TokenEdit};
 
 const TOKEN_FOR_NEW_ADDRESS: &str = "Enter the device token again for the new address.";
 const TOKEN_FORGOTTEN: &str = "Enter the device token again.";
@@ -79,6 +79,11 @@ pub(crate) struct HubForm {
     /// "Set up a Hub" was pressed. A saved Hub always shows its form.
     revealed: bool,
     draft: HubDraft,
+    /// The open edit of the token, which knows the Hub that token is for.
+    token_edit: Option<TokenEdit>,
+    /// The settings shown when the first edit of the empty form began. A field
+    /// left blank means them, whatever the sheet shows since.
+    typed_for: Option<HubRevision>,
     /// The newest Save or Remove still waiting for its answer. An answer to an
     /// older press has nothing left to say here.
     pending: Option<(u64, HubPress)>,
@@ -88,21 +93,50 @@ pub(crate) struct HubForm {
 }
 
 impl HubForm {
-    pub(super) const fn text(&self, field: HubField) -> &str {
-        self.draft.text(field)
+    pub(super) fn text(&self, field: HubField) -> &str {
+        match field {
+            HubField::Address => self.draft.address(),
+            HubField::Token => self.draft.token(),
+        }
     }
 
-    pub(super) const fn edit_begins(&mut self, shown: HubRevision) {
-        self.draft.edit_begins(shown);
+    pub(super) fn edit_begins(&mut self, field: HubField, shown: &HubState) {
+        if self.draft.is_empty() {
+            self.typed_for = Some(shown.revision());
+        }
+        self.token_edit = match field {
+            HubField::Address => None,
+            HubField::Token => {
+                let saved = shown.saved().map(SavedHub::address);
+                Some(self.draft.begin_token(saved))
+            }
+        };
         self.failure = None;
     }
 
     /// Keeps what was typed, as it was typed. The failure line stays: a press
     /// on Save ends the edit, and the button must not move under it.
     pub(super) fn commit(&mut self, field: HubField, text: String, saved: Option<&SavedHub>) {
-        if self.draft.set(field, text, saved.map(SavedHub::address)) {
-            self.failure = Some(TOKEN_FOR_NEW_ADDRESS);
+        match field {
+            HubField::Address => {
+                if self.draft.set_address(text, saved.map(SavedHub::address)) {
+                    self.failure = Some(TOKEN_FOR_NEW_ADDRESS);
+                }
+            }
+            HubField::Token => {
+                if let Some(edit) = self.token_edit.take() {
+                    self.draft.set_token(edit, text);
+                }
+            }
         }
+    }
+
+    /// The settings a Save is pressed on: those the typed text was for, or
+    /// with nothing typed those shown.
+    fn pressed_on(&self, shown: HubRevision) -> HubRevision {
+        self.typed_for
+            .filter(|_| !self.draft.is_empty())
+            .unwrap_or(shown)
     }
 
     pub(crate) const fn saving(&self) -> bool {
@@ -187,7 +221,7 @@ impl Guide {
                 let in_use = self.source.sheet.as_ref().is_some_and(|sheet| {
                     editing
                         || sheet.hub.revealed
-                        || sheet.hub.draft.holds_text()
+                        || !sheet.hub.draft.is_empty()
                         || sheet.hub.saving()
                 });
                 if in_use {
@@ -307,11 +341,10 @@ impl Guide {
             return;
         };
         sheet.feedback = None;
-        let shown = sheet.hub.draft.pressed_on(self.hub.revision());
+        let shown = sheet.hub.pressed_on(self.hub.revision());
         let save = self.catalog.hub().and_then(|hub| {
             let save = hub.begin_save(shown)?;
-            let typed = |field| sheet.hub.text(field).to_owned();
-            Some(hub.save(save, typed(HubField::Address), typed(HubField::Token)))
+            Some(hub.save(save, sheet.hub.draft.clone()))
         });
         sheet.hub.failure = save.is_none().then_some(SAVE_FAILED);
         if let Some(save) = save {
@@ -345,6 +378,10 @@ impl Guide {
             }
             Err(error) => {
                 let (failure, field) = save_failure(error);
+                if error == Some(HubDraftError::TokenForNewAddress.into()) {
+                    // Another edit would keep what the token is for.
+                    sheet.hub.draft.drop_token();
+                }
                 if error == Some(HubSaveError::Changed) {
                     // What was typed was for a Hub no longer saved.
                     sheet.hub = HubForm {

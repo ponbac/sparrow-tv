@@ -157,7 +157,7 @@ use std::{
 
 pub use sparrow_installed_catalog::{Durability, HubDraftError};
 use sparrow_installed_catalog::{
-    HubAddress, HubSettings, HubSettingsUnavailable, InstalledCatalog,
+    HubAddress, HubDraft, HubSettings, HubSettingsUnavailable, InstalledCatalog,
 };
 use tokio::{
     runtime::{Builder, Handle, Runtime},
@@ -458,8 +458,7 @@ enum Command {
     StartUpCheck,
     Save {
         press: HubSavePress,
-        address: String,
-        token: String,
+        draft: HubDraft,
         reply: oneshot::Sender<Result<Durability, HubSaveError>>,
     },
     Remove {
@@ -630,9 +629,10 @@ impl Hub {
         Some(HubSavePress { press, shown })
     }
 
-    /// Checks the settings the two fields describe and stores them if the
-    /// Hub accepts them and `press` is still the newest. A blank field means
-    /// the saved settings the sheet showed at the press; see
+    /// Checks the settings the draft describes and stores them if the Hub
+    /// accepts them and `press` is still the newest. A blank field means
+    /// the saved settings the sheet showed at the press, and a typed token
+    /// goes to the Hub it was typed for or nowhere; see
     /// [`HubSettings::from_draft`]. Queuing it ends a running check of the
     /// saved Hub. A Save whose press is no longer the newest is
     /// [`HubSaveError::Superseded`] at once and changes nothing, so it ends
@@ -640,8 +640,7 @@ impl Hub {
     pub fn save(
         &self,
         press: HubSavePress,
-        address: String,
-        token: String,
+        draft: HubDraft,
     ) -> impl Future<Output = Option<Result<Durability, HubSaveError>>> + Send + 'static {
         let (reply, answer) = oneshot::channel();
         let mut model = self.shared.model();
@@ -651,8 +650,7 @@ impl Hub {
             let _ = reply.send(Err(HubSaveError::Superseded));
         } else if model.queue(Command::Save {
             press,
-            address,
-            token,
+            draft,
             reply,
         }) {
             model.changes += 1;
@@ -814,11 +812,10 @@ impl Worker {
                 }
                 Command::Save {
                     press,
-                    address,
-                    token,
+                    draft,
                     reply,
                 } => {
-                    let ended = self.save(press, &address, &token).await;
+                    let ended = self.save(press, &draft).await;
                     // `None`: the Hub stopped, and the caller hears so.
                     self.done_and_reply(reply, |model| {
                         model.changes -= 1;
@@ -915,7 +912,7 @@ impl Worker {
             .await;
     }
 
-    async fn save(&self, save: HubSavePress, address: &str, token: &str) -> SaveEnd {
+    async fn save(&self, save: HubSavePress, draft: &HubDraft) -> SaveEnd {
         let HubSavePress { press, shown } = save;
         let candidate = {
             let model = self.shared.model();
@@ -924,7 +921,7 @@ impl Worker {
             }
             let showed_saved = model.settings.showed(shown);
             let saved = model.settings.saved_settings().filter(|_| showed_saved);
-            match HubSettings::from_draft(saved, address, token) {
+            match HubSettings::from_draft(saved, draft) {
                 Ok(candidate) => candidate,
                 // A blank field meant settings that are no longer saved.
                 Err(HubDraftError::AddressRequired | HubDraftError::TokenRequired)

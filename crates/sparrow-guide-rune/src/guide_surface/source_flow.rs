@@ -358,7 +358,7 @@ impl Guide {
                 let Some(sheet) = self.source.sheet.as_mut().filter(|s| !s.hub.saving()) else {
                     return;
                 };
-                sheet.hub.edit_begins(self.hub.revision());
+                sheet.hub.edit_begins(field, &self.hub);
                 let edit = TextEdit::new(sheet.hub.text(field));
                 match field {
                     // Shown while it is typed, so the viewer can check it.

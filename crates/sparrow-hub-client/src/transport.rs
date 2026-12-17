@@ -173,7 +173,7 @@ async fn error_code(mut response: Response) -> Result<Option<String>, HubError> 
 
 #[cfg(test)]
 mod tests {
-    use sparrow_installed_catalog::HubSettings;
+    use sparrow_installed_catalog::{HubDraft, HubSettings};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -350,7 +350,8 @@ mod tests {
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
-        let settings = HubSettings::from_draft(None, &address, TOKEN).unwrap();
+        let settings =
+            HubSettings::from_draft(None, &HubDraft::filled(None, &address, TOKEN)).unwrap();
         assert_eq!(client.check(&settings).await, Err(HubError::Unreachable));
     }
 

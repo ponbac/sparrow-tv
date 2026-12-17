@@ -11,7 +11,7 @@ use std::{
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use sparrow_installed_catalog::{
-    Durability, HubDraftError, HubSettings, HubSettingsUnavailable, InstalledCatalog,
+    Durability, HubDraft, HubDraftError, HubSettings, HubSettingsUnavailable, InstalledCatalog,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -31,7 +31,7 @@ pub(crate) const TOKEN: &str = "tok-3f9a!~private";
 const DEADLINE: Duration = Duration::from_secs(10);
 
 pub(crate) fn settings(address: &str) -> HubSettings {
-    HubSettings::from_draft(None, address, TOKEN).expect("valid settings")
+    HubSettings::from_draft(None, &HubDraft::filled(None, address, TOKEN)).expect("valid settings")
 }
 
 pub(crate) enum Reply {
@@ -373,10 +373,16 @@ impl World {
         self.block_on(hub.settled());
     }
 
+    /// Both fields filled in on a sheet showing the current state.
+    fn draft(&self, address: &str, token: &str) -> HubDraft {
+        let state = self.state.borrow();
+        HubDraft::filled(state.saved().map(SavedHub::address), address, token)
+    }
+
     /// A Save pressed on a sheet showing the current state.
     fn save(&self, hub: &Hub, address: &str, token: &str) -> Result<Durability, HubSaveError> {
         let press = hub.begin_save(self.revision()).unwrap();
-        self.block_on(hub.save(press, address.to_owned(), token.to_owned()))
+        self.block_on(hub.save(press, self.draft(address, token)))
             .expect("the Hub runs")
     }
 
@@ -641,7 +647,7 @@ fn a_removal_sends_nothing_with_the_settings_it_removes() {
     hub.test();
     hub.check_at_start_up();
     let press = hub.begin_save(shown).unwrap();
-    let save = hub.save(press, String::new(), "new-token".to_owned());
+    let save = hub.save(press, world.draft("", "new-token"));
     unlink.release.send(()).unwrap();
     assert_eq!(world.block_on(removed), Some(Ok(Durability::Durable)));
     assert_eq!(
@@ -672,7 +678,7 @@ fn a_save_pressed_after_a_removal_is_stored() {
     world.entered(&mut unlink);
     let new = world.fake(vec![Reply::Now(connected())]);
     let press = hub.begin_save(world.revision()).unwrap();
-    let save = hub.save(press, new.address().to_owned(), TOKEN.to_owned());
+    let save = hub.save(press, world.draft(new.address(), TOKEN));
     unlink.release.send(()).unwrap();
     assert_eq!(world.block_on(removed), Some(Ok(Durability::Durable)));
     assert_eq!(world.block_on(save), Some(Ok(Durability::Durable)));
@@ -694,14 +700,12 @@ fn a_newer_save_replaces_a_write_in_progress() {
     let mut write = world.hold(Op::Save);
     let save_first = hub.save(
         hub.begin_save(world.revision()).unwrap(),
-        first.address().to_owned(),
-        TOKEN.to_owned(),
+        world.draft(first.address(), TOKEN),
     );
     world.entered(&mut write);
     let save_second = hub.save(
         hub.begin_save(world.revision()).unwrap(),
-        second.address().to_owned(),
-        TOKEN.to_owned(),
+        world.draft(second.address(), TOKEN),
     );
     write.release.send(()).unwrap();
     assert_eq!(
@@ -730,11 +734,7 @@ fn a_check_ended_by_a_press_publishes_nothing() {
     let press = hub.begin_save(world.revision()).unwrap();
     assert_eq!(world.status(), HubStatus::Unchecked, "at the press");
     let _ = release.send(());
-    let saved = hub.save(
-        press,
-        "http://hub.example.invalid".to_owned(),
-        TOKEN.to_owned(),
-    );
+    let saved = hub.save(press, world.draft("http://hub.example.invalid", TOKEN));
     assert_eq!(
         world.block_on(saved),
         Some(Err(HubSaveError::Draft(HubDraftError::AddressInsecure)))
@@ -756,7 +756,7 @@ fn a_check_that_never_answers_is_ended_by_a_save_press() {
     assert!(!matches!(world.status(), HubStatus::Checking(_)));
     let other = world.fake(vec![Reply::Now(connected())]);
     let started = std::time::Instant::now();
-    let saved = hub.save(press, other.address().to_owned(), TOKEN.to_owned());
+    let saved = hub.save(press, world.draft(other.address(), TOKEN));
     assert_eq!(world.block_on(saved), Some(Ok(Durability::Durable)));
     assert!(started.elapsed() < Duration::from_secs(15));
     assert_eq!(silent.requests().len(), 1);
@@ -815,8 +815,7 @@ fn a_completion_from_before_a_change_changes_nothing() {
     let fake = world.fake(vec![Reply::Held(connected(), held_save)]);
     let save = hub.save(
         hub.begin_save(world.revision()).unwrap(),
-        fake.address().to_owned(),
-        TOKEN.to_owned(),
+        world.draft(fake.address(), TOKEN),
     );
     world.block_on(fake.received(1));
     world.wait_for_activity(HubActivity::Checking(HubChecking::New));
@@ -844,8 +843,7 @@ fn a_save_is_bound_to_the_settings_its_sheet_showed() {
     let earlier = world.fake(vec![Reply::Held(connected(), held)]);
     let first = hub.save(
         hub.begin_save(revision).unwrap(),
-        earlier.address().to_owned(),
-        TOKEN.to_owned(),
+        world.draft(earlier.address(), TOKEN),
     );
     world.block_on(earlier.received(1));
     let pressed = hub.begin_save(revision).unwrap();
@@ -856,7 +854,7 @@ fn a_save_is_bound_to_the_settings_its_sheet_showed() {
         "the later press replaced it"
     );
     assert_eq!(world.stored_host().as_deref(), Some(shown.host()));
-    let saved = hub.save(pressed, String::new(), "new-token".to_owned());
+    let saved = hub.save(pressed, world.draft("", "new-token"));
     assert_eq!(world.block_on(saved), Some(Ok(Durability::Durable)));
     let sent = shown.requests();
     assert_eq!(sent.len(), 1);
@@ -873,14 +871,12 @@ fn a_save_is_bound_to_the_settings_its_sheet_showed() {
     );
     let saved = hub.save(
         hub.begin_save(stale).unwrap(),
-        String::new(),
-        "newer-token".to_owned(),
+        world.draft("", "newer-token"),
     );
     assert_eq!(world.block_on(saved), Some(Err(HubSaveError::Changed)));
     let saved = hub.save(
         hub.begin_save(stale).unwrap(),
-        shown.address().to_owned(),
-        String::new(),
+        world.draft(shown.address(), ""),
     );
     assert_eq!(world.block_on(saved), Some(Err(HubSaveError::Changed)));
     world.settle(&hub);
@@ -898,7 +894,7 @@ fn a_save_pressed_before_another_press_asks_nothing() {
     let fake = world.fake(vec![Reply::Now(connected())]);
     let first = hub.begin_save(world.revision()).unwrap();
     let removed = hub.remove();
-    let saved = hub.save(first, fake.address().to_owned(), TOKEN.to_owned());
+    let saved = hub.save(first, world.draft(fake.address(), TOKEN));
     assert_eq!(world.block_on(removed), Some(Ok(Durability::Durable)));
     assert_eq!(world.block_on(saved), Some(Err(HubSaveError::Superseded)));
     world.settle(&hub);
@@ -953,8 +949,7 @@ fn the_later_of_two_saves_wins() {
     let second = world.fake(vec![Reply::Now(connected())]);
     let save_first = hub.save(
         hub.begin_save(world.revision()).unwrap(),
-        first.address().to_owned(),
-        TOKEN.to_owned(),
+        world.draft(first.address(), TOKEN),
     );
     world.block_on(first.received(1));
     assert_eq!(
@@ -1007,8 +1002,7 @@ fn test_during_a_saves_check_does_nothing() {
     ]);
     let save = hub.save(
         hub.begin_save(world.revision()).unwrap(),
-        fake.address().to_owned(),
-        TOKEN.to_owned(),
+        world.draft(fake.address(), TOKEN),
     );
     world.block_on(fake.received(1));
     world.wait_for(|status| matches!(status, HubStatus::Checking(_)));
@@ -1059,7 +1053,7 @@ fn a_check_asked_for_before_a_press_does_not_run() {
     let other = world.fake(vec![Reply::Now(connected())]);
     hub.test();
     let press = hub.begin_save(world.revision()).unwrap();
-    let save = hub.save(press, other.address().to_owned(), TOKEN.to_owned());
+    let save = hub.save(press, world.draft(other.address(), TOKEN));
     assert_eq!(drive(&worker, save), Some(Ok(Durability::Durable)));
     assert!(
         saved.requests().is_empty(),
@@ -1086,7 +1080,7 @@ fn a_check_asked_for_before_a_press_does_not_run() {
     let third = world.fake(vec![Reply::Now(connected())]);
     let press = hub.begin_save(world.revision()).unwrap();
     hub.test();
-    let save = hub.save(press, third.address().to_owned(), TOKEN.to_owned());
+    let save = hub.save(press, world.draft(third.address(), TOKEN));
     assert_eq!(drive(&worker, save), Some(Ok(Durability::Durable)));
     assert!(saved.requests().is_empty(), "no check in front of the Save");
     assert_eq!(third.requests().len(), 1);
@@ -1152,8 +1146,7 @@ fn presses_waiting_on_a_stopped_worker_resolve() {
     let mut write = world.hold(Op::Save);
     let save = hub.save(
         hub.begin_save(world.revision()).unwrap(),
-        hub_address.address().to_owned(),
-        TOKEN.to_owned(),
+        world.draft(hub_address.address(), TOKEN),
     );
     world.entered(&mut write);
     let removed = hub.remove();
@@ -1233,7 +1226,7 @@ fn a_test_between_a_save_press_and_its_draft_does_not_hold_up_the_save() {
     world.block_on(silent.received(1));
     let new = world.fake(vec![Reply::Now(connected())]);
     let started = std::time::Instant::now();
-    let saved = hub.save(press, new.address().to_owned(), TOKEN.to_owned());
+    let saved = hub.save(press, world.draft(new.address(), TOKEN));
     assert_eq!(world.block_on(saved), Some(Ok(Durability::Durable)));
     assert!(started.elapsed() < Duration::from_secs(15));
     assert_eq!(world.stored_host().as_deref(), Some(new.host()));
@@ -1258,8 +1251,7 @@ fn a_start_up_check_after_a_press_leaves_test_alone() {
     drive(&worker, hub.settled());
     let refused = hub.save(
         hub.begin_save(world.revision()).unwrap(),
-        "http://hub.example.invalid".to_owned(),
-        TOKEN.to_owned(),
+        world.draft("http://hub.example.invalid", TOKEN),
     );
     assert_eq!(
         drive(&worker, refused),
@@ -1346,8 +1338,7 @@ fn a_save_ended_by_the_hubs_stop_hears_none() {
     let silent = world.fake(vec![Reply::Never]);
     let saved = hub.save(
         hub.begin_save(world.revision()).unwrap(),
-        silent.address().to_owned(),
-        TOKEN.to_owned(),
+        world.draft(silent.address(), TOKEN),
     );
     world.block_on(silent.received(1));
     drop(hub);
@@ -1498,7 +1489,7 @@ fn a_stale_saves_draft_leaves_a_newer_test_alone() {
     hub.test();
     world.block_on(fake.received(2));
     world.wait_for_activity(HubActivity::Checking(HubChecking::Saved));
-    let superseded = hub.save(stale, fake.address().to_owned(), TOKEN.to_owned());
+    let superseded = hub.save(stale, world.draft(fake.address(), TOKEN));
     assert_eq!(
         world.state.borrow().activity(),
         HubActivity::Checking(HubChecking::Saved),
@@ -1533,7 +1524,7 @@ fn a_save_of_the_saved_settings_is_their_check_though_the_write_fails() {
     // The check is published in the step that accepts it, before the write.
     let mut write = world.hold(Op::Save);
     let press = hub.begin_save(world.revision()).unwrap();
-    let saved = hub.save(press, String::new(), String::new());
+    let saved = hub.save(press, world.draft("", ""));
     world.entered(&mut write);
     let check = world.state.borrow().saved().map(SavedHub::check);
     assert_eq!(check, Some(HubCheck::Connected));
@@ -1552,4 +1543,203 @@ fn a_save_of_the_saved_settings_is_their_check_though_the_write_fails() {
     assert_eq!(state.status(), HubStatus::Connected);
     assert!(state.contact_age().is_some());
     assert_eq!(fake.requests().len(), 4);
+}
+
+/// Where an address or a Save elsewhere points: one of two Hubs.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    A,
+    B,
+}
+
+/// One thing that happens before the viewer presses Save.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// Another sheet saves this Hub. First, it is the Hub saved before.
+    Saved(At),
+    Address(At),
+    /// The same origin, written another way.
+    AddressAgain(At),
+    AddressThatDoesNotParse,
+    AddressCleared,
+    TokenBegun,
+    /// Ends the edit that was begun, with this text.
+    Token(&'static str),
+}
+
+/// The one rule about a typed token: it goes to the Hub in effect when its
+/// edit began, or nowhere. Each Save claims that the sheet showed the settings
+/// saved now, so nothing the form knows helps.
+#[test]
+fn a_typed_token_reaches_only_the_hub_it_was_typed_for() {
+    use {At::*, Step::*};
+    const FOR_A: &str = "tok-for-a";
+    const FOR_B: &str = "tok-for-b";
+    let to_a = (Some(FOR_A), None);
+    let to_b = (None, Some(FOR_B));
+    let nowhere = (None, None);
+    let orders: &[(&[Step], _)] = &[
+        // The address and the token in either order.
+        (&[Address(A), TokenBegun, Token(FOR_A)], to_a),
+        (&[TokenBegun, Token(FOR_A), Address(A)], to_a),
+        (&[Saved(A), Address(B), TokenBegun, Token(FOR_B)], to_b),
+        (&[Saved(A), TokenBegun, Token(FOR_A), Address(B)], nowhere),
+        (
+            &[Address(A), TokenBegun, Token(FOR_A), Address(B), Address(A)],
+            nowhere,
+        ),
+        // A blank address is the saved Hub.
+        (&[Saved(A), TokenBegun, Token(FOR_A)], to_a),
+        (
+            &[
+                Saved(A),
+                Address(B),
+                TokenBegun,
+                Token(FOR_B),
+                AddressCleared,
+            ],
+            nowhere,
+        ),
+        // The same origin, before and after.
+        (&[Saved(A), AddressAgain(A), TokenBegun, Token(FOR_A)], to_a),
+        (&[Saved(A), TokenBegun, Token(FOR_A), AddressAgain(A)], to_a),
+        // An address that does not parse names no Hub, and nor does clearing
+        // it. One typed after it does.
+        (
+            &[
+                Saved(A),
+                AddressThatDoesNotParse,
+                TokenBegun,
+                Token(FOR_B),
+                AddressCleared,
+            ],
+            nowhere,
+        ),
+        (
+            &[
+                Saved(A),
+                AddressThatDoesNotParse,
+                TokenBegun,
+                Token(FOR_B),
+                Address(B),
+            ],
+            to_b,
+        ),
+        (
+            &[
+                AddressThatDoesNotParse,
+                TokenBegun,
+                Token(FOR_A),
+                AddressCleared,
+                Address(A),
+            ],
+            nowhere,
+        ),
+        (
+            &[
+                Saved(A),
+                TokenBegun,
+                Token(FOR_A),
+                AddressThatDoesNotParse,
+                AddressCleared,
+            ],
+            nowhere,
+        ),
+        // The saved Hub replaced before, during and after the token's edit.
+        (&[Saved(A), Saved(B), TokenBegun, Token(FOR_B)], to_b),
+        (&[Saved(A), TokenBegun, Saved(B), Token(FOR_A)], nowhere),
+        (&[Saved(A), TokenBegun, Token(FOR_A), Saved(B)], nowhere),
+        (
+            &[Saved(A), TokenBegun, Saved(B), Token(FOR_A), Address(B)],
+            nowhere,
+        ),
+        (
+            &[Saved(A), TokenBegun, Saved(B), Token(FOR_A), Address(A)],
+            to_a,
+        ),
+        // The first Hub saved during and after it.
+        (&[TokenBegun, Saved(B), Token(FOR_A)], nowhere),
+        (&[TokenBegun, Token(FOR_A), Saved(B)], nowhere),
+        (&[TokenBegun, Token(FOR_A), Saved(B), Address(A)], to_a),
+        // Another edit of a token keeps what it is for.
+        (
+            &[
+                Saved(A),
+                TokenBegun,
+                Token(FOR_A),
+                Saved(B),
+                TokenBegun,
+                Token(FOR_A),
+            ],
+            nowhere,
+        ),
+        (
+            &[TokenBegun, Token(FOR_A), Saved(B), TokenBegun, Token(FOR_A)],
+            nowhere,
+        ),
+        // One emptied is gone, and the next is for the Hub there then.
+        (
+            &[
+                Saved(A),
+                TokenBegun,
+                Token(FOR_A),
+                Saved(B),
+                TokenBegun,
+                Token(""),
+                TokenBegun,
+                Token(FOR_B),
+            ],
+            to_b,
+        ),
+        // The address replaced while the token is typed.
+        (&[Saved(A), TokenBegun, Address(B), Token(FOR_A)], nowhere),
+        (&[TokenBegun, Address(B), Token(FOR_A)], nowhere),
+    ];
+    for (steps, expected) in orders {
+        let world = World::new();
+        let replies = || (0..4).map(|_| Reply::Now(connected())).collect();
+        let (a, b) = (world.fake(replies()), world.fake(replies()));
+        let address = |at| match at {
+            A => a.address().to_owned(),
+            B => b.address().to_owned(),
+        };
+        let hub = world.hub();
+        let mut draft = HubDraft::default();
+        let mut edit = None;
+        for step in *steps {
+            let state = world.state.borrow().clone();
+            let saved = state.saved().map(SavedHub::address);
+            let typed = match *step {
+                Saved(at) => {
+                    let stored = world.save(&hub, &address(at), TOKEN);
+                    assert_eq!(stored, Ok(Durability::Durable));
+                    continue;
+                }
+                TokenBegun => {
+                    edit = Some(draft.begin_token(saved));
+                    continue;
+                }
+                Token(text) => {
+                    draft.set_token(edit.take().unwrap(), text.to_owned());
+                    continue;
+                }
+                Address(at) => address(at),
+                AddressAgain(at) => format!(" {}/ ", address(at).replace("http", "HTTP")),
+                AddressThatDoesNotParse => "hub.example.invalid".to_owned(),
+                AddressCleared => String::new(),
+            };
+            draft.set_address(typed, saved);
+        }
+        let press = hub.begin_save(world.revision()).unwrap();
+        world.block_on(hub.save(press, draft)).unwrap().ok();
+        let heard = |fake: &Fake| {
+            let all = fake.requests().join("\n");
+            let mut tokens = [FOR_A, FOR_B]
+                .into_iter()
+                .filter(|token| all.contains(token));
+            (tokens.next(), tokens.next())
+        };
+        assert_eq!(heard(&a), (expected.0, None), "A after {steps:?}");
+        assert_eq!(heard(&b), (expected.1, None), "B after {steps:?}");
+    }
 }

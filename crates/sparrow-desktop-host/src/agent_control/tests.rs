@@ -175,8 +175,8 @@ fn save_hub(data: &std::path::Path) {
             .await
             .unwrap();
         let address = format!("https://{HUB_HOST}");
-        let settings =
-            sparrow_installed_catalog::HubSettings::from_draft(None, &address, HUB_TOKEN).unwrap();
+        let draft = sparrow_installed_catalog::HubDraft::filled(None, &address, HUB_TOKEN);
+        let settings = sparrow_installed_catalog::HubSettings::from_draft(None, &draft).unwrap();
         #[expect(
             clippy::disallowed_methods,
             reason = "a saved Hub is seeded before the app starts"
