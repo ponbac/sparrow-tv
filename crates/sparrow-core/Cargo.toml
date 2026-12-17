@@ -18,6 +18,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
 unicode-normalization = "0.1"
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 url = { version = "2", features = ["serde"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 zerocopy = { version = "0.8", features = ["derive"] }
