@@ -1,9 +1,12 @@
 use sparrow_hub_client::HubState;
+use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::{
     PageStatus,
     group_chooser::GroupChooserFocus,
     guide_screen::{GuideMode, GuideScreen, LaneFocus, ScreenFocus, ToolbarFocus},
-    home::{HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState},
+    home::{
+        CarrierPosition, HomeDiagnostics, HomeFocus, HomeHistory, HomeRow, HomeScreen, HomeState,
+    },
     now_focus::NowFocus,
     search::SearchView,
     timeline_focus::TimelineFocus,
@@ -111,6 +114,54 @@ impl HubDiagnostics {
     }
 }
 
+/// What this device's Follows hold, for diagnostics: whether they could be
+/// read, and how many there are. Never a Follow's text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FollowsDiagnostics {
+    /// `loading`, `ready` or `off`.
+    pub state: &'static str,
+    /// Active team Follows.
+    pub teams: usize,
+    /// Active title Follows.
+    pub phrases: usize,
+    /// Records kept, removed Follows among them.
+    pub records: usize,
+}
+
+impl FollowsDiagnostics {
+    pub(crate) fn of(follows: &FollowsState) -> Self {
+        let (state, follows) = match follows {
+            FollowsState::Loading => ("loading", None),
+            FollowsState::Ready(follows) => ("ready", Some(follows)),
+            FollowsState::Off => ("off", None),
+        };
+        Self {
+            state,
+            teams: follows.map_or(0, |follows| follows.active_teams().count()),
+            phrases: follows.map_or(0, |follows| follows.active_phrases().count()),
+            records: follows.map_or(0, |follows| follows.records().len()),
+        }
+    }
+
+    /// The Follows fields of the Shield Activity dump.
+    pub fn follows_fields(self) -> String {
+        format!(
+            "follows={} follows_teams={} follows_phrases={} follows_records={}",
+            self.state, self.teams, self.phrases, self.records,
+        )
+    }
+
+    /// The Follows lines of Copy diagnostics.
+    pub(crate) fn copied_lines(self) -> [String; 4] {
+        [
+            format!("follows.state={}", self.state),
+            format!("follows.teams={}", self.teams),
+            format!("follows.phrases={}", self.phrases),
+            format!("follows.records={}", self.records),
+        ]
+    }
+}
+
 fn age(seconds: Option<u64>) -> String {
     seconds.map_or_else(|| "none".to_owned(), |age| age.to_string())
 }
@@ -158,11 +209,12 @@ impl GuideDiagnostics {
     pub fn home_fields(&self) -> String {
         let rows = self.home.rows.map(|count| count.to_string()).join(",");
         format!(
-            "screen={} home_state={} home_rows={rows} home_focus={} history={}",
+            "screen={} home_state={} home_rows={rows} home_focus={} history={} home_followed={}",
             self.screen,
             self.home.state.name(),
             home_focus_name(&self.home),
             self.home.history,
+            self.home.followed,
         )
     }
 
@@ -177,8 +229,11 @@ impl GuideDiagnostics {
 /// not its index, because empty rows are not drawn.
 fn home_focus_name(home: &HomeDiagnostics) -> String {
     match (home.carriers, home.focus) {
-        (Some(Some((entry, member))), _) => format!("home:carriers:{entry}:{member}"),
-        (Some(None), _) => "home:carriers:close".to_owned(),
+        (Some(CarrierPosition::Follow(slot)), _) => format!("home:carriers:follow:{slot}"),
+        (Some(CarrierPosition::Member(entry, member)), _) => {
+            format!("home:carriers:{entry}:{member}")
+        }
+        (Some(CarrierPosition::Close), _) => "home:carriers:close".to_owned(),
         (None, HomeFocus::None) => "home:none".to_owned(),
         (None, HomeFocus::Toolbar(control)) => {
             let control = match control {
@@ -207,6 +262,7 @@ impl Default for GuideDiagnostics {
                 history: HomeHistory::Loading.name(),
                 channel: None,
                 sports: 0,
+                followed: 0,
             },
             mode: GuideMode::Now,
             focus: None,

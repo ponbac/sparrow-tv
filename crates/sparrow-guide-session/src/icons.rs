@@ -15,6 +15,7 @@ pub const SKIP_FORWARD: &[u8] = include_bytes!("../assets/icons/skip-forward.svg
 pub const SOURCES_INNER: &[u8] = include_bytes!("../assets/icons/sources-inner.svg");
 pub const SOURCES_MAST: &[u8] = include_bytes!("../assets/icons/sources-mast.svg");
 pub const SOURCES_OUTER: &[u8] = include_bytes!("../assets/icons/sources-outer.svg");
+pub const STAR: &[u8] = include_bytes!("../assets/icons/star.svg");
 pub const TIMELINE: &[u8] = include_bytes!("../assets/icons/timeline.svg");
 pub const TUNE_RING: &[u8] = include_bytes!("../assets/icons/tune-ring.svg");
 pub const UPDATE: &[u8] = include_bytes!("../assets/icons/update.svg");

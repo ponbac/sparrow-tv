@@ -13,7 +13,8 @@ use sparrow_installed_playback::{tv::TvPlaybackRunner, watch_history::ViewingSig
 mod diagnostics;
 mod source_diagnostics;
 pub use diagnostics::{
-    GuideDiagnostics, HubDiagnostics, Shown, WorkflowDiagnostics, control_name, step_name,
+    FollowsDiagnostics, GuideDiagnostics, HubDiagnostics, Shown, WorkflowDiagnostics, control_name,
+    step_name,
 };
 pub use source_diagnostics::safe_source_diagnostics;
 /// The kind of device a Guide window runs on.

@@ -348,7 +348,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
     let (playback, playback_channel, fullscreen, decoded_frames) = playback::diagnostics();
     #[allow(unused_mut)]
     let mut snapshot = format!(
-        "sparrow-shield-v4 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer=Rune guide_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} chip_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={} {} {}",
+        "sparrow-shield-v4 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer=Rune guide_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} chip_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={} {} {} {}",
         catalog.phase,
         catalog.generation_changes,
         catalog.active,
@@ -387,6 +387,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
         decoded_frames,
         guide.home_fields(),
         CATALOG.hub_diagnostics(guide.home.sports).hub_fields(),
+        CATALOG.follows_diagnostics().follows_fields(),
     );
     #[cfg(feature = "fixture")]
     {

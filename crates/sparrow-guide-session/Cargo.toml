@@ -6,6 +6,8 @@ publish.workspace = true
 
 [features]
 fixture = ["dep:reqwest"]
+# Lets a test answer Follow edits itself.
+test-support = []
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

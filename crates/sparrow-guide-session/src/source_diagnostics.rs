@@ -1,4 +1,4 @@
-use crate::HubDiagnostics;
+use crate::{FollowsDiagnostics, HubDiagnostics};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sparrow_core::{
     CatalogGeneration, CatalogStatus, EpgFailureKind, M3uFailureKind, SafeFailure,
@@ -13,6 +13,8 @@ pub fn safe_source_diagnostics(
     status: &CatalogStatus,
     families: usize,
     groups: usize,
+    followed: u16,
+    follows: FollowsDiagnostics,
     hub: HubDiagnostics,
 ) -> String {
     let configuration = status.configuration();
@@ -40,6 +42,8 @@ pub fn safe_source_diagnostics(
     }
     lines.push(format!("guide.loaded-families={families}"));
     lines.push(format!("guide.loaded-groups={groups}"));
+    lines.push(format!("home.followed={followed}"));
+    lines.extend(follows.copied_lines());
     lines.extend(hub.copied_lines());
     lines.join("\n")
 }
