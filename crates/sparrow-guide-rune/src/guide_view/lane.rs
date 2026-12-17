@@ -1,5 +1,5 @@
 use super::*;
-use rune::{Color, Curve, Easing, Phase, Tx, el};
+use rune::{Color, Curve, Drag, Easing, Phase, Tx, el};
 use sparrow_tv_guide::guide_screen::{GuideMode, LaneFocus, ScreenFocus};
 
 pub(crate) fn index(focus: LaneFocus) -> Option<usize> {
@@ -87,6 +87,46 @@ pub(crate) fn choose_groups(l: Layout, rect: El, focused: bool) -> El {
     .child(l.text("Choose groups", SAIRA, 20., 28., 600.).color(ink))
 }
 
+/// Where a drag has asked the lane to scroll, ahead of its real offset until the
+/// next frame, and the furthest it can go.
+pub(crate) struct Grab {
+    offset: f32,
+    max: f32,
+}
+
+/// Every pointer event moves the lane by its own travel: a mouse or finger sends
+/// several between two frames, and the lane's offset only updates once a frame.
+/// The target is clamped so that turning back at an end moves the lane at once.
+fn drag(s: &mut Guide, d: &mut Drag, tx: &mut Tx) {
+    match d.phase {
+        Phase::Down => {
+            tx.stop_scroll("lane");
+            tx.read_scroll_offset("lane", |s: &mut Guide, pos, tx| {
+                s.lane_grab = pos.map(|pos| Grab {
+                    offset: pos.offset[0],
+                    max: pos.max[0],
+                });
+                tx.live_only();
+            });
+        }
+        Phase::Move => {
+            if let Some(grab) = &mut s.lane_grab {
+                grab.offset = (grab.offset + d.data - d.dx).min(grab.max).max(0.);
+                d.data = d.dx;
+                tx.scroll_to_instant("lane", grab.offset, 0.);
+            }
+        }
+        Phase::Up => {
+            s.lane_grab = None;
+            if s.form == sparrow_guide_session::FormFactor::Handheld && d.touch() && !d.cancelled()
+            {
+                tx.fling("lane", [d.velocity()[0], 0.]);
+            }
+        }
+    }
+    tx.live_only();
+}
+
 pub(super) fn render(s: &Guide, l: Layout) -> El {
     let screen = &s.screen;
     let focused = |target| l.shown_focus(screen.focus()) == ScreenFocus::GroupLane(target);
@@ -115,25 +155,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         .clip_soft(0.)
         .gap(l.px(4.))
         .claims_drag_axis(true)
-        .on_drag(|s: &mut Guide, d, tx| {
-            if s.form == sparrow_guide_session::FormFactor::Handheld
-                && d.phase == Phase::Up
-                && d.touch()
-                && !d.cancelled()
-            {
-                tx.fling("lane", [d.velocity()[0], 0.]);
-            }
-            let x = d.window_point()[0];
-            if d.phase == Phase::Move {
-                let dx = d.data_xy()[0] - x;
-                tx.read_scroll_offset("lane", move |_: &mut Guide, pos, tx| {
-                    if let Some(pos) = pos {
-                        tx.scroll_to_instant("lane", pos.offset[0] + dx, 0.);
-                    }
-                });
-            }
-            d.set_data_xy([x, 0.]);
-        });
+        .on_drag(drag);
     for (i, group) in std::iter::once(None)
         .chain(screen.groups().iter().map(Some))
         .enumerate()

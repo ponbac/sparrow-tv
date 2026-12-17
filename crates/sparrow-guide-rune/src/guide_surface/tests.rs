@@ -1301,6 +1301,50 @@ fn dragging_the_lane_scrolls_without_picking_and_clicking_selects() {
     );
 }
 
+/// A mouse or finger sends several events between two frames. Each one moves the lane.
+#[test]
+fn lane_follows_every_pointer_event_and_turns_at_once_at_its_end() {
+    let lane = |rt: &Runtime<Guide>| rt.scroll_offset_f64("lane").unwrap().0;
+    let (mut rt, _dir) = open();
+    rt.update(|_, tx| tx.scroll_to_instant("lane", 100., 0.));
+    rt.frame(1. / 60.);
+    assert_eq!(lane(&rt), 100.);
+    let (x, y) = rt.find("lane-5").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    for step in 1..=8 {
+        rt.pointer_move(x - 10. * step as f32, y);
+    }
+    rt.frame(1. / 60.);
+    assert_eq!(lane(&rt), 180.);
+    // Dragging past the start pins the lane there, and turning back moves it straight away.
+    rt.pointer_move(x + 300., y);
+    rt.frame(1. / 60.);
+    assert_eq!(lane(&rt), 0.);
+    rt.pointer_move(x + 290., y);
+    rt.frame(1. / 60.);
+    assert_eq!(lane(&rt), 10.);
+}
+
+#[test]
+fn a_finger_drags_the_phone_lane_and_a_flick_keeps_it_moving() {
+    use rune::TouchPhase::{Ended, Moved, Started};
+    let lane = |rt: &Runtime<Guide>| rt.scroll_offset_f64("lane").unwrap().0;
+    let (mut rt, _dir) = player::phone();
+    assert_eq!(lane(&rt), 0.);
+    let (x, y) = rt.find("lane-1").unwrap();
+    rt.touch(1, Started, x, y, 1.);
+    for step in 1..=6 {
+        rt.touch(1, Moved, x - 15. * step as f32, y, 1. + 0.004 * step as f64);
+    }
+    rt.frame(1. / 60.);
+    assert_eq!(lane(&rt), 90.);
+    rt.touch(1, Ended, x - 90., y, 1.028);
+    rt.frame(1. / 60.);
+    rt.frame(1. / 60.);
+    assert!(lane(&rt) > 90.);
+}
+
 #[test]
 fn chooser_filters_hides_and_restores_groups() {
     let (mut rt, _dir) = open();
