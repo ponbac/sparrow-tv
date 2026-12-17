@@ -86,8 +86,8 @@ struct WireSubject {
 }
 
 /// JavaScript's `Number.MAX_SAFE_INTEGER`, the most `watchedSeconds` the
-/// Hub takes.
-const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+/// Hub takes, and the highest revision of a Follow.
+pub(super) const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 impl ReceivedViewing {
     /// One record of a page, kept only when it parses as the Hub's schema
@@ -267,7 +267,7 @@ fn whole_seconds(number: &Number) -> Option<u64> {
 /// with up to nine fractional digits and `Z`, naming a real date and time
 /// (no 30 February, no 24:00, no leap second). Like JavaScript's `Date`, it
 /// keeps milliseconds and drops finer digits.
-fn hub_instant(text: &str) -> Option<DateTime<Utc>> {
+pub(super) fn hub_instant(text: &str) -> Option<DateTime<Utc>> {
     let bytes = text.as_bytes();
     let rest = text.strip_suffix('Z')?;
     let (whole, fraction) = match rest.split_once('.') {
