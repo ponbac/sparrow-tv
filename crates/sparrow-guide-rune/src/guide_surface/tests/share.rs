@@ -12,8 +12,8 @@ use super::{
 };
 use guide_view::sources::control_key;
 use hub_flow::{
-    CLEAR_SHARED, DEVICE_UNKNOWN, SHARE_CHANGED, SHARE_FAILED, SHARE_OFF, SHARE_OFF_UNCERTAIN,
-    SHARE_ON, share_line,
+    CLEAR_SHARED, CONFIRMED, DEVICE_UNKNOWN, SHARE_CHANGED, SHARE_FAILED, SHARE_OFF,
+    SHARE_OFF_UNCERTAIN, SHARE_ON, UNCONFIRMED, share_line,
 };
 use source_flow::{
     SourceFocus::{self, ClearHistory, Diagnostics, HubRemove, HubSave, HubShare, HubTest},
@@ -105,8 +105,8 @@ fn sharing_is_off_until_turned_on_and_both_lines_fit_on_every_device() {
         // Clear gains its line above, and the control stays in view.
         key(&mut rt, Key::Enter);
         until(&mut rt, sharing);
-        let nothing_sent = format!("Nothing sent yet. {SHARE_ON}");
-        line_in_view(&mut rt, "reveal-HubShare", &nothing_sent);
+        let unconfirmed = format!("{UNCONFIRMED} {SHARE_ON}");
+        line_in_view(&mut rt, "reveal-HubShare", &unconfirmed);
         assert!(says(&rt, "On"));
         assert_eq!(focus(&rt), HubShare);
         assert_confirming_rows_are_where_drawn(&mut rt);
@@ -172,9 +172,10 @@ fn the_line_says_why_sending_stopped_and_diagnostics_name_nothing_sent() {
     press(&mut rt, HubTest);
     let sent = |s: &Guide| (s.hub.sharing()).is_some_and(|sharing| sharing.sent_age().is_some());
     until(&mut rt, sent);
-    assert_eq!(share_line(&rt.state.hub), (SHARE_ON.to_owned(), false));
+    let confirmed = format!("{CONFIRMED} {SHARE_ON}");
+    assert_eq!(share_line(&rt.state.hub), (confirmed.clone(), false));
     rt.frame(0.);
-    assert!(says(&rt, SHARE_ON));
+    assert!(says(&rt, &confirmed));
     let request = fake.heard().pop().unwrap();
     assert!(request.starts_with("post /v1/history "));
     assert!(request.contains("orbit play") && request.contains(&id));
@@ -196,9 +197,9 @@ fn the_line_says_why_sending_stopped_and_diagnostics_name_nothing_sent() {
     press(&mut rt, HubShare);
     until(&mut rt, |s| !sharing(s));
     turn_on(&mut rt);
-    let nothing_sent = format!("Nothing sent yet. {SHARE_ON}");
+    let unconfirmed = format!("{UNCONFIRMED} {SHARE_ON}");
     for (check, status, line) in [
-        (REFUSED, HubError::Refused, (nothing_sent, false)),
+        (REFUSED, HubError::Refused, (unconfirmed, false)),
         (
             (
                 "500 Internal Server Error",
@@ -219,11 +220,13 @@ fn the_line_says_why_sending_stopped_and_diagnostics_name_nothing_sent() {
     assert!(sharing(&rt.state), "a refused token keeps the setting");
 }
 
+/// The Hub may hold a batch whose answer never came, and an account kept from
+/// an earlier run may have passed viewings over without sending any.
 #[test]
-fn after_a_restart_the_line_says_nothing_was_sent_only_when_nothing_was() {
+fn after_a_restart_the_line_claims_neither_that_nothing_was_sent_nor_that_something_was() {
     for (accounted, line) in [
         (true, SHARE_ON.to_owned()),
-        (false, format!("Nothing sent yet. {SHARE_ON}")),
+        (false, format!("{UNCONFIRMED} {SHARE_ON}")),
     ] {
         let (rt, _dir) = sheet_with(FormFactor::Desktop, SIZE, |root| {
             let id = record_viewing(root);

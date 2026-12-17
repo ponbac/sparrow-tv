@@ -25,6 +25,9 @@ const UNEXPECTED: &str = "The Hub gave an answer this version doesn’t understa
 pub(super) const SHARE_OFF: &str = "Sends this device’s viewings to the Hub, including those already \
      recorded. Nothing is sent while this is off.";
 pub(super) const SHARE_ON: &str = "Turning this off stops sending; what was sent stays on the Hub.";
+/// Before [`SHARE_ON`]: whether an upload was confirmed.
+pub(super) const CONFIRMED: &str = "Upload confirmed.";
+pub(super) const UNCONFIRMED: &str = "No confirmed upload yet.";
 pub(super) const CLEAR_SHARED: &str = "Viewings already sent to the Hub stay there, and an upload \
      already under way may still arrive.";
 pub(super) const SHARE_FAILED: &str = "Couldn’t change watch history sharing.";
@@ -230,9 +233,14 @@ const fn failure_line(error: HubError) -> &'static str {
 }
 
 /// The line under Share watch history, and whether it reports a failure: what
-/// turning it on does, why sending stopped, or that nothing was sent yet. Why
-/// sending stopped is the share's own reason, never what the status line above
-/// already says (see `HubSharingStatus::failed`).
+/// turning it on does, why sending stopped, or whether the Hub confirmed an
+/// upload. Why sending stopped is the share's own reason, never what the status
+/// line above already says (see `HubSharingStatus::failed`).
+///
+/// It never says that nothing was sent: the Hub may hold a batch whose answer
+/// this device did not live to read. With an account kept from an earlier run it
+/// says neither, since viewings that were passed over, not sent, move that
+/// account too.
 ///
 /// It carries no age: nothing redraws the sheet as one grows, and an age that
 /// is not kept current is a false statement.
@@ -246,11 +254,14 @@ pub(crate) fn share_line(state: &HubState) -> (String, bool) {
     if let Some(error) = sharing.failed() {
         return (failure_line(error).to_owned(), true);
     }
-    // Something sent before a restart counts: the Hub's account of it is kept.
-    if sharing.sent_age().is_none() && !sharing.accounted() {
-        return (format!("Nothing sent yet. {SHARE_ON}"), false);
-    }
-    (SHARE_ON.to_owned(), false)
+    let line = if sharing.sent_age().is_some() {
+        format!("{CONFIRMED} {SHARE_ON}")
+    } else if sharing.accounted() {
+        SHARE_ON.to_owned()
+    } else {
+        format!("{UNCONFIRMED} {SHARE_ON}")
+    };
+    (line, false)
 }
 
 /// The line Clear watch history gains while it is shared with the Hub.
