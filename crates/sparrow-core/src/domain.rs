@@ -21,8 +21,8 @@ mod watched;
 
 pub use events::{EventCarrier, EventKey, EventQuery, EventSides, EventSummary};
 pub use hub::{
-    EventText, HubBackoff, Screened, SharedViewing, Sport, SportAnswer, SportsFailure,
-    SportsOutcome, SubjectText, ViewingFields,
+    EventText, HubBackoff, ReceivedSubject, ReceivedViewing, Screened, SharedViewing, Sport,
+    SportAnswer, SportsFailure, SportsOutcome, SubjectText, ViewingFields,
 };
 pub use profile::{CarriedEvent, ChannelProfile};
 use programmes::parse_instant;

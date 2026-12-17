@@ -2700,6 +2700,7 @@ dependencies = [
  "chrono",
  "log",
  "reqwest",
+ "serde_json",
  "sparrow-bounded-blocking",
  "sparrow-channel-icons",
  "sparrow-core",

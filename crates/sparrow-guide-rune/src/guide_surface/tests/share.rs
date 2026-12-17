@@ -57,7 +57,7 @@ fn line_in_view(rt: &mut Runtime<Guide>, control: &str, text: &str) {
 }
 
 /// Records one viewing, and returns its id.
-fn record_viewing(root: &Path) -> WatchRecordId {
+pub(super) fn record_viewing(root: &Path) -> WatchRecordId {
     let started: DateTime<chrono::Utc> = "2026-12-05T19:40:00Z".parse().unwrap();
     let record = WatchRecord::new(
         WatchRecordId::random(),
@@ -75,10 +75,10 @@ fn record_viewing(root: &Path) -> WatchRecordId {
     id
 }
 
-/// A Hub with sharing on, as an earlier run left it, and with `through` the
-/// Hub's account of this device's viewings up to that one.
-fn seed_sharing(root: &Path, through: Option<WatchRecordId>) {
-    let hub = stored(SAVED).share(true);
+/// The Hub at `address` with sharing on, as an earlier run left it, and with
+/// `through` the Hub's account of this device's viewings up to that one.
+pub(super) fn seed_sharing(root: &Path, address: &str, through: Option<WatchRecordId>) {
+    let hub = stored(address).share(true);
     let position = through.map(|through| HubPosition::new(hub.consent().unwrap().clone(), through));
     // `allow`: the Rune crates are also linted with a list without them.
     #[allow(
@@ -123,7 +123,7 @@ fn sharing_is_off_until_turned_on_and_both_lines_fit_on_every_device() {
 
         // The longest reason sending stops.
         let (mut rt, _dir) = sheet_with(form, size, |root| {
-            seed_sharing(root, None);
+            seed_sharing(root, SAVED, None);
             let kept = root.join("private-v1/hub-sync-v1.json");
             fs::set_permissions(kept, fs::Permissions::from_mode(0o644)).unwrap();
         });
@@ -178,8 +178,10 @@ fn the_line_says_why_sending_stopped_and_diagnostics_name_nothing_sent() {
     assert_eq!(share_line(&rt.state.hub), (confirmed.clone(), false));
     rt.frame(0.);
     assert!(says(&rt, &confirmed));
-    let request = fake.heard().pop().unwrap();
-    assert!(request.starts_with("post /v1/history "));
+    // A read of the other devices' viewings may follow the upload.
+    let heard = fake.heard();
+    let mut sends = (heard.iter()).filter(|request| request.starts_with("post /v1/history "));
+    let request = sends.next_back().unwrap();
     assert!(request.contains("orbit play") && request.contains(&id));
 
     let hub = rt.state.catalog.hub_diagnostics(0);
@@ -232,7 +234,7 @@ fn after_a_restart_the_line_claims_neither_that_nothing_was_sent_nor_that_someth
     ] {
         let (rt, _dir) = sheet_with(FormFactor::Desktop, SIZE, |root| {
             let id = record_viewing(root);
-            seed_sharing(root, accounted.then_some(id));
+            seed_sharing(root, SAVED, accounted.then_some(id));
         });
         assert!(sharing(&rt.state));
         assert!(says(&rt, &line), "{accounted}");

@@ -9,7 +9,7 @@ async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sparrow-core = { path = "../sparrow-core" }
 sparrow-snapshot-store = { path = "../sparrow-snapshot-store" }
 sparrow-source-http = { path = "../sparrow-source-http" }

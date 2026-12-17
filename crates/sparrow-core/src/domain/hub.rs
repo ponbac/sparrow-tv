@@ -10,6 +10,10 @@ use serde::{Serialize, Serializer};
 use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
+mod received;
+
+pub use received::{ReceivedSubject, ReceivedViewing};
+
 /// A Sport: the kind of sport a Hub's model guessed an Event to be. It is a
 /// guess, never a fact, so it is only ever shown as one ("likely
 /// football"). The variants are the Hub's ids; an id this version does not
