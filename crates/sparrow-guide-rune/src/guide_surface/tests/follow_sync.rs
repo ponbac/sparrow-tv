@@ -132,6 +132,36 @@ fn a_round_the_hub_failed_says_that_this_device_tries_again() {
     assert_eq!(rt.state.catalog.hub_diagnostics(0).follows, "failed");
 }
 
+/// An answer too long to read is never looked into, so the line claims nothing
+/// of how many Follows the Hub holds: here it is one.
+#[test]
+fn an_answer_over_either_bound_says_that_not_all_was_taken_in() {
+    let team = |index: usize| {
+        format!(
+            r#"{{"kind":"team","value":"Team{index} FC","state":"active","revision":{},"updatedAt":"2026-12-08T10:00:00.000Z"}}"#,
+            index + 1
+        )
+    };
+    let many: Vec<_> = (0..600).map(team).collect();
+    let many = format!(r#"{{"follows":[{}]}}"#, many.join(","));
+    let long = format!(
+        r#"{{"follows":[{}{}]}}"#,
+        team(0),
+        " ".repeat(2 * 1024 * 1024)
+    );
+    for (answer, followed) in [
+        (many, "500 teams followed."),
+        (long, "Nothing followed yet."),
+    ] {
+        let (rt, _fake, _dir) = after_a_round(("200 OK", &answer));
+        let says = line(&rt.state);
+        assert_eq!(
+            says,
+            format!("{followed} This device couldn’t take in all Follows from your Hub.")
+        );
+    }
+}
+
 /// What a newer app or a damaged row put on the Hub is counted, never named.
 #[test]
 fn what_the_hub_lists_and_this_device_cannot_keep_is_counted_and_not_named() {

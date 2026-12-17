@@ -78,7 +78,9 @@ const fn sentence(line: FollowsLine) -> &'static str {
     match line {
         FollowsLine::Storage => "This device couldn’t save Follows safely, so they aren’t synced.",
         FollowsLine::Unread => "This device couldn’t read all Follows from your Hub.",
-        FollowsLine::Over => "Your Hub holds more Follows than this device keeps.",
+        // Either more than this device keeps, or an answer too long to read,
+        // which says nothing of how many it holds.
+        FollowsLine::Over => "This device couldn’t take in all Follows from your Hub.",
         FollowsLine::Failed => "Couldn’t sync with your Hub. This device will try again.",
         FollowsLine::Synced => "Synced with your Hub.",
         FollowsLine::Waiting => "Waiting to sync with your Hub.",
