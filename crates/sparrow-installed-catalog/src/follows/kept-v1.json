@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "follows": [
+    {
+      "kind": "team",
+      "value": "Alpha FC",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "team",
+      "value": "Märlunda BK",
+      "state": "active",
+      "revision": 2,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "pending"
+    },
+    {
+      "kind": "team",
+      "value": "アルファ FC",
+      "state": "removed",
+      "revision": 3,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "held"
+    },
+    {
+      "kind": "phrase",
+      "value": "Långa Ligans Kvartsfinal Andra Mötet Långa Ligans Kvartsfinal Andra Mötet Långa Ligans Kvartsfinal Andra Mötet Långa Ligans Kvartsfinal Andra Mötet Långa Ligans Kvartsfinal Andra Mötet Långa Ligans Kvartsfinal Andra Mötet Långa Ligans Kvartsfinal Andra Mötet Långa Ligans Kvartsfinal",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "phrase",
+      "value": "Orbit Cup",
+      "state": "removed",
+      "revision": 2,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "pending"
+    },
+    {
+      "kind": "sport",
+      "value": "marker_ball",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "channel",
+      "group": "XYZ SE",
+      "value": "Orbit One HD",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "channel",
+      "group": "",
+      "value": "Coral Sound",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "team",
+      "value": "A.F.C. Beta",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "team",
+      "value": "A/B Orbit",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "phrase",
+      "value": "Orbit Cup: Final",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "phrase",
+      "value": "Alpha FC @ Beta FC",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "phrase",
+      "value": "Q&A = Live",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "phrase",
+      "value": "50% Night",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "phrase",
+      "value": "Alpha FC 2:1 Beta FC",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "team",
+      "value": "orbit.tv",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "phrase",
+      "value": "\"Coral\" Night",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "team",
+      "value": "Alpha  Beta",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    },
+    {
+      "kind": "team",
+      "value": "Alpha \u0301s Cup",
+      "state": "active",
+      "revision": 1,
+      "updatedAt": "2026-12-05T19:40:00.123Z",
+      "hub": "never"
+    }
+  ]
+}

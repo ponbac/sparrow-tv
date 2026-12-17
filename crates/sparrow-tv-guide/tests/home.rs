@@ -10,9 +10,9 @@ use sparrow_tv_guide::{
     VariantPreferences,
     guide_screen::{ScreenKey, ToolbarFocus},
     home::{
-        CarrierFocus, ChannelCard, ChipLines, HomeAction, HomeCard, HomeFocus, HomeHistory,
-        HomeJump, HomeMetrics, HomeRead, HomeRow, HomeScreen, HomeState, HomeTune, Viewed,
-        ViewedSubject, WatchedRead,
+        CarrierFocus, CarrierPosition, ChannelCard, ChipLines, HomeAction, HomeCard, HomeFocus,
+        HomeHistory, HomeJump, HomeMetrics, HomeRead, HomeRow, HomeScreen, HomeState, HomeTune,
+        Viewed, ViewedSubject, WatchedRead,
     },
     now_focus::Direction,
 };
@@ -1074,7 +1074,7 @@ async fn debug_output_and_diagnostics_hold_no_event_or_service_text() {
         assert!(!shown.contains(marker), "{marker} in {shown}");
     }
     assert!(!shown.contains("record"), "not even how many: {shown}");
-    assert_eq!(diagnostics.carriers, Some(Some((0, 1))));
+    assert_eq!(diagnostics.carriers, Some(CarrierPosition::Member(0, 1)));
     assert_eq!(diagnostics.history, "ready");
 }
 

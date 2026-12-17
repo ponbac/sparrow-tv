@@ -848,12 +848,15 @@ impl Guide {
             }
             Diagnostics => {
                 if sheet.diagnostics.take().is_none() {
+                    let home = self.home.diagnostics();
                     sheet.diagnostics = self.status.as_ref().map(|status| {
                         safe_source_diagnostics(
                             status,
                             self.screen.families().len(),
                             self.screen.group_roster().len(),
-                            self.catalog.hub_diagnostics(self.home.diagnostics().sports),
+                            home.followed,
+                            self.catalog.follows_diagnostics(),
+                            self.catalog.hub_diagnostics(home.sports),
                         )
                     });
                 }

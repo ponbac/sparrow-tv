@@ -21,6 +21,8 @@ use sparrow_tv_guide::{
 };
 use std::sync::Mutex;
 
+mod follows;
+
 const ORBIT: &str = "Orbit Play XYZ SE";
 const TIDE: &str = "Tidecast XYZ SE";
 const DESKTOP: (f32, f32) = (1280., 720.);
@@ -1060,7 +1062,7 @@ fn every_chip_of_the_carrier_sheet_is_drawn_where_the_keys_find_it() {
 /// and the next sheet starts from its own top.
 #[test]
 fn the_carrier_sheets_list_scrolls_by_focus_and_starts_over() {
-    let mut home = home(FormFactor::Desktop, (1920., 1000.), &many_services());
+    let mut home = home(FormFactor::Desktop, (1920., 1015.), &many_services());
     home.choose(0);
     let sheet = home.rt.presented("carrier-sheet").unwrap().0;
     let bottom = sheet[1] + sheet[3];

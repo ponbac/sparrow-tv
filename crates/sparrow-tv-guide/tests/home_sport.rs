@@ -11,12 +11,16 @@ use std::{
 
 use chrono::{DateTime, Datelike, FixedOffset, TimeDelta, Utc};
 use chrono_tz::Europe::Stockholm;
-use sparrow_core::{CatalogAccess, EventText, Sport, SportAnswer, SportsFailure};
+use sparrow_core::{
+    CatalogAccess, EventText, FollowState, FollowTarget, FollowText, Follows, Sport, SportAnswer,
+    SportsFailure,
+};
 use sparrow_tv_guide::{
     guide_screen::{ScreenKey, ToolbarFocus},
     home::{
-        CarrierFocus, ChipLines, HomeAction, HomeCard, HomeFocus, HomeHistory, HomeMetrics,
-        HomeRead, HomeRow, HomeScreen, SportsCompletion, SportsRead, Viewed, ViewedSubject,
+        CarrierFocus, ChipLines, HomeAction, HomeCard, HomeFocus, HomeFollows, HomeHistory,
+        HomeMetrics, HomeRead, HomeRow, HomeScreen, SportsCompletion, SportsRead, Viewed,
+        ViewedSubject,
     },
     now_focus::Direction,
 };
@@ -627,6 +631,63 @@ async fn for_you_gives_a_watched_sport_only_the_places_teams_and_titles_leave() 
     home.answer(read, football);
     home.set_clock(now + TimeDelta::minutes(1), UTC);
     assert_eq!(titles(&home, HomeRow::ForYou), full);
+}
+
+/// Follows of these teams, as the store would publish them.
+fn following(now: DateTime<Utc>, teams: &[&str]) -> HomeFollows {
+    let mut follows = Follows::default();
+    for team in teams {
+        let target = FollowTarget::Team(FollowText::stored(team).unwrap());
+        assert_eq!(follows.set(&target, FollowState::Active, now), Ok(true));
+    }
+    HomeFollows::ready(&follows)
+}
+
+#[tokio::test]
+async fn for_you_orders_followed_then_scored_then_sport_after_what_can_be_watched_now() {
+    let now = fixture_now();
+    let fixture = support::open(
+        m3u(&[
+            event(now, "Alpha FC", "Beta FC", 90),
+            event(now, "Omega FC", "Rho FC", 60),
+            event(now, "Gamma FC", "Delta FC", 30),
+            event(now, "Kappa FC", "Lambda FC", 45),
+            event(now, "Late FC", "Rho FC", 5 * 60),
+        ]),
+        None,
+    )
+    .await;
+    let mut home = open_home(fixture.core(), now, true);
+    home.set_history(HomeHistory::Ready(
+        vec![
+            subject(now, "Alpha FC", "One FC", 1),
+            subject(now, "Two FC", "Alpha FC", 2),
+            // Gamma is watched more than Alpha, so it would lead Scored.
+            subject(now, "Gamma FC", "One FC", 1),
+            subject(now, "Two FC", "Gamma FC", 1),
+            subject(now, "Gamma FC", "Three FC", 1),
+        ]
+        .into(),
+    ));
+    home.set_follows(following(now, &["Alpha FC", "Omega FC", "Late FC"]));
+    let read = home.wake(FIRST_WAIT).unwrap();
+    home.answer(read, football);
+    home.set_clock(now + TimeDelta::minutes(1), UTC);
+    // Followed with a weight, followed without one though it starts
+    // first, Scored, the Sport fill; then a followed Event that cannot be
+    // watched soon. Alpha, followed and scored, is there once.
+    assert_eq!(
+        titles(&home, HomeRow::ForYou),
+        ["Alpha FC", "Omega FC", "Gamma FC", "Kappa FC", "Late FC"]
+    );
+
+    // Following feeds no Sport weight: with no team watched, followed
+    // football matches give Kappa no place.
+    home.set_history(HomeHistory::Ready(Vec::new().into()));
+    assert_eq!(
+        titles(&home, HomeRow::ForYou),
+        ["Omega FC", "Alpha FC", "Late FC"]
+    );
 }
 
 /// Opens Home with Alpha's history and a Hub, ready to answer its first

@@ -143,7 +143,7 @@ fn headless(guide: Guide, size: (f32, f32)) -> Runtime<Guide> {
         LEFT.set(!used);
         used
     });
-    app.headless_runtime(size, Env::default())
+    app.strict_keys(true).headless_runtime(size, Env::default())
 }
 
 fn key(rt: &mut Runtime<Guide>, key: Key) {
