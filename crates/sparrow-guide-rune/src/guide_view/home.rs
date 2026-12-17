@@ -255,7 +255,9 @@ fn home_card(
     let channel = card.shown_channel();
     let icon = channel.icon().and_then(|icon| s.icons.get(icon));
     let key = card_key(&s.home, card);
-    let mut body = pressed(rect, HomeFocus::Card { row, index })
+    let own = HomeFocus::Card { row, index };
+    let desktop = s.form == sparrow_guide_session::FormFactor::Desktop;
+    let mut body = pressed(rect, own)
         .label(label)
         .radius(l.px(8.))
         .clip_rounded(l.px(8.))
@@ -266,6 +268,9 @@ fn home_card(
                 tx.live_only();
             }
         });
+    if desktop {
+        body = body.on_secondary_press(move |s: &mut Guide, _, tx| s.open_follow_sheet_at(own, tx));
+    }
     body = match tint {
         _ if focused => body.fill(Color::srgb(ACCENT)),
         Some(tint) => body.fill(l.surface(tint.base)),
@@ -295,6 +300,8 @@ fn home_card(
         )
         .key(format!("{key}-more"))
         .label(format!("{} more ways to watch", card.more()))
+        // Not the card's: only its face follows.
+        .on_secondary_press(|_: &mut Guide, _, _| {})
         .radius(l.px(MORE[1] / 2.))
         .center();
         more = if more_focused {

@@ -64,6 +64,10 @@ impl Guide {
             _ => "",
         };
         if !control && first && text.eq_ignore_ascii_case("g") {
+            if self.open_list().is_some() {
+                self.close_follows(tx);
+                return true;
+            }
             if self.source.sheet.is_some() {
                 self.close_sources(tx);
                 return true;

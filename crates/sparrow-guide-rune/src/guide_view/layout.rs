@@ -96,6 +96,11 @@ impl Layout {
             .color(self.guide_text())
     }
 
+    /// A sheet's line that wraps once where the sheet is narrow.
+    pub(super) fn two_lines(self, line: &'static str) -> El {
+        (self.text(line, super::SAIRA, 17., 24., 400.).w_full()).max_lines(2)
+    }
+
     pub fn icon(self, image: &Pixels, size: f32, color: Color) -> El {
         el().size(self.px(size), self.px(size))
             .pixels(image)

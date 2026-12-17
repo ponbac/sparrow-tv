@@ -2,7 +2,7 @@
 //! scrolling, and its reads. What Home holds and where its focus goes is
 //! `HomeScreen`'s; its drawing is `guide_view`'s.
 
-use super::{FirstFrame, Guide, Message, due};
+use super::{FirstFrame, Guide, Message, due, follows::FollowOrigin};
 use crate::guide_view;
 use rune::{Key, KeyEvent, Tx};
 use sparrow_core::{CatalogAccess, SportsFailure};
@@ -131,6 +131,10 @@ impl Guide {
         if self.home.exclusions() != self.screen.exclusions() {
             self.home.set_exclusions(self.screen.exclusions().clone());
         }
+        // Whatever closed the list of Follows ends here.
+        if self.follows_held && self.open_list().is_none() {
+            self.rank_follows();
+        }
     }
 
     /// Before the catalog activates the Guide, as when it failed to start,
@@ -191,7 +195,7 @@ impl Guide {
             // The sheet stays open and nothing moved, so a press on a row that
             // is half in view does not scroll it.
             HomeAction::Follow { press, event } => {
-                self.press_follow(press, event, tx.clock());
+                self.press_follow(press, FollowOrigin::Event(event), tx.clock());
                 return self.sync(tx.clock());
             }
         }

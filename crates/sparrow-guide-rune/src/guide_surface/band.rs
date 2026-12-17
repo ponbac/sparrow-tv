@@ -1,6 +1,6 @@
-use super::*;
+use super::{follows::FollowOrigin, *};
 use rune::TextEdit;
-use sparrow_core::{ChannelSummary, EventKey, GuideProgramme};
+use sparrow_core::{ChannelSummary, GuideProgramme};
 use sparrow_guide_session::Shown;
 use sparrow_installed_catalog::{GuideBackdrop, GuidePreferenceChange};
 use sparrow_tv_guide::{
@@ -18,8 +18,8 @@ pub(crate) enum Said {
     Plain(&'static str),
     /// The newest Channel Group choice was not saved.
     GroupsNotSaved,
-    /// What became of a Follow press, and the Event in whose sheet it was made.
-    Follow(&'static str, EventKey),
+    /// What became of a Follow press, and where it was made.
+    Follow(&'static str, FollowOrigin),
 }
 
 #[derive(Default)]
@@ -243,29 +243,40 @@ impl Guide {
         self.band.feedback = Some((Said::Plain(line), clock + FEEDBACK));
     }
 
-    /// Shows what became of a Follow press made in `event`'s sheet.
-    pub(super) fn say_of_follow(&mut self, line: &'static str, event: EventKey, clock: f64) {
-        self.band.feedback = Some((Said::Follow(line, event), clock + FEEDBACK));
+    /// Shows what became of a Follow press made in `origin`.
+    pub(super) fn say_of_follow(&mut self, line: &'static str, origin: FollowOrigin, clock: f64) {
+        self.band.feedback = Some((Said::Follow(line, origin), clock + FEEDBACK));
     }
 
-    /// The open Event sheet's line, when what shows is about a Follow press
-    /// made in that sheet.
-    pub(crate) fn sheet_words(&self) -> Option<&'static str> {
-        let (chooser, _) = self.home.chooser()?;
+    /// What shows, when it is about a Follow press made in `origin`.
+    fn said_of(&self, origin: &FollowOrigin) -> Option<&'static str> {
         match &self.band.feedback {
-            Some((Said::Follow(line, event), _)) if event == chooser.event() => Some(line),
+            Some((Said::Follow(line, of), _)) if of == origin => Some(line),
             _ => None,
         }
     }
 
-    /// What shows over the screen: the newest line, unless the open sheet
+    /// The open Event sheet's line about a Follow press made in it.
+    pub(crate) fn sheet_words(&self) -> Option<&'static str> {
+        let (chooser, _) = self.home.chooser()?;
+        self.said_of(&FollowOrigin::Event(chooser.event().clone()))
+    }
+
+    /// The open list of Follows' line about a press made in it.
+    pub(crate) fn list_words(&self) -> Option<&'static str> {
+        self.said_of(&FollowOrigin::List(self.open_list()?.opening))
+    }
+
+    /// What shows over the screen: the newest line, unless an open sheet
     /// shows it.
     pub(crate) fn toast(&self) -> Option<&'static str> {
         let line = match &self.band.feedback.as_ref()?.0 {
             Said::Plain(line) | Said::Follow(line, _) => line,
             Said::GroupsNotSaved => "Couldn’t save channel groups.",
         };
-        self.sheet_words().is_none().then_some(line)
+        (self.sheet_words().or(self.list_words()))
+            .is_none()
+            .then_some(line)
     }
 
     fn restore_groups(&mut self, saved: bool, clock: f64) -> bool {

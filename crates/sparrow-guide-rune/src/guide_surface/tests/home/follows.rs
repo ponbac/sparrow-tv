@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::guide_surface::{
-    follows::{FULL, NOT_SAVED, UNCERTAIN},
+    follows::{FOLLOWS_OFF, FULL, FollowOrigin, NOT_SAVED, UNCERTAIN},
     source_flow::SourceFocus,
 };
 use guide_view::carrier_sheet::follow_key;
@@ -16,6 +16,8 @@ use sparrow_tv_guide::{
     guide_screen::{GroupVisibilityChange, ScreenAction},
     home::CarrierFocus,
 };
+
+mod list;
 
 const ALL_SIZES: [(FormFactor, (f32, f32)); 8] = [
     (FormFactor::Television, TV),
@@ -105,6 +107,12 @@ impl Home {
         let elements = self.rt.elements();
         let found = elements.iter().find(|e| e.key.as_deref() == Some(key));
         found.unwrap_or_else(|| panic!("missing {key}")).clone()
+    }
+
+    fn names_nothing_in_its_keys(&self, text: &str) {
+        let elements = self.rt.elements();
+        let named = elements.iter().find(|e| e.path.contains(text));
+        assert!(named.is_none(), "{:?}", named.map(|e| &e.path));
     }
 
     fn line(&self, text: &str) -> ElementInfo {
@@ -463,10 +471,10 @@ fn follow_words_cover_nothing_and_show_whole() {
         home.open_follows(0);
         let first = home.follow_key(0);
         let before = home.element(&first).rect;
-        let event = home.card(0).key().clone();
+        let sheet = FollowOrigin::Event(home.card(0).key().clone());
         for words in [NOT_SAVED, UNCERTAIN, FULL] {
             let clock = home.rt.clock();
-            home.rt.state.say_of_follow(words, event.clone(), clock);
+            home.rt.state.say_of_follow(words, sheet.clone(), clock);
             home.rt.state.sender.send(Message::Redraw);
             draw(&mut home.rt);
             let line = home.line(words);
@@ -512,10 +520,7 @@ fn the_lines_under_the_follow_rows_keep_clear_of_the_services() {
                 kept([whole_title.clone(), part.clone()]),
                 "Also matches another title you follow.",
             ),
-            (
-                FollowsState::Off,
-                "Follows couldn’t be read, so they are off. Nothing was erased.",
-            ),
+            (FollowsState::Off, FOLLOWS_OFF),
         ] {
             edits.publish(follows);
             home.next_message();
@@ -548,8 +553,7 @@ fn two_sides_that_read_the_same_are_two_rows_that_name_no_side_in_their_keys() {
     for slot in [0, 1] {
         home.element(&home.follow_key(slot));
     }
-    let named = elements.iter().find(|e| e.path.contains("gamma"));
-    assert!(named.is_none(), "{:?}", named.map(|e| &e.path));
+    home.names_nothing_in_its_keys("gamma");
 }
 
 #[test]

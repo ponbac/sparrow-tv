@@ -5,6 +5,7 @@ pub(crate) mod band;
 pub mod board;
 pub(crate) mod carrier_sheet;
 pub mod channel_icon;
+pub(crate) mod follows_sheet;
 pub(crate) mod group_slide;
 mod groups;
 pub(crate) mod home;
@@ -28,6 +29,7 @@ pub use layout::Layout;
 use rune::{Anim, Cx, El, Spring};
 use sparrow_core::GuideProgramme;
 use sparrow_guide_session::Shown;
+use sparrow_installed_catalog::FollowsState;
 use sparrow_tv_guide::guide_screen::ToolbarFocus;
 
 pub const INK: u32 = 0x100f1e;
@@ -293,20 +295,18 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     } else {
         root = root.child(content);
     }
-    if let Some(line) = s.toast() {
-        root = root.child(
-            l.rect(0., l.height - 88., l.width, 64.).center().child(
-                l.text(line, SAIRA, 22., 32., 600.)
-                    .fill(rune::Color::srgb(PANEL))
-                    .px(l.px(18.)),
-            ),
-        );
-    }
-    if let Some(sheet) = &s.source.sheet {
-        root.child(sources::render(s, sheet, keyboard))
+    if let (Some(open), FollowsState::Ready(follows)) = (s.open_list(), &s.follows) {
+        root = root.child(follows_sheet::render(s, open, follows));
+    } else if let Some(sheet) = &s.source.sheet {
+        root = root.child(sources::render(s, sheet, keyboard));
     } else if searching {
-        root.child(search_panel::render(s).key("search-layer"))
-    } else {
-        root
+        root = root.child(search_panel::render(s).key("search-layer"));
     }
+    root.children(s.toast().map(|line| {
+        l.rect(0., l.height - 88., l.width, 64.).center().child(
+            l.text(line, SAIRA, 22., 32., 600.)
+                .fill(rune::Color::srgb(PANEL))
+                .px(l.px(18.)),
+        )
+    }))
 }

@@ -1,4 +1,5 @@
 use super::DiagnosticCopy;
+use super::follows_list::{FollowsSection, OpenFollows};
 use super::hub_flow::{HubField, HubForm};
 use super::{Deadline, Guide, Message, due, guide_view};
 use rune::{Key, KeyEvent, Mods, ScrollPos, ScrollSource, TextEdit, Tx};
@@ -19,6 +20,7 @@ pub(crate) enum SourceFocus {
     Backdrop,
     Ambient,
     ClearHistory,
+    SeeFollows,
     HubSetUp,
     HubTest,
     HubRemove,
@@ -117,6 +119,8 @@ pub(crate) struct Sheet {
     pub copy: DiagnosticCopy,
     pub feedback: Option<&'static str>,
     pub hub: HubForm,
+    /// The list of Follows, while it is open in the sheet's place.
+    pub(super) follows: Option<OpenFollows>,
     armed: Deadline<Confirmation>,
     /// The field a failed Save points at, while an editor still holds focus.
     pub(super) waiting: Option<SourceFocus>,
@@ -146,7 +150,9 @@ impl Sheet {
     pub(super) fn reveal(&self, focus: SourceFocus, hub: &HubState) -> String {
         match focus {
             SourceFocus::DiagnosticText => "diagnostics-body".into(),
-            SourceFocus::ClearHistory | SourceFocus::HubShare => format!("reveal-{focus:?}"),
+            SourceFocus::ClearHistory | SourceFocus::SeeFollows | SourceFocus::HubShare => {
+                format!("reveal-{focus:?}")
+            }
             SourceFocus::HubAddress | SourceFocus::HubToken if self.hub.failure.is_some() => {
                 format!("reveal-{focus:?}")
             }
@@ -246,8 +252,9 @@ pub(crate) enum SourceResult {
 impl Guide {
     /// What the sheet brings into view when it changes: the focus, why a Hub
     /// Save failed, and whether Clear has its line, which moves what is below.
+    /// Nothing while the list of Follows is drawn in its place.
     pub(super) fn sheet_points_at(&self) -> Option<(SourceFocus, Option<&'static str>, bool)> {
-        let sheet = self.source.sheet.as_ref()?;
+        let sheet = (self.source.sheet.as_ref()).filter(|sheet| sheet.follows.is_none())?;
         Some((sheet.focus, sheet.hub.failure, self.hub.sharing().is_some()))
     }
 
@@ -447,7 +454,7 @@ impl Guide {
             }
         }
     }
-    fn reveal_focused_source(&self, tx: &mut Tx) {
+    pub(super) fn reveal_focused_source(&self, tx: &mut Tx) {
         if let Some(sheet) = &self.source.sheet {
             tx.instant();
             tx.scroll_into_view(sheet.reveal(sheet.focus, &self.hub));
@@ -643,6 +650,10 @@ impl Guide {
     }
     pub(super) fn sheet_key(&mut self, key: &Key, tx: &mut Tx) -> bool {
         use SourceFocus::*;
+        if self.open_list().is_some() {
+            return self.follows_key(key, tx);
+        }
+        let follows = FollowsSection::of(&self.follows);
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };
@@ -652,7 +663,7 @@ impl Guide {
             Key::Enter if focus.confirms() && !tx.key_repeat() => {
                 let (offset, height) = sheet.shown.get();
                 let shared = self.hub.sharing().is_some();
-                let [top, bottom] = self.layout.confirming_row(focus, shared);
+                let [top, bottom] = self.layout.confirming_row(focus, shared, follows);
                 if top < offset || bottom > offset + height {
                     // The viewer has to see the confirmation a key answers, so a
                     // control that was scrolled away comes back first.
@@ -691,6 +702,7 @@ impl Guide {
                     Backdrop,
                     Ambient,
                     ClearHistory,
+                    SeeFollows,
                     HubSetUp,
                     HubTest,
                     HubRemove,
@@ -709,6 +721,7 @@ impl Guide {
                 ];
                 let mut controls = order.into_iter().filter(|item| match item {
                     ClearHistory => history,
+                    SeeFollows => follows.opens(),
                     HubRemove if paired => false,
                     Update => self.update.enabled(),
                     Refresh => status
@@ -805,6 +818,7 @@ impl Guide {
                     sheet.armed = Some((confirmation, tx.clock() + CONFIRM));
                 }
             }
+            SeeFollows => self.open_follows(id, tx.clock()),
             HubSetUp => {
                 self.reveal_hub_form();
                 self.reveal_focused_source(tx);

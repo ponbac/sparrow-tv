@@ -3,9 +3,9 @@
 
 use super::{
     home::{generation, heading, start_line},
-    layout::{Pointer, Profile},
     *,
 };
+use crate::guide_surface::follows::FOLLOWS_OFF;
 use rune::{Color, Tx, col, el};
 use sparrow_tv_guide::home::{
     CarrierChooser, CarrierFocus, ChipLines, Entry, EventCard, FollowLabel, FollowNote, FollowRow,
@@ -31,9 +31,6 @@ const CHIP_WIDTH: f32 = 104.;
 /// different times.
 const MIXED_CHIP_WIDTH: f32 = 150.;
 const FOLLOW_HEIGHT: f32 = 64.;
-/// The least a Follow row is tall for a finger, in logical pixels.
-const FOLLOW_TOUCH: f32 = 48.;
-const FOLLOWS_OFF: &str = "Follows couldn’t be read, so they are off. Nothing was erased.";
 
 fn list_width(l: Layout) -> f32 {
     l.sheet_width() - 2. * PADDING
@@ -138,7 +135,7 @@ pub(super) fn render(s: &Guide, l: Layout, chooser: &CarrierChooser, card: &Even
     let line = match s.sheet_words() {
         Some(words) => l
             .rect(PADDING, LINE_Y, list_width(l), LIST_Y - LINE_Y)
-            .child(two_lines(l, words).color(Color::srgb(ACCENT))),
+            .child(l.two_lines(words).color(Color::srgb(ACCENT))),
         None => {
             let (when, _) = start_line(card.starts_at(), s.now.to_utc());
             l.rect(PADDING, LINE_Y, w - 130., 28.).child(
@@ -217,13 +214,8 @@ fn follow_rows(
         (_, Some(FollowNote::AlsoMatchesAnother)) => "Also matches another title you follow.",
         (_, None) => return list,
     };
-    list.push(two_lines(l, line).color(Color::srgba(DIM)));
+    list.push(l.two_lines(line).color(Color::srgba(DIM)));
     list
-}
-
-/// A line in the sheet that wraps once where the sheet is narrow.
-fn two_lines(l: Layout, line: &'static str) -> El {
-    (l.text(line, SAIRA, 17., 24., 400.).w_full()).max_lines(2)
 }
 
 /// Led by a check when followed. Dimmed, and not a control, when it takes no
@@ -231,10 +223,6 @@ fn two_lines(l: Layout, line: &'static str) -> El {
 fn follow_row(l: Layout, row: &FollowRow, slot: usize, focus: &CarrierFocus) -> El {
     let own = CarrierFocus::Follow(slot);
     let lit = *focus == own;
-    let height = match l.profile {
-        Profile::Pocket(_, Pointer::Coarse) => FOLLOW_HEIGHT.max(FOLLOW_TOUCH / l.unit),
-        _ => FOLLOW_HEIGHT,
-    };
     let ink = match (lit, row.focusable()) {
         (true, _) => Color::srgb(ON_ACCENT),
         (false, true) => Color::srgb(TEXT),
@@ -243,7 +231,7 @@ fn follow_row(l: Layout, row: &FollowRow, slot: usize, focus: &CarrierFocus) -> 
     let line = follow_line(row);
     let check = matches!(row.state, FollowRowState::Following(_));
     let control = rune::row()
-        .size(l.px(list_width(l)), l.px(height))
+        .size(l.px(list_width(l)), l.px(l.touch_row(FOLLOW_HEIGHT)))
         .center_y()
         .gap(l.px(10.))
         .px(l.px(CHIP_INSET))

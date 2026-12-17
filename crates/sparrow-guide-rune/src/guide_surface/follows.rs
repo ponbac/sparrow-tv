@@ -1,14 +1,14 @@
-//! Following from an Event's sheet: the keys that open it on its Follow rows,
-//! and a press there until its answer. What is followed is the catalog's, and
-//! how Home ranks by it is `HomeScreen`'s.
+//! Following from an Event's sheet: the input that opens it on its Follow rows,
+//! and a press on one, there or in the list of Follows, until its answer. What
+//! is followed is the catalog's, and how Home ranks by it is `HomeScreen`'s.
 
-use super::{Guide, Message, band::Said};
+use super::{Guide, Message, band::Said, follows_list::FollowsSection, source_flow::SourceFocus};
 use crate::guide_view;
 use rune::Tx;
 use sparrow_core::EventKey;
 use sparrow_guide_session::Shown;
 use sparrow_installed_catalog::{Durability, FollowsError, FollowsState};
-use sparrow_tv_guide::home::{FollowPress, HomeFollows};
+use sparrow_tv_guide::home::{FollowPress, HomeFocus, HomeFollows};
 
 /// The edit failed before the file was replaced.
 pub(super) const NOT_SAVED: &str = "Couldn’t save that. Nothing changed.";
@@ -16,11 +16,21 @@ pub(super) const NOT_SAVED: &str = "Couldn’t save that. Nothing changed.";
 pub(super) const UNCERTAIN: &str = "Changed for now. It may be lost after a restart.";
 /// The edit would add a record past the bound.
 pub(super) const FULL: &str = "This device’s Follows list is full.";
+pub(crate) const FOLLOWS_OFF: &str =
+    "Follows couldn’t be read, so they are off. Nothing was erased.";
+
+/// Where a Follow press was made, which is the only sheet its words show in.
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) enum FollowOrigin {
+    /// This Event's sheet, also when it opens again.
+    Event(EventKey),
+    /// This opening of the list of Follows.
+    List(u64),
+}
 
 /// What became of a Follow press.
 pub(crate) struct FollowSaved {
-    /// The Event in whose sheet the press was made.
-    event: EventKey,
+    origin: FollowOrigin,
     /// `None`: the catalog worker stopped and dropped the edit.
     outcome: Option<Result<Durability, FollowsError>>,
 }
@@ -38,23 +48,37 @@ impl Guide {
         {
             return false;
         }
-        self.icons.navigate();
         self.layout.focus_visible = true;
+        self.follow_sheet_opened(tx);
+        true
+    }
+
+    /// A secondary press on an Event card of Home opens its sheet as the menu
+    /// key does, also while the dock holds the keys.
+    pub(crate) fn open_follow_sheet_at(&mut self, card: HomeFocus, tx: &mut Tx) {
+        if self.activation.is_some() && self.home.open_follow_sheet_at(card) {
+            self.playback.dock_focus = false;
+            self.layout.focus_visible = false;
+            self.follow_sheet_opened(tx);
+        }
+    }
+
+    fn follow_sheet_opened(&mut self, tx: &mut Tx) {
+        self.icons.navigate();
         guide_view::carrier_sheet::reveal(&self.home, tx);
         self.sync(tx.clock());
-        true
     }
 
     /// Writes a Follow row's press. One is pending at a time, and a press on
     /// any Follow row meanwhile is ignored. The row changes once the catalog
     /// publishes the edit, never before. The press holds its own target, so it
     /// finishes as pressed whatever the sheet or the catalog do meanwhile.
-    pub(super) fn press_follow(&mut self, press: FollowPress, event: EventKey, clock: f64) {
+    pub(super) fn press_follow(&mut self, press: FollowPress, origin: FollowOrigin, clock: f64) {
         if self.follow_pending {
             return;
         }
         let Some(answer) = self.catalog.set_follow(press.target, press.want) else {
-            return self.say_of_follow(NOT_SAVED, event, clock);
+            return self.say_of_follow(NOT_SAVED, origin, clock);
         };
         // What an earlier press came to no longer describes the rows.
         if let Some((Said::Follow(..), _)) = self.band.feedback {
@@ -63,7 +87,7 @@ impl Guide {
         self.follow_pending = true;
         self.deliver(async move {
             let outcome = answer.await.ok();
-            Some(Message::FollowSaved(FollowSaved { event, outcome }))
+            Some(Message::FollowSaved(FollowSaved { origin, outcome }))
         });
     }
 
@@ -80,22 +104,47 @@ impl Guide {
             Some(Err(FollowsError::Full)) => FULL,
             Some(Err(_)) => NOT_SAVED,
         };
-        self.say_of_follow(line, saved.event, clock);
+        self.say_of_follow(line, saved.origin, clock);
         true
     }
 
-    /// Gives Home the Follows last published. Returns whether that changed
-    /// anything shown.
+    /// Takes the Follows last published. Returns whether that changed anything
+    /// drawn. Home stands still under the open list: it would move its cards
+    /// at each press, unseen. It takes the Follows once the list is gone.
     pub(super) fn take_follows(&mut self, clock: f64) -> bool {
-        let follows = match self.catalog.current_follows() {
-            FollowsState::Loading => HomeFollows::Loading,
-            FollowsState::Ready(follows) => HomeFollows::ready(&follows),
-            FollowsState::Off => HomeFollows::Off,
-        };
-        if !self.home.set_follows(follows) {
-            return false;
+        let before = std::mem::replace(&mut self.follows, self.catalog.current_follows());
+        let section = FollowsSection::of(&self.follows);
+        if let Some(sheet) = &mut self.source.sheet
+            && !section.opens()
+        {
+            sheet.follows = None;
+            if sheet.focus == SourceFocus::SeeFollows {
+                sheet.focus = SourceFocus::Ambient;
+            }
         }
-        self.sync(clock);
-        self.home_in_view()
+        if let Some(open) = self.open_list()
+            && let (FollowsState::Ready(before), FollowsState::Ready(after)) =
+                (&before, &self.follows)
+        {
+            let changed = !open.list.reads_alike(before, after);
+            self.follows_held = true;
+            return changed;
+        }
+        let home = self.rank_follows();
+        if home {
+            self.sync(clock);
+        }
+        home && self.home_in_view()
+            || self.source.sheet.is_some() && section != FollowsSection::of(&before)
+    }
+
+    /// Gives Home the Follows held here. Returns whether it changed.
+    pub(super) fn rank_follows(&mut self) -> bool {
+        self.follows_held = false;
+        self.home.set_follows(match &self.follows {
+            FollowsState::Loading => HomeFollows::Loading,
+            FollowsState::Ready(follows) => HomeFollows::ready(follows),
+            FollowsState::Off => HomeFollows::Off,
+        })
     }
 }

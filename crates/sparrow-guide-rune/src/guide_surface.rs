@@ -17,7 +17,7 @@ use sparrow_guide_session::{
 };
 use sparrow_guide_session::{control_name, step_name};
 use sparrow_hub_client::HubState;
-use sparrow_installed_catalog::WatchHistoryState;
+use sparrow_installed_catalog::{FollowsState, WatchHistoryState};
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
@@ -30,7 +30,8 @@ use std::{
     time::Duration,
 };
 mod band;
-mod follows;
+pub(crate) mod follows;
+pub(crate) mod follows_list;
 mod history;
 mod home;
 pub(crate) mod host;
@@ -64,6 +65,9 @@ pub struct Guide {
     /// The clock Home's history is merged at.
     history_clock: history::HistoryClock,
     pub(crate) hub: HubState,
+    pub(crate) follows: FollowsState,
+    /// Home has not been given `follows` yet: the list of Follows was open.
+    follows_held: bool,
     /// A Follow press waits for its answer. One is written at a time.
     follow_pending: bool,
     /// The screen under the toolbar.
@@ -231,6 +235,8 @@ impl Guide {
             watch_history: WatchHistoryState::Loading,
             history_clock: history::HistoryClock::new(now.to_utc()),
             hub: HubState::LOADING,
+            follows: FollowsState::Loading,
+            follows_held: false,
             follow_pending: false,
             count_text: rune::LiveText::new("0"),
             count: None,
@@ -443,7 +449,7 @@ impl Guide {
                 .shown()
                 .filter(|_| self.playback.dock_focus)
                 .map(|target| target.number),
-            None,
+            self.open_list().map(|open| open.list.focus()),
             sparrow_guide_session::WorkflowDiagnostics {
                 search: self.search.flow.state().view(),
                 channel_results: self.search.flow.state().channels().len(),
