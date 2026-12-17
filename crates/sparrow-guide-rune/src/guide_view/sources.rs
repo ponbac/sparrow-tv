@@ -1,13 +1,15 @@
 use super::*;
 use crate::guide_surface::{
     DiagnosticCopy,
-    source_flow::{ClearHistoryControl, Sheet, SourceFocus},
+    hub_flow::{self, HubField, HubSection},
+    source_flow::{ClearHistoryControl, EditField, Sheet, SourceFocus},
 };
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, Tx, el};
 use sparrow_core::{CatalogStatus, SafeFailure, SourceState};
 use sparrow_guide_session::UpdatePhase;
 use sparrow_guide_session::icons::CHECK;
+use sparrow_hub_client::HubStatus;
 use sparrow_installed_catalog::GuideBackdrop;
 use sparrow_tv_guide::setup::SetupField;
 fn copy_icon(copied: bool) -> &'static rune::Pixels {
@@ -27,7 +29,20 @@ const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
 const HISTORY_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
 const HISTORY_ROW_Y: f32 = HISTORY_HEADING_Y + 38.;
-const UPDATE_HEADING_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + 18.;
+/// The space around the Hub section, whose height depends on what it shows.
+const SECTION_GAP: f32 = 18.;
+const HUB_HEADING_Y: f32 = HISTORY_ROW_Y + BUTTON_HEIGHT + SECTION_GAP;
+const HUB_STATUS_Y: f32 = 38.;
+/// Two lines, so the controls stay in place whatever the status says.
+const HUB_STATUS_HEIGHT: f32 = 52.;
+const HUB_CONTROLS_Y: f32 = HUB_STATUS_Y + HUB_STATUS_HEIGHT + 6.;
+/// Test connection and Remove Hub share a row when each gets this width. A
+/// narrower sheet, such as a small phone's, stacks them.
+const PAIRED_BUTTON_MIN_WIDTH: f32 = 260.;
+const BUTTON_GAP: f32 = 12.;
+const STACKED_GAP: f32 = 6.;
+/// From here on, below the Hub section.
+const UPDATE_HEADING_Y: f32 = 0.;
 const UPDATE_ROW_Y: f32 = UPDATE_HEADING_Y + 38.;
 const UPDATE_DETAIL_Y: f32 = UPDATE_ROW_Y + BUTTON_HEIGHT + 6.;
 const UPDATE_DETAIL_HEIGHT: f32 = 46.;
@@ -79,10 +94,20 @@ impl SourcePositions {
     }
 }
 impl Layout {
-    /// The top and bottom of the Watch history control in the sheet's contents, in
-    /// logical pixels.
-    pub(crate) fn clear_history_row(self) -> [f32; 2] {
-        [HISTORY_ROW_Y, HISTORY_ROW_Y + BUTTON_HEIGHT].map(|y| self.px(y))
+    /// The top and bottom of a control that confirms, Clear watch history or
+    /// Remove Hub, in the sheet's contents, in logical pixels.
+    pub(crate) fn confirming_row(self, control: SourceFocus) -> [f32; 2] {
+        let top = match control {
+            SourceFocus::HubRemove if self.hub_actions_paired() => HUB_HEADING_Y + HUB_CONTROLS_Y,
+            SourceFocus::HubRemove => HUB_HEADING_Y + HUB_CONTROLS_Y + BUTTON_HEIGHT + STACKED_GAP,
+            _ => HISTORY_ROW_Y,
+        };
+        [top, top + BUTTON_HEIGHT].map(|y| self.px(y))
+    }
+    /// Whether Test connection and Remove Hub share a row.
+    pub(crate) fn hub_actions_paired(self) -> bool {
+        let width = self.region(self.m.sheet).sheet_width() - 2. * PADDING;
+        width >= 2. * PAIRED_BUTTON_MIN_WIDTH + BUTTON_GAP
     }
 }
 fn target(button: El, focus: SourceFocus) -> El {
@@ -172,8 +197,8 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
     } else {
         refresh.opacity(0.55)
     };
-    let mut contents = el()
-        .size(l.px(w), l.px(p.save + BUTTON_HEIGHT + 12.))
+    let top = el()
+        .size(l.px(w), l.px(HISTORY_ROW_Y + BUTTON_HEIGHT))
         .child(heading("Appearance"))
         .child(setting(
             Backdrop,
@@ -203,7 +228,9 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
                 .center_y()
                 .child(heading("Watch history")),
         )
-        .child(clear_history(l, w, sheet, s.clear_history_control()))
+        .child(clear_history(l, w, sheet, s.clear_history_control()));
+    let mut below = el()
+        .size(l.px(w), l.px(p.save + BUTTON_HEIGHT + 12.))
         .child(app)
         .child(setting(
             Update,
@@ -252,8 +279,8 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
                 "An XMLTV source adds programme listings.",
             ),
         ));
-    contents = diagnostics(contents, l, w, sheet, p, status.is_some());
-    contents = replacement(contents, l, w, s, sheet, p, configured == Some(true));
+    below = diagnostics(below, l, w, sheet, p, status.is_some());
+    below = replacement(below, l, w, s, sheet, p, configured == Some(true));
     let close = target(
         l.rect(width - 78., 30., 48., 48.)
             .center()
@@ -280,7 +307,13 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
         .scroll_edge_fade(l.px(12.))
         .on_scroll_offset(s.sheet_scrolled())
         .clip_soft(0.)
-        .child(contents);
+        .child(
+            rune::col()
+                .gap(l.px(SECTION_GAP))
+                .child(top)
+                .child(hub(l, w, s, sheet))
+                .child(below),
+        );
     let panel = l
         .rect(l.width - width, 0., width, l.height)
         .key("sources")
@@ -289,7 +322,7 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
         .clip_soft(0.)
         .modal_tx(true, Guide::close_sources)
         .on_backdrop_press(|s: &mut Guide| {
-            s.disarm_clear_history();
+            s.disarm_confirmation();
         })
         .child(l.rect(PADDING, 30., width - 130., 48.).child(l.text(
             "Sources",
@@ -349,6 +382,185 @@ fn clear_history(l: Layout, w: f32, sheet: &Sheet, control: ClearHistoryControl)
     }
 }
 
+fn hub(l: Layout, w: f32, s: &Guide, sheet: &Sheet) -> El {
+    use SourceFocus::*;
+    let line = |text: String| {
+        l.text(text, SAIRA, 18., 26., 400.)
+            .w_full()
+            .wrap()
+            .color(Color::srgba(DIM))
+    };
+    let failed = matches!(s.hub.status(), HubStatus::Failed(_));
+    let status = line(hub_flow::status_line(&s.hub));
+    let section = s.hub_section();
+    let mut contents = rune::col()
+        .w(l.px(w))
+        .child(el().h(l.px(HUB_STATUS_Y)).child(l.text(
+            "Hub (optional)",
+            SAIRA_NOTICE,
+            28.,
+            34.,
+            700.,
+        )))
+        .child(
+            el().size(l.px(w), l.px(HUB_STATUS_HEIGHT))
+                .clip_soft(0.)
+                .child(if failed {
+                    status.color(Color::srgb(ERROR))
+                } else {
+                    status
+                }),
+        );
+    let failure = sheet.hub.failure.map(|failure| {
+        line(failure.to_owned())
+            .key("sources-HubFailure")
+            .color(Color::srgb(ERROR))
+    });
+    let controls = HUB_CONTROLS_Y - HUB_STATUS_Y - HUB_STATUS_HEIGHT;
+    match section {
+        HubSection::Loading | HubSection::Form => {}
+        HubSection::Offer => {
+            contents = contents.child(
+                el().mt(l.px(controls))
+                    .child(target(action(l, sheet, HubSetUp, "Set up a Hub"), HubSetUp)),
+            );
+        }
+        HubSection::Saved => {
+            let paired = l.hub_actions_paired();
+            let width = if paired { (w - BUTTON_GAP) / 2. } else { w };
+            let armed = sheet.armed(HubRemove);
+            let mut remove = pill(l, sheet, HubRemove, el().w(l.px(width))).child(
+                l.text(
+                    if armed {
+                        "Press again to remove"
+                    } else {
+                        "Remove Hub"
+                    },
+                    SAIRA,
+                    18.,
+                    24.,
+                    600.,
+                )
+                .color(ink(armed || sheet.focus == HubRemove)),
+            );
+            if armed {
+                remove = remove.fill(Color::srgb(ERROR));
+            }
+            let (actions, gap) = if paired {
+                (rune::row(), BUTTON_GAP)
+            } else {
+                (rune::col(), STACKED_GAP)
+            };
+            contents = contents.child(
+                actions
+                    .mt(l.px(controls))
+                    .gap(l.px(gap))
+                    .child(target(
+                        action(l, sheet, HubTest, "Test connection").w(l.px(width)),
+                        HubTest,
+                    ))
+                    .child(target(remove, HubRemove)),
+            );
+        }
+    }
+    if !section.has_form() {
+        return contents.children(failure.map(|line| line.mt(l.px(controls))));
+    }
+    let saved = s.hub.saved();
+    let origin = saved.map_or("https://…", |saved| saved.address().origin());
+    let (label, placeholder) = if saved.is_some() {
+        ("Device token (enter again to change)", "Saved, not shown")
+    } else {
+        ("Device token", "From the Hub’s setup")
+    };
+    let gap = if section == HubSection::Saved {
+        SECTION_GAP
+    } else {
+        controls
+    };
+    let token = rune::col()
+        .key("reveal-HubToken")
+        .mt(l.px(14.))
+        .child(field(
+            l,
+            w,
+            s,
+            sheet,
+            HubToken,
+            EditField::Hub(HubField::Token),
+            (label, placeholder, "Token entered"),
+        ))
+        // Right under the fields, so it reads as theirs.
+        .children(failure.map(|line| line.mt(l.px(14.))));
+    contents
+        .child(
+            rune::col()
+                .key("reveal-HubAddress")
+                .mt(l.px(gap))
+                .child(field(
+                    l,
+                    w,
+                    s,
+                    sheet,
+                    HubAddress,
+                    EditField::Hub(HubField::Address),
+                    ("Hub address", origin, "Address entered"),
+                ))
+                .child(token),
+        )
+        .child(el().mt(l.px(16.)).child(target(
+            action(
+                l,
+                sheet,
+                HubSave,
+                if sheet.hub.saving() {
+                    "Checking the Hub…"
+                } else {
+                    "Save and test"
+                },
+            ),
+            HubSave,
+        )))
+}
+
+/// A labelled text field of the sheet, from the label's top.
+fn field(
+    l: Layout,
+    w: f32,
+    s: &Guide,
+    sheet: &Sheet,
+    focus: SourceFocus,
+    field: EditField,
+    (label, placeholder, entered): (&'static str, &str, &'static str),
+) -> El {
+    let focused = sheet.focus == focus;
+    let input = l
+        .rect(0., FIELD_LABEL_HEIGHT, w, FIELD_HEIGHT)
+        .radius(l.px(28.))
+        .fill(Color::srgb(INK))
+        .center_y()
+        .px(l.px(FIELD_PADDING))
+        .border(
+            l.px(if focused { FOCUSED_FIELD_BORDER } else { 2. }),
+            if focused {
+                Color::srgb(ACCENT)
+            } else {
+                Color::srgba(FAINT)
+            },
+        )
+        .hover_border(Color::srgb(ACCENT))
+        .cursor(rune::Cursor::Text)
+        .child(setup::field_text(s, l, field, placeholder, entered, 21.));
+    let editing = matches!(&s.source.editor, Some((active, _)) if *active == field);
+    el().size(l.px(w), l.px(FIELD_LABEL_HEIGHT + FIELD_HEIGHT))
+        .child(l.text(label, SAIRA, 18., 24., 600.))
+        .child(if editing {
+            input.key(format!("sources-{focus:?}"))
+        } else {
+            target(input, focus)
+        })
+}
+
 fn replacement(
     mut contents: El,
     l: Layout,
@@ -359,7 +571,6 @@ fn replacement(
     replace: bool,
 ) -> El {
     use SourceFocus::*;
-    let editing = s.source.editor.is_some();
     let heading = |label| l.text(label, SAIRA_NOTICE, 28., 34., 700.);
     contents = contents
         .child(l.rect(0., p.settings, w, 1.).fill(Color::srgba(FAINT)))
@@ -385,7 +596,7 @@ fn replacement(
                 .truncate(),
             ),
         );
-    for (focus, field, y, label, placeholder) in [
+    for (focus, source, y, label, placeholder) in [
         (
             M3u,
             SetupField::M3u,
@@ -401,34 +612,16 @@ fn replacement(
             "https://…/guide.xml",
         ),
     ] {
-        let focused = sheet.focus == focus;
-        let input = l
-            .rect(0., y, w, FIELD_HEIGHT)
-            .radius(l.px(28.))
-            .fill(Color::srgb(INK))
-            .center_y()
-            .px(l.px(FIELD_PADDING))
-            .border(
-                l.px(if focused { FOCUSED_FIELD_BORDER } else { 2. }),
-                if focused {
-                    Color::srgb(ACCENT)
-                } else {
-                    Color::srgba(FAINT)
-                },
+        let text = (label, placeholder, "Address entered");
+        contents = contents.child(
+            l.rect(
+                0.,
+                y - FIELD_LABEL_HEIGHT,
+                w,
+                FIELD_LABEL_HEIGHT + FIELD_HEIGHT,
             )
-            .hover_border(Color::srgb(ACCENT))
-            .cursor(rune::Cursor::Text)
-            .child(setup::address(s, l, field, placeholder, 21.));
-        contents = contents
-            .child(
-                l.rect(0., y - FIELD_LABEL_HEIGHT, w, FIELD_LABEL_HEIGHT)
-                    .child(l.text(label, SAIRA, 18., 24., 600.)),
-            )
-            .child(if focused && editing {
-                input.key(format!("sources-{focus:?}"))
-            } else {
-                target(input, focus)
-            });
+            .child(field(l, w, s, sheet, focus, source.into(), text)),
+        );
     }
     contents = contents.child(l.rect(0., p.save, w, BUTTON_HEIGHT).child(target(
         action(

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sparrow_core::{CatalogAccess, ChannelSummary, PageLimit, PageRequest, SearchTerm};
 use sparrow_guide_session::{
-    GuideDiagnostics,
+    GuideDiagnostics, HubDiagnostics,
     catalog::{Catalog, Phase},
 };
 use sparrow_installed_playback::tv::{
@@ -456,7 +456,12 @@ impl Dispatcher {
     }
 
     async fn snapshot(&self) -> Response {
-        let guide = || guide_json(&self.catalog.guide_diagnostics().0);
+        let guide = || {
+            guide_json(
+                &self.catalog.guide_diagnostics().0,
+                self.catalog.hub_diagnostics(),
+            )
+        };
         let idle = || {
             json!({
                 "_tag": "snapshot", "channelName": null, "diagnostics": null, "guide": guide(),
@@ -605,9 +610,10 @@ fn phase_name(snapshot: &TvPlaybackSnapshot) -> &'static str {
     }
 }
 
-/// The shown screen and Home, as allowlisted names, counts and a Channel
-/// Number. Never Event, service, Channel or Watch History text.
-fn guide_json(guide: &GuideDiagnostics) -> Value {
+/// The shown screen, Home and the Hub, as allowlisted names, counts and a
+/// Channel Number. Never Event, service, Channel or Watch History text, and
+/// never the Hub's address or token.
+fn guide_json(guide: &GuideDiagnostics, hub: HubDiagnostics) -> Value {
     let rows: serde_json::Map<String, Value> = guide
         .home_rows()
         .into_iter()
@@ -620,6 +626,10 @@ fn guide_json(guide: &GuideDiagnostics) -> Value {
         "channel": guide.channel,
         "rows": rows,
         "history": guide.home.history,
+        "hub": {
+            "state": hub.state,
+            "contactAgeSeconds": hub.contact_age_seconds,
+        },
     })
 }
 

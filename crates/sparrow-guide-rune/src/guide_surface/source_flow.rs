@@ -1,4 +1,5 @@
 use super::DiagnosticCopy;
+use super::hub_flow::{HubField, HubForm};
 use super::{Deadline, Guide, Message, due};
 use rune::{Key, KeyEvent, Mods, ScrollPos, TextEdit, Tx};
 use sparrow_core::CatalogStatus;
@@ -6,6 +7,7 @@ use sparrow_guide_session::{
     catalog::{SourceSaveFailure, refresh_summary},
     safe_source_diagnostics,
 };
+use sparrow_hub_client::{Durability, HubRemoveError, HubSaveError};
 use sparrow_installed_catalog::{GuideBackdrop, SavedSourceLocations, WatchHistoryState};
 use sparrow_tv_guide::setup::{CatalogProgress, DraftView, SetupField, SetupMessage};
 use std::{cell::Cell, rc::Rc};
@@ -17,6 +19,12 @@ pub(crate) enum SourceFocus {
     Backdrop,
     Ambient,
     ClearHistory,
+    HubSetUp,
+    HubTest,
+    HubRemove,
+    HubAddress,
+    HubToken,
+    HubSave,
     Update,
     Refresh,
     Diagnostics,
@@ -25,6 +33,56 @@ pub(crate) enum SourceFocus {
     M3u,
     Epg,
     Save,
+}
+
+impl SourceFocus {
+    /// A control that acts only on a second press.
+    const fn confirms(self) -> bool {
+        matches!(self, Self::ClearHistory | Self::HubRemove)
+    }
+}
+
+/// A text field of the sheet or of Setup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EditField {
+    Source(SetupField),
+    Hub(HubField),
+}
+
+impl From<SetupField> for EditField {
+    fn from(field: SetupField) -> Self {
+        Self::Source(field)
+    }
+}
+
+/// How an edit ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EditEnd {
+    /// Enter, or Next on a remote's keyboard.
+    Entered,
+    /// A press elsewhere, Tab, or lost focus.
+    Left,
+    /// Escape, or the sheet closing.
+    Dropped,
+}
+
+impl EditEnd {
+    /// Whether `field` keeps what was typed. Leaving a Hub field keeps it: if
+    /// it went, an address left out would send the token to the saved Hub.
+    const fn keeps(self, field: EditField) -> bool {
+        match self {
+            Self::Entered => true,
+            Self::Left => matches!(field, EditField::Hub(_)),
+            Self::Dropped => false,
+        }
+    }
+}
+
+/// The first press of a control that confirms. Each press has its own number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Confirmation {
+    control: SourceFocus,
+    press: u64,
 }
 
 /// What the Watch history control shows.
@@ -46,8 +104,8 @@ impl ClearHistoryControl {
 }
 
 const CLEAR_FAILED: &str = "Couldn’t clear watch history.";
-/// How long the first press of the Watch history control counts.
-const CLEAR_CONFIRM: f64 = 4.;
+/// How long the first press of a control that confirms counts.
+const CONFIRM: f64 = 4.;
 
 #[derive(Default)]
 pub(crate) struct Sheet {
@@ -57,9 +115,47 @@ pub(crate) struct Sheet {
     pub diagnostics: Option<String>,
     pub copy: DiagnosticCopy,
     pub feedback: Option<&'static str>,
-    clear_armed: Deadline<()>,
+    pub hub: HubForm,
+    armed: Deadline<Confirmation>,
+    /// The field a failed Save points at, while an editor still holds focus.
+    pub(super) waiting: Option<SourceFocus>,
     /// The offset and height of the drawn part, in logical pixels.
     shown: Rc<Cell<(f32, f32)>>,
+}
+
+impl Sheet {
+    pub(crate) fn armed(&self, control: SourceFocus) -> bool {
+        self.armed
+            .is_some_and(|(armed, _)| armed.control == control)
+    }
+
+    /// Ends a first press, and reports whether there was one.
+    pub(super) fn disarm(&mut self) -> bool {
+        self.armed.take().is_some()
+    }
+
+    /// Ends `confirmation`, if it is still the one armed.
+    pub(super) fn end(&mut self, confirmation: Confirmation) -> bool {
+        let armed = self.armed.map(|(armed, _)| armed);
+        armed == Some(confirmation) && self.disarm()
+    }
+
+    /// What the sheet wants in view: the focus, and why a Hub Save failed.
+    pub(super) const fn points_at(&self) -> (SourceFocus, Option<&'static str>) {
+        (self.focus, self.hub.failure)
+    }
+
+    /// The element to scroll to for `focus`. A Hub field comes with the line
+    /// that says why its Save failed.
+    pub(super) fn reveal(&self, focus: SourceFocus) -> String {
+        match focus {
+            SourceFocus::DiagnosticText => "diagnostics-body".into(),
+            SourceFocus::HubAddress | SourceFocus::HubToken if self.hub.failure.is_some() => {
+                format!("reveal-{focus:?}")
+            }
+            _ => format!("sources-{focus:?}"),
+        }
+    }
 }
 
 async fn preference_saved(result: Option<tokio::sync::oneshot::Receiver<bool>>) -> bool {
@@ -78,7 +174,7 @@ pub(crate) struct SourceFlow {
     epg: String,
     reading: bool,
     pub saving: bool,
-    pub editor: Option<(SetupField, TextEdit)>,
+    pub editor: Option<(EditField, TextEdit)>,
     pending_backdrop: Option<(u64, GuideBackdrop)>,
     pending_ambient: Option<(u64, bool)>,
 }
@@ -99,6 +195,33 @@ impl SourceFlow {
             busy: self.reading || self.saving || self.editor.is_some(),
         }
     }
+    /// Closes the open editor if `closes` names its field. Focus goes to the
+    /// field that waited for it, so a later edit finds nothing left to hand on.
+    pub(super) fn close_editor(
+        &mut self,
+        closes: impl FnOnce(EditField) -> bool,
+    ) -> Option<(EditField, TextEdit)> {
+        let closed = self.editor.take_if(|(field, _)| closes(*field))?;
+        if let Some(sheet) = &mut self.sheet
+            && let Some(field) = sheet.waiting.take()
+        {
+            sheet.focus = field;
+        }
+        Some(closed)
+    }
+    pub(super) const fn editing_hub(&self) -> bool {
+        matches!(self.editor, Some((EditField::Hub(_), _)))
+    }
+    /// Whether `field` holds text.
+    pub(crate) fn holds(&self, field: EditField) -> bool {
+        match field {
+            EditField::Source(field) => self.draft().has(field),
+            EditField::Hub(field) => self
+                .sheet
+                .as_ref()
+                .is_some_and(|sheet| !sheet.hub.text(field).is_empty()),
+        }
+    }
     pub(super) fn field(&mut self, field: SetupField) -> &mut String {
         match field {
             SetupField::M3u => &mut self.m3u,
@@ -114,6 +237,8 @@ pub(crate) enum SourceResult {
     Retry(Option<CatalogProgress>),
     Backdrop(u64, bool),
     Ambient(u64, bool),
+    HubSaved(u64, Result<Durability, Option<HubSaveError>>),
+    HubRemoved(u64, Result<Durability, Option<HubRemoveError>>),
 }
 
 impl Guide {
@@ -171,16 +296,15 @@ impl Guide {
             WatchHistoryState::Loading => ClearHistoryControl::Loading,
             WatchHistoryState::Off => ClearHistoryControl::Off,
             WatchHistoryState::Ready(_) => match &self.source.sheet {
-                Some(sheet) if sheet.clear_armed.is_some() => ClearHistoryControl::Armed,
+                Some(sheet) if sheet.armed(SourceFocus::ClearHistory) => ClearHistoryControl::Armed,
                 _ => ClearHistoryControl::Ready,
             },
         }
     }
     /// Ends a first press. What ends it may be input that nothing handles, after
     /// which Rune draws nothing, so the control asks for its own redraw.
-    pub(crate) fn disarm_clear_history(&mut self) {
-        let sheet = self.source.sheet.as_mut();
-        if sheet.is_some_and(|sheet| sheet.clear_armed.take().is_some()) {
+    pub(crate) fn disarm_confirmation(&mut self) {
+        if self.source.sheet.as_mut().is_some_and(Sheet::disarm) {
             self.sender.send(Message::Redraw);
         }
     }
@@ -188,36 +312,39 @@ impl Guide {
         self.source
             .sheet
             .as_mut()
-            .is_some_and(|sheet| due(&mut sheet.clear_armed, clock, tx).is_some())
+            .is_some_and(|sheet| due(&mut sheet.armed, clock, tx).is_some())
     }
     /// Sees every key before the Guide does: any but a plain Enter ends a first
-    /// press, and only a plain Enter acts on the control. Returns whether the key
-    /// was a modified Enter on it.
-    pub(super) fn clear_history_key(&mut self, event: &KeyEvent) -> bool {
+    /// press, and only a plain Enter acts on a control that confirms. Returns
+    /// whether the key was a modified Enter on one.
+    pub(super) fn confirmation_key(&mut self, event: &KeyEvent) -> bool {
         if event.key == Key::Enter && event.mods == Mods::NONE {
             return false;
         }
-        self.disarm_clear_history();
+        self.disarm_confirmation();
         event.key == Key::Enter
             && self
                 .source
                 .sheet
                 .as_ref()
-                .is_some_and(|sheet| sheet.focus == SourceFocus::ClearHistory)
+                .is_some_and(|sheet| sheet.focus.confirms())
     }
     /// Follows the sheet's scroll. The armed control may leave the view, so any
     /// movement ends a first press.
     pub(crate) fn sheet_scrolled(&self) -> impl Fn(ScrollPos) + 'static {
         let shown = self.source.sheet.as_ref().map(|s| Rc::clone(&s.shown));
-        let armed = self.clear_history_control() == ClearHistoryControl::Armed;
-        let sender = armed.then(|| self.sender.clone());
+        // This hears of a scroll after the press that may come next, so it
+        // names the confirmation it was drawn with.
+        let armed = (self.source.sheet.as_ref())
+            .and_then(|sheet| sheet.armed)
+            .map(|(armed, _)| (armed, self.sender.clone()));
         move |at| {
             let Some(shown) = &shown else { return };
             let previous = shown.replace((at.offset[1], at.viewport[1]));
             if previous.0 != at.offset[1]
-                && let Some(sender) = &sender
+                && let Some((armed, sender)) = &armed
             {
-                sender.send(Message::SheetScrolled);
+                sender.send(Message::Scrolled(*armed));
             }
         }
     }
@@ -232,32 +359,83 @@ impl Guide {
             async move { SourceResult::HistoryCleared(cleared.await.unwrap_or(false)) },
         );
     }
-    pub(crate) fn source_edit(&mut self, field: SetupField, tx: &mut Tx) {
-        if !self.source.draft().busy {
-            self.source.editor = Some((
-                field,
-                TextEdit::new(self.source.field(field).as_str()).secure(),
-            ));
-            tx.focus_when_shown("source-editor", false);
+    /// Opens the editor on `field`, unless its form is being saved.
+    pub(crate) fn source_edit(&mut self, field: impl Into<EditField>, tx: &mut Tx) {
+        let field = field.into();
+        if self.source.editor.is_some() {
+            return;
         }
+        let edit = match field {
+            EditField::Source(_) if self.source.draft().busy => return,
+            EditField::Source(field) => TextEdit::new(self.source.field(field).as_str()).secure(),
+            EditField::Hub(field) => {
+                let Some(sheet) = self.source.sheet.as_mut().filter(|s| !s.hub.saving()) else {
+                    return;
+                };
+                sheet.hub.edit_begins(field, &self.hub);
+                let edit = TextEdit::new(sheet.hub.text(field));
+                match field {
+                    // Shown while it is typed, so the viewer can check it.
+                    HubField::Address => edit,
+                    HubField::Token => edit.secure(),
+                }
+            }
+        };
+        self.source.editor = Some((field, edit));
+        tx.focus_when_shown("source-editor", false);
     }
-    pub(crate) fn finish_edit(&mut self, commit: bool, tx: &mut Tx) {
-        let Some((field, edit)) = self.source.editor.take() else {
+    pub(crate) fn finish_edit(&mut self, end: EditEnd, tx: &mut Tx) {
+        let sheet = self.source.sheet.as_ref();
+        let handed_on = sheet.is_some_and(|sheet| sheet.waiting.is_some());
+        let Some((field, edit)) = self.source.close_editor(|_| true) else {
             return;
         };
-        if commit {
-            *self.source.field(field) = edit.text.trim().to_owned();
-            if let Some(sheet) = &mut self.source.sheet {
-                sheet.feedback = None;
+        if end.keeps(field) {
+            match field {
+                EditField::Source(field) => {
+                    *self.source.field(field) = edit.text.trim().to_owned();
+                    if let Some(sheet) = &mut self.source.sheet {
+                        sheet.feedback = None;
+                    }
+                    if let Some(setup) = &mut self.setup {
+                        setup.field_committed(field, self.source.draft());
+                    }
+                }
+                EditField::Hub(field) => {
+                    if let Some(sheet) = &mut self.source.sheet {
+                        let text = edit.text.clone();
+                        sheet.hub.commit(field, text, self.hub.saved());
+                    }
+                }
             }
-            if let Some(setup) = &mut self.setup {
-                setup.field_committed(field, self.source.draft());
-            }
+        }
+        // The Hub form may have been shown only for its editor.
+        self.reconcile_hub_focus();
+        if handed_on {
+            self.reveal_focused_source(tx);
         }
         tx.blur();
         self.sync(tx.clock());
     }
-    fn source_task(&self, task: impl Future<Output = SourceResult> + Send + 'static) {
+    /// Focuses the field a failed Save asks to change. An open editor keeps
+    /// focus until it closes.
+    pub(super) fn point_at(&mut self, field: SourceFocus) {
+        let editing = self.source.editor.is_some();
+        if let Some(sheet) = &mut self.source.sheet {
+            if editing {
+                sheet.waiting = Some(field);
+            } else {
+                sheet.focus = field;
+            }
+        }
+    }
+    fn reveal_focused_source(&self, tx: &mut Tx) {
+        if let Some(sheet) = &self.source.sheet {
+            tx.instant();
+            tx.scroll_into_view(sheet.reveal(sheet.focus));
+        }
+    }
+    pub(super) fn source_task(&self, task: impl Future<Output = SourceResult> + Send + 'static) {
         let session = self.source.session;
         self.deliver(async move { Some(Message::Source(session, task.await)) });
     }
@@ -357,26 +535,30 @@ impl Guide {
                         }),
                     }
                 } else if let Some(sheet) = &mut source.sheet {
+                    let mut field = None;
                     match result {
                         Ok(_) => {
-                            self.open_sources();
-                            if let Some(sheet) = &mut self.source.sheet {
-                                sheet.feedback = Some("Sources saved.");
-                            }
+                            // The Hub form keeps what is typed in it.
+                            source.m3u.clear();
+                            source.epg.clear();
+                            sheet.feedback = Some("Sources saved.");
                         }
                         Err(reason) => {
                             sheet.feedback = Some(match reason {
                                 SourceSaveFailure::M3u => {
-                                    sheet.focus = SourceFocus::M3u;
+                                    field = Some(SourceFocus::M3u);
                                     "Enter a valid channel source URL."
                                 }
                                 SourceSaveFailure::Epg => {
-                                    sheet.focus = SourceFocus::Epg;
+                                    field = Some(SourceFocus::Epg);
                                     "Enter a valid Programme Guide URL."
                                 }
                                 SourceSaveFailure::Unavailable => "Couldn’t save sources.",
                             });
                         }
+                    }
+                    if let Some(field) = field {
+                        self.point_at(field);
                     }
                 }
             }
@@ -428,6 +610,12 @@ impl Guide {
                 sheet.refreshing = false;
                 sheet.feedback = Some(feedback);
             }
+            SourceResult::HubSaved(press, result) if current => {
+                return self.hub_saved(press, result);
+            }
+            SourceResult::HubRemoved(press, removed) if current => {
+                return self.hub_removed(press, removed);
+            }
             _ => return false,
         }
         true
@@ -440,14 +628,13 @@ impl Guide {
         let focus = sheet.focus;
         match key {
             Key::Escape if !tx.key_repeat() => self.close_sources(tx),
-            Key::Enter if focus == ClearHistory && !tx.key_repeat() => {
+            Key::Enter if focus.confirms() && !tx.key_repeat() => {
                 let (offset, height) = sheet.shown.get();
-                let [top, bottom] = self.layout.clear_history_row();
+                let [top, bottom] = self.layout.confirming_row(focus);
                 if top < offset || bottom > offset + height {
                     // The viewer has to see the confirmation a key answers, so a
                     // control that was scrolled away comes back first.
-                    tx.instant();
-                    tx.scroll_into_view(format!("sources-{focus:?}"));
+                    self.reveal_focused_source(tx);
                     return true;
                 }
                 return self.source_action(focus, false, tx);
@@ -456,8 +643,22 @@ impl Guide {
             Key::Left | Key::Right if matches!(focus, Backdrop | Ambient) => {
                 return self.source_action(focus, *key == Key::Left, tx);
             }
+            Key::Right if focus == HubTest && self.layout.hub_actions_paired() => {
+                sheet.focus = HubRemove;
+            }
+            Key::Left if focus == HubRemove && self.layout.hub_actions_paired() => {
+                sheet.focus = HubTest;
+            }
             Key::Up | Key::Down => {
                 let history = self.clear_history_control().enabled();
+                let hub = self.hub_section();
+                // Remove shares Test's row when they are side by side.
+                let paired = self.layout.hub_actions_paired();
+                let row = if paired && focus == HubRemove {
+                    HubTest
+                } else {
+                    focus
+                };
                 let Some(sheet) = &mut self.source.sheet else {
                     return false;
                 };
@@ -468,6 +669,12 @@ impl Guide {
                     Backdrop,
                     Ambient,
                     ClearHistory,
+                    HubSetUp,
+                    HubTest,
+                    HubRemove,
+                    HubAddress,
+                    HubToken,
+                    HubSave,
                     Update,
                     Refresh,
                     Diagnostics,
@@ -479,30 +686,26 @@ impl Guide {
                 ];
                 let mut controls = order.into_iter().filter(|item| match item {
                     ClearHistory => history,
+                    HubRemove if paired => false,
                     Update => self.update.enabled(),
                     Refresh => status
                         .as_ref()
                         .is_some_and(|s| s.configuration().is_configured()),
                     Diagnostics => status.is_some(),
                     DiagnosticText | CopyDiagnostics => expanded,
-                    _ => true,
+                    item => hub.shows(*item),
                 });
                 let target = if *key == Key::Down {
-                    controls.position(|c| c == focus);
+                    controls.position(|c| c == row);
                     controls.next()
                 } else {
                     let mut controls = controls.rev();
-                    controls.position(|c| c == focus);
+                    controls.position(|c| c == row);
                     controls.next()
                 };
                 let Some(target) = target else { return false };
                 sheet.focus = target;
-                tx.instant();
-                if target == DiagnosticText {
-                    tx.scroll_into_view("diagnostics-body");
-                } else {
-                    tx.scroll_into_view(format!("sources-{target:?}"));
-                }
+                self.reveal_focused_source(tx);
             }
             _ => return false,
         }
@@ -516,18 +719,35 @@ impl Guide {
     ) -> bool {
         use SourceFocus::*;
         if self.source.editor.is_some() {
-            self.finish_edit(false, tx);
+            // The viewer chose where focus goes.
+            if let Some(sheet) = &mut self.source.sheet {
+                sheet.waiting = None;
+            }
+            let end = match focus {
+                Close => EditEnd::Dropped,
+                _ => EditEnd::Left,
+            };
+            self.finish_edit(end, tx);
         }
+        let hub = self.hub_section();
         let Some(sheet) = &mut self.source.sheet else {
             return false;
         };
+        // A Hub form shown only for its editor just gave way.
+        if !hub.shows(focus) {
+            return true;
+        }
         sheet.focus = focus;
         let confirmed = sheet
-            .clear_armed
+            .armed
             .take()
-            .is_some_and(|((), until)| tx.clock() < until);
+            .is_some_and(|(armed, until)| armed.control == focus && tx.clock() < until);
         self.source.sequence += 1;
         let id = self.source.sequence;
+        let confirmation = Confirmation {
+            control: focus,
+            press: id,
+        };
         match focus {
             Close => self.close_sources(tx),
             Backdrop => {
@@ -559,9 +779,25 @@ impl Guide {
                 if confirmed {
                     self.clear_watch_history();
                 } else {
-                    sheet.clear_armed = Some(((), tx.clock() + CLEAR_CONFIRM));
+                    sheet.armed = Some((confirmation, tx.clock() + CONFIRM));
                 }
             }
+            HubSetUp => {
+                self.reveal_hub_form();
+                self.reveal_focused_source(tx);
+            }
+            HubTest => self.test_hub(),
+            HubRemove => {
+                sheet.feedback = None;
+                if confirmed {
+                    self.remove_hub(id);
+                } else {
+                    sheet.armed = Some((confirmation, tx.clock() + CONFIRM));
+                }
+            }
+            HubAddress => self.source_edit(EditField::Hub(HubField::Address), tx),
+            HubToken => self.source_edit(EditField::Hub(HubField::Token), tx),
+            HubSave if !sheet.hub.saving() => self.save_hub(id),
             Update => {
                 use crate::UpdateCommand;
                 use sparrow_guide_session::UpdatePhase::*;
@@ -602,6 +838,7 @@ impl Guide {
                             status,
                             self.screen.families().len(),
                             self.screen.group_roster().len(),
+                            self.catalog.hub_diagnostics(),
                         )
                     });
                 }
@@ -636,8 +873,7 @@ impl Guide {
                 if self.source.m3u.is_empty() {
                     sheet.focus = M3u;
                     sheet.feedback = Some("Enter the channel source.");
-                    tx.instant();
-                    tx.scroll_into_view("sources-M3u");
+                    self.reveal_focused_source(tx);
                 } else {
                     self.save_sources(true);
                 }

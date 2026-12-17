@@ -16,6 +16,7 @@ use sparrow_guide_session::{
     channel_icons::AbortOnDrop,
 };
 use sparrow_guide_session::{control_name, step_name};
+use sparrow_hub_client::HubState;
 use sparrow_installed_catalog::WatchHistoryState;
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
@@ -31,6 +32,7 @@ use std::{
 mod band;
 mod home;
 pub(crate) mod host;
+pub(crate) mod hub_flow;
 mod input;
 pub(crate) mod playback_ui;
 pub(crate) mod pocket_ui;
@@ -49,6 +51,8 @@ pub struct Guide {
     pub(crate) search: search_ui::Search,
     pub(crate) band: band::Band,
     setup_gate: SetupGate,
+    /// The first frame was presented, or is on its way.
+    drawn: bool,
     pub(crate) count_text: rune::LiveText,
     count: Deadline<(u64, f64)>,
     pub(crate) setup: Option<Setup>,
@@ -56,6 +60,7 @@ pub struct Guide {
     pub(crate) update: sparrow_guide_session::UpdateSnapshot,
     pub(crate) status: Option<Arc<CatalogStatus>>,
     pub(crate) watch_history: WatchHistoryState,
+    pub(crate) hub: HubState,
     /// The screen under the toolbar.
     pub(crate) shown: Shown,
     pub(crate) home: HomeScreen,
@@ -135,9 +140,12 @@ pub(crate) enum Message {
     GroupSaved(u64, bool),
     Variants(Arc<VariantPreferences>),
     WatchHistory(WatchHistoryState),
-    SheetScrolled,
-    /// Something Rune did not see change is drawn: draw again.
+    /// The Hub published a new state.
+    Hub,
+    /// Something changed that Rune did not see.
     Redraw,
+    /// The sheet scrolled while this first press was armed.
+    Scrolled(source_flow::Confirmation),
     Groups(GroupPageRequest, Result<Page<ChannelGroupView>, CoreError>),
     Guide(
         GuidePageRequest,
@@ -196,11 +204,13 @@ impl Guide {
             search: search_ui::Search::new(),
             band: Default::default(),
             setup_gate: Default::default(),
+            drawn: false,
             setup: None,
             source: Default::default(),
             update: Default::default(),
             status: None,
             watch_history: WatchHistoryState::Loading,
+            hub: HubState::LOADING,
             count_text: rune::LiveText::new("0"),
             count: None,
             shown: Shown::default(),
@@ -262,7 +272,13 @@ impl Guide {
         .on_focus(|s, focused, tx| {
             s.host.focused = focused;
             if !focused {
-                s.disarm_clear_history();
+                s.disarm_confirmation();
+                // On Android this is the Activity's pause, which a stop and
+                // Picture-in-Picture also begin with. A desktop window only
+                // lost focus: the viewer may be copying the token elsewhere.
+                if s.form != FormFactor::Desktop {
+                    s.leave_front();
+                }
                 tx.set_cursor(None);
             }
         })
@@ -300,6 +316,7 @@ impl Guide {
         ));
         self.follow(self.catalog.variant_preferences(), Message::Variants);
         self.follow(self.catalog.watch_history(), Message::WatchHistory);
+        self.follow(self.catalog.hub_state(), |_| Message::Hub);
     }
 
     /// Put the value of `updates` in the inbox now and after each change.
@@ -382,7 +399,7 @@ impl Guide {
         if layout.insets.ime > 0.
             && let Some(sheet) = &self.source.sheet
         {
-            tx.scroll_into_view(format!("sources-{:?}", sheet.focus));
+            tx.scroll_into_view(sheet.reveal(sheet.focus));
         }
         self.viewports(tx.scale());
         self.sync(tx.clock());
@@ -421,6 +438,11 @@ impl Guide {
         );
     }
 
+    fn first_frame_shown(&mut self) {
+        self.drawn = true;
+        self.catalog.guide_presented();
+    }
+
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         let presented = self.band.presented;
@@ -428,9 +450,26 @@ impl Guide {
         let was_fullscreen = self.fullscreen();
         let handoff = self.playback.state.still_handoff.clone();
         let search_focus = self.search.flow.focus();
-        let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
+        let source_focus = self
+            .source
+            .sheet
+            .as_ref()
+            .map(source_flow::Sheet::points_at);
         let selected = self.screen.selected_lane();
         let mut scrolls = false;
+        // Rune's Android host never takes this callback, and one that waits keeps
+        // Rune from skipping a frame that changed nothing. There the view tells
+        // the host, which sends `Event::FirstFrame`.
+        if self.form == FormFactor::Desktop && !self.drawn {
+            self.drawn = true;
+            tx.after_presented(|s: &mut Guide, outcome, _| {
+                if matches!(outcome, rune::PresentedOutcome::Presented(_)) {
+                    s.first_frame_shown();
+                } else {
+                    s.drawn = false;
+                }
+            });
+        }
         while let Ok(msg) = self.inbox.try_recv() {
             match msg {
                 Message::Host(event) => changed |= self.host_event(event, tx),
@@ -454,10 +493,10 @@ impl Guide {
             tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
             scrolls = true;
         }
-        if let Some(focus) = self.source.sheet.as_ref().map(|sheet| sheet.focus)
-            && Some(focus) != source_focus
+        if let Some(sheet) = &self.source.sheet
+            && source_focus != Some(sheet.points_at())
         {
-            tx.scroll_into_view(format!("sources-{focus:?}"));
+            tx.scroll_into_view(sheet.reveal(sheet.focus));
             scrolls = true;
         }
         if selected != self.screen.selected_lane()
@@ -556,7 +595,8 @@ impl Guide {
                 let resumed = self.activation != activation;
                 if resumed {
                     self.activation = activation;
-                    self.disarm_clear_history();
+                    self.disarm_confirmation();
+                    self.leave_front();
                     self.schedule_update(clock);
                     self.minute = activation.map(|_| ((), clock));
                     self.rollover = None;
@@ -617,11 +657,16 @@ impl Guide {
                 self.sync(clock);
                 return true;
             }
-            Message::SheetScrolled => {
-                self.disarm_clear_history();
-                return false;
+            Message::Hub => {
+                let shown = self.take_hub_state();
+                self.reconcile_hub_focus();
+                return shown;
             }
             Message::Redraw => return true,
+            Message::Scrolled(armed) => {
+                let sheet = self.source.sheet.as_mut();
+                return sheet.is_some_and(|sheet| sheet.end(armed));
+            }
             Message::Icon(completion) => return self.icons.apply(completion),
             Message::Home(complete) => {
                 let before = self.home.revision();

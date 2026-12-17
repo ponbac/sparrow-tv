@@ -24,6 +24,8 @@ pub enum Event {
     Update(UpdateSnapshot),
     RefreshInstallPrompt,
     Wake(bool),
+    /// Android's Rune view has shown its first frame.
+    FirstFrame,
     Quit,
 }
 
@@ -34,6 +36,7 @@ impl std::fmt::Debug for Event {
             Self::Update(_) => "Update",
             Self::RefreshInstallPrompt => "RefreshInstallPrompt",
             Self::Wake(_) => "Wake",
+            Self::FirstFrame => "FirstFrame",
             Self::Quit => "Quit",
         })
     }
@@ -109,6 +112,7 @@ impl Guide {
             Event::RefreshInstallPrompt => self.host.last_eligible = None,
             Event::Quit => tx.quit(),
             Event::Wake(active) => tx.set_keep_awake(active),
+            Event::FirstFrame => self.first_frame_shown(),
             Event::Update(update) => return self.set_update_snapshot(update),
             Event::Intent(apply) => apply(self),
         }

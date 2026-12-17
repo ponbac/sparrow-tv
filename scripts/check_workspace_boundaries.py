@@ -11,6 +11,7 @@ INSTALLED = (
     "sparrow-desktop-host",
     "sparrow-guide-rune",
     "sparrow-guide-session",
+    "sparrow-hub-client",
     "sparrow-installed-catalog",
     "sparrow-installed-playback",
     "sparrow-mpv-player",

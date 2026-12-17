@@ -4,6 +4,8 @@
 
 mod config_store;
 mod guide_preferences;
+mod hub_draft;
+mod hub_settings;
 mod retry_store;
 mod watch_history;
 
@@ -27,6 +29,10 @@ pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
     GuidePreferences,
 };
+pub use hub_draft::{HubDraft, TokenEdit};
+pub use hub_settings::{
+    Durability, HubAddress, HubDraftError, HubSettings, HubSettingsUnavailable, HubToken,
+};
 
 pub use watch_history::{
     SubjectText, WatchHistory, WatchHistoryError, WatchHistoryState, WatchRecord, WatchRecordId,
@@ -49,6 +55,7 @@ pub struct InstalledCatalog {
     configuration_mutation: Arc<Mutex<()>>,
     guide_preferences: GuidePreferenceStore,
     watch_history: WatchHistoryStore,
+    hub_settings_mutation: Arc<Mutex<()>>,
 }
 
 /// Holds the instance lock across synchronous preparation and async catalog bootstrap.
@@ -221,6 +228,47 @@ impl InstalledCatalog {
             .map_err(|_| WatchHistoryError::Unavailable)?
     }
 
+    /// Reads the Hub settings on the catalog's blocking pool.
+    pub async fn load_hub_settings(
+        self: &Arc<Self>,
+    ) -> Result<Option<HubSettings>, HubSettingsUnavailable> {
+        self.with_hub_settings(hub_settings::load).await
+    }
+
+    /// Replaces the Hub settings atomically. On `Ok` the new settings are in
+    /// place, durably or not.
+    pub async fn save_hub_settings(
+        self: &Arc<Self>,
+        settings: HubSettings,
+    ) -> Result<Durability, HubSettingsUnavailable> {
+        self.with_hub_settings(move |root| hub_settings::save(root, &settings))
+            .await
+    }
+
+    /// Removes the Hub settings. Removing none succeeds. On `Ok` they are
+    /// gone, durably or not.
+    pub async fn remove_hub_settings(
+        self: &Arc<Self>,
+    ) -> Result<Durability, HubSettingsUnavailable> {
+        self.with_hub_settings(hub_settings::remove).await
+    }
+
+    async fn with_hub_settings<T: Send + 'static>(
+        self: &Arc<Self>,
+        operation: impl FnOnce(&Path) -> Result<T, ConfigurationStoreError> + Send + 'static,
+    ) -> Result<T, HubSettingsUnavailable> {
+        let mutation = Arc::clone(&self.hub_settings_mutation).lock_owned().await;
+        let catalog = Arc::clone(self);
+        self.runtime
+            .spawn_blocking(move || {
+                let _mutation = mutation;
+                operation(&catalog.private_root)
+            })
+            .await
+            .map_err(|_| HubSettingsUnavailable)?
+            .map_err(HubSettingsUnavailable::from)
+    }
+
     /// Reads the saved locations on the catalog's blocking pool, so a native
     /// editor can start from them. Waits for any configuration change in flight.
     pub async fn saved_source_locations(
@@ -317,6 +365,7 @@ impl PreparedInstalledCatalog {
             configuration_mutation: Arc::new(Mutex::new(())),
             guide_preferences: GuidePreferenceStore::new(),
             watch_history: WatchHistoryStore::new(),
+            hub_settings_mutation: Arc::new(Mutex::new(())),
         })))
     }
 }

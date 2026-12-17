@@ -2684,6 +2684,7 @@ dependencies = [
  "sparrow-core",
  "sparrow-desktop-host",
  "sparrow-guide-session",
+ "sparrow-hub-client",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
  "sparrow-tv-guide",
@@ -2701,11 +2702,28 @@ dependencies = [
  "sparrow-bounded-blocking",
  "sparrow-channel-icons",
  "sparrow-core",
+ "sparrow-hub-client",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
  "sparrow-tv-guide",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "sparrow-hub-client"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sparrow-installed-catalog",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2723,6 +2741,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "url",
  "uuid",
 ]
 

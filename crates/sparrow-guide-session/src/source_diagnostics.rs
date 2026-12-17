@@ -1,3 +1,4 @@
+use crate::HubDiagnostics;
 use chrono::{DateTime, SecondsFormat, Utc};
 use sparrow_core::{
     CatalogGeneration, CatalogStatus, EpgFailureKind, M3uFailureKind, SafeFailure,
@@ -8,7 +9,12 @@ use sparrow_core::{
 // The `sparrow-safe-diagnostics/v1` status projection, with counts of the rows
 // loaded by this Guide.
 // The sheet displays and copies one snapshot captured when Diagnostics opens.
-pub fn safe_source_diagnostics(status: &CatalogStatus, families: usize, groups: usize) -> String {
+pub fn safe_source_diagnostics(
+    status: &CatalogStatus,
+    families: usize,
+    groups: usize,
+    hub: HubDiagnostics,
+) -> String {
     let configuration = status.configuration();
     let configured = |present| if present { "configured" } else { "absent" };
     let mut lines = vec![
@@ -34,6 +40,8 @@ pub fn safe_source_diagnostics(status: &CatalogStatus, families: usize, groups: 
     }
     lines.push(format!("guide.loaded-families={families}"));
     lines.push(format!("guide.loaded-groups={groups}"));
+    lines.push(format!("hub.state={}", hub.state));
+    lines.push(format!("hub.contact-age-seconds={}", hub.age()));
     lines.join("\n")
 }
 

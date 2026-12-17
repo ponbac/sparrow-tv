@@ -1,4 +1,4 @@
-use super::Guide;
+use super::{Guide, source_flow::EditEnd};
 use rune::{Key, KeyEvent, MediaKey, Tx};
 use sparrow_core::ChannelDirection;
 use sparrow_guide_session::Shown;
@@ -12,7 +12,13 @@ use sparrow_tv_guide::{
 
 impl Guide {
     pub(super) fn shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.clear_history_key(event) {
+        if self.confirmation_key(event) {
+            return true;
+        }
+        // Nothing else in the sheet takes Rune's focus, so Tab in either
+        // direction would leave a Hub field's editor open with what is typed.
+        if event.key == Key::Tab && self.source.editing_hub() {
+            self.finish_edit(EditEnd::Left, tx);
             return true;
         }
         let tv = self.form == sparrow_guide_session::FormFactor::Television;
@@ -23,7 +29,7 @@ impl Guide {
             }
             if tx.text_focused() {
                 if event.key == Key::Tab && !event.mods.shift && self.source.editor.is_some() {
-                    self.finish_edit(true, tx);
+                    self.finish_edit(EditEnd::Entered, tx);
                     return true;
                 }
                 if event.key == Key::Escape && self.source.editor.is_none() {

@@ -1,4 +1,4 @@
-use super::Guide;
+use super::{Guide, source_flow::EditEnd};
 use rune::{Key, Tx};
 use sparrow_core::CatalogStatus;
 use sparrow_guide_session::Shown;
@@ -61,7 +61,7 @@ impl Guide {
     }
     pub(crate) fn setup_click(&mut self, control: SetupControl, tx: &mut Tx) {
         if self.source.editor.is_some() {
-            self.finish_edit(false, tx);
+            self.finish_edit(EditEnd::Left, tx);
         }
         let draft = self.source.draft();
         if let Some(setup) = &mut self.setup
