@@ -399,6 +399,29 @@ fn a_refused_token_takes_the_labels_and_only_a_good_check_asks_again() {
     assert_eq!(fake.asked().len(), 3);
 }
 
+/// Where Home is not drawn, its lost labels are told of and nothing is drawn.
+#[test]
+fn a_refusal_while_the_guide_is_shown_redraws_nothing() {
+    let fake = answering(&[FOOTBALL, FOOTBALL]);
+    let mut home = desktop(Some(&fake));
+    home.wait_out(5.);
+    home.until_labelled(&[Some(Sport::Football); 2]);
+    home.show(Shown::Guide);
+    home.rt.frame(0.);
+    assert_eq!(reported(&home.rt.state), 2);
+    let commits = home.rt.present_view_commits();
+    fake.answer_checks(REFUSED);
+    home.rt.state.catalog.hub().unwrap().test();
+    until(&mut home.rt, |s| {
+        s.hub.status() == HubStatus::Failed(HubError::Refused)
+    });
+    home.rt.frame(0.);
+    assert_eq!(home.rt.present_view_commits(), commits);
+    assert_eq!(reported(&home.rt.state), 0);
+    home.show(Shown::Home);
+    assert!(!home.says("\u{a0}· likely football"));
+}
+
 /// A Save that fails, or that saves the settings already saved, leaves what
 /// Home learned. Only another Hub makes it start over.
 #[test]

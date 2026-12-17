@@ -678,7 +678,8 @@ impl Guide {
                     // Agent Control counts the labels Home just lost.
                     self.publish_focus();
                 }
-                return sheet_changed || home_changed;
+                let home_drawn = self.shown == Shown::Home && !self.fullscreen();
+                return sheet_changed || (home_changed && home_drawn);
             }
             Message::Redraw => return true,
             Message::Scrolled(armed) => {
