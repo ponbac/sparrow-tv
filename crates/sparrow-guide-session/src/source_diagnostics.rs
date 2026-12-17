@@ -40,9 +40,7 @@ pub fn safe_source_diagnostics(
     }
     lines.push(format!("guide.loaded-families={families}"));
     lines.push(format!("guide.loaded-groups={groups}"));
-    lines.push(format!("hub.state={}", hub.state));
-    lines.push(format!("hub.contact-age-seconds={}", hub.age()));
-    lines.push(format!("hub.sports={}", hub.sports));
+    lines.extend(hub.copied_lines());
     lines.join("\n")
 }
 

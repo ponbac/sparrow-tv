@@ -6,7 +6,7 @@ use source_flow::{
     SourceResult,
 };
 use sparrow_hub_client::HubStatus;
-use sparrow_installed_catalog::{HubDraft, HubSettings, InstalledCatalog};
+use sparrow_installed_catalog::{HubDraft, HubSettings, InstalledCatalog, StoredHub};
 use std::{
     io::{Read, Write as _},
     net::{TcpListener as Listener, TcpStream},
@@ -176,7 +176,7 @@ pub(super) fn save_settings(root: &Path, address: &str) {
             clippy::disallowed_methods,
             reason = "a saved Hub is seeded before the app starts"
         )]
-        let saved = catalog.save_hub_settings(settings).await;
+        let saved = catalog.save_hub_settings(StoredHub::new(settings)).await;
         assert!(saved.is_ok());
     });
 }
@@ -624,12 +624,20 @@ fn copied_diagnostics_name_the_hubs_state_but_not_the_hub() {
         (copied, dump)
     };
     let (copied, dump) = report(false);
-    assert!(copied.ends_with("\nhub.state=unchecked\nhub.contact-age-seconds=none\nhub.sports=0"));
-    assert_eq!(dump, "hub=unchecked hub_age=none hub_sports=0");
+    assert!(copied.ends_with(
+        "\nhub.state=unchecked\nhub.contact-age-seconds=none\nhub.sports=0\
+         \nhub.sharing=off\nhub.sent-age-seconds=none"
+    ));
+    assert_eq!(
+        dump,
+        "hub=unchecked hub_age=none hub_sports=0 hub_sharing=off hub_sent_age=none"
+    );
     let (copied, dump) = report(true);
     assert!(copied.contains("\nhub.state=ok\nhub.contact-age-seconds="));
     let age = dump.strip_prefix("hub=ok hub_age=").unwrap();
-    let age = age.strip_suffix(" hub_sports=0").unwrap();
+    let age = age
+        .strip_suffix(" hub_sports=0 hub_sharing=off hub_sent_age=none")
+        .unwrap();
     assert!(age.parse::<u64>().unwrap() < 60);
 }
 

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use chrono::TimeDelta;
+use sparrow_core::HubBackoff;
 
 /// How long after its start an Event with two sides stays on Home. A
 /// listing states a start and no end; three hours covers a match with extra
@@ -72,6 +73,12 @@ pub const SPORT_SHORTEST_WAIT: Duration = Duration::from_secs(10);
 /// No wait between Sports reads is longer: the Hub asks for an hour when
 /// its model is unavailable.
 pub const SPORT_LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
+/// How Sports reads back off between [`SPORT_SHORTEST_WAIT`] and
+/// [`SPORT_LONGEST_WAIT`].
+pub const SPORT_BACKOFF: HubBackoff = HubBackoff {
+    shortest: SPORT_SHORTEST_WAIT,
+    longest: SPORT_LONGEST_WAIT,
+};
 /// The most answers kept. Past it only those Home presents and every
 /// rejection are kept, so hourly reads of new Events cannot grow the book
 /// without bound; rejections alone can pass it, and if they do, Home stops

@@ -14,7 +14,9 @@ use std::{
 
 use sparrow_core::{EventText, Sport, SportAnswer, SportsFailure, SportsOutcome};
 
-use super::policy::{SPORT_BOOK_CAP, SPORT_FIRST_WAIT, SPORT_LONGEST_WAIT, SPORT_SHORTEST_WAIT};
+use super::policy::{
+    SPORT_BACKOFF, SPORT_BOOK_CAP, SPORT_FIRST_WAIT, SPORT_LONGEST_WAIT, SPORT_SHORTEST_WAIT,
+};
 
 /// One read of the Sports of `events`, the Events due an answer: those
 /// never asked about first, in the order Home presents them, then those
@@ -302,7 +304,7 @@ impl SportsState {
             }
         }
         let before: Vec<Option<Sport>> = events.iter().map(|text| self.sport(text)).collect();
-        let doubled = (self.wait * 2).clamp(SPORT_SHORTEST_WAIT, SPORT_LONGEST_WAIT);
+        let doubled = SPORT_BACKOFF.doubled(self.wait);
         self.wait = match outcome {
             Ok(answers) => {
                 let asked: HashSet<&EventText> = events.iter().collect();
@@ -342,10 +344,7 @@ impl SportsState {
             // nothing of them. They go when the Hub is removed, replaced or
             // refuses the token, and Home is told to stop. A wait the Hub
             // stated for the whole request is believed, within bounds.
-            Err(SportsFailure { wait }) => wait.map_or(doubled, |wait| {
-                wait.clamp(SPORT_SHORTEST_WAIT, SPORT_LONGEST_WAIT)
-                    .max(doubled)
-            }),
+            Err(SportsFailure { wait }) => SPORT_BACKOFF.failed(self.wait, wait),
         };
         self.pace = Pace::Paced {
             not_before: now + self.wait,

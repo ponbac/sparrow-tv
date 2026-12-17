@@ -195,7 +195,7 @@ fn open_home(core: &CatalogAccess, now: DateTime<Utc>, hub: bool) -> Host {
 
 /// The name a test gives an Event: its home side, or its title.
 fn name(text: &EventText) -> &str {
-    text.sides().map_or(text.title(), |(home, _)| home)
+    text.sides().map_or(text.title(), |(home, _)| home).as_str()
 }
 
 fn names(read: &SportsRead) -> Vec<&str> {
@@ -503,7 +503,15 @@ async fn only_the_events_home_presents_are_asked_about_drawn_first_two_hundred_a
     );
     assert!(!asked.contains(&"Far Cup"));
     for text in read.events() {
-        let all = format!("{} {:?} {:?}", text.title(), text.sides(), text.label());
+        // The text itself: `Screened` prints none of it.
+        let all = format!(
+            "{} {:?} {:?} {}",
+            text.title().as_str(),
+            text.sides()
+                .map(|(home, away)| (home.as_str(), away.as_str())),
+            text.label().map(|label| label.as_str()),
+            text.group().as_str(),
+        );
         assert!(!all.contains("Ghost"), "Watch History is never sent: {all}");
         assert!(!all.contains("Phantom"), "{all}");
     }
