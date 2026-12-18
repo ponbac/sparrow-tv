@@ -87,8 +87,7 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
         l.rect(0., -scroll, w, content_h).key("timeline-content")
     };
     let overscan = usize::from(!tv);
-    let last = screen.visible_families(0).len().saturating_sub(1);
-    let settled = s.band.slide.is_settled() && s.band.arrival.is_none();
+    let settled = s.band.slide.is_settled();
     let mut selected_row = None;
     for i in screen.visible_families(overscan) {
         let y = i as f32 * g.pitch;
@@ -99,8 +98,7 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
             .child(memo_channel(s, l, i, target))
             .child(cell::track(s, l, axis, i, target));
         let place = ((y - scroll).max(0.) / g.pitch) as usize;
-        let slot = s.band.slide.row_item(&format!("slide-{i}"), place, row);
-        let item = arrival::card(s, slot, place, last, target.is_some());
+        let item = s.band.slide.row_item(&format!("slide-{i}"), place, row);
         if settled && target.is_some() {
             selected_row = Some(item);
         } else {

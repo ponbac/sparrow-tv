@@ -135,7 +135,7 @@ pub(crate) fn render(s: &Guide) -> El {
     };
     let overscan = usize::from(!tv);
     let visible = screen.visible_families(overscan);
-    if s.band.slide.is_settled() && s.band.arrival.is_none() {
+    if s.band.slide.is_settled() {
         // Paint the focused card last (cards are non-overlapping) so changing focus during
         // vertical scrolling never breaks Rune's monotonic two-pointer ScrollBlit matcher.
         let mut selected = None;
@@ -152,7 +152,7 @@ pub(crate) fn render(s: &Guide) -> El {
         if let Some(el) = selected {
             content = content.child(el);
         }
-    } else if !s.band.slide.is_settled() && s.band.arrival.is_none() {
+    } else {
         let mut iter = visible.peekable();
         while let Some(&first) = iter.peek() {
             let row_idx = first / columns;
@@ -177,27 +177,6 @@ pub(crate) fn render(s: &Guide) -> El {
                 &format!("slide-row-{row_idx}"),
                 vis_row,
                 row_el,
-            ));
-        }
-    } else {
-        let last = (screen.visible_families(0).len().div_ceil(columns) + columns).saturating_sub(2);
-        for i in visible {
-            let [x, y, cw, ch] = card_bounds(l, i, 0.);
-            let card_el = memo_card(
-                s,
-                l,
-                i,
-                [x - left, y - top, cw, ch],
-                focus.filter(|target| target.family() == Some(i)),
-            );
-            let vis_row = ((y - top - scroll).max(0.) / pitch) as usize;
-            let focused = focus.is_some_and(|target| target.family() == Some(i));
-            content = content.child(arrival::card(
-                s,
-                card_el,
-                vis_row + i % columns,
-                last,
-                focused,
             ));
         }
     }

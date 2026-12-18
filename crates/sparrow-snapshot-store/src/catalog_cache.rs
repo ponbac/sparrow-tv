@@ -12,9 +12,12 @@ use std::{
 };
 
 use memmap2::{Mmap, MmapOptions};
-use sparrow_core::CatalogCacheMapping;
+use sparrow_core::{CatalogCacheMapping, CatalogCacheValidation};
 
-use crate::disk::{FileTimestamp, VerifiedPayloadStamp};
+use crate::disk::{
+    FileTimestamp, VerifiedPayloadStamp, cache_file_stat_stamp, file_freshness_key,
+    sample_fs_timestamp,
+};
 
 const CACHE_FILE_NAME: &str = "catalog-cache-v1";
 const STAMP_FILE_NAME: &str = "catalog-cache-v1.stamp";
@@ -28,10 +31,12 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const HEADER_BYTES: usize = 64;
 /// Store-owned atomic sidecar (`catalog-cache-v1.stamp`): `[0..32]` core cache
 /// key, `[32..64]` BLAKE3 payload digest, `[64..96]` verified raw payload stat
-/// stamp, `[96..112]` pre-verification filesystem timestamp `(secs, nanos)` LE.
+/// stamp, `[96..112]` pre-verification raw filesystem timestamp `(secs, nanos)`
+/// LE, `[112..144]` verified `catalog-cache-v1` file stat stamp, `[144..160]`
+/// pre-verification cache filesystem timestamp `(secs, nanos)` LE.
 /// Stored separately so verified stamp updates never rewrite or disturb
 /// immutable mapped inodes of `catalog-cache-v1`.
-const STAMP_BYTES: usize = 112;
+const STAMP_BYTES: usize = 160;
 const HASH_READ_BUFFER_BYTES: usize = 256 * 1024;
 const WRITE_CHUNK_BYTES: usize = 256 * 1024;
 
@@ -69,6 +74,43 @@ impl CatalogCache {
         reverify_raw: impl FnOnce() -> Option<VerifiedPayloadStamp>,
         validate: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Option<CatalogCacheMapping> {
+        self.open_with_mode(
+            key,
+            live_payload_stamp,
+            max_payload_freshness,
+            reverify_raw,
+            false,
+            &mut |bytes, _| validate(bytes),
+        )
+    }
+
+    pub(crate) fn open_with_fast(
+        &self,
+        key: &[u8; 32],
+        live_payload_stamp: &[u8; 32],
+        max_payload_freshness: Option<FileTimestamp>,
+        reverify_raw: impl FnOnce() -> Option<VerifiedPayloadStamp>,
+        validate: &mut dyn FnMut(&[u8], CatalogCacheValidation) -> bool,
+    ) -> Option<CatalogCacheMapping> {
+        self.open_with_mode(
+            key,
+            live_payload_stamp,
+            max_payload_freshness,
+            reverify_raw,
+            true,
+            validate,
+        )
+    }
+
+    fn open_with_mode(
+        &self,
+        key: &[u8; 32],
+        live_payload_stamp: &[u8; 32],
+        max_payload_freshness: Option<FileTimestamp>,
+        reverify_raw: impl FnOnce() -> Option<VerifiedPayloadStamp>,
+        allow_header_only: bool,
+        validate: &mut dyn FnMut(&[u8], CatalogCacheValidation) -> bool,
+    ) -> Option<CatalogCacheMapping> {
         let path = self.root.join(CACHE_FILE_NAME);
         let mut file = open_private_cache_file(&path)?;
         let metadata = file.metadata().ok()?;
@@ -86,27 +128,64 @@ impl CatalogCache {
         }
         let payload_digest: [u8; 32] = header[32..64].try_into().ok()?;
 
-        // Fast path: when `catalog-cache-v1.stamp` matches `(key, payload_digest,
-        // live_payload_stamp)` AND every participating raw payload's `mtime` and
-        // `ctime` strictly preceded the pre-hashing filesystem boundary stored
-        // in the sidecar, skip raw hashing. Otherwise, verify the participating
-        // raw payloads directly and atomically persist the refreshed sidecar
-        // once the cache itself passes verification.
-        let fast_path_ok = read_stamp_file(&self.root).is_some_and(|stamp_bytes| {
-            let verified_before = (
-                i64::from_le_bytes(stamp_bytes[96..104].try_into().expect("8-byte secs")),
-                i64::from_le_bytes(stamp_bytes[104..112].try_into().expect("8-byte nanos")),
-            );
-            &stamp_bytes[..32] == key
-                && stamp_bytes[32..64] == payload_digest
-                && &stamp_bytes[64..96] == live_payload_stamp
-                && max_payload_freshness.is_some_and(|freshness| freshness < verified_before)
-        });
-        let refreshed_stamp = if fast_path_ok {
+        let cache_stat_stamp = cache_file_stat_stamp(&metadata);
+        let cache_freshness = file_freshness_key(&metadata);
+        let stamp = read_stamp_file(&self.root);
+
+        // Fast path for raw snapshots: when `catalog-cache-v1.stamp` matches
+        // `(key, payload_digest, live_payload_stamp)` AND every participating
+        // raw payload's `mtime` and `ctime` strictly preceded the pre-hashing
+        // filesystem boundary stored in the sidecar, skip raw hashing.
+        let (raw_fast_ok, cache_fast_ok) = match stamp.as_ref() {
+            Some(stamp_bytes) => {
+                let raw_verified_before = (
+                    i64::from_le_bytes(stamp_bytes[96..104].try_into().expect("8-byte secs")),
+                    i64::from_le_bytes(stamp_bytes[104..112].try_into().expect("8-byte nanos")),
+                );
+                let raw_ok = &stamp_bytes[..32] == key
+                    && stamp_bytes[32..64] == payload_digest
+                    && &stamp_bytes[64..96] == live_payload_stamp
+                    && max_payload_freshness
+                        .is_some_and(|freshness| freshness < raw_verified_before);
+                let cache_verified_before = (
+                    i64::from_le_bytes(stamp_bytes[144..152].try_into().expect("8-byte secs")),
+                    i64::from_le_bytes(stamp_bytes[152..160].try_into().expect("8-byte nanos")),
+                );
+                let cache_ok = raw_ok
+                    && stamp_bytes[112..144] == cache_stat_stamp
+                    && cache_freshness.is_some_and(|freshness| freshness < cache_verified_before);
+                (raw_ok, cache_ok)
+            }
+            None => (false, false),
+        };
+
+        // O(1) verified-inode fast path: both the raw snapshots AND the
+        // immutable `catalog-cache-v1` inode itself are unchanged since prior
+        // full verification. Map once and validate header/section bounds only.
+        if allow_header_only && cache_fast_ok {
+            let serving = map_readonly_file(&file, total_len)?;
+            if validate(&serving[HEADER_BYTES..], CatalogCacheValidation::HeaderOnly)
+                && file.metadata().ok()?.len() == total_len as u64
+            {
+                drop(file);
+                return Some(CatalogCacheMapping::new(MappedCatalogSlice {
+                    mmap: serving,
+                }));
+            }
+            // Fall through to full verification on any unexpected header mismatch.
+            drop(serving);
+        }
+
+        let refreshed_raw = if raw_fast_ok {
             None
         } else {
             Some(reverify_raw()?)
         };
+
+        // Sample cache filesystem clock strictly BEFORE reading/hashing the
+        // cache payload so any modification during or after hashing invalidates
+        // the fast-path boundary.
+        let cache_verified_before = sample_fs_timestamp(&self.root);
 
         // Stream-hash payload via `read()` before mapping so flash I/O errors
         // surface cleanly as `EIO` (fallback to Source Snapshots) instead of
@@ -130,23 +209,49 @@ impl CatalogCache {
         }
 
         // Re-check file size on the same fd before mapping.
-        if file.metadata().ok()?.len() != metadata.len() {
+        let verified_meta = file.metadata().ok()?;
+        if verified_meta.len() != metadata.len() {
             return None;
         }
+        let verified_cache_stat = cache_file_stat_stamp(&verified_meta);
 
         // Validate on a throwaway mapping, then drop it (`munmap` clears all
         // validation PTEs cleanly without unsafe madvise) before creating a
         // fresh serving map on the exact same verified file descriptor.
         let validation_mmap = map_readonly_file(&file, total_len)?;
-        let valid = validate(&validation_mmap[HEADER_BYTES..]);
+        let valid = validate(
+            &validation_mmap[HEADER_BYTES..],
+            CatalogCacheValidation::Full,
+        );
         drop(validation_mmap);
         if !valid || file.metadata().ok()?.len() != total_len as u64 {
             return None;
         }
         let serving = map_readonly_file(&file, total_len)?;
         drop(file);
-        if let Some(verified) = refreshed_stamp {
-            self.persist_verified_stamp(key, &payload_digest, verified);
+
+        // Refresh the atomic sidecar whenever raw verification ran OR when the
+        // cache inode itself was not yet stamped with a verified boundary.
+        if refreshed_raw.is_some() || !cache_fast_ok {
+            let raw_stamp = refreshed_raw.or_else(|| {
+                let bytes = stamp.as_ref()?;
+                Some(VerifiedPayloadStamp {
+                    stamp: bytes[64..96].try_into().ok()?,
+                    verified_before: (
+                        i64::from_le_bytes(bytes[96..104].try_into().ok()?),
+                        i64::from_le_bytes(bytes[104..112].try_into().ok()?),
+                    ),
+                })
+            });
+            if let (Some(raw_verified), Some(cache_before)) = (raw_stamp, cache_verified_before) {
+                self.persist_verified_stamp(
+                    key,
+                    &payload_digest,
+                    raw_verified,
+                    &verified_cache_stat,
+                    cache_before,
+                );
+            }
         }
         Some(CatalogCacheMapping::new(MappedCatalogSlice {
             mmap: serving,
@@ -158,6 +263,8 @@ impl CatalogCache {
         key: &[u8; 32],
         payload_digest: &[u8; 32],
         verified: VerifiedPayloadStamp,
+        cache_stat_stamp: &[u8; 32],
+        cache_verified_before: FileTimestamp,
     ) {
         let Ok(_guard) = self.write.lock() else {
             return;
@@ -176,7 +283,15 @@ impl CatalogCache {
             return;
         }
         drop(current);
-        write_stamp_file(&self.root, key, payload_digest, verified).ok();
+        write_stamp_file(
+            &self.root,
+            key,
+            payload_digest,
+            verified,
+            cache_stat_stamp,
+            cache_verified_before,
+        )
+        .ok();
     }
 
     pub(crate) const fn accepts_payload_len(bytes_len: usize) -> bool {
@@ -215,7 +330,7 @@ impl CatalogCache {
         let digest = hasher.finalize();
 
         let (temporary, mut file) = create_unique_temp(&self.root, TEMP_PREFIX)?;
-        let result = (|| -> std::io::Result<Option<Mmap>> {
+        let result = (|| -> std::io::Result<Option<(Mmap, [u8; 32])>> {
             file.write_all(key)?;
             file.write_all(digest.as_bytes())?;
             for chunk in bytes.chunks(WRITE_CHUNK_BYTES) {
@@ -233,19 +348,33 @@ impl CatalogCache {
             }
             fs::rename(&temporary, self.root.join(CACHE_FILE_NAME))?;
             sync_parent_best_effort(&self.root);
+            let cache_stat = cache_file_stat_stamp(&file.metadata()?);
             // Map the exact written descriptor (never reopen by path) and then
             // drop the writable file handle so zero writable fds remain open.
             let mmap = map_readonly_file(&file, total_len)
                 .ok_or_else(|| std::io::Error::other("failed to map persisted catalog cache"))?;
-            Ok(Some(mmap))
+            Ok(Some((mmap, cache_stat)))
         })();
 
         drop(file);
         match result {
-            Ok(Some(mmap)) => {
+            Ok(Some((mmap, cache_stat))) => {
+                // Sample filesystem clock AFTER `rename` so `cache_freshness <
+                // cache_verified_before` holds on high-resolution filesystems
+                // immediately on the next launch.
+                let cache_verified_before =
+                    sample_fs_timestamp(&self.root).unwrap_or(verified_stamp.verified_before);
                 // Best-effort atomic sidecar write while still holding `self.write`;
                 // if this fails, the next launch self-heals via `reverify_raw`.
-                write_stamp_file(&self.root, key, digest.as_bytes(), verified_stamp).ok();
+                write_stamp_file(
+                    &self.root,
+                    key,
+                    digest.as_bytes(),
+                    verified_stamp,
+                    &cache_stat,
+                    cache_verified_before,
+                )
+                .ok();
                 Some(CatalogCacheMapping::new(MappedCatalogSlice { mmap }))
             }
             Ok(None) | Err(_) => {
@@ -304,6 +433,8 @@ fn write_stamp_file(
     key: &[u8; 32],
     payload_digest: &[u8; 32],
     verified: VerifiedPayloadStamp,
+    cache_stat_stamp: &[u8; 32],
+    cache_verified_before: FileTimestamp,
 ) -> std::io::Result<()> {
     let (temporary, mut file) = create_unique_temp(root, STAMP_TEMP_PREFIX)
         .ok_or_else(|| std::io::Error::other("failed to create catalog cache stamp temp"))?;
@@ -313,6 +444,9 @@ fn write_stamp_file(
         file.write_all(&verified.stamp)?;
         file.write_all(&verified.verified_before.0.to_le_bytes())?;
         file.write_all(&verified.verified_before.1.to_le_bytes())?;
+        file.write_all(cache_stat_stamp)?;
+        file.write_all(&cache_verified_before.0.to_le_bytes())?;
+        file.write_all(&cache_verified_before.1.to_le_bytes())?;
         file.sync_all()?;
         fs::rename(&temporary, root.join(STAMP_FILE_NAME))?;
         sync_parent_best_effort(root);
@@ -674,5 +808,100 @@ mod tests {
         assert!(!CatalogCache::accepts_payload_len(
             MAX_BYTES as usize - HEADER_BYTES + 1
         ));
+    }
+
+    #[test]
+    fn open_with_fast_uses_header_only_when_inode_unchanged_and_rejects_in_place_tamper() {
+        use std::sync::atomic::AtomicUsize;
+
+        let root = tempfile::tempdir().unwrap();
+        let cache = CatalogCache::new(root.path());
+        let key = [17; 32];
+        let raw_stamp = [19; 32];
+        let payload = b"verified-flat-catalog-payload";
+        let initial = cache
+            .write(
+                &key,
+                verified(raw_stamp, (200, 0)),
+                payload,
+                &never_cancelled,
+            )
+            .expect("initial write succeeds");
+        drop(initial);
+
+        // Wait until the filesystem clock advances past the written cache inode
+        // timestamp so a verified stamp records a strictly later boundary.
+        let cache_path = root.path().join(CACHE_FILE_NAME);
+        let written_freshness = file_freshness_key(&fs::metadata(&cache_path).unwrap()).unwrap();
+        while sample_fs_timestamp(root.path()).is_none_or(|ts| ts <= written_freshness) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        // First open (if write landed in the same tick as its stamp) refreshes
+        // the verified inode stamp; second open MUST take HeaderOnly without
+        // calling `reverify_raw`.
+        let reverify_calls = AtomicUsize::new(0);
+        let _ = cache
+            .open_with_fast(
+                &key,
+                &raw_stamp,
+                Some((100, 0)),
+                || {
+                    reverify_calls.fetch_add(1, Ordering::Relaxed);
+                    Some(verified(raw_stamp, (200, 0)))
+                },
+                &mut |bytes, _| bytes == payload,
+            )
+            .expect("warm open succeeds");
+        assert_eq!(reverify_calls.load(Ordering::Relaxed), 0);
+
+        let mut observed_modes = Vec::new();
+        let fast_mapping = cache
+            .open_with_fast(
+                &key,
+                &raw_stamp,
+                Some((100, 0)),
+                || {
+                    reverify_calls.fetch_add(1, Ordering::Relaxed);
+                    Some(verified(raw_stamp, (200, 0)))
+                },
+                &mut |bytes, mode| {
+                    observed_modes.push(mode);
+                    bytes == payload
+                },
+            )
+            .expect("second open hits O(1) HeaderOnly path");
+        assert_eq!(reverify_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(observed_modes, vec![CatalogCacheValidation::HeaderOnly]);
+        assert_eq!(fast_mapping.as_bytes(), payload);
+        drop(fast_mapping);
+
+        // Same-length in-place tampering changes the cache inode mtime/ctime,
+        // forcing BLAKE3 re-hash which rejects the corrupted payload even if
+        // the validator would have accepted header-only bytes.
+        let mut tampered = fs::read(&cache_path).unwrap();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        fs::write(&cache_path, &tampered).unwrap();
+
+        let mut tamper_modes = Vec::new();
+        assert!(
+            cache
+                .open_with_fast(
+                    &key,
+                    &raw_stamp,
+                    Some((100, 0)),
+                    || Some(verified(raw_stamp, (200, 0))),
+                    &mut |_, mode| {
+                        tamper_modes.push(mode);
+                        true
+                    },
+                )
+                .is_none()
+        );
+        assert!(
+            tamper_modes.is_empty(),
+            "BLAKE3 digest check should reject tampered cache before validation"
+        );
     }
 }

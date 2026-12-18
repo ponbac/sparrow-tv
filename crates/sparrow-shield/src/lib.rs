@@ -7,6 +7,7 @@
 
 mod activity;
 mod android_player;
+mod pipeline_cache_mirror;
 mod playback;
 mod updater;
 
@@ -150,6 +151,33 @@ fn init_logging() {
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativePrewarm<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    cache_dir: JString<'local>,
+) {
+    let cache_root = env
+        .with_env_no_catch(|env| -> Result<_, Error> {
+            let path = cache_dir
+                .try_to_string(env)
+                .ok()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute());
+            if env.exception_check() {
+                env.exception_clear();
+            }
+            Ok(path)
+        })
+        .resolve::<LogErrorAndDefault>();
+    if let Some(cache) = cache_root {
+        pipeline_cache_mirror::restore(&cache);
+        pipeline_cache_mirror::register_cache_root(cache.clone());
+        rune::android::set_cache_dir(cache);
+    }
+    rune::embed::prewarm();
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart<'local>(
     mut env: EnvUnowned<'local>,
     _: JObject<'local>,
@@ -162,18 +190,25 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart
     let start_info = env
         .with_env_no_catch(|env| -> Result<_, Error> {
             let result = (|| {
-                activity::register_scheduler_context(env, &application_context).ok()?;
-                activity::register_app_context(env, &application_context);
-                rustls_platform_verifier::android::init_with_env(env, application_context).ok()?;
                 let data_root = PathBuf::from(data_dir.try_to_string(env).ok()?);
                 let cache_root = cache_dir
                     .try_to_string(env)
                     .ok()
                     .map(PathBuf::from)
                     .filter(|path| path.is_absolute());
+                if let Some(cache) = cache_root.clone() {
+                    pipeline_cache_mirror::restore(&cache);
+                    pipeline_cache_mirror::register_cache_root(cache.clone());
+                    rune::android::set_cache_dir(cache);
+                }
+                rune::embed::prewarm();
+                activity::register_scheduler_context(env, &application_context).ok()?;
+                activity::register_app_context(env, &application_context);
+                rustls_platform_verifier::android::init_with_env(env, application_context).ok()?;
                 let version = version_name.try_to_string(env).unwrap_or_default();
-                updater::init_once(cache_root, &version, release_build);
-                data_root.is_absolute().then_some(data_root)
+                data_root
+                    .is_absolute()
+                    .then_some((data_root, cache_root, version))
             })();
             if env.exception_check() {
                 env.exception_clear();
@@ -182,8 +217,29 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart
         })
         .resolve::<LogErrorAndDefault>();
     CATALOG.set_schedule_changed_listener(Arc::new(activity::reconcile_background_schedule));
-    if let Some(data_root) = start_info {
+    if let Some((data_root, cache_root, version)) = start_info {
         CATALOG.start(data_root);
+        if let Some(rt) = CATALOG.runtime() {
+            let mirror_root = cache_root.clone();
+            rt.spawn_blocking(move || {
+                updater::init_once(cache_root, &version, release_build);
+            });
+            if let Some(cache) = mirror_root {
+                rt.spawn(async move {
+                    // Rune flushes newly compiled Vulkan pipeline caches asynchronously
+                    // shortly after Frame 1 settles; mirror them so multi-UUID devices
+                    // (Tegra X1) never lose a cached UUID even if force-stopped.
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                    tokio::task::spawn_blocking(move || {
+                        pipeline_cache_mirror::snapshot(&cache);
+                    })
+                    .await
+                    .ok();
+                });
+            }
+        } else {
+            updater::init_once(cache_root, &version, release_build);
+        }
     } else {
         CATALOG.set_start_failed();
     }
@@ -211,6 +267,11 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeUpdat
     id: i64,
 ) {
     updater::on_activity_paused(id as u64);
+    if let (Some(cache), Some(rt)) = (pipeline_cache_mirror::cache_root(), CATALOG.runtime()) {
+        rt.spawn_blocking(move || {
+            pipeline_cache_mirror::snapshot(&cache);
+        });
+    }
 }
 
 #[unsafe(no_mangle)]

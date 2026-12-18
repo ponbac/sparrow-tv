@@ -18,9 +18,9 @@ use disk::{DiskCandidate, DiskError, DiskStore};
 use layout::{DiskKind, Slot};
 use manifest::{DiskMetadata, DiskSource, DiskValidators};
 use sparrow_core::{
-    CatalogCacheMapping, PrepareActivationOutcome, PrivateSourceValidators, SnapshotCandidate,
-    SnapshotMetadata, SnapshotRevalidation, SnapshotScan, SnapshotSource, SnapshotStage,
-    SnapshotStageRequest, SnapshotStore, SourceKind, StoreError, ValidatedStage,
+    CatalogCacheMapping, CatalogCacheValidation, PrepareActivationOutcome, PrivateSourceValidators,
+    SnapshotCandidate, SnapshotMetadata, SnapshotRevalidation, SnapshotScan, SnapshotSource,
+    SnapshotStage, SnapshotStageRequest, SnapshotStore, SourceKind, StoreError, ValidatedStage,
 };
 
 #[cfg(unix)]
@@ -99,6 +99,33 @@ impl SnapshotStore for AtomicFileSnapshotStore {
             .collect::<Option<Vec<_>>>()?;
         let (live_stamp, max_freshness) = self.disk.candidates_payload_stamp(&disk_candidates)?;
         self.catalog_cache.open(
+            key,
+            &live_stamp,
+            max_freshness,
+            || {
+                self.disk
+                    .verified_candidates_payload_stamp(&disk_candidates, is_cancelled)
+            },
+            validate,
+        )
+    }
+
+    fn open_mapped_catalog_cache_fast(
+        &self,
+        key: &[u8; 32],
+        candidates: &[&SnapshotCandidate],
+        is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+        validate: &mut dyn FnMut(&[u8], CatalogCacheValidation) -> bool,
+    ) -> Option<CatalogCacheMapping> {
+        if is_cancelled() {
+            return None;
+        }
+        let disk_candidates = candidates
+            .iter()
+            .map(|candidate| candidate_from_core(candidate).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let (live_stamp, max_freshness) = self.disk.candidates_payload_stamp(&disk_candidates)?;
+        self.catalog_cache.open_with_fast(
             key,
             &live_stamp,
             max_freshness,

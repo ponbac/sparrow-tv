@@ -162,7 +162,6 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         hour_slots,
         screen.viewing_instant().map(|t| t.timestamp()),
         groups_fingerprint(screen),
-        s.band.arrival.is_some(),
         s.band.slide.glides(),
         s.band.slide.is_settled(),
         l.memo_key(),
@@ -267,7 +266,7 @@ fn render_inner(s: &Guide, l: Layout) -> El {
                     .color(ink),
             );
         }
-        strip = strip.child(arrival::part(s, pill, 0.118 + 0.02 * i as f64));
+        strip = strip.child(pill);
     }
     let phase = focused(LaneFocus::Phase);
     let switch = if l.time_chips() {
@@ -302,7 +301,7 @@ fn render_inner(s: &Guide, l: Layout) -> El {
     };
     let lane = l
         .rect(0., l.band_bottom(), l.width, l.lane_height())
-        .child(arrival::part(s, switch, 0.102))
+        .child(switch)
         .child(strip);
     if l.compact_pocket() {
         return lane;
@@ -312,7 +311,7 @@ fn render_inner(s: &Guide, l: Layout) -> El {
         l.rect(right + 25., y, 190., 50.),
         focused(LaneFocus::ChooseGroups),
     );
-    lane.child(arrival::part(s, roster, 0.216))
+    lane.child(roster)
 }
 
 /// The selection's ink flies from the last selected group to this one. Every group

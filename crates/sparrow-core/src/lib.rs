@@ -42,9 +42,9 @@ pub use domain::{
     SourceReadError, SourceState, StoreError,
 };
 pub use ports::{
-    CatalogCacheMapping, Clock, CoreAdapters, PrepareActivationOutcome, PrivateSourceValidators,
-    PrivateValidatorError, RetryPolicyStore, SnapshotCandidate, SnapshotCandidates,
-    SnapshotMetadata, SnapshotRevalidation, SnapshotScan, SnapshotSource, SnapshotStage,
-    SnapshotStageRequest, SnapshotStore, SourceAccess, SourceByteStream, SourceKey, SourceRequest,
-    SourceResponse, SourceRetryState, SystemClock, ValidatedStage,
+    CatalogCacheMapping, CatalogCacheValidation, Clock, CoreAdapters, PrepareActivationOutcome,
+    PrivateSourceValidators, PrivateValidatorError, RetryPolicyStore, SnapshotCandidate,
+    SnapshotCandidates, SnapshotMetadata, SnapshotRevalidation, SnapshotScan, SnapshotSource,
+    SnapshotStage, SnapshotStageRequest, SnapshotStore, SourceAccess, SourceByteStream, SourceKey,
+    SourceRequest, SourceResponse, SourceRetryState, SystemClock, ValidatedStage,
 };

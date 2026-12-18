@@ -303,12 +303,12 @@ async fn rejects_encoded_playback_instead_of_misrepresenting_provider_bytes() {
 }
 
 fn test_adapter() -> HttpPlaybackAccess {
-    HttpPlaybackAccess {
-        client: playback_client_builder()
+    HttpPlaybackAccess::from_client(
+        playback_client_builder()
             .no_proxy()
             .build()
             .expect("build loopback playback client"),
-    }
+    )
 }
 
 fn test_adapter_with_sensitive_defaults() -> HttpPlaybackAccess {
@@ -334,13 +334,13 @@ fn test_adapter_with_sensitive_defaults() -> HttpPlaybackAccess {
         HeaderValue::from_static("source-challenge-canary"),
     );
 
-    HttpPlaybackAccess {
-        client: playback_client_builder()
+    HttpPlaybackAccess::from_client(
+        playback_client_builder()
             .default_headers(sensitive_headers)
             .no_proxy()
             .build()
             .expect("build playback client with sensitive origin defaults"),
-    }
+    )
 }
 
 async fn read_body(response: PlaybackResponse) -> Vec<u8> {

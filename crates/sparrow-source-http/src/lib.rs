@@ -8,6 +8,7 @@ use std::{
     error::Error as _,
     fmt::{self, Debug, Formatter},
     io,
+    sync::{Arc, OnceLock},
     time::{Duration, SystemTime},
 };
 
@@ -43,17 +44,37 @@ const MAX_REDIRECTS: usize = 5;
 /// retained by this value and are intentionally omitted from its diagnostics.
 #[derive(Clone)]
 pub struct HttpSourceAccess {
-    client: Client,
+    client: Arc<OnceLock<Result<Client, HttpSourceAccessBuildError>>>,
 }
 
 impl HttpSourceAccess {
-    /// Builds the production client with fixed connection and overall request
-    /// deadlines. The overall deadline includes streaming the response body.
+    /// Creates the production adapter. The underlying HTTP/TLS client is built
+    /// lazily on first network request so local cached startup does zero TLS or
+    /// connection-pool setup.
     pub fn new() -> Result<Self, HttpSourceAccessBuildError> {
-        let client = production_client_builder()
-            .build()
-            .map_err(|_| HttpSourceAccessBuildError)?;
-        Ok(Self { client })
+        Ok(Self {
+            client: Arc::new(OnceLock::new()),
+        })
+    }
+
+    #[cfg(test)]
+    fn from_client(client: Client) -> Self {
+        let cell = OnceLock::new();
+        cell.set(Ok(client)).ok();
+        Self {
+            client: Arc::new(cell),
+        }
+    }
+
+    fn client(&self) -> Result<&Client, HttpFailure> {
+        self.client
+            .get_or_init(|| {
+                production_client_builder()
+                    .build()
+                    .map_err(|_| HttpSourceAccessBuildError)
+            })
+            .as_ref()
+            .map_err(|_| HttpFailure::new(SourceAccessError::Unavailable, None))
     }
 
     async fn fetch(
@@ -66,7 +87,7 @@ impl HttpSourceAccess {
             return Err(HttpFailure::invalid_response());
         }
 
-        let request = apply_conditionals(self.client.get(location), validators)?;
+        let request = apply_conditionals(self.client()?.get(location), validators)?;
         let response = request.send().await.map_err(map_request_error)?;
         let status = response.status();
 

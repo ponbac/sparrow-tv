@@ -1906,3 +1906,163 @@ fn television_setup_keeps_the_secure_field_above_the_keyboard_and_commits_next()
     assert!(rt.state.source.draft().has_m3u);
     assert!(!rt.accessibility_json().to_string().contains("private"));
 }
+
+#[test]
+fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
+    use sparrow_installed_catalog::GuideBackdrop;
+
+    let directory = tempfile::tempdir().unwrap();
+    // 8x8 vivid magenta PNG so `dominant_hue` yields a concrete ChannelTint hue.
+    const LOGO_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 6,
+        0, 0, 0, 196, 15, 190, 139, 0, 0, 0, 22, 73, 68, 65, 84, 120, 156, 99, 188, 163, 177, 229,
+        63, 3, 30, 192, 132, 79, 114, 248, 40, 0, 0, 206, 218, 2, 199, 150, 34, 112, 46, 0, 0, 0,
+        0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let logo_png: &'static [u8] = LOGO_PNG;
+    let logo_url: String;
+
+    // 1. Seed a catalog + cache channel 1's icon on disk + enable ChannelTint.
+    {
+        let catalog = Arc::new(Catalog::new(None));
+        catalog.start(directory.path().to_owned());
+        let worker = catalog.runtime().unwrap();
+        let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        logo_url = format!("{origin}/logo1.png");
+        let mut channels = String::from("#EXTM3U\n");
+        for i in 1usize..=20 {
+            let logo = if i == 1 {
+                format!(r#" tvg-logo="{logo_url}""#)
+            } else {
+                String::new()
+            };
+            writeln!(
+                channels,
+                "#EXTINF:-1 tvg-id=\"c{i}\"{logo} group-title=\"Local {:02}\",Channel {i}\n{origin}/{i}.ts",
+                i.div_ceil(5)
+            )
+            .unwrap();
+        }
+        let now = Local::now()
+            .to_utc()
+            .with_second(0)
+            .unwrap()
+            .with_nanosecond(0)
+            .unwrap();
+        let stamp = |t: DateTime<chrono::Utc>| t.format("%Y%m%d%H%M%S +0000").to_string();
+        let epg = format!(
+            r#"<tv><channel id="c1"><display-name>Channel 1</display-name></channel><programme start="{}" stop="{}" channel="c1"><title>On air</title><desc>Åland today</desc></programme></tv>"#,
+            stamp(now - TimeDelta::minutes(10)),
+            stamp(now + TimeDelta::minutes(20))
+        );
+        worker.spawn(async move {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = String::new();
+                BufReader::new(&mut stream)
+                    .read_line(&mut request)
+                    .await
+                    .unwrap();
+                let (ctype, body): (&str, &[u8]) = if request.contains("/guide.xml") {
+                    ("application/xml", epg.as_bytes())
+                } else if request.contains("/logo1.png") {
+                    ("image/png", logo_png)
+                } else {
+                    ("text/plain", channels.as_bytes())
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(header.as_bytes()).await.unwrap();
+                stream.write_all(body).await.unwrap();
+            }
+        });
+        let ready = catalog
+            .seed_fixture(
+                format!("{origin}/catalog.m3u"),
+                format!("{origin}/guide.xml"),
+            )
+            .unwrap();
+        assert!(ready.blocking_recv().unwrap());
+        assert!(
+            catalog
+                .save_backdrop(GuideBackdrop::ChannelTint)
+                .unwrap()
+                .blocking_recv()
+                .unwrap()
+        );
+        catalog.set_active(HOST, true);
+        let mut warm_guide = Guide::for_host(
+            Arc::clone(&catalog),
+            None,
+            (960., 540.),
+            HOST,
+            FormFactor::Television,
+        );
+        warm_guide.prepare_snapshot().unwrap();
+        // Verify icon was written to DiskCache before closing the warm session.
+        let disk = catalog.icon_cache().unwrap();
+        assert!(disk.load(&logo_url).is_some());
+    }
+
+    // 2. Cold launch on the same directory with ZERO network server running.
+    let cold = Arc::new(Catalog::new(None));
+    cold.start(directory.path().to_owned());
+    cold.set_active(HOST, true);
+    let mut updates = cold.subscribe();
+    cold.runtime().unwrap().block_on(async {
+        loop {
+            {
+                let p = updates.borrow_and_update();
+                if p.phase() == Phase::Ready && p.activation(HOST).is_some() {
+                    break;
+                }
+            }
+            updates.changed().await.unwrap();
+        }
+    });
+
+    // 3. Open Guide and render Frame 1 at t=0 without prepare_snapshot() or dwell.
+    let guide = Guide::for_host(cold, None, (960., 540.), HOST, FormFactor::Television);
+    let mut rt = guide.app().headless_runtime((960., 540.), Env::default());
+    rt.frame(0.);
+
+    assert!(
+        rt.find("opening").is_none(),
+        "cached cold launch must never show the splash screen"
+    );
+    assert!(
+        rt.find("card-0").is_some(),
+        "Frame 1 must already render channel cards"
+    );
+    assert!(
+        !rt.state.screen.groups().is_empty(),
+        "Frame 1 must already populate the group lane with zero layout shift"
+    );
+    assert_eq!(
+        rt.state.band.description.as_deref(),
+        Some("Åland today"),
+        "Frame 1 must already hydrate the hero description without 300ms dwell"
+    );
+    let first_icon = guide_view::channel_icon::family_icon(&rt.state.screen.families()[0])
+        .expect("channel 1 has an icon");
+    assert!(
+        rt.state.icons.get(first_icon).is_some(),
+        "Frame 1 must already have disk-cached icons loaded"
+    );
+    assert!(
+        rt.state.band.tint.is_some(),
+        "Frame 1 must already apply ChannelTint without 380ms dwell"
+    );
+
+    // 4. Immediate D-pad Right on Frame 1 moves focus to Channel 2 (instant TTI).
+    key(&mut rt, Key::Right);
+    assert_eq!(
+        rt.state.screen.focus(),
+        ScreenFocus::Board(NowFocus::Channel(1))
+    );
+}

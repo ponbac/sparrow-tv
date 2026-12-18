@@ -1,6 +1,7 @@
 use std::{
     fmt::{self, Debug, Formatter},
     pin::Pin,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -31,15 +32,36 @@ pub type PlaybackByteStream =
 /// locations, response headers, and library errors remain private.
 #[derive(Clone)]
 pub struct HttpPlaybackAccess {
-    client: Client,
+    client: Arc<OnceLock<Result<Client, HttpPlaybackAccessBuildError>>>,
 }
 
 impl HttpPlaybackAccess {
+    /// Creates the playback adapter. The underlying HTTP/TLS client is built
+    /// lazily on first stream request so startup avoids eager TLS setup.
     pub fn new() -> Result<Self, HttpPlaybackAccessBuildError> {
-        let client = playback_client_builder()
-            .build()
-            .map_err(|_| HttpPlaybackAccessBuildError)?;
-        Ok(Self { client })
+        Ok(Self {
+            client: Arc::new(OnceLock::new()),
+        })
+    }
+
+    #[cfg(test)]
+    fn from_client(client: Client) -> Self {
+        let cell = OnceLock::new();
+        cell.set(Ok(client)).ok();
+        Self {
+            client: Arc::new(cell),
+        }
+    }
+
+    fn client(&self) -> Result<&Client, PlaybackAccessError> {
+        self.client
+            .get_or_init(|| {
+                playback_client_builder()
+                    .build()
+                    .map_err(|_| HttpPlaybackAccessBuildError)
+            })
+            .as_ref()
+            .map_err(|_| PlaybackAccessError::Unavailable)
     }
 
     /// Opens a provider stream for a core-resolved Playback Source.
@@ -59,7 +81,7 @@ impl HttpPlaybackAccess {
         location: &reqwest::Url,
     ) -> Result<PlaybackResponse, PlaybackAccessError> {
         let response = self
-            .client
+            .client()?
             .get(location.clone())
             .header(ACCEPT, ACCEPTED_CONTENT_TYPES)
             .header(ACCEPT_ENCODING, "identity")

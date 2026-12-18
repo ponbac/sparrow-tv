@@ -1316,7 +1316,7 @@ pub(crate) struct VerifiedPayloadStamp {
 
 static NEXT_TS_PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn sample_fs_timestamp(root: &Path) -> Option<FileTimestamp> {
+pub(crate) fn sample_fs_timestamp(root: &Path) -> Option<FileTimestamp> {
     let pid = std::process::id();
     for _ in 0..64 {
         let seq = NEXT_TS_PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1364,14 +1364,38 @@ fn file_mtime_key(metadata: &fs::Metadata) -> Option<FileTimestamp> {
 }
 
 #[cfg(unix)]
-fn file_freshness_key(metadata: &fs::Metadata) -> Option<FileTimestamp> {
+pub(crate) fn file_freshness_key(metadata: &fs::Metadata) -> Option<FileTimestamp> {
     use std::os::unix::fs::MetadataExt;
     Some((metadata.mtime(), metadata.mtime_nsec()).max((metadata.ctime(), metadata.ctime_nsec())))
 }
 
 #[cfg(not(unix))]
-fn file_freshness_key(metadata: &fs::Metadata) -> Option<FileTimestamp> {
+pub(crate) fn file_freshness_key(metadata: &fs::Metadata) -> Option<FileTimestamp> {
     file_mtime_key(metadata)
+}
+
+/// Computes a stat identity digest for a regular cache file so an unchanged
+/// immutable inode can skip re-hashing on subsequent cold starts.
+pub(crate) fn cache_file_stat_stamp(metadata: &fs::Metadata) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"sparrow-catalog-cache-stat-v1");
+    hasher.update(&metadata.len().to_le_bytes());
+    let id = stat_identity(metadata);
+    #[cfg(unix)]
+    {
+        hasher.update(&id.dev.to_le_bytes());
+        hasher.update(&id.ino.to_le_bytes());
+        hasher.update(&id.mtime.to_le_bytes());
+        hasher.update(&id.mtime_nsec.to_le_bytes());
+        hasher.update(&id.ctime.to_le_bytes());
+        hasher.update(&id.ctime_nsec.to_le_bytes());
+    }
+    #[cfg(not(unix))]
+    if let (Some(secs), Some(nanos)) = (id.modified_secs, id.modified_nanos) {
+        hasher.update(&secs.to_le_bytes());
+        hasher.update(&nanos.to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
 }
 
 fn read_manifest(path: &Path) -> Result<DiskMetadata, DiskError> {

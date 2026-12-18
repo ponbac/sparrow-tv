@@ -41,10 +41,13 @@ async fn sends_private_conditionals_and_returns_not_modified_validators() {
     )
     .expect("valid retained validators");
     let adapter = test_adapter();
-    let built_request = apply_conditionals(adapter.client.get(server.url("/guide.xml")), &retained)
-        .expect("conditional headers")
-        .build()
-        .expect("conditional request");
+    let built_request = apply_conditionals(
+        adapter.client().unwrap().get(server.url("/guide.xml")),
+        &retained,
+    )
+    .expect("conditional headers")
+    .build()
+    .expect("conditional request");
     assert!(built_request.headers()[IF_NONE_MATCH].is_sensitive());
     assert!(built_request.headers()[IF_MODIFIED_SINCE].is_sensitive());
 
@@ -117,7 +120,8 @@ async fn credentialed_url_becomes_sensitive_basic_authorization() {
     let location = server.credentialed_url("private-user", "private-password", "/source?token=x");
     let adapter = test_adapter();
     let built_request = adapter
-        .client
+        .client()
+        .unwrap()
         .get(&location)
         .build()
         .expect("build credentialed request");
@@ -408,13 +412,13 @@ async fn resetting_read_timeout_interrupts_a_stalled_body() {
         sleep(Duration::from_millis(200)).await;
         connection.write_all(b"y").await.ok();
     });
-    let adapter = HttpSourceAccess {
-        client: production_client_builder()
+    let adapter = HttpSourceAccess::from_client(
+        production_client_builder()
             .read_timeout(Duration::from_millis(30))
             .no_proxy()
             .build()
             .expect("build short-timeout client"),
-    };
+    );
 
     let fetch = adapter
         .fetch(&location, &PrivateSourceValidators::default())
@@ -480,12 +484,12 @@ async fn collect_body(body: SourceByteStream) -> Result<Vec<u8>, SourceReadError
 }
 
 fn test_adapter() -> HttpSourceAccess {
-    HttpSourceAccess {
-        client: production_client_builder()
+    HttpSourceAccess::from_client(
+        production_client_builder()
             .no_proxy()
             .build()
             .expect("build test client"),
-    }
+    )
 }
 
 fn ok_response(body: &[u8]) -> Vec<u8> {

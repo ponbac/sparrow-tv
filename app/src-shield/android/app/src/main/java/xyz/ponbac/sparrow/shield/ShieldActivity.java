@@ -41,6 +41,7 @@ public final class ShieldActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        nativePrewarm(getCacheDir().getAbsolutePath());
         hostId = NEXT_HOST_ID.getAndIncrement();
         UiModeManager uiMode = getSystemService(UiModeManager.class);
         boolean isTelevision = uiMode != null
@@ -87,26 +88,28 @@ public final class ShieldActivity extends Activity {
         root.addView(guide, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         playback = new ShieldPlayback(this, root, guide, hostId, isTelevision);
-        CatalogRefreshScheduler.reconcileSchedule(this);
-        if (isTelevision) {
-            View cover = new View(this);
-            cover.setBackgroundResource(R.drawable.opening);
+        View cover = isTelevision ? new View(this) : null;
+        if (cover != null) {
+            cover.setBackgroundColor(getColor(R.color.guide_ink));
             root.addView(cover);
-            guide.setOnFirstFrame(() -> {
+        }
+        guide.setOnFirstFrame(() -> {
+            if (cover != null) {
                 root.removeView(cover);
-                return kotlin.Unit.INSTANCE;
-            });
-            if (Build.VERSION.SDK_INT >= 33) {
-                root.setOnApplyWindowInsetsListener((view, insets) -> {
-                    boolean visible = insets.isVisible(WindowInsets.Type.ime());
-                    // The IME takes Back through its own callback here, so no key event arrives.
-                    if (imeVisible && !visible && hasWindowFocus() && guide.onCheckIsTextEditor()) {
-                        guideBack();
-                    }
-                    imeVisible = visible;
-                    return insets;
-                });
             }
+            CatalogRefreshScheduler.reconcileSchedule(this);
+            return kotlin.Unit.INSTANCE;
+        });
+        if (isTelevision && Build.VERSION.SDK_INT >= 33) {
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                boolean visible = insets.isVisible(WindowInsets.Type.ime());
+                // The IME takes Back through its own callback here, so no key event arrives.
+                if (imeVisible && !visible && hasWindowFocus() && guide.onCheckIsTextEditor()) {
+                    guideBack();
+                }
+                imeVisible = visible;
+                return insets;
+            });
         }
         setContentView(root);
         if (!isTelevision) {
@@ -313,6 +316,8 @@ public final class ShieldActivity extends Activity {
         }
         super.dump(prefix, fd, writer, args);
     }
+
+    private native void nativePrewarm(String cacheDir);
 
     private native void nativeStart(
             Context applicationContext,

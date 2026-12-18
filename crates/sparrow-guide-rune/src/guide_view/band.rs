@@ -43,7 +43,6 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
             docked,
             toolbar_focus,
             s.band.refresh,
-            s.band.arrival.is_some(),
             s.minute_turn.is_some(),
             s.now.timestamp().div_euclid(60),
             s.now.offset().local_minus_utc(),
@@ -86,7 +85,6 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
         (
             s.band.revision,
             s.band.description.as_deref(),
-            s.band.arrival.is_some(),
             s.minute_turn.is_some(),
             s.now.timestamp().div_euclid(60),
             s.now.offset().local_minus_utc(),
@@ -163,7 +161,7 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
                     .shrink(),
             ),
         );
-        band = band.child(arrival::Section::Poster.enter(s, poster));
+        band = band.child(poster.instant_changes());
     }
     let Some(f) = family else { return band };
     let dim = l.secondary(DIM);
@@ -314,7 +312,7 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
     } else {
         meter = meter.child(detail("No guide data. The channel still plays.".into()));
     }
-    band.child(arrival::Section::Preview.enter(s, preview.child(meter)))
+    band.child(preview.child(meter).instant_changes())
 }
 
 pub(crate) fn toolbar_action(target: ToolbarFocus) -> &'static str {
@@ -421,7 +419,9 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
                 .fill(Color::srgb(if active { ON_ACCENT } else { ACCENT })),
         );
     }
-    arrival::Section::Toolbar.enter(s, bar.child(sources).child(minute::clock(s, l)))
+    bar.child(sources)
+        .child(minute::clock(s, l))
+        .instant_changes()
 }
 fn duration(minutes: i64) -> String {
     match (minutes / 60, minutes % 60) {

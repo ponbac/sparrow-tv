@@ -109,7 +109,14 @@ impl Guide {
             Event::RefreshInstallPrompt => self.host.last_eligible = None,
             Event::Quit => tx.quit(),
             Event::Wake(active) => tx.set_keep_awake(active),
-            Event::Update(update) => return self.set_update_snapshot(update),
+            Event::Update(update) => {
+                let was_enabled = self.update.enabled();
+                let changed = self.set_update_snapshot(update);
+                if !was_enabled && self.update.enabled() && self.host.startup.is_none() {
+                    self.schedule_update(tx.clock());
+                }
+                return changed;
+            }
             Event::Intent(apply) => apply(self),
         }
         false
