@@ -12,7 +12,10 @@ pub(super) fn track(
     let width = track_width(l);
     let height = l.m.board.timeline.row_height;
     let mut track = l.rect(CHANNEL_WIDTH, 0., width, height).clip_soft(0.);
-    let programmes = s.screen.families()[family].programmes(s.screen.variant_preferences());
+    let (_, source) =
+        s.screen.families()[family].preferred_with_schedule(s.screen.variant_preferences());
+    let source_id = source.channel().id();
+    let programmes = source.programmes();
     if programmes.is_empty() {
         return track.child(
             l.rect(0., 4., width - 6., height - 8.)
@@ -87,6 +90,7 @@ pub(super) fn track(
                 generation,
                 lane,
                 family_num,
+                source_id,
                 p.starts_at().timestamp(),
                 p.ends_at().timestamp(),
                 focused,
@@ -172,7 +176,7 @@ pub(super) fn track(
                 ProgrammeCellContent::Text => {
                     let y = (h - 44.3) / 2.;
                     body.child(
-                        l.text(clock_time_at(p.starts_at(), offset), SAIRA, 15., 15., 400.)
+                        l.text(clock_time(p.starts_at()), SAIRA, 15., 15., 400.)
                             .absolute(l.px(14.), l.px(y))
                             .size(l.px((w - 28.).max(0.)), l.px(15.))
                             .color(Color::srgba(if focused { ON_ACCENT_DIM } else { DIM }))

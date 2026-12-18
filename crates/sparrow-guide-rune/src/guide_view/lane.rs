@@ -145,11 +145,21 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         ScreenFocus::GroupLane(target) => Some(target),
         _ => None,
     };
+    let hour_slots = s.hour_focus.map(|_| {
+        (
+            s.now.offset().local_minus_utc(),
+            s.hours()
+                .into_iter()
+                .map(|h| h.map(|t| t.timestamp()))
+                .collect::<Vec<_>>(),
+        )
+    });
     let version = (
         screen.mode(),
         screen.selected_lane(),
         lane_focus,
         s.hour_focus,
+        hour_slots,
         screen.viewing_instant().map(|t| t.timestamp()),
         groups_fingerprint(screen),
         s.band.arrival.is_some(),

@@ -125,7 +125,6 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
     let height = (screen.families().len() as f32 * g.pitch - scroll)
         .min(h - g.row_top)
         .max(0.);
-    let offset = *s.now.offset();
     let now_x = axis
         .playhead_fraction(s.now.to_utc())
         .map(|at| at as f32 * track);
@@ -151,7 +150,7 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
                 ),
         );
     }
-    let day = timeline_day_label(axis.starts_at().with_timezone(&offset), s.now);
+    let day = timeline_day_label(axis.starts_at().with_timezone(&Local).fixed_offset(), s.now);
     board = board.child(
         l.rect(6., 12., CHANNEL_WIDTH - 6., 24.)
             .child(l.text(day, SAIRA, 18., 24., 600.)),
@@ -173,7 +172,7 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
                 .pl(l.px(7.))
                 .child(l.rect(0., 0., 1., 17.).fill(Color::srgba(FAINT)))
                 .child(
-                    l.text(clock_time_at(tick, offset), SAIRA, 17., 17., 400.)
+                    l.text(clock_time(tick), SAIRA, 17., 17., 400.)
                         .color(Color::srgba(DIM)),
                 ),
         );
@@ -189,7 +188,7 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
                 .center_y()
                 .child(
                     l.text(
-                        format!("Now {}", clock_time_at(s.now.to_utc(), offset)),
+                        format!("Now {}", clock_time(s.now.to_utc())),
                         SAIRA,
                         15.,
                         30.,

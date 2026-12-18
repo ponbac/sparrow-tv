@@ -21,7 +21,7 @@ mod text_field;
 pub(crate) mod timeline;
 
 use crate::Guide;
-use chrono::{DateTime, FixedOffset, Local, Timelike, Utc};
+use chrono::{DateTime, Local, Timelike, Utc};
 pub use layout::Layout;
 use rune::{Anim, Cx, El, Spring};
 use sparrow_core::GuideProgramme;
@@ -89,14 +89,10 @@ fn programme_title(programme: &GuideProgramme) -> String {
     }
 }
 
+/// Fast `HH:MM` formatter that resolves each instant's local timezone offset (preserving DST
+/// transitions) while avoiding `chrono::format` overhead.
 pub(super) fn clock_time(instant: DateTime<Utc>) -> String {
-    instant.with_timezone(&Local).format("%H:%M").to_string()
-}
-
-/// Fast `HH:MM` formatter using the Guide's cached local offset, avoiding per-card
-/// `Local` timezone lookups and `chrono::format` overhead.
-pub(super) fn clock_time_at(instant: DateTime<Utc>, offset: FixedOffset) -> String {
-    let local = instant.with_timezone(&offset);
+    let local = instant.with_timezone(&Local);
     let h = local.hour();
     let m = local.minute();
     let bytes = [

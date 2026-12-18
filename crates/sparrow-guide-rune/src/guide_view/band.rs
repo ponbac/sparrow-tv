@@ -226,9 +226,8 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
     let detail = |text: String| l.text(text, SAIRA, 20., 24., 400.).color(dim);
     if let Some((source, p)) = current {
         let now = s.now.to_utc();
-        let offset = *s.now.offset();
-        let start = clock_time_at(p.starts_at(), offset);
-        let end = clock_time_at(p.ends_at(), offset);
+        let start = clock_time(p.starts_at());
+        let end = clock_time(p.ends_at());
         meter = match preview_timing(p, now) {
             PreviewTiming::Live { minutes_left, .. } => {
                 let frac = elapsed_fraction(p, now) as f32;
@@ -297,15 +296,9 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
                     .gap(l.px(12.))
                     .child(l.rect(0., 0., w, 1.).fill(Color::srgba(FAINT)))
                     .child(
-                        l.text(
-                            clock_time_at(next.starts_at(), offset),
-                            SAIRA,
-                            20.,
-                            20.,
-                            600.,
-                        )
-                        .w(l.px(72.))
-                        .color(Color::srgb(ACCENT)),
+                        l.text(clock_time(next.starts_at()), SAIRA, 20., 20., 600.)
+                            .w(l.px(72.))
+                            .color(Color::srgb(ACCENT)),
                     )
                     .child(
                         l.text(programme_title(next), SAIRA, 20., 20., 600.)

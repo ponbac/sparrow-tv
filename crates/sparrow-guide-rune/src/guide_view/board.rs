@@ -80,17 +80,16 @@ fn footer_retry_bounds([x, y, width, height]: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-pub(super) fn remaining_at(
+pub(super) fn remaining(
     programme: &GuideProgramme,
     instant: DateTime<Utc>,
-    offset: FixedOffset,
     viewing: bool,
 ) -> String {
     if viewing {
         format!(
             "{}–{}",
-            clock_time_at(programme.starts_at(), offset),
-            clock_time_at(programme.ends_at(), offset)
+            clock_time(programme.starts_at()),
+            clock_time(programme.ends_at())
         )
     } else {
         format!("{} min left", minutes_left(programme.ends_at(), instant))
@@ -369,16 +368,9 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     let programmes = source.programmes();
     let viewing = screen.viewing_instant();
     let instant = viewing.unwrap_or(s.now.to_utc());
-    let offset = *s.now.offset();
     let live = programme_at(programmes, instant);
     let subtitle = next_after(programmes, instant)
-        .map(|p| {
-            format!(
-                "{} {}",
-                clock_time_at(p.starts_at(), offset),
-                programme_title(p)
-            )
-        })
+        .map(|p| format!("{} {}", clock_time(p.starts_at()), programme_title(p)))
         .or_else(|| programmes.is_empty().then(|| "No guide data.".into()));
     let icon = family_icon(family).and_then(|i| s.icons.get(i));
     let caption = if live.is_some() || icon.is_some() {
@@ -506,7 +498,7 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
         if let Some(p) = live {
             line = line.child(
                 l.text(
-                    remaining_at(p, instant, offset, viewing.is_some()),
+                    remaining(p, instant, viewing.is_some()),
                     SAIRA,
                     18.,
                     26.,
