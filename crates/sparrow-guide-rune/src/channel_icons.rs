@@ -14,9 +14,19 @@ use sparrow_guide_session::{
     channel_icons::{self, AbortOnDrop},
 };
 use sparrow_tv_guide::guide_screen::GuideScreen;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+static NEXT_ICON_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct IconImage {
+    pub id: u64,
     pub pixels: Pixels,
     pub tint: Option<f32>,
     pub source: (u32, u32),
@@ -27,7 +37,7 @@ impl IconImage {
     fn new(decoded: DecodedChannelIcon) -> Self {
         let source = decoded.source_dimensions();
         let (w, h, mut rgba) = decoded.into_bgra();
-        let tint = channel_icons::dominant_hue(&rgba);
+        let tint = channel_icons::dominant_hue(&rgba, w, h);
         for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
@@ -35,6 +45,7 @@ impl IconImage {
         let (cpu, gpu) = (rgba.capacity(), rgba.len());
         let bytes = cpu + gpu;
         Self {
+            id: NEXT_ICON_ID.fetch_add(1, Ordering::Relaxed),
             tint,
             pixels: Pixels::from_rgba(w, h, rgba),
             bytes,

@@ -214,6 +214,7 @@ pub(super) fn channel(
     let x = POCKET_ROW_INSET + 82.;
     let w = l.column_width() - x - POCKET_ROW_INSET;
     let h = l.m.board.now.row_height;
+    let r = l.px(8.);
     let dim = l.secondary(DIM);
     let mut meter = l
         .rect(x, h - 5., w, 3.)
@@ -222,8 +223,11 @@ pub(super) fn channel(
     if let Some(slot) = live.filter(|_| viewing.is_none()) {
         let fraction = elapsed_fraction(slot, instant) as f32;
         if let Some(t) = tint {
+            let pw = l.column_width() * fraction;
+            let right_r = if pw >= l.column_width() - 8. { r } else { 0. };
             card = card.child(
-                l.rect(0., 0., l.column_width() * fraction, h)
+                l.rect(0., 0., pw, h)
+                    .corners([r, right_r, right_r, r])
                     .fill(l.surface(t.elapsed)),
             );
         }
@@ -237,7 +241,11 @@ pub(super) fn channel(
         );
     }
     if let Some(t) = tint {
-        card = card.child(l.rect(0., 0., 5., h).fill(Color::srgb(t.edge)));
+        card = card.child(
+            l.rect(0., 0., 5., h)
+                .corners([r, 0., 0., r])
+                .fill(Color::srgb(t.edge)),
+        );
     }
     if focused {
         card = card.border(l.px(3.), Color::srgb(ACCENT));

@@ -127,17 +127,66 @@ fn drag(s: &mut Guide, d: &mut Drag, tx: &mut Tx) {
     tx.live_only();
 }
 
+pub(super) fn groups_fingerprint(screen: &sparrow_tv_guide::guide_screen::GuideScreen) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    screen.generation().hash(&mut hasher);
+    screen.groups().len().hash(&mut hasher);
+    for g in screen.groups() {
+        g.name().hash(&mut hasher);
+        g.channel_count().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 pub(super) fn render(s: &Guide, l: Layout) -> El {
+    let screen = &s.screen;
+    let lane_focus = match l.shown_focus(screen.focus()) {
+        ScreenFocus::GroupLane(target) => Some(target),
+        _ => None,
+    };
+    let hour_slots = s.hour_focus.map(|_| {
+        (
+            s.now.offset().local_minus_utc(),
+            s.hours()
+                .into_iter()
+                .map(|h| h.map(|t| t.timestamp()))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let version = (
+        screen.mode(),
+        screen.selected_lane(),
+        lane_focus,
+        s.hour_focus,
+        hour_slots,
+        screen.viewing_instant().map(|t| t.timestamp()),
+        groups_fingerprint(screen),
+        s.band.arrival.is_some(),
+        s.band.slide.glides(),
+        s.band.slide.is_settled(),
+        l.memo_key(),
+    );
+    rune::memo("group-lane", version, || {
+        render_inner(s, l)
+            .instant_changes()
+            .transition(rune::Transition::identity())
+    })
+}
+
+fn render_inner(s: &Guide, l: Layout) -> El {
     let screen = &s.screen;
     let focused = |target| l.shown_focus(screen.focus()) == ScreenFocus::GroupLane(target);
     let gutter = l.lane_gutter();
     if screen.mode() == GuideMode::Timeline {
-        return view_switch(
-            l,
-            l.rect(gutter, l.band_bottom() + 6., 270., 50.),
-            GuideMode::Timeline,
-            focused(LaneFocus::Phase),
-        );
+        return l
+            .rect(gutter, l.band_bottom() + 6., 270., 50.)
+            .child(view_switch(
+                l,
+                l.rect(0., 0., 270., 50.),
+                GuideMode::Timeline,
+                focused(LaneFocus::Phase),
+            ));
     }
     let y = (l.lane_height() - 50.) / 2.;
     if let Some(i) = s.hour_focus {
@@ -177,8 +226,8 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         } else {
             control(rect, target, active)
         };
-        if selected {
-            // The ink passes behind the other labels.
+        if selected && !s.band.slide.is_settled() {
+            // The ink passes behind the other labels while gliding between groups.
             pill = pill.paint_order(-1);
         }
         pill = pill.child(ink(

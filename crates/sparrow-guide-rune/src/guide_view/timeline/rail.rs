@@ -10,12 +10,31 @@ const INSET: f32 = 7.5;
 const BOTTOM: f32 = 80.;
 
 pub(super) fn render(s: &Guide, l: Layout) -> El {
-    let h = l.height - l.band_bottom();
+    let lane_focus = match l.shown_focus(s.screen.focus()) {
+        ScreenFocus::GroupLane(target) => Some(target),
+        _ => None,
+    };
+    let version = (
+        s.screen.selected_lane(),
+        lane_focus,
+        lane::groups_fingerprint(&s.screen),
+        s.band.slide.glides(),
+        s.band.slide.is_settled(),
+        s.form == sparrow_guide_session::FormFactor::Television,
+        l.memo_key(),
+    );
+    rune::memo("timeline-rail-memo", version, || render_inner(s, l))
+}
+
+fn render_inner(s: &Guide, l: Layout) -> El {
+    let h = (l.height - l.band_bottom() - GROUPS_TOP).max(0.);
     let focus = l.shown_focus(s.screen.focus());
-    let mut rail = l.rect(GUTTER, l.band_bottom(), WIDTH, h).clip_soft(0.);
+    let mut rail = l
+        .rect(GUTTER, l.band_bottom() + GROUPS_TOP, WIDTH, h)
+        .clip_soft(0.);
     let mut list = rune::col()
-        .absolute(0., l.px(GROUPS_TOP))
-        .size(l.px(WIDTH), l.px((h - BOTTOM - 12. - GROUPS_TOP).max(0.)))
+        .absolute(0., 0.)
+        .size(l.px(WIDTH), l.px((h - BOTTOM - 12.).max(0.)))
         .key("timeline-groups")
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -28,10 +47,10 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let selected = s.screen.selected_lane() == target;
         let focused = focus == ScreenFocus::GroupLane(target);
         let name = group.map_or("All", |g| group_name(g.name()));
-        let mut row = el()
-            .w_full()
-            .h(l.px(PITCH))
-            .paint_order(if selected { -1 } else { 0 });
+        let mut row = el().w_full().h(l.px(PITCH));
+        if selected && !s.band.slide.is_settled() {
+            row = row.paint_order(-1);
+        }
         let rect = || {
             l.rect(INSET, 0., WIDTH - 2. * INSET, HEIGHT)
                 .radius(l.px(HEIGHT / 2.))
@@ -52,6 +71,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                 .px(l.px(14.))
                 .gap(l.px(8.)),
             ScreenFocus::GroupLane(target),
+            s.form == sparrow_guide_session::FormFactor::Television,
         );
         let (ink, count) = if focused {
             pill = pill.fill(Color::srgb(ACCENT));
@@ -89,6 +109,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
             .px(l.px(16.))
             .gap(l.px(9.)),
         target,
+        s.form == sparrow_guide_session::FormFactor::Television,
     );
     if focused {
         choose = choose.fill(Color::srgb(ACCENT));

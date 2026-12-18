@@ -52,7 +52,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "39e432d51d72268f463c3c4e73c6287411aefea3" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ba88580de2546f1a1dc5824f5a51483d0258c0ef" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -86,6 +86,9 @@ opt-level = 3
 
 [profile.dev.package.image]
 opt-level = 3
+
+[profile.release]
+lto = "thin"
 
 # What `rune dev` builds for live editing.
 [profile.rune-hot]

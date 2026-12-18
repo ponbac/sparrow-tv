@@ -108,6 +108,10 @@ pub(crate) fn render(s: &Guide) -> El {
         .key("board")
         .clip_soft(0.)
         .on_wheel(|s: &mut Guide, event, tx| s.wheel(event.dy, tx));
+    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
+    if solid_board {
+        board = board.fill(Color::srgb(INK));
+    }
     if l.pocket().is_some() {
         board = board.claims_drag_axis(false).on_drag(Guide::drag_board);
     }
@@ -117,22 +121,97 @@ pub(crate) fn render(s: &Guide) -> El {
     };
     let retry = focus == Some(NowFocus::Retry);
     let columns = l.columns();
-    let last = (screen.visible_families(0).len().div_ceil(columns) + columns).saturating_sub(2);
-    for i in screen.visible_families(1) {
-        let [x, y, cw, ch] = card_bounds(l, i, screen.scroll_offset());
-        let rect = l.rect(x - left, y - top, cw, ch).key(format!("card-{i}"));
-        let card = card(
-            s,
-            l,
-            i,
-            rect,
-            focus.filter(|target| target.family() == Some(i)),
+    let pitch = l.m.board.now.pitch;
+    let row_height = l.m.board.now.row_height;
+    let row_count = screen.families().len().div_ceil(columns);
+    let scroll = screen.scroll_offset();
+    let tv = s.form == sparrow_guide_session::FormFactor::Television;
+    let content_h =
+        (l.m.board.now.row_top + row_count as f32 * pitch + NOW_MORE_HEIGHT + 64.).max(h + scroll);
+    let mut content = if tv {
+        el().w(l.px(w)).h(l.px(content_h)).key("board-content")
+    } else {
+        l.rect(0., -scroll, w, content_h).key("board-content")
+    };
+    let overscan = usize::from(!tv);
+    let visible = screen.visible_families(overscan);
+    if s.band.slide.is_settled() && s.band.arrival.is_none() {
+        // Paint the focused card last (cards are non-overlapping) so changing focus during
+        // vertical scrolling never breaks Rune's monotonic two-pointer ScrollBlit matcher.
+        let mut selected = None;
+        for i in visible {
+            let [x, y, cw, ch] = card_bounds(l, i, 0.);
+            let card_focus = focus.filter(|target| target.family() == Some(i));
+            let el = memo_card(s, l, i, [x - left, y - top, cw, ch], card_focus);
+            if card_focus.is_some() {
+                selected = Some(el);
+            } else {
+                content = content.child(el);
+            }
+        }
+        if let Some(el) = selected {
+            content = content.child(el);
+        }
+    } else if !s.band.slide.is_settled() && s.band.arrival.is_none() {
+        let mut iter = visible.peekable();
+        while let Some(&first) = iter.peek() {
+            let row_idx = first / columns;
+            let row_y = l.m.board.now.row_top + row_idx as f32 * pitch;
+            let vis_row = ((row_y - scroll).max(0.) / pitch) as usize;
+            let mut row_el = l.rect(0., row_y, w, row_height);
+            while let Some(&i) = iter.peek() {
+                if i / columns != row_idx {
+                    break;
+                }
+                iter.next();
+                let [x, _, cw, ch] = card_bounds(l, i, 0.);
+                row_el = row_el.child(memo_card(
+                    s,
+                    l,
+                    i,
+                    [x - left, 0., cw, ch],
+                    focus.filter(|target| target.family() == Some(i)),
+                ));
+            }
+            content = content.child(s.band.slide.row_item(
+                &format!("slide-row-{row_idx}"),
+                vis_row,
+                row_el,
+            ));
+        }
+    } else {
+        let last = (screen.visible_families(0).len().div_ceil(columns) + columns).saturating_sub(2);
+        for i in visible {
+            let [x, y, cw, ch] = card_bounds(l, i, 0.);
+            let card_el = memo_card(
+                s,
+                l,
+                i,
+                [x - left, y - top, cw, ch],
+                focus.filter(|target| target.family() == Some(i)),
+            );
+            let vis_row = ((y - top - scroll).max(0.) / pitch) as usize;
+            let focused = focus.is_some_and(|target| target.family() == Some(i));
+            content = content.child(arrival::card(
+                s,
+                card_el,
+                vis_row + i % columns,
+                last,
+                focused,
+            ));
+        }
+    }
+    if tv {
+        board = board.child(
+            l.rect(0., 0., w, h)
+                .key("board-scroll")
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(content),
         );
-        let row = (y - top).max(0.) / l.m.board.now.pitch;
-        let row = row as usize;
-        let slot = s.band.slide.item(l, &format!("slide-{i}"), row, card);
-        let focused = focus.is_some_and(|target| target.family() == Some(i));
-        board = board.child(arrival::card(s, slot, row + i % columns, last, focused));
+    } else {
+        board = board.child(content);
     }
     finish(board, s, w, h, retry)
 }
@@ -144,7 +223,7 @@ pub(super) fn finish(mut board: El, s: &Guide, w: f32, h: f32, retry: bool) -> E
         let top = l.m.board.board(screen.mode()).row_top;
         board = board.child(panel(l, w, top, notice, retry));
     }
-    if !l.translucent {
+    if !l.translucent && s.form != sparrow_guide_session::FormFactor::Television {
         board = board.child(
             l.rect(0., h - 12., w, 12.)
                 .gradient(Color::srgb(INK).alpha(0.), Color::srgb(INK)),
@@ -191,26 +270,79 @@ pub(super) fn finish(mut board: El, s: &Guide, w: f32, h: f32, retry: bool) -> E
     board
 }
 
+fn memo_card(s: &Guide, l: Layout, index: usize, bounds: [f32; 4], focus: Option<NowFocus>) -> El {
+    let screen = &s.screen;
+    let family = &screen.families()[index];
+    let (preferred, source) = family.preferred_with_schedule(screen.variant_preferences());
+    let tv = s.form == sparrow_guide_session::FormFactor::Television;
+    let hovered = !tv && s.hover.and_then(NowFocus::family) == Some(index) && focus.is_none();
+    let tint = s
+        .marker
+        .as_ref()
+        .filter(|m| m.matches(family))
+        .map(|m| (m.base, m.elapsed, m.edge));
+    let icon_id = family_icon(family)
+        .and_then(|i| s.icons.get(i))
+        .map(|i| i.id);
+    let starting = s
+        .rollover
+        .as_ref()
+        .is_some_and(|(r, _)| r.includes(source.channel().id()));
+    let version = (
+        (
+            screen.generation(),
+            screen.selected_lane(),
+            family.number(),
+            preferred.channel().id(),
+            index,
+            bounds[0].to_bits(),
+            bounds[1].to_bits(),
+        ),
+        (
+            focus,
+            hovered,
+            tint,
+            icon_id,
+            screen.viewing_instant().map(|t| t.timestamp()),
+            s.now.timestamp().div_euclid(60),
+            s.now.offset().local_minus_utc(),
+        ),
+        (
+            s.minute_turn.is_some(),
+            starting,
+            tv,
+            s.backdrop() != GuideBackdrop::AuroraDrift,
+            l.memo_key(),
+        ),
+    );
+    rune::memo(format!("card-{index}"), version, || {
+        let rect = l.rect(bounds[0], bounds[1], bounds[2], bounds[3]);
+        card(s, l, index, rect, focus)
+    })
+}
+
 fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -> El {
     let screen = &s.screen;
     let family = &screen.families()[index];
     let focused = matches!(focus, Some(NowFocus::Channel(_)));
-    let hovered = s.hover.and_then(NowFocus::family) == Some(index) && focus.is_none();
+    let tv = s.form == sparrow_guide_session::FormFactor::Television;
+    let hovered = !tv && s.hover.and_then(NowFocus::family) == Some(index) && focus.is_none();
     let mut card = rect
         .radius(l.px(8.))
-        .clip_rounded(l.px(8.))
         .role("button")
         .label(family.title().to_owned())
         .pressable()
-        .on_hover_change(move |s: &mut Guide, inside, _| {
+        .on_press(move |s: &mut Guide, tx: &mut Tx| s.click(NowFocus::Channel(index), tx));
+    if !tv {
+        card = card.on_hover_change(move |s: &mut Guide, inside, _| {
             if inside {
                 s.layout.focus_visible = false;
                 s.hover = Some(NowFocus::Channel(index));
             } else if s.hover == Some(NowFocus::Channel(index)) {
                 s.hover = None;
             }
-        })
-        .on_press(move |s: &mut Guide, tx: &mut Tx| s.click(NowFocus::Channel(index), tx));
+        });
+    }
     card = if l.compact_pocket() {
         pocket::channel(s, l, index, focused, hovered, card)
     } else {
@@ -256,19 +388,29 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     let title_y = top + caption + LINE_GAP;
     let count = family.quality_variants().count();
     let ink = Color::srgba(if focused { ON_ACCENT_DIM } else { DIM });
-    card = card.fill(l.surface(base));
+    let r = l.px(8.);
+    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
+    card = card.fill(l.board_surface(base, solid_board));
+    let mut needs_clip = false;
     if let Some(p) = live.filter(|_| viewing.is_none()) {
-        let width = l.column_width() * elapsed_fraction(p, instant) as f32;
+        let col_w = l.column_width();
+        let width = col_w * elapsed_fraction(p, instant) as f32;
+        if width < 8. {
+            needs_clip = true;
+        }
+        let right_r = if width >= col_w - 8. { r } else { 0. };
         card = card.child(
             minute::meter(
                 s,
                 l.rect(0., 0., width, height)
-                    .key(format!("progress-{index}")),
+                    .key(format!("progress-{index}"))
+                    .corners([r, right_r, right_r, r]),
             )
-            .fill(l.surface(meter)),
+            .fill(l.board_surface(meter, solid_board)),
         );
     }
     if focused && let Some(t) = tint {
+        needs_clip = true;
         card = card.child(l.rect(0., 0., 5., height).fill(Color::srgb(t.edge)));
     }
     let starting = s
@@ -276,7 +418,11 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
         .as_ref()
         .is_some_and(|(r, _)| r.includes(source.channel().id()));
     if starting {
+        needs_clip = true;
         card = card.child(minute::sweep(l, focused, index));
+    }
+    if needs_clip {
+        card = card.clip_rounded(r);
     }
     if caption > 0. {
         let mut line = l
@@ -317,19 +463,17 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     card = card
         .child(plate(l, Plate::Now, family.number(), focused, icon).absolute(l.px(14.), l.px(23.)))
         .child(
-            l.rect(CONTENT_X, title_y, content_width(l), TITLE_HEIGHT)
-                .center_y()
-                .child(
-                    l.text(
-                        title,
-                        SAIRA_TITLE,
-                        31.,
-                        TITLE_HEIGHT,
-                        if live.is_some() { 650. } else { 600. },
-                    )
-                    .color(color)
-                    .truncate(),
-                ),
+            l.text(
+                title,
+                SAIRA_TITLE,
+                31.,
+                TITLE_HEIGHT,
+                if live.is_some() { 650. } else { 600. },
+            )
+            .absolute(l.px(CONTENT_X), l.px(title_y))
+            .size(l.px(content_width(l)), l.px(TITLE_HEIGHT))
+            .color(color)
+            .truncate(),
         );
     if last > 0. {
         let mut line = l
@@ -378,10 +522,39 @@ fn quality_tags(
 ) -> El {
     let screen = &s.screen;
     let family = &screen.families()[index];
-    let preferred = family.preferred_variant(screen.variant_preferences());
+    let (preferred, source) = family.preferred_with_schedule(screen.variant_preferences());
     let count = family.quality_variants().count();
     let height = l.m.board.now.row_height;
     let focused = matches!(focus, Some(NowFocus::Channel(_))) && !l.compact_pocket();
+    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift && !l.compact_pocket();
+    let (base_bg, meter_bg, progress_w) = if solid_board {
+        let tint = s.marker.as_ref().filter(|m| m.matches(family));
+        let (base, meter) = if focused {
+            (ACCENT, ACCENT_ELAPSED)
+        } else if let Some(t) = tint {
+            (t.base, t.elapsed)
+        } else if hovered {
+            (CARD_HOVER, CELL_ELAPSED)
+        } else {
+            (CELL, CELL_ELAPSED)
+        };
+        let viewing = screen.viewing_instant();
+        let instant = viewing.unwrap_or(s.now.to_utc());
+        let pw = if viewing.is_none() {
+            programme_at(source.programmes(), instant).map_or(0., |p| {
+                l.column_width() * elapsed_fraction(p, instant) as f32
+            })
+        } else {
+            0.
+        };
+        (
+            Some(l.board_surface(base, true)),
+            Some(l.board_surface(meter, true)),
+            pw,
+        )
+    } else {
+        (None, None, 0.)
+    };
     for (chip, row) in family.quality_variants().enumerate() {
         let Some(quality) = row.channel().variant().map(|v| v.quality()) else {
             continue;
@@ -392,28 +565,34 @@ fn quality_tags(
                 chip,
             });
         let [x, y, _, _] = card_chip_bounds([0., 0., l.column_width(), height], count, chip);
-        let mut tag = quality_chip(
+        let chip_bg = if x + QUALITY_CHIP_WIDTH * 0.5 < progress_w {
+            meter_bg
+        } else {
+            base_bg
+        };
+        let mut tag = quality_chip_on(
             l,
             quality,
             row.channel().id() == preferred.channel().id(),
             focused,
             chip_focus,
             count == 1,
+            chip_bg,
         )
         .absolute(l.px(x), l.px(y));
         if count > 1 {
-            tag = tag
-                .control_hover()
-                .pressable()
-                .on_press(move |s: &mut Guide, tx: &mut Tx| {
-                    s.click(
-                        NowFocus::Variant {
-                            family: index,
-                            chip,
-                        },
-                        tx,
-                    );
-                });
+            if s.form != sparrow_guide_session::FormFactor::Television {
+                tag = tag.control_hover();
+            }
+            tag = tag.pressable().on_press(move |s: &mut Guide, tx: &mut Tx| {
+                s.click(
+                    NowFocus::Variant {
+                        family: index,
+                        chip,
+                    },
+                    tx,
+                );
+            });
         }
         card = card.child(tag);
     }
@@ -434,7 +613,21 @@ pub(super) fn quality_chip(
     chip_focus: bool,
     lone: bool,
 ) -> El {
-    let (ink, fill, rim) = match (chip_focus, card_focus, selected) {
+    quality_chip_on(
+        layout, quality, selected, card_focus, chip_focus, lone, None,
+    )
+}
+
+pub(super) fn quality_chip_on(
+    layout: Layout,
+    quality: ChannelQuality,
+    selected: bool,
+    card_focus: bool,
+    chip_focus: bool,
+    lone: bool,
+    opaque_bg: Option<Color>,
+) -> El {
+    let (ink, mut fill, mut rim) = match (chip_focus, card_focus, selected) {
         (true, _, _) => (Color::srgb(ON_ACCENT), Color::srgb(ACCENT), Color::srgba(0)),
         (false, true, true) => (
             Color::srgb(ON_ACCENT),
@@ -472,7 +665,17 @@ pub(super) fn quality_chip(
         .pt(layout.px(2.))
         .radius(layout.px(5.));
     if !lone {
-        tag = tag.border(layout.px(1.5), rim).fill(fill);
+        if let Some(bg) = opaque_bg {
+            fill = layout::blend_over(fill, bg);
+            if rim.a > 0. {
+                rim = layout::blend_over(rim, bg);
+                tag = tag.border(layout.px(1.5), rim).fill(fill);
+            } else {
+                tag = tag.fill(fill);
+            }
+        } else {
+            tag = tag.border(layout.px(1.5), rim).fill(fill);
+        }
     }
     tag.child(layout.text(label, SAIRA, 16., 16., 700.).color(ink))
 }

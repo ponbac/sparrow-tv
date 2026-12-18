@@ -1,4 +1,4 @@
-use super::{lane, layout::Layout};
+use super::lane;
 use rune::{Beat, Easing, El, Sequence, Tx};
 use sparrow_tv_guide::guide_screen::{GuideMode, GuideScreen, LaneFocus};
 
@@ -67,6 +67,10 @@ impl Slide {
         self.direction != 0
     }
 
+    pub(super) fn is_settled(&self) -> bool {
+        self.state == State::Settled
+    }
+
     pub(crate) fn poll(&mut self, rows: bool, clock: f64, tx: &mut Tx) {
         if self.state == State::Waiting && rows {
             self.state = State::Until(clock + TRAVEL + LAST_ROW as f64 * STAGGER);
@@ -80,8 +84,12 @@ impl Slide {
         }
     }
 
-    /// `row` counts from the top of the board.
-    pub(super) fn item(&self, l: Layout, key: &str, row: usize, item: El) -> El {
+    /// Applies the horizontal group-slide entrance to a tight row container `[0, y, w, h]`.
+    /// When settled, returns `item` directly with no wrapper or offscreen layer.
+    pub(super) fn row_item(&self, key: &str, row: usize, item: El) -> El {
+        if self.state == State::Settled {
+            return item;
+        }
         const OUT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
         const LEFT: &[Beat] = &[
             Beat::new(0.).translate(-42., 0.).opacity(0.25),
@@ -91,14 +99,7 @@ impl Slide {
             Beat::new(0.).translate(42., 0.).opacity(0.25),
             Beat::new(TRAVEL).easing(OUT),
         ];
-        let slot = l
-            .rect(0., 0., l.width, l.height)
-            .key(format!("{key}-{:?}", self.last))
-            .child(item);
-        if self.state == State::Settled {
-            return slot;
-        }
-        slot.sequence(
+        item.key(format!("{key}-{:?}", self.last)).sequence(
             Sequence::new(if self.direction > 0 { RIGHT } else { LEFT })
                 .delay(row.min(LAST_ROW) as f64 * STAGGER),
         )
