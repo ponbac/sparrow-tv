@@ -60,6 +60,8 @@ pub struct Guide {
     wheel_pan: f32,
     /// Where the Channel Group lane is held while a drag scrolls it.
     pub(crate) lane_grab: Option<guide_view::lane::Grab>,
+    /// Last board scroll position synced to Rune's native TV scrollport (`(is_timeline, px_bits)`).
+    board_scroll_synced: Option<(bool, u32)>,
 
     pub(crate) hover: Option<NowFocus>,
     pub(crate) icons: ChannelIcons,
@@ -195,6 +197,7 @@ impl Guide {
             hour_focus: None,
             wheel_pan: 0.,
             lane_grab: None,
+            board_scroll_synced: None,
 
             hover: None,
             icons: ChannelIcons::new(form),
@@ -341,6 +344,35 @@ impl Guide {
         }
         self.viewports(tx.scale());
         self.sync(tx.clock());
+        self.sync_board_scroll(tx);
+    }
+
+    pub(crate) fn sync_board_scroll(&mut self, tx: &mut Tx) {
+        if self.form != FormFactor::Television {
+            return;
+        }
+        if self.setup.is_some() || !self.band.presented {
+            self.board_scroll_synced = None;
+            return;
+        }
+        let is_timeline = self.screen.timeline().is_some();
+        let px = self
+            .layout
+            .region(self.layout.m.guide)
+            .px(self.screen.scroll_offset());
+        let next = (is_timeline, px.to_bits());
+        if self.board_scroll_synced != Some(next) {
+            self.board_scroll_synced = Some(next);
+            tx.scroll_to_instant(
+                if is_timeline {
+                    "timeline-scroll"
+                } else {
+                    "board-scroll"
+                },
+                0.,
+                px,
+            );
+        }
     }
 
     fn publish_diagnostics(&self, text_focused: bool) {
@@ -473,6 +505,7 @@ impl Guide {
         if changed && !scrolls {
             tx.animated();
         }
+        self.sync_board_scroll(tx);
         changed
     }
 

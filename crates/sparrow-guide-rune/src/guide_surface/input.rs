@@ -96,8 +96,12 @@ impl Guide {
         self.rollover = None;
         self.icons.navigate();
         let previous = (self.screen.mode(), self.screen.selected_lane());
+        self.note_board_nav(matches!(key, ScreenKey::Arrow(_)), tx);
         let now = chrono::DateTime::<chrono::Local>::from(tx.wall_time());
         let action = self.screen.press(key, now.to_utc(), *now.offset());
+        if (self.screen.mode(), self.screen.selected_lane()) != previous {
+            self.clear_preview_hold();
+        }
         self.band.slide.change(previous, &self.screen, tx);
         if key == ScreenKey::Activate && action == ScreenAction::Unavailable {
             match self.screen.focus() {
@@ -127,6 +131,7 @@ impl Guide {
             tx.scroll_into_view(format!("{prefix}-{i}"));
         }
         self.sync(tx.clock());
+        self.sync_board_scroll(tx);
     }
 
     pub(crate) fn wheel(&mut self, dy: f32, tx: &mut Tx) -> bool {
@@ -164,6 +169,7 @@ impl Guide {
         self.rollover = None;
         self.icons.navigate();
         self.sync(tx.clock());
+        self.sync_board_scroll(tx);
         true
     }
 }

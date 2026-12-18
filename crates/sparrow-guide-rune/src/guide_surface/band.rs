@@ -23,12 +23,86 @@ pub(crate) struct Band {
     programme: Option<PreviewProgramme>,
     dwell: Deadline<()>,
     read: Option<AbortOnDrop>,
-    revision: u64,
+    pub(crate) revision: u64,
     tint_target: Option<u32>,
     tint_dwell: Deadline<()>,
+    /// Frozen `(family_number, preview_cell)` held during rapid TV directional scrolling so
+    /// 66px preview re-shaping and upper-band redraws don't stall 60 FPS scrolling.
+    preview_hold: Option<(u32, Option<usize>)>,
+    preview_settle: Deadline<()>,
+    nav_last: Option<f64>,
+    nav_streak: u8,
 }
 
 impl Guide {
+    /// Family currently displayed in the top preview band (may briefly lag behind focus during
+    /// rapid TV scrolling, snapping immediately once scrolling pauses).
+    pub(crate) fn displayed_preview_family(&self) -> Option<&sparrow_tv_guide::GuideFamily> {
+        if let Some((number, _)) = self.band.preview_hold
+            && let Some(family) = self.screen.families().iter().find(|f| f.number() == number)
+        {
+            return Some(family);
+        }
+        self.screen.preview_family()
+    }
+
+    /// Programme currently displayed in the top preview band.
+    pub(crate) fn displayed_programme(&self) -> Option<(&GuideWindowChannel, &GuideProgramme)> {
+        if let Some((number, cell)) = self.band.preview_hold
+            && let Some(family) = self.screen.families().iter().find(|f| f.number() == number)
+        {
+            return select_programme(
+                family,
+                self.screen.variant_preferences(),
+                cell,
+                self.now.to_utc(),
+            );
+        }
+        self.programme()
+    }
+
+    pub(super) fn note_board_nav(&mut self, arrow: bool, tx: &mut Tx) {
+        if self.form != FormFactor::Television || !arrow {
+            self.clear_preview_hold();
+            return;
+        }
+        let on_board = matches!(
+            self.screen.focus(),
+            ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_)
+        );
+        if !on_board {
+            self.clear_preview_hold();
+            return;
+        }
+        let clock = tx.clock();
+        let rapid = tx.key_repeat() || self.band.nav_last.is_some_and(|last| clock - last < 0.18);
+        self.band.nav_last = Some(clock);
+        if rapid {
+            self.band.nav_streak = self.band.nav_streak.saturating_add(1);
+        } else {
+            self.band.nav_streak = 0;
+        }
+        if self.band.nav_streak >= 2 || tx.key_repeat() {
+            if self.band.preview_hold.is_none()
+                && let Some(family) = self.screen.preview_family()
+            {
+                self.band.preview_hold = Some((family.number(), self.screen.preview_cell()));
+            }
+            let settle = clock + 0.12;
+            self.band.preview_settle = Some(((), settle));
+            tx.wake_at(settle);
+        } else {
+            self.band.preview_hold = None;
+            self.band.preview_settle = None;
+        }
+    }
+
+    pub(super) fn clear_preview_hold(&mut self) {
+        self.band.preview_hold = None;
+        self.band.preview_settle = None;
+        self.band.nav_streak = 0;
+    }
+
     pub(crate) fn programme(&self) -> Option<(&GuideWindowChannel, &GuideProgramme)> {
         select_programme(
             self.screen.preview_family()?,
@@ -47,8 +121,16 @@ impl Guide {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;
         self.sync_update_toolbar();
         self.band.presented |= self.screen.notice() != Some(ScreenNotice::Loading);
+        if self.band.preview_hold.is_some()
+            && !matches!(
+                self.screen.focus(),
+                ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_)
+            )
+        {
+            self.clear_preview_hold();
+        }
         let programme = self.screen.generation().and_then(|generation| {
-            let (row, p) = self.programme()?;
+            let (row, p) = self.displayed_programme()?;
             PreviewProgramme::for_row(generation, row, p)
         });
         if programme != self.band.programme {
@@ -62,10 +144,18 @@ impl Guide {
     }
 
     pub(super) fn poll_band(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if due(&mut self.band.preview_settle, clock, tx).is_some() {
+            if self.band.preview_hold.take().is_some() {
+                changed = true;
+            }
+            self.band.nav_streak = 0;
+            self.sync_band(clock);
+        }
         if due(&mut self.band.dwell, clock, tx).is_some() {
             self.read_description();
         }
-        let mut changed = due(&mut self.band.error, clock, tx).is_some();
+        changed |= due(&mut self.band.error, clock, tx).is_some();
         if self.backdrop() == GuideBackdrop::ChannelTint {
             let family = match &self.marker {
                 Some(marker) => self.screen.families().iter().find(|f| marker.matches(f)),
@@ -155,6 +245,7 @@ impl Guide {
         self.band.slide.change(previous, &self.screen, tx);
         self.group_action(action, tx);
         self.sync(tx.clock());
+        self.sync_board_scroll(tx);
     }
 
     pub(super) fn group_action(&mut self, action: ScreenAction, tx: &mut Tx) {

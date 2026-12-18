@@ -1,7 +1,7 @@
 use rune::{Color, El, Family, Pixels, TextStyle, el, text};
 use sparrow_tv_guide::guide_screen::ScreenFocus;
 
-use super::TEXT;
+use super::{INK, TEXT};
 use sparrow_guide_session::Insets;
 pub use sparrow_guide_session::layout::*;
 
@@ -65,6 +65,19 @@ impl Layout {
         fill
     }
 
+    /// Surface fill for cards and cells over an opaque `INK` board background.
+    /// Pre-composites the 85% translucent sRGB fill over `INK` into an identical opaque
+    /// color (`alpha = 1.0`) so GPU scroll-blit can shift cards without full redraws.
+    pub fn board_surface(self, color: u32, solid_board: bool) -> Color {
+        if !solid_board {
+            return self.surface(color);
+        }
+        if !self.translucent {
+            return Color::srgb(color);
+        }
+        blend_over(Color::srgb(color).alpha(0.85), Color::srgb(INK))
+    }
+
     pub fn px(self, length: f32) -> f32 {
         length * self.unit
     }
@@ -109,4 +122,44 @@ impl Layout {
             ScreenFocus::None
         }
     }
+
+    /// Exact hashable geometry/theme key for `rune::memo` versioning.
+    pub(crate) fn memo_key(self) -> LayoutMemoKey {
+        LayoutMemoKey {
+            origin: [self.origin[0].to_bits(), self.origin[1].to_bits()],
+            width: self.width.to_bits(),
+            height: self.height.to_bits(),
+            unit: self.unit.to_bits(),
+            dock: self.m.dock.map(f32::to_bits),
+            translucent: self.translucent,
+            focus_visible: self.focus_visible,
+            compact_pocket: self.compact_pocket(),
+            time_chips: self.time_chips(),
+            columns: self.columns() as u8,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct LayoutMemoKey {
+    origin: [u32; 2],
+    width: u32,
+    height: u32,
+    unit: u32,
+    dock: [u32; 4],
+    translucent: bool,
+    focus_visible: bool,
+    compact_pocket: bool,
+    time_chips: bool,
+    columns: u8,
+}
+
+/// Composites a foreground color over an opaque sRGB background into an opaque sRGB color
+/// (`alpha = 1.0`), matching Rune's default sRGB blending while keeping scrolling rects opaque.
+pub(crate) fn blend_over(fg: Color, bg: Color) -> Color {
+    let [fr, fg_g, fb, a] = fg.premul_srgb(1.);
+    let [br, bg_g, bb, _] = bg.premul_srgb(1.);
+    let inv = 1. - a;
+    let ch = |top: f32, bot: f32| ((top + bot * inv).clamp(0., 1.) * 255.).round() as u8;
+    Color::srgb_u8(ch(fr, br), ch(fg_g, bg_g), ch(fb, bb))
 }

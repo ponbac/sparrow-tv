@@ -34,32 +34,110 @@ pub(crate) fn fits_update(s: &Guide) -> bool {
 pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
     let docked = s.playback.shown().is_some();
     let (x, w) = panel_bounds(l, docked);
-    let mut band = l
-        .rect(0., 0., l.width, l.band_bottom())
-        .child(toolbar(s, l, x, w, still));
-    let family = s.screen.preview_family();
+    let toolbar_focus = match l.shown_focus(s.screen.focus()) {
+        ScreenFocus::Toolbar(t) => Some(t),
+        _ => None,
+    };
+    let toolbar_version = (
+        (
+            docked,
+            toolbar_focus,
+            s.band.refresh,
+            s.band.arrival.is_some(),
+            s.minute_turn.is_some(),
+            s.now.timestamp().div_euclid(60),
+            s.now.offset().local_minus_utc(),
+        ),
+        (
+            fits_update(s),
+            s.update.toolbar_pill_label(),
+            s.update.shows_indicator(),
+            still,
+            l.memo_key(),
+        ),
+    );
+    let toolbar_el = rune::memo("toolbar-memo", toolbar_version, || {
+        l.rect(0., 0., l.width, BAND_TOP + TOOLBAR_HEIGHT)
+            .child(toolbar(s, l, x, w, still))
+    });
+
+    let family = s.displayed_preview_family();
+    let icon_id = family
+        .and_then(family_icon)
+        .and_then(|i| s.icons.get(i))
+        .map(|i| i.id);
+    let current = s.displayed_programme();
+    let current_key = current.map(|(src, p)| {
+        (
+            src.channel().id(),
+            p.starts_at().timestamp(),
+            p.ends_at().timestamp(),
+        )
+    });
+    let preview_version = (
+        (
+            docked,
+            s.screen.generation(),
+            family.map(|f| f.number()),
+            icon_id,
+            current_key,
+            std::sync::Arc::as_ptr(s.screen.variant_preferences()) as usize,
+        ),
+        (
+            s.band.revision,
+            s.band.description.as_deref(),
+            s.band.arrival.is_some(),
+            s.minute_turn.is_some(),
+            s.now.timestamp().div_euclid(60),
+            s.now.offset().local_minus_utc(),
+            l.memo_key(),
+        ),
+    );
+    let preview_el = rune::memo("preview-memo", preview_version, || {
+        render_preview(s, l, docked, x, w)
+    });
+
+    l.rect(0., 0., l.width, l.band_bottom())
+        .child(toolbar_el)
+        .child(preview_el)
+}
+
+fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
+    let mut band = l.rect(0., 0., l.width, l.band_bottom());
+    let family = s.displayed_preview_family();
     let icon = family.and_then(family_icon).and_then(|i| s.icons.get(i));
     if !docked {
         let width = poster_width(l);
         let height = l.m.dock[3] + 44.;
+        let bg = rune::memo(
+            "poster-bg-memo",
+            (l.memo_key(), width.to_bits(), height.to_bits()),
+            || {
+                l.rect(0., 0., width, height)
+                    .radius(l.px(8.))
+                    .linear_gradient(
+                        160_f32.to_radians(),
+                        [(0., l.surface(CELL_ELAPSED)), (1., l.surface(CELL))],
+                    )
+                    .border(l.px(1.), Color::srgba(FAINT))
+                    .child(
+                        l.rect(0., 0., width, height)
+                            .radius(l.px(8.))
+                            .radial_gradient(
+                                [1., 0.],
+                                [l.px(width * 0.72), l.px(height * 0.54)],
+                                [
+                                    (0., Color::srgb(ACCENT).alpha(0.14)),
+                                    (1., Color::srgb(ACCENT).alpha(0.)),
+                                ],
+                            ),
+                    )
+            },
+        );
         let mut poster = l
             .rect(GUTTER, BAND_TOP, width, height)
             .key("poster")
-            .radius(l.px(8.))
-            .clip_rounded(l.px(8.))
-            .linear_gradient(
-                160_f32.to_radians(),
-                [(0., l.surface(CELL_ELAPSED)), (1., l.surface(CELL))],
-            )
-            .border(l.px(1.), Color::srgba(FAINT))
-            .child(l.rect(0., 0., width, height).radial_gradient(
-                [1., 0.],
-                [l.px(width * 0.72), l.px(height * 0.54)],
-                [
-                    (0., Color::srgb(ACCENT).alpha(0.14)),
-                    (1., Color::srgb(ACCENT).alpha(0.)),
-                ],
-            ));
+            .child(bg);
         let mut art = l;
         art.geometry.unit *= ((width - 48.) / 276.).min(1.);
         if let Some(f) = family {
@@ -133,14 +211,13 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
                 .color(dim),
         );
     }
-    let current = s.programme();
+    let current = s.displayed_programme();
     let title = current.map_or_else(|| f.title().to_owned(), |(_, p)| programme_title(p));
     preview = preview.child(meta).child(
-        l.rect(inset, 34., w - inset, 68.64).child(
-            l.text(title, SAIRA_PREVIEW, 66., 68.64, 700.)
-                .shrink()
-                .truncate(),
-        ),
+        l.text(title, SAIRA_PREVIEW, 66., 68.64, 700.)
+            .absolute(l.px(inset), l.px(34.))
+            .size(l.px((w - inset).max(0.)), l.px(68.64))
+            .truncate(),
     );
     let height = l.band_bottom() - 113.;
     let tight = height < 327.;
@@ -149,27 +226,34 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
     let detail = |text: String| l.text(text, SAIRA, 20., 24., 400.).color(dim);
     if let Some((source, p)) = current {
         let now = s.now.to_utc();
-        let start = clock_time(p.starts_at());
-        let end = clock_time(p.ends_at());
+        let offset = *s.now.offset();
+        let start = clock_time_at(p.starts_at(), offset);
+        let end = clock_time_at(p.ends_at(), offset);
         meter = match preview_timing(p, now) {
-            PreviewTiming::Live { minutes_left, .. } => meter
-                .child(detail(start))
-                .child(
-                    el().size(l.px(264.), l.px(6.))
-                        .radius(l.px(3.))
-                        .fill(Color::srgba(FAINT))
-                        .clip_rounded(l.px(3.))
-                        .child(
-                            minute::meter(
-                                s,
-                                l.rect(0., 0., 264. * elapsed_fraction(p, now) as f32, 6.)
-                                    .key("preview-progress"),
-                            )
-                            .fill(Color::srgb(PROGRESS)),
-                        ),
-                )
-                .child(detail(end))
-                .child(l.text(format!("{minutes_left} min left"), SAIRA, 20., 24., 600.)),
+            PreviewTiming::Live { minutes_left, .. } => {
+                let frac = elapsed_fraction(p, now) as f32;
+                let pw = 264. * frac;
+                let r = l.px(3.);
+                let right_r = if pw >= 261. { r } else { 0. };
+                meter
+                    .child(detail(start))
+                    .child(
+                        el().size(l.px(264.), l.px(6.))
+                            .radius(r)
+                            .fill(Color::srgba(FAINT))
+                            .child(
+                                minute::meter(
+                                    s,
+                                    l.rect(0., 0., pw, 6.)
+                                        .key("preview-progress")
+                                        .corners([r, right_r, right_r, r]),
+                                )
+                                .fill(Color::srgb(PROGRESS)),
+                            ),
+                    )
+                    .child(detail(end))
+                    .child(l.text(format!("{minutes_left} min left"), SAIRA, 20., 24., 600.))
+            }
             PreviewTiming::Upcoming {
                 in_minutes,
                 duration_minutes,
@@ -213,9 +297,15 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
                     .gap(l.px(12.))
                     .child(l.rect(0., 0., w, 1.).fill(Color::srgba(FAINT)))
                     .child(
-                        l.text(clock_time(next.starts_at()), SAIRA, 20., 20., 600.)
-                            .w(l.px(72.))
-                            .color(Color::srgb(ACCENT)),
+                        l.text(
+                            clock_time_at(next.starts_at(), offset),
+                            SAIRA,
+                            20.,
+                            20.,
+                            600.,
+                        )
+                        .w(l.px(72.))
+                        .color(Color::srgb(ACCENT)),
                     )
                     .child(
                         l.text(programme_title(next), SAIRA, 20., 20., 600.)

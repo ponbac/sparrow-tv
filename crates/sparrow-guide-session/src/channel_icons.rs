@@ -73,7 +73,9 @@ pub fn dominant_hue(bgra: &[u8]) -> Option<f32> {
     let mut bins = [(0_f32, 0_f32); 24];
     let mut coverage = 0.;
     let mut chroma_sum = 0.;
-    for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
+    let pixels = bgra.as_chunks::<4>().0;
+    let step = (pixels.len() / 256).max(1);
+    for &[b, g, r, a] in pixels.iter().step_by(step) {
         let alpha = f32::from(a) / 255.;
         coverage += alpha;
         let chroma = f32::from(r.max(g).max(b) - r.min(g).min(b)) / 255.;

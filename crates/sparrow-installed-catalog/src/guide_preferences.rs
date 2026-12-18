@@ -31,7 +31,7 @@ const MAX_RECORD_ITEMS: usize = 10_000;
 const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Device-wide appearance of the Shield Guide.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GuideBackdrop {
     Flat,

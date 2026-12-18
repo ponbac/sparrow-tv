@@ -32,14 +32,14 @@ const BOARD_ENTRY_TOLERANCE: f32 = 8.;
 pub const GROUP_PREFETCH_DELAY: Duration = Duration::from_millis(150);
 const CACHED_GROUPS: usize = 8;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ToolbarFocus {
     Search,
     Update,
     Sources,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LaneFocus {
     Phase,
     All,
@@ -47,13 +47,13 @@ pub enum LaneFocus {
     ChooseGroups,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum GuideMode {
     Now,
     Timeline,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ScreenFocus {
     None,
     Toolbar(ToolbarFocus),

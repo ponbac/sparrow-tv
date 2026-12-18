@@ -204,6 +204,7 @@ pub(super) fn channel(
     let programmes = source.programmes();
     let viewing = s.screen.viewing_instant();
     let instant = viewing.unwrap_or(s.now.to_utc());
+    let offset = *s.now.offset();
     let live = programme_at(programmes, instant);
     let tint = s.marker.as_ref().filter(|t| t.matches(family));
     if let Some(t) = tint {
@@ -214,6 +215,7 @@ pub(super) fn channel(
     let x = POCKET_ROW_INSET + 82.;
     let w = l.column_width() - x - POCKET_ROW_INSET;
     let h = l.m.board.now.row_height;
+    let r = l.px(8.);
     let dim = l.secondary(DIM);
     let mut meter = l
         .rect(x, h - 5., w, 3.)
@@ -222,8 +224,11 @@ pub(super) fn channel(
     if let Some(slot) = live.filter(|_| viewing.is_none()) {
         let fraction = elapsed_fraction(slot, instant) as f32;
         if let Some(t) = tint {
+            let pw = l.column_width() * fraction;
+            let right_r = if pw >= l.column_width() - 8. { r } else { 0. };
             card = card.child(
-                l.rect(0., 0., l.column_width() * fraction, h)
+                l.rect(0., 0., pw, h)
+                    .corners([r, right_r, right_r, r])
                     .fill(l.surface(t.elapsed)),
             );
         }
@@ -237,7 +242,11 @@ pub(super) fn channel(
         );
     }
     if let Some(t) = tint {
-        card = card.child(l.rect(0., 0., 5., h).fill(Color::srgb(t.edge)));
+        card = card.child(
+            l.rect(0., 0., 5., h)
+                .corners([r, 0., 0., r])
+                .fill(Color::srgb(t.edge)),
+        );
     }
     if focused {
         card = card.border(l.px(3.), Color::srgb(ACCENT));
@@ -245,13 +254,17 @@ pub(super) fn channel(
     let title = match live {
         Some(p) => programme_title(p),
         None if programmes.is_empty() => "No guide data. The channel still plays.".into(),
-        None => format!("Nothing listed at {}", clock_time(instant)),
+        None => format!("Nothing listed at {}", clock_time_at(instant, offset)),
     };
     let mut line = l.rect(x, 80., w, 26.).center_y().gap(l.px(7.));
     if let Some(next) = next_after(programmes, instant) {
         line = line.child(l.icon(&icons::SKIP_FORWARD, 15., dim)).child(
             l.text(
-                format!("{} {}", clock_time(next.starts_at()), programme_title(next)),
+                format!(
+                    "{} {}",
+                    clock_time_at(next.starts_at(), offset),
+                    programme_title(next)
+                ),
                 SAIRA,
                 19.,
                 26.,
@@ -268,7 +281,7 @@ pub(super) fn channel(
     if let Some(p) = live {
         line = line.child(
             l.text(
-                board::remaining(p, instant, viewing.is_some()),
+                board::remaining_at(p, instant, offset, viewing.is_some()),
                 SAIRA,
                 19.,
                 26.,

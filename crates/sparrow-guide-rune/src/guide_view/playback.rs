@@ -73,12 +73,15 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let [grown, chrome] = p.growth.shown(reduced_motion);
     let screen = [0., 0., l.width, l.height];
     let [x, y, w, h] = std::array::from_fn(|i| l.m.dock[i] + (screen[i] - l.m.dock[i]) * grown);
+    let pic_r = l.px(picture_radius(l) * (1. - grown));
     let mut picture = l
         .rect(x, y, w, h)
         .key("picture")
-        .clip_rounded(l.px(picture_radius(l) * (1. - grown)))
         .animated_changes()
         .transition(Transition::identity());
+    if pic_r > 0. {
+        picture = picture.clip_rounded(pic_r);
+    }
     let retained = s.picture.is_none()
         && p.state.first_picture.is_some()
         && p.state.pending_zap.is_none()
@@ -117,11 +120,10 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
             Stage::Tuning | Stage::Reconnecting | Stage::Stopping
         );
     // The picture is a hole in the Guide, so the field has to fade from on top of it.
-    let mut cover = l
-        .rect(x, y, w, h)
-        .key("tuning-cover")
-        .clip_rounded(l.px(picture_radius(l) * (1. - grown)))
-        .animated_changes();
+    let mut cover = l.rect(x, y, w, h).key("tuning-cover").animated_changes();
+    if pic_r > 0. {
+        cover = cover.clip_rounded(pic_r);
+    }
     if field {
         cover = cover.child(tune::field(l, p, w, h));
     }
@@ -133,16 +135,31 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     }
     root = root.child(picture).child(cover);
     if chrome > 0. {
-        let mut dock_chrome = el()
-            .key("dock-chrome")
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .opacity(chrome);
+        let mut dock_chrome = el().key("dock-chrome").absolute(0., 0.).w_full().h_full();
+        if chrome < 1. {
+            dock_chrome = dock_chrome.opacity(chrome);
+        }
         dock_chrome = if l.compact_pocket() {
             pocket::render(dock_chrome, s, &station)
         } else {
-            dock_chrome.child(dock(l, p, &station, field, reduced_motion))
+            let dock_ver = (
+                p.dock_focus,
+                p.stage() as u8,
+                field,
+                reduced_motion,
+                p.landing.is_some(),
+                p.roll
+                    .map(|(d, _)| d == sparrow_core::ChannelDirection::Next),
+                station.identity,
+                station.number,
+                station.name,
+                station.programme,
+                station.remaining.as_deref(),
+                l.memo_key(),
+            );
+            dock_chrome.child(rune::memo("player-dock", dock_ver, || {
+                dock(l, p, &station, field, reduced_motion)
+            }))
         };
         root = root.child(if full {
             dock_chrome.inert()
@@ -213,7 +230,6 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motio
         bar = bar.child(l.text(left, SAIRA, 20., 24., 500.).color(dim));
     }
     l.rect(x, y - 5., w, h + 49.)
-        .key("player-dock")
         .role("button")
         .label("Fullscreen")
         .pressable()

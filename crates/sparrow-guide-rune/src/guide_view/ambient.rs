@@ -59,20 +59,37 @@ impl Ambient {
         }
     }
     pub(super) fn paint(&self, mut root: El, l: Layout, stage: Stage) -> El {
-        let [x, y, w, h] = l.m.dock;
-        let bounds = [
-            [x - 200., y - 180., 620., 400.],
-            [x + w - 160., y - 120., 600., 500.],
-            [x - 80., y + h - 80., 760., 340.],
+        let [dx, dy, dw, dh] = l.m.dock;
+        let band_bottom = l.band_bottom();
+        // Keep the ambient halo tightly around the docked picture (strictly within the dock
+        // column and upper band, <16% viewport area) so ambient shifts never overlap the
+        // preview text, never touch the channel board, and never trigger full-scene scroll scans.
+        let right_limit = (l.dock_preview_x() - 18.).max(dx + dw);
+        let rects = [
+            [
+                (dx - 80.).max(0.),
+                (dy - 60.).max(0.),
+                (dw * 0.72).min(right_limit),
+                (dh * 0.85).min(band_bottom),
+            ],
+            [
+                (dx + dw * 0.42).min(right_limit),
+                (dy - 60.).max(0.),
+                (right_limit - (dx + dw * 0.42)).max(1.),
+                (dh * 0.92).min(band_bottom),
+            ],
+            [
+                (dx - 60.).max(0.),
+                (dy + dh * 0.52).min(band_bottom),
+                (right_limit - (dx - 60.).max(0.)).max(1.),
+                (band_bottom - (dy + dh * 0.52)).max(1.),
+            ],
         ];
         let curve = Curve::tween(0.45, Easing::EASE_OUT);
-        for (i, ([x, y, w, h], live)) in bounds.into_iter().zip(&self.0).enumerate() {
-            let glow = l.rect(x - 200., y - 200., w + 400., h + 400.).clip_fade(
-                l.px(400.),
-                l.px(360.),
-                l.px(400.),
-                l.px(360.),
-            );
+        for (i, ([gx, gy, gw, gh], live)) in rects.into_iter().zip(&self.0).enumerate() {
+            let glow =
+                l.rect(gx, gy, gw, gh)
+                    .clip_fade(l.px(140.), l.px(110.), l.px(140.), l.px(110.));
             let fill = rune::el()
                 .w_full()
                 .h_full()

@@ -7,7 +7,7 @@ use crate::{
     board_focus::{DownSteps, RowMove},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TimelineFocus {
     Channel(usize),
     Programme { family: usize, cell: usize },

@@ -14,7 +14,7 @@ pub enum Direction {
 }
 
 /// A Channel, one of its Quality Variant controls, or the retained retry control.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum NowFocus {
     Channel(usize),
     Variant { family: usize, chip: usize },

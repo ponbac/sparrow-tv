@@ -1,4 +1,4 @@
-use super::{DIM, FOCUSED_PLATE, INK, Layout, PLATE, SAIRA_NUMBER, TEXT};
+use super::{DIM, FOCUSED_PLATE, INK, Layout, PLATE, SAIRA_NUMBER, TEXT, layout::blend_over};
 use crate::channel_icons::IconImage;
 use rune::{Color, El, el};
 use sparrow_core::ChannelIcon;
@@ -38,10 +38,7 @@ pub(crate) fn plate(
 ) -> El {
     let (w, h, r, size, pad) = kind.geometry();
     let bg = Color::srgb(if focused { FOCUSED_PLATE } else { PLATE });
-    let plate = el()
-        .size(l.px(w), l.px(h))
-        .clip_rounded(l.px(r))
-        .radius(l.px(r));
+    let plate = el().size(l.px(w), l.px(h)).radius(l.px(r));
     let Some(icon) = icon else {
         return plate.fill(bg).center().pb(l.px(pad)).child(
             l.text(number.to_string(), SAIRA_NUMBER, size, size, 400.)
@@ -54,7 +51,33 @@ pub(crate) fn plate(
     };
     let shape = IconShape::from_dimensions(icon.source);
     let square = shape == IconShape::Square;
-    let [x, y, iw, ih] = shape.place([w, h], icon.source);
+    let scrolling_tile = matches!(kind, Plate::Now | Plate::Timeline);
+    if scrolling_tile {
+        // Keep scrolling icon plates strictly opaque (no translucent overlay rect) so
+        // every card/row plate stays eligible for Rune's GPU ScrollBlit path.
+        if square {
+            let rim = blend_over(Color::srgba(INK << 8 | 0x24), Color::srgb(PLATE));
+            let inner = l
+                .rect(1., 1., (w - 2.).max(0.), (h - 2.).max(0.))
+                .radius(l.px((r - 1.).max(0.)))
+                .pixels_fit(&icon.pixels, rune::SurfaceFit::Fill);
+            return plate.fill(Color::WHITE).border(l.px(1.), rim).child(inner);
+        }
+        let rim = blend_over(Color::srgba(TEXT << 8 | 0x1c), bg);
+        let [x, y, iw, ih] = shape.place([w, h], icon.source);
+        return plate
+            .fill(bg)
+            .border(l.px(1.), rim)
+            .child(l.rect(x, y, iw, ih).pixels(&icon.pixels));
+    }
+    let image = if square {
+        l.rect(0., 0., w, h)
+            .radius(l.px(r))
+            .pixels_fit(&icon.pixels, rune::SurfaceFit::Fill)
+    } else {
+        let [x, y, iw, ih] = shape.place([w, h], icon.source);
+        l.rect(x, y, iw, ih).pixels(&icon.pixels)
+    };
     let mut rim = l.rect(0., 0., w, h).radius(l.px(r)).border(
         l.px(1.),
         Color::srgba(if square {
@@ -68,7 +91,7 @@ pub(crate) fn plate(
     }
     plate
         .fill(if square { Color::WHITE } else { bg })
-        .child(l.rect(x, y, iw, ih).pixels(&icon.pixels))
+        .child(image)
         .child(rim)
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

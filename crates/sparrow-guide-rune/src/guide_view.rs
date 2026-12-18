@@ -21,10 +21,11 @@ mod text_field;
 pub(crate) mod timeline;
 
 use crate::Guide;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, FixedOffset, Local, Timelike, Utc};
 pub use layout::Layout;
 use rune::{Anim, Cx, El, Spring};
 use sparrow_core::GuideProgramme;
+use sparrow_installed_catalog::GuideBackdrop;
 
 pub const INK: u32 = 0x100f1e;
 pub const SCRIM: u32 = 0x090812;
@@ -92,6 +93,22 @@ pub(super) fn clock_time(instant: DateTime<Utc>) -> String {
     instant.with_timezone(&Local).format("%H:%M").to_string()
 }
 
+/// Fast `HH:MM` formatter using the Guide's cached local offset, avoiding per-card
+/// `Local` timezone lookups and `chrono::format` overhead.
+pub(super) fn clock_time_at(instant: DateTime<Utc>, offset: FixedOffset) -> String {
+    let local = instant.with_timezone(&offset);
+    let h = local.hour();
+    let m = local.minute();
+    let bytes = [
+        b'0' + (h / 10) as u8,
+        b'0' + (h % 10) as u8,
+        b':',
+        b'0' + (m / 10) as u8,
+        b'0' + (m % 10) as u8,
+    ];
+    String::from_utf8(bytes.to_vec()).unwrap_or_default()
+}
+
 /// Rune fades and springs every change after a key or click. The Guide moves only
 /// where an element asks: a [`stage`] lets its children's transitions play.
 fn still(el: El) -> El {
@@ -134,7 +151,6 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     let [grown, _] = s.playback.growth.shown(cx.is_reduced_motion());
     let uncovered = (1. - grown * 1.45).max(0.);
     let mut root = rune::el()
-        .fill(rune::Color::srgb(INK))
         .key("guide")
         .w_full()
         .h_full()
@@ -142,14 +158,17 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
+    if s.backdrop() == GuideBackdrop::Flat || uncovered < 1. || s.setup.is_some() {
+        root = root.fill(rune::Color::srgb(INK));
+    }
     if s.band.arrival.is_none() {
         root = still(root);
     }
-    root = root.child(
-        stage("backdrop")
-            .opacity(uncovered)
-            .child(backdrop::render(s, l, calm)),
-    );
+    let mut backdrop_stage = stage("backdrop").child(backdrop::render(s, l, calm));
+    if uncovered < 1. {
+        backdrop_stage = backdrop_stage.opacity(uncovered);
+    }
+    root = root.child(backdrop_stage);
     if s.form == sparrow_guide_session::FormFactor::Handheld {
         let [top, right, bottom, left] = cx.safe_area();
         let insets = sparrow_guide_session::Insets {
@@ -190,30 +209,26 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     {
         return root.child(arrival::loading(s, l));
     }
-    let mut ambient = stage("ambient").opacity(uncovered);
+    let mut ambient = stage("ambient");
+    if uncovered < 1. {
+        ambient = ambient.opacity(uncovered);
+    }
     if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light() {
         ambient = s.playback.ambient.paint(ambient, l, s.playback.stage());
     }
-    root = root.child(ambient);
     if l.pocket()
         .is_some_and(|p| p.mode == layout::PocketMode::Watch)
     {
-        return playback::render(root, s, cx.is_reduced_motion());
+        return playback::render(root.child(ambient), s, cx.is_reduced_motion());
     }
     let g = l.region(l.m.guide);
     let mut guide = rune::el()
         .key("guide-content")
         .absolute(0., 0.)
         .w_full()
-        .h_full()
-        .opacity(uncovered);
-    if g.compact_pocket() {
-        guide = guide.child(g.place(pocket::toolbar(s, g, calm)));
-        if s.playback.shown().is_none() {
-            guide = guide.child(playback::pocket::idle(l));
-        }
-    } else {
-        guide = guide.child(g.place(band::render(s, g, calm)));
+        .h_full();
+    if uncovered < 1. {
+        guide = guide.opacity(uncovered);
     }
     let board = match s.screen.timeline() {
         Some(axis) => timeline::render(s, axis),
@@ -224,22 +239,30 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         .w_full()
         .h_full()
         .child(board);
+    // Mount the static lane and upper preview band BEFORE the scrolling board so during
+    // rapid scrolling (when `preview_hold` keeps the upper band steady) they sit in the
+    // unchanged upload/damage prefix and leave zero opaque suffix occluders after the board,
+    // unlocking Rune's `PreplanScroll::FastAccept` O(N) scroll-blit path.
+    // Keep `ambient` and docked `playback` after `board` so idle docked video keeps 100%
+    // upload-prefix reuse across lane + band + board.
+    guide = guide.child(g.place(lane::render(s, g)));
+    if g.compact_pocket() {
+        guide = guide.child(g.place(pocket::toolbar(s, g, calm)));
+        if s.playback.shown().is_none() {
+            guide = guide.child(playback::pocket::idle(l));
+        }
+    } else {
+        guide = guide.child(g.place(band::render(s, g, calm)));
+    }
     guide = guide
-        .child(
-            g.place(
-                lane::render(s, g)
-                    .key("group-lane")
-                    .instant_changes()
-                    .transition(rune::Transition::identity()),
-            ),
-        )
         .child(
             g.place(
                 board
                     .instant_changes()
                     .transition(rune::Transition::identity()),
             ),
-        );
+        )
+        .child(ambient);
     let content = rune::el().key("content").w_full().h_full().child(guide);
     let mut content = playback::render(content, s, cx.is_reduced_motion());
     if s.source.sheet.is_some() || searching {

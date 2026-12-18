@@ -33,6 +33,16 @@ pub(super) fn track(
                 ),
         );
     }
+    let tv = s.form == sparrow_guide_session::FormFactor::Television;
+    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
+    let now = s.now.to_utc();
+    let offset = *s.now.offset();
+    let fade = if l.translucent { 0. } else { RIGHT_FADE };
+    let h = height - 8.;
+    let r = l.px(8.);
+    let generation = s.screen.generation();
+    let lane = s.screen.selected_lane();
+    let family_num = s.screen.families()[family].number();
     let mut selected = None;
     for (cell, p) in programmes.iter().enumerate() {
         let target = TimelineFocus::Programme { family, cell };
@@ -44,86 +54,141 @@ pub(super) fn track(
             continue;
         };
         let x = placement.left_fraction as f32 * width;
-        let h = height - 8.;
-        let fade = if l.translucent { 0. } else { RIGHT_FADE };
-        let w = appearance.width.min(width - x + fade);
-        let now = s.now.to_utc();
+        // Keep tile width independent of horizontal pan position `x` for cells that extend
+        // past the right viewport edge (`track` already clips at `width`), so panning reuses
+        // memoized text shaping instead of re-shaping every right-edge cell on every step.
+        let w = appearance.width.min(width + fade);
         let live = p.starts_at() <= now && now < p.ends_at();
-        let base = match (focused, live) {
-            (true, _) => Color::srgb(ACCENT),
-            (false, true) => l.surface(CELL_ELAPSED),
-            (false, false) => l.surface(CELL),
+        let elapsed = if live {
+            axis.elapsed_fraction(p, now)
+                .map(|fraction| (fraction as f32 * appearance.width).min(w))
+        } else {
+            None
         };
-        let mut tile = button(
-            l.rect(x, 4., w, h)
-                .key(format!("programme-{family}-{cell}"))
-                .label(programme_title(p))
-                .radius(l.px(8.))
-                .clip_rounded(l.px(8.)),
-            ScreenFocus::TimelineBoard(target),
+        let mut tile_rect = l
+            .rect(x, 4., w, h)
+            .key(format!("programme-{family}-{cell}"))
+            .label(programme_title(p))
+            .radius(r);
+        if !tv {
+            tile_rect = tile_rect
+                .border(l.px(1.), Color::TRANSPARENT)
+                .hover_border(Color::srgba(HOVER_EDGE));
+        }
+        let tile_outer = button(tile_rect, ScreenFocus::TimelineBoard(target), tv);
+        let content_kind: u8 = match appearance.content {
+            ProgrammeCellContent::Chevron => 0,
+            ProgrammeCellContent::Text => 1,
+        };
+        let w_tenths = (w * 10.).round() as i32;
+        let elapsed_tenths = elapsed.map(|e| (e * 10.).round() as i32);
+        let version = (
+            (
+                generation,
+                lane,
+                family_num,
+                p.starts_at().timestamp(),
+                p.ends_at().timestamp(),
+                focused,
+                live,
+            ),
+            (
+                placement.cut_at_start,
+                content_kind,
+                w_tenths,
+                elapsed_tenths,
+                s.minute_turn.is_some(),
+                offset.local_minus_utc(),
+                solid_board,
+                l.memo_key(),
+            ),
         );
-        tile = tile
-            .border(l.px(1.), Color::TRANSPARENT)
-            .hover_border(Color::srgba(HOVER_EDGE));
-        let fill = |color| {
-            let rect = l.rect(0., 0., w, h);
+        let body = rune::memo(format!("prog-body-{family}-{cell}"), version, || {
+            let base = match (focused, live) {
+                (true, _) => Color::srgb(ACCENT),
+                (false, true) => l.board_surface(CELL_ELAPSED, solid_board),
+                (false, false) => l.board_surface(CELL, solid_board),
+            };
+            let mut body = l.rect(0., 0., w, h).radius(r);
             if placement.cut_at_start {
                 let tip = 12_f32.min(w / 2.);
-                rect.shape(
-                    Shape::new()
-                        .view_box(w, h)
-                        .fill([[0., h / 2.], [tip, 0.], [w, 0.], [w, h], [tip, h]], color),
-                )
+                let cut_shape = |color| {
+                    l.rect(0., 0., w, h).shape(
+                        Shape::new()
+                            .view_box(w, h)
+                            .fill([[0., h / 2.], [tip, 0.], [w, 0.], [w, h], [tip, h]], color),
+                    )
+                };
+                body = body.clip_rounded(r).child(cut_shape(base));
+                if let Some(el_w) = elapsed {
+                    let color = if focused {
+                        Color::srgb(ACCENT_ELAPSED)
+                    } else {
+                        l.board_surface(WASH, solid_board)
+                    };
+                    body = body.child(
+                        minute::meter(
+                            s,
+                            l.rect(0., 0., el_w, h)
+                                .key(format!("elapsed-{family}-{cell}")),
+                        )
+                        .clip_soft(0.)
+                        .child(cut_shape(color)),
+                    );
+                }
             } else {
-                rect.fill(color)
+                body = body.fill(base);
+                if let Some(el_w) = elapsed {
+                    let color = if focused {
+                        Color::srgb(ACCENT_ELAPSED)
+                    } else {
+                        l.board_surface(WASH, solid_board)
+                    };
+                    if el_w < 8. {
+                        body = body.clip_rounded(r);
+                    }
+                    let right_r = if el_w >= w - 8. { r } else { 0. };
+                    body = body.child(
+                        minute::meter(
+                            s,
+                            l.rect(0., 0., el_w, h)
+                                .key(format!("elapsed-{family}-{cell}"))
+                                .corners([r, right_r, right_r, r]),
+                        )
+                        .fill(color),
+                    );
+                }
             }
-        };
-        tile = tile.child(fill(base));
-        if live && let Some(fraction) = axis.elapsed_fraction(p, now) {
-            let elapsed = (fraction as f32 * appearance.width).min(w);
-            let color = if focused {
-                Color::srgb(ACCENT_ELAPSED)
-            } else {
-                l.surface(WASH)
-            };
-            tile = tile.child(
-                minute::meter(
-                    s,
-                    l.rect(0., 0., elapsed, h)
-                        .key(format!("elapsed-{family}-{cell}")),
-                )
-                .clip_soft(0.)
-                .child(fill(color)),
-            );
-        }
-        let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
-        tile = match appearance.content {
-            ProgrammeCellContent::Chevron => tile.child(
-                l.icon(
-                    &icons::CHEVRON_LEFT,
-                    21.,
-                    if focused { ink } else { Color::srgba(DIM) },
-                )
-                .absolute(l.px((w - 21.) / 2. + 4.), l.px((h - 21.) / 2.)),
-            ),
-            ProgrammeCellContent::Text => {
-                let y = (h - 44.3) / 2.;
-                tile.child(
-                    l.rect(14., y, w - 28., 15.).child(
-                        l.text(clock_time(p.starts_at()), SAIRA, 15., 15., 400.)
+            let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
+            match appearance.content {
+                ProgrammeCellContent::Chevron => body.child(
+                    l.icon(
+                        &icons::CHEVRON_LEFT,
+                        21.,
+                        if focused { ink } else { Color::srgba(DIM) },
+                    )
+                    .absolute(l.px((w - 21.) / 2. + 4.), l.px((h - 21.) / 2.)),
+                ),
+                ProgrammeCellContent::Text => {
+                    let y = (h - 44.3) / 2.;
+                    body.child(
+                        l.text(clock_time_at(p.starts_at(), offset), SAIRA, 15., 15., 400.)
+                            .absolute(l.px(14.), l.px(y))
+                            .size(l.px((w - 28.).max(0.)), l.px(15.))
                             .color(Color::srgba(if focused { ON_ACCENT_DIM } else { DIM }))
                             .truncate(),
-                    ),
-                )
-                .child(
-                    l.rect(14., y + 19., w - 28., 25.3).child(
+                    )
+                    .child(
                         l.text(programme_title(p), "Sparrow Guide 82", 22., 25.3, 650.)
+                            .absolute(l.px(14.), l.px(y + 19.))
+                            .size(l.px((w - 28.).max(0.)), l.px(25.3))
                             .color(ink)
                             .truncate(),
-                    ),
-                )
+                    )
+                }
             }
-        };
+        });
+        let tile = tile_outer.child(body);
         if focused {
             selected = Some(tile);
         } else {
