@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <style name="Zippa" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
-        <item name="android:windowBackground">@drawable/opening</item>
-        <item name="android:colorAccent">@color/guide_accent</item>
-    </style>
-</resources>

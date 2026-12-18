@@ -249,6 +249,26 @@ impl<V> IconCache<V> {
         }
     }
 
+    /// Seeds a decoded disk-cached icon ahead of viewport reconciliation (for
+    /// startup pre-hydration) without issuing a redundant disk read later.
+    pub fn seed_disk_hit(
+        &mut self,
+        location: Arc<str>,
+        value: (V, usize),
+        stale: bool,
+        now: Instant,
+    ) -> bool {
+        if location.len() > MAX_LOCATION_BYTES {
+            return false;
+        }
+        let key = IconKey(location);
+        if self.ready.contains_key(&key) {
+            return false;
+        }
+        self.disk_reads.remove(&key);
+        self.insert(key, value, stale, now)
+    }
+
     pub fn admit(&mut self, now: Instant) -> Vec<IconRequest> {
         let mut requests = Vec::new();
         if self.quiet_until.is_some_and(|when| now < when) {

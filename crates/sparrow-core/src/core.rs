@@ -312,7 +312,16 @@ impl SparrowCore {
         } else {
             RecoveredFreshness::PendingRevalidation
         };
-        let cached = recover_catalog_cache(&configuration, &adapters, freshness, cancel).await;
+        let (cached, m3u_retry, epg_retry) = tokio::join!(
+            recover_catalog_cache(&configuration, &adapters, freshness, cancel),
+            load_persisted_retry(&adapters, SnapshotSource::m3u(configuration.as_ref())),
+            async {
+                match SnapshotSource::epg(configuration.as_ref()) {
+                    Some(source) => load_persisted_retry(&adapters, source).await,
+                    None => None,
+                }
+            }
+        );
         if cancel.is_cancelled() {
             return Ok(None);
         }
@@ -348,15 +357,6 @@ impl SparrowCore {
                     started_at: adapters.clock().now(),
                 },
             );
-        }
-        let m3u_retry =
-            load_persisted_retry(&adapters, SnapshotSource::m3u(configuration.as_ref())).await;
-        let epg_retry = match SnapshotSource::epg(configuration.as_ref()) {
-            Some(source) => load_persisted_retry(&adapters, source).await,
-            None => None,
-        };
-        if cancel.is_cancelled() {
-            return Ok(None);
         }
         let verified_generation = if cache_hit {
             recovered.view.status.generation()
@@ -3491,10 +3491,15 @@ async fn recover_catalog_cache(
     if !store.catalog_cache_enabled() {
         return None;
     }
-    let m3u_scan = store
-        .scan_candidates(SnapshotSource::m3u(configuration))
-        .await
-        .ok()?;
+    let m3u_source = SnapshotSource::m3u(configuration);
+    let epg_source = SnapshotSource::epg(configuration);
+    let (m3u_scan, epg_scan) = tokio::join!(store.scan_candidates(m3u_source), async {
+        match epg_source {
+            Some(source) => Some((source, store.scan_candidates(source).await)),
+            None => None,
+        }
+    });
+    let m3u_scan = m3u_scan.ok()?;
     if cancel.is_cancelled() || !m3u_scan.diagnostics().is_empty() {
         return None;
     }
@@ -3502,12 +3507,12 @@ async fn recover_catalog_cache(
         .into_candidates()
         .next()
         .filter(|c| !c.requires_adoption())?;
-    if m3u.metadata().source() != SnapshotSource::m3u(configuration) {
+    if m3u.metadata().source() != m3u_source {
         return None;
     }
-    let epg = match SnapshotSource::epg(configuration) {
-        Some(source) => {
-            let scan = store.scan_candidates(source).await.ok()?;
+    let epg = match epg_scan {
+        Some((source, scan)) => {
+            let scan = scan.ok()?;
             if cancel.is_cancelled() || !scan.diagnostics().is_empty() {
                 return None;
             }

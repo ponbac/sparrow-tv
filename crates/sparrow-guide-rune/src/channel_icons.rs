@@ -10,7 +10,7 @@ use sparrow_channel_icons::{
 use sparrow_core::ChannelIcon;
 use sparrow_guide_session::{
     FormFactor,
-    catalog::Catalog,
+    catalog::{Catalog, StartupIcon},
     channel_icons::{self, AbortOnDrop},
 };
 use sparrow_tv_guide::guide_screen::GuideScreen;
@@ -50,6 +50,18 @@ impl IconImage {
             pixels: Pixels::from_rgba(w, h, rgba),
             bytes,
             source,
+        }
+    }
+
+    fn from_startup(icon: StartupIcon) -> Self {
+        // Charge both copies: `Pixels` keeps this buffer and Rune uploads it to the GPU.
+        let bytes = icon.rgba.capacity() + icon.rgba.len();
+        Self {
+            id: NEXT_ICON_ID.fetch_add(1, Ordering::Relaxed),
+            tint: icon.tint,
+            pixels: Pixels::from_rgba(icon.width, icon.height, icon.rgba),
+            bytes,
+            source: icon.source,
         }
     }
 
@@ -93,6 +105,19 @@ impl ChannelIcons {
     pub fn reset(&mut self) {
         self.cache.reset_generation();
         self.requests.clear();
+    }
+
+    pub fn prepopulate(&mut self, icons: Vec<StartupIcon>) {
+        if icons.is_empty() {
+            return;
+        }
+        let at = now();
+        for icon in icons {
+            let location = Arc::clone(&icon.location);
+            let stale = icon.stale;
+            self.cache
+                .seed_disk_hit(location, IconImage::from_startup(icon).charged(), stale, at);
+        }
     }
 
     pub fn navigate(&mut self) {

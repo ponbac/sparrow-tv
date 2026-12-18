@@ -1,63 +1,8 @@
 use super::*;
-use rune::{Beat, Color, Curve, Easing, LoopSpec, Pixels, Sequence, Transition};
+use rune::{Color, LoopSpec, Pixels};
 use sparrow_tv_guide::{PageStatus, guide_screen::GuideScreen};
 use std::sync::LazyLock;
-const TRAVEL: f64 = 0.48;
-const OUT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
-pub(super) enum Section {
-    Poster,
-    Toolbar,
-    Preview,
-}
-impl Section {
-    /// The Guide's entrance, once per process.
-    pub(super) fn enter(self, s: &Guide, rect: El) -> El {
-        let rect = rect.instant_changes();
-        if s.band.arrival.is_none() {
-            return rect;
-        }
-        let (x, y, delay) = match self {
-            Self::Poster => (-36., 0., 0.),
-            Self::Toolbar => (0., -21., 0.042),
-            Self::Preview => (0., 16., 0.084),
-        };
-        rect.transition(Transition::asymmetric(
-            Transition::offset(x, y).combined(Transition::opacity()),
-            Transition::identity(),
-        ))
-        .transition_motion(Curve::tween(TRAVEL as f32, OUT), Anim::INSTANT)
-        .enter_delay(delay)
-    }
-}
-/// A lane control lifts into place on its own beat of the entrance.
-pub(super) fn part(s: &Guide, el: El, delay: f64) -> El {
-    const LIFT: &[Beat] = &[
-        Beat::new(0.).translate(0., 12.).opacity(0.),
-        Beat::new(TRAVEL).easing(OUT),
-    ];
-    if s.band.arrival.is_none() {
-        return el;
-    }
-    el.sequence(Sequence::new(LIFT).delay(delay))
-}
-/// Cards lift in along the board's diagonals, the last one landing as the entrance ends.
-pub(super) fn card(s: &Guide, slot: El, diagonal: usize, last: usize, focused: bool) -> El {
-    const LIFT: &[Beat] = &[
-        Beat::new(0.).translate(0., 22.).opacity(0.),
-        Beat::new(TRAVEL).easing(OUT),
-    ];
-    const FOCUSED: &[Beat] = &[
-        Beat::new(0.).translate(0., 22.).opacity(0.25),
-        Beat::new(TRAVEL).easing(OUT),
-    ];
-    const FIRST: f64 = 0.11;
-    if s.band.arrival.is_none() {
-        return slot;
-    }
-    let spread = ARRIVAL_SECONDS - TRAVEL - FIRST;
-    let delay = FIRST + spread * diagonal.min(last) as f64 / last.max(1) as f64;
-    slot.sequence(Sequence::new(if focused { FOCUSED } else { LIFT }).delay(delay))
-}
+
 fn loading_status(screen: &GuideScreen) -> String {
     if screen.group_roster_status() == Some(PageStatus::Complete) {
         let channels: usize = screen

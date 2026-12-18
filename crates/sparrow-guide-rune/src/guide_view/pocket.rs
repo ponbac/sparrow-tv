@@ -140,7 +140,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
             .color(l.guide_text()),
         );
     }
-    arrival::Section::Toolbar.enter(s, bar)
+    bar.instant_changes()
 }
 
 pub(super) fn hour_label(hour: Option<DateTime<Utc>>) -> String {

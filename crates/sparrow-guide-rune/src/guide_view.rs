@@ -49,8 +49,6 @@ pub const ON_ACCENT_DIM: u32 = ON_ACCENT << 8 | 0xcc;
 pub const CELL_HOVER: u32 = 0x3c345d;
 pub const HOVER_EDGE: u32 = ACCENT << 8 | 0x47;
 
-pub(crate) const ARRIVAL_SECONDS: f64 = 0.8;
-
 pub const SAIRA: &str = "Sparrow Guide 92";
 pub const SAIRA_PREVIEW: &str = "Sparrow Guide 72";
 pub const SAIRA_TITLE: &str = "Sparrow Guide 80";
@@ -157,9 +155,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     if s.backdrop() == GuideBackdrop::Flat || uncovered < 1. || s.setup.is_some() {
         root = root.fill(rune::Color::srgb(INK));
     }
-    if s.band.arrival.is_none() {
-        root = still(root);
-    }
+    root = still(root);
     let mut backdrop_stage = stage("backdrop").child(backdrop::render(s, l, calm));
     if uncovered < 1. {
         backdrop_stage = backdrop_stage.opacity(uncovered);

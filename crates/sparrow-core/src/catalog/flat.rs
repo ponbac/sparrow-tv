@@ -299,16 +299,23 @@ impl FlatCatalog {
         is_cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> Option<Self> {
         let mut validated: Option<(CatalogLayout, usize)> = None;
-        let mapping = store.open_mapped_catalog_cache_cancellable(
+        let mapping = store.open_mapped_catalog_cache_fast(
             key,
             candidates,
             is_cancelled,
-            &mut |bytes| {
+            &mut |bytes, mode| {
                 if is_cancelled() {
                     return false;
                 }
-                validated = validate_flat_bytes(bytes, expected_generation)
-                    .map(|layout| (layout, bytes.len()));
+                let layout = match mode {
+                    crate::ports::CatalogCacheValidation::HeaderOnly => {
+                        validate_flat_header(bytes, expected_generation)
+                    }
+                    crate::ports::CatalogCacheValidation::Full => {
+                        validate_flat_bytes(bytes, expected_generation)
+                    }
+                };
+                validated = layout.map(|layout| (layout, bytes.len()));
                 validated.is_some()
             },
         )?;
@@ -1682,9 +1689,10 @@ fn validate_playback<'a>(raw: &'a str, last_prefix: &mut Option<&'a str>) -> boo
 ///
 /// Validation retains zero heap allocations; `Url::parse` holds one parsed URL
 /// at a time across the non-overlapping `PlaybackStrings` partition (peak
-/// transient scratch scales with the longest Playback Source), so cached
-/// Playback Sources match `resolve_playback` and `m3u::parse`.
-fn validate_flat_bytes(
+/// O(1) header, section-partition, and record-stride check used when the
+/// snapshot store's sidecar stamp already proved the cache inode untouched
+/// since prior full verification. Touches only page 0 of the mapping.
+fn validate_flat_header(
     bytes: &[u8],
     expected_generation: CatalogGeneration,
 ) -> Option<CatalogLayout> {
@@ -1772,6 +1780,106 @@ fn validate_flat_bytes(
             }
         }
     }
+
+    // Check exact `count * size_of::<T>()` byte lengths on every record table
+    // without faulting their pages.
+    let check_len = |section: Section, count: usize, stride: usize| -> Option<()> {
+        let (start, end) = layout.sections[section as usize];
+        (end - start == count.checked_mul(stride)?).then_some(())
+    };
+    check_len(Section::Groups, group_count, size_of::<GroupRecord>())?;
+    check_len(Section::GroupByNameSorted, group_count, size_of::<U32>())?;
+    check_len(Section::ChannelsHot, channel_count, size_of::<ChannelHot>())?;
+    check_len(Section::IconSpans, icon_count, size_of::<Span>())?;
+    check_len(Section::ChannelsById, channel_count, size_of::<U32>())?;
+    check_len(
+        Section::ChannelSchedules,
+        channel_count,
+        size_of::<IndexRange>(),
+    )?;
+    check_len(
+        Section::ScheduleEntries,
+        schedule_entry_count,
+        size_of::<ScheduleEntry>(),
+    )?;
+    check_len(
+        Section::ScheduleOverlap,
+        schedule_entry_count,
+        size_of::<U32>(),
+    )?;
+    check_len(
+        Section::MatchedProgrammesHot,
+        matched_prog_count,
+        size_of::<MatchedProgrammeHot>(),
+    )?;
+    check_len(Section::PlaybackSpans, channel_count, size_of::<Span>())?;
+    check_len(Section::TvgIdSpans, channel_count, size_of::<Span>())?;
+    check_len(
+        Section::MatchedProgrammeDescSpans,
+        matched_prog_count,
+        size_of::<Span>(),
+    )?;
+    check_len(
+        Section::ChannelSearchSpans,
+        channel_count,
+        size_of::<Span>(),
+    )?;
+    check_len(
+        Section::ProgrammeSearchSpans,
+        matched_prog_count,
+        size_of::<ProgrammeSearchSpan>(),
+    )?;
+    check_len(Section::GuideIdSpans, guide_id_count, size_of::<Span>())?;
+    check_len(
+        Section::GuideChannels,
+        guide_channel_count,
+        size_of::<GuideChannelRecord>(),
+    )?;
+    check_len(
+        Section::GuideDisplaySpans,
+        guide_display_count,
+        size_of::<Span>(),
+    )?;
+    check_len(
+        Section::MatchedProgGuideIds,
+        matched_prog_count,
+        size_of::<U32>(),
+    )?;
+    check_len(
+        Section::UnmatchedProgrammes,
+        unmatched_prog_count,
+        size_of::<UnmatchedProgrammeRecord>(),
+    )?;
+    check_len(
+        Section::GuideProgOrder,
+        total_guide_prog_count,
+        size_of::<U32>(),
+    )?;
+
+    Some(layout)
+}
+
+/// Validates every header field, section partition, UTF-8 string arena, index
+/// range, sort order, and Playback Source invariant of a mapped flat catalog.
+/// Playback Sources are validated with a streaming prefix check (zero per-channel
+/// transient scratch scales with the longest Playback Source), so cached
+/// Playback Sources match `resolve_playback` and `m3u::parse`.
+fn validate_flat_bytes(
+    bytes: &[u8],
+    expected_generation: CatalogGeneration,
+) -> Option<CatalogLayout> {
+    let layout = validate_flat_header(bytes, expected_generation)?;
+    let (header, _) = FlatHeader::ref_from_prefix(bytes).ok()?;
+    let group_count = header.group_count.get() as usize;
+    let channel_count = header.channel_count.get() as usize;
+    let matched_prog_count = header.matched_prog_count.get() as usize;
+    let schedule_entry_count = header.schedule_entry_count.get() as usize;
+    let guide_id_count = header.guide_id_count.get() as usize;
+    let guide_channel_count = header.guide_channel_count.get() as usize;
+    let guide_display_count = header.guide_display_count.get() as usize;
+    let unmatched_prog_count = header.unmatched_prog_count.get() as usize;
+    let total_guide_prog_count = header.total_guide_prog_count.get() as usize;
+    let icon_count = header.icon_count.get() as usize;
 
     // Validate UTF-8 across every string/search blob.
     let group_strings = std::str::from_utf8(layout.slice(bytes, Section::GroupStrings)).ok()?;

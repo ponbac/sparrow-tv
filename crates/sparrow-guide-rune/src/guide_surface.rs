@@ -415,6 +415,11 @@ impl Guide {
                 msg => changed |= self.apply(msg, clock),
             }
         }
+        if self.status_revision.is_none()
+            && let Some(msg) = self.ready_catalog_snapshot()
+        {
+            changed |= self.apply(msg, clock);
+        }
         if self.form != FormFactor::Desktop
             && self.playback.recovery.is_some()
             && self.playback.state.pending_zap.is_none()
@@ -458,10 +463,6 @@ impl Guide {
         if self.activation.is_none() {
             return changed;
         }
-        if !presented && self.band.presented {
-            self.band.arrival = Some(((), clock + guide_view::ARRIVAL_SECONDS));
-        }
-        changed |= due(&mut self.band.arrival, clock, tx).is_some();
         if self.activation != activation {
             self.viewports(tx.scale());
         }
@@ -502,7 +503,8 @@ impl Guide {
         }
         // Rune lands a change no input caused. The player answers a moment after the
         // press, and its changes should still move. Scrolls jump, as they do on keys.
-        if changed && !scrolls {
+        // Initial Guide landing snaps crisply on Frame 1 with zero fade/spring lag.
+        if changed && !scrolls && presented {
             tx.animated();
         }
         self.sync_board_scroll(tx);
@@ -537,10 +539,12 @@ impl Guide {
                     return false;
                 }
                 let Some(status) = status else { return false };
-                if self.status_revision.is_none()
-                    && let Some(groups) = self.catalog.group_exclusions()
-                {
-                    self.screen.set_group_exclusions(groups);
+                if self.status_revision.is_none() {
+                    if let Some(groups) = self.catalog.group_exclusions() {
+                        self.screen.set_group_exclusions(groups);
+                    }
+                    let variants = self.catalog.variant_preferences().borrow().clone();
+                    self.screen.set_variant_preferences(variants);
                 }
                 self.status_revision = Some(revision);
                 let previous = self.screen.generation();
@@ -550,6 +554,9 @@ impl Guide {
                 self.status = Some(status);
                 if previous != self.screen.generation() {
                     self.icons.reset();
+                    if let Some(generation) = self.screen.generation() {
+                        self.hydrate_startup(generation);
+                    }
                     self.refresh_playback_subject();
                 }
                 if resumed {
@@ -647,25 +654,85 @@ impl Guide {
         }
     }
 
+    fn ready_catalog_snapshot(&self) -> Option<Message> {
+        let updates = self.catalog.subscribe();
+        let p = updates.borrow();
+        let activation = p.activation(self.host_id);
+        if activation.is_none() || (p.status.is_none() && p.phase() != Phase::StartupFailed) {
+            return None;
+        }
+        Some(Message::Catalog {
+            activation,
+            phase: p.phase(),
+            refreshing: p.refreshing(),
+            revision: p.status_revision,
+            status: p.status.clone(),
+        })
+    }
+
+    fn hydrate_startup(&mut self, generation: sparrow_core::CatalogGeneration) {
+        let Some(mut startup) = self.catalog.take_startup_guide(generation) else {
+            return;
+        };
+        if startup.group_exclusions != *self.screen.exclusions() {
+            return;
+        }
+        self.icons.prepopulate(std::mem::take(&mut startup.icons));
+        let mut remaining = Vec::new();
+        for read in self.screen.take_reads() {
+            match read {
+                GuideRead::Groups(request)
+                    if startup.groups_query.as_ref() == Some(request.query()) =>
+                {
+                    if let Some(page) = startup.groups_page.take() {
+                        self.screen.groups_completed(request, Ok(page));
+                    } else {
+                        remaining.push(GuideRead::Groups(request));
+                    }
+                }
+                GuideRead::Guide(request)
+                    if startup.guide_query.as_ref() == Some(request.query()) =>
+                {
+                    if let Some(page) = startup.guide_page.take() {
+                        self.screen.guide_completed(request, Ok(page));
+                    } else {
+                        remaining.push(GuideRead::Guide(request));
+                    }
+                }
+                other => remaining.push(other),
+            }
+        }
+        for read in remaining {
+            self.dispatch_read(read);
+        }
+        if let Some((programme, description)) = startup.preview {
+            self.hydrate_startup_preview(programme, description);
+        }
+    }
+
     fn dispatch_reads(&mut self) {
         for read in self.screen.take_reads() {
-            let task = match read {
-                GuideRead::Status => {
-                    self.catalog.reconcile_status();
-                    continue;
-                }
-                GuideRead::Groups(request) => self.catalog.read(move |core| {
-                    let result = core.list_groups(request.query().clone());
-                    Message::Groups(request, result)
-                }),
-                GuideRead::Guide(request) => self.catalog.read(move |core| {
-                    let result = core.guide_window(request.query().clone());
-                    Message::Guide(request, result)
-                }),
-            };
-            if let Some(task) = task {
-                self.deliver(async { task.await.ok() });
+            self.dispatch_read(read);
+        }
+    }
+
+    fn dispatch_read(&mut self, read: GuideRead) {
+        let task = match read {
+            GuideRead::Status => {
+                self.catalog.reconcile_status();
+                return;
             }
+            GuideRead::Groups(request) => self.catalog.read(move |core| {
+                let result = core.list_groups(request.query().clone());
+                Message::Groups(request, result)
+            }),
+            GuideRead::Guide(request) => self.catalog.read(move |core| {
+                let result = core.guide_window(request.query().clone());
+                Message::Guide(request, result)
+            }),
+        };
+        if let Some(task) = task {
+            self.deliver(async { task.await.ok() });
         }
     }
 }

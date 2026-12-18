@@ -14,8 +14,6 @@ pub(crate) struct Band {
     pub filter: TextEdit,
     pub description: Option<String>,
     pub presented: bool,
-    /// The Guide's entrance, while it plays.
-    pub arrival: Deadline<()>,
     pub tint: Option<f32>,
     pub error: Deadline<()>,
     pub slide: guide_view::group_slide::Slide,
@@ -112,6 +110,27 @@ impl Guide {
         )
     }
 
+    pub(super) fn hydrate_startup_preview(
+        &mut self,
+        programme: PreviewProgramme,
+        description: Option<String>,
+    ) {
+        let Some(generation) = self.screen.generation() else {
+            return;
+        };
+        let matches = self
+            .displayed_programme()
+            .and_then(|(row, p)| PreviewProgramme::for_row(generation, row, p))
+            .as_ref()
+            == Some(&programme);
+        if matches {
+            self.band.programme = Some(programme);
+            self.band.description = description;
+            self.band.dwell = None;
+            self.band.read = None;
+        }
+    }
+
     pub(super) fn sync_update_toolbar(&mut self) {
         self.screen.set_update_toolbar_visible(
             self.update.shows_indicator() && guide_view::band::fits_update(self),
@@ -163,8 +182,10 @@ impl Guide {
             };
             let target = family.map(|f| f.number());
             if target != self.band.tint_target {
+                let initial = self.band.tint_target.is_none();
                 self.band.tint_target = target;
-                self.band.tint_dwell = self.marker.is_none().then_some(((), clock + 0.38));
+                self.band.tint_dwell =
+                    (!initial && self.marker.is_none()).then_some(((), clock + 0.38));
             }
             due(&mut self.band.tint_dwell, clock, tx);
             if self.band.tint_dwell.is_none() {

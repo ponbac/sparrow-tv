@@ -769,6 +769,18 @@ impl Debug for CatalogCacheMapping {
     }
 }
 
+/// Validation depth requested when opening a mapped catalog cache file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CatalogCacheValidation {
+    /// Header and section bounds only (O(1)) — allowed when the store verified
+    /// that both the raw snapshots and the immutable cache inode are unchanged
+    /// since a prior full validation.
+    HeaderOnly,
+    /// Full structural and UTF-8 / record integrity validation across all
+    /// mapped sections.
+    Full,
+}
+
 #[async_trait]
 pub trait SnapshotStore: Send + Sync {
     fn catalog_cache_enabled(&self) -> bool {
@@ -813,6 +825,24 @@ pub trait SnapshotStore: Send + Sync {
             return None;
         }
         self.open_mapped_catalog_cache(key, candidates, validate)
+    }
+
+    /// Fast-path variant of [`Self::open_mapped_catalog_cache_cancellable`].
+    /// When the store proves both the participating raw snapshots and the
+    /// immutable cache inode are unchanged since prior full verification, it
+    /// may skip re-hashing the cache file and invoke `validate` with
+    /// [`CatalogCacheValidation::HeaderOnly`] instead of
+    /// [`CatalogCacheValidation::Full`].
+    fn open_mapped_catalog_cache_fast(
+        &self,
+        key: &[u8; 32],
+        candidates: &[&SnapshotCandidate],
+        is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+        validate: &mut dyn FnMut(&[u8], CatalogCacheValidation) -> bool,
+    ) -> Option<CatalogCacheMapping> {
+        self.open_mapped_catalog_cache_cancellable(key, candidates, is_cancelled, &mut |bytes| {
+            validate(bytes, CatalogCacheValidation::Full)
+        })
     }
 
     /// Atomically persists a derived catalog payload bound to `candidates` and,

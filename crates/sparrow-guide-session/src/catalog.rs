@@ -9,12 +9,13 @@ use std::{
     },
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use sparrow_bounded_blocking::BoundedBlocking;
 use sparrow_channel_icons::disk::DiskCache;
 use sparrow_core::{
     BackgroundRefreshCancel, BackgroundRefreshResult, BootstrapDiagnostics, CatalogAccess,
-    CatalogStatus, CoreError, CoreEvent, CoreScheduleIntent, InputField, LifecycleSignal,
+    CatalogGeneration, CatalogStatus, ChannelGroupView, CoreError, CoreEvent, CoreScheduleIntent,
+    GuideWindowChannel, GuideWindowQuery, InputField, LifecycleSignal, Page, PageRequest,
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
 };
 use sparrow_installed_catalog::{
@@ -24,6 +25,8 @@ use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
 
 use crate::{GuideDiagnostics, PlaybackHost, WorkflowDiagnostics};
 use sparrow_tv_guide::VariantPreferences;
+use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
+use sparrow_tv_guide::preview::{DescriptionPage, PreviewProgramme, select_programme};
 use sparrow_tv_guide::search::{SearchCompletion, SearchRead};
 use tokio::{
     runtime::{Builder, Runtime},
@@ -108,12 +111,38 @@ enum OpenState {
     Ready,
 }
 
+/// One disk-cached channel icon already decoded into RGBA with its dominant hue
+/// off the UI thread so Frame 1 renders zero blank icon placeholders.
+pub struct StartupIcon {
+    pub location: Arc<str>,
+    pub width: u32,
+    pub height: u32,
+    pub source: (u32, u32),
+    pub rgba: Vec<u8>,
+    pub tint: Option<f32>,
+    pub stale: bool,
+}
+
+/// First-screen Guide data pre-hydrated on the catalog worker in parallel with
+/// GPU/surface startup so Frame 1 renders the settled Guide atomically.
+pub struct StartupGuide {
+    pub generation: CatalogGeneration,
+    pub group_exclusions: HashSet<String>,
+    pub groups_query: Option<PageRequest>,
+    pub groups_page: Option<Page<ChannelGroupView>>,
+    pub guide_query: Option<GuideWindowQuery>,
+    pub guide_page: Option<Page<GuideWindowChannel>>,
+    pub preview: Option<(PreviewProgramme, Option<String>)>,
+    pub icons: Vec<StartupIcon>,
+}
+
+const STARTUP_ICON_LIMIT: usize = 18;
+
 pub struct Catalog {
     state: Arc<State>,
     worker: OnceLock<Option<Worker>>,
     foreground_attached: AtomicBool,
     guide: Mutex<(GuideDiagnostics, WorkflowDiagnostics)>,
-    icon_cache: OnceLock<Arc<DiskCache>>,
 }
 
 struct State {
@@ -128,6 +157,8 @@ struct State {
     playback_queries: BoundedBlocking,
     playback_subject_queries: BoundedBlocking,
     schedule_changed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    icon_cache: OnceLock<Arc<DiskCache>>,
+    startup_guide: Mutex<Option<StartupGuide>>,
     #[cfg(test)]
     foreground_attach_count: AtomicU64,
     #[cfg(test)]
@@ -267,6 +298,8 @@ impl Catalog {
                 })
                 .0,
                 schedule_changed: OnceLock::new(),
+                icon_cache: OnceLock::new(),
+                startup_guide: Mutex::new(None),
                 #[cfg(test)]
                 foreground_attach_count: AtomicU64::new(0),
                 #[cfg(test)]
@@ -275,7 +308,6 @@ impl Catalog {
             worker: OnceLock::new(),
             foreground_attached: AtomicBool::new(false),
             guide: Mutex::default(),
-            icon_cache: OnceLock::new(),
         }
     }
 
@@ -292,7 +324,16 @@ impl Catalog {
     }
 
     pub fn icon_cache(&self) -> Option<Arc<DiskCache>> {
-        self.icon_cache.get().cloned()
+        self.state.icon_cache.get().cloned()
+    }
+
+    /// Consumes the pre-hydrated first-screen Guide bundle if it matches `generation`.
+    pub fn take_startup_guide(&self, generation: CatalogGeneration) -> Option<StartupGuide> {
+        let mut slot = self.state.startup_guide.lock().unwrap();
+        let matches = slot
+            .as_ref()
+            .is_some_and(|seed| seed.generation == generation);
+        if matches { slot.take() } else { None }
     }
 
     pub fn publish_guide(
@@ -338,7 +379,8 @@ impl Catalog {
             self.state.startup_failed();
             return;
         };
-        self.icon_cache
+        self.state
+            .icon_cache
             .get_or_init(|| Arc::new(DiskCache::new(&data_dir.join("cache"))));
         if !self.foreground_attached.swap(true, Ordering::AcqRel) {
             if self.state.catalog.get().is_none() {
@@ -967,7 +1009,29 @@ impl State {
         tokio::spawn(Arc::clone(&self).write_preferences(Arc::clone(&catalog), preference_updates));
         let core = catalog.core();
         let mut events = core.subscribe();
-        self.publish_status(catalog.status(), false);
+        let status = catalog.status();
+        if status.generation().is_some() {
+            let prefs = catalog.guide_preferences();
+            let variants = Arc::new(VariantPreferences::from_normalized(prefs.variant_choices()));
+            let exclusions = prefs.excluded_groups().clone();
+            let icon_cache = self.icon_cache.get().cloned();
+            let catalog_for_seed = Arc::clone(&catalog);
+            let status_for_seed = status.clone();
+            if let Ok(Some(seed)) = tokio::task::spawn_blocking(move || {
+                build_startup_guide(
+                    &catalog_for_seed,
+                    &status_for_seed,
+                    exclusions,
+                    variants,
+                    icon_cache.as_deref(),
+                )
+            })
+            .await
+            {
+                *self.startup_guide.lock().unwrap() = Some(seed);
+            }
+        }
+        self.publish_status(status, false);
 
         loop {
             tokio::select! {
@@ -1162,6 +1226,117 @@ impl State {
             });
         });
     }
+}
+
+fn build_startup_guide(
+    catalog: &InstalledCatalog,
+    status: &CatalogStatus,
+    exclusions: HashSet<String>,
+    variants: Arc<VariantPreferences>,
+    icon_cache: Option<&DiskCache>,
+) -> Option<StartupGuide> {
+    let generation = status.generation()?;
+    let core = catalog.core();
+    let now = Local::now().fixed_offset();
+    let mut screen = GuideScreen::new(now.to_utc(), *now.offset(), exclusions.clone());
+    screen.set_variant_preferences(variants);
+    screen.catalog_status(status);
+
+    let mut groups_query = None;
+    let mut groups_page = None;
+    let mut guide_query = None;
+    let mut guide_page = None;
+
+    for read in screen.take_reads() {
+        match read {
+            GuideRead::Status => {}
+            GuideRead::Groups(request) => {
+                let query = request.query().clone();
+                if let Ok(page) = core.list_groups(query.clone())
+                    && page.generation() == generation
+                {
+                    groups_query = Some(query);
+                    groups_page = Some(page.clone());
+                    screen.groups_completed(request, Ok(page));
+                }
+            }
+            GuideRead::Guide(request) => {
+                let query = request.query().clone();
+                if let Ok(page) = core.guide_window(query.clone())
+                    && page.generation() == generation
+                {
+                    guide_query = Some(query);
+                    guide_page = Some(page.clone());
+                    screen.guide_completed(request, Ok(page));
+                }
+            }
+        }
+    }
+
+    let preview = screen.preview_family().and_then(|family| {
+        let (row, programme) = select_programme(
+            family,
+            screen.variant_preferences(),
+            screen.preview_cell(),
+            now.to_utc(),
+        )?;
+        let key = PreviewProgramme::for_row(generation, row, programme)?;
+        let mut lookup = key.description(screen.displayed_window().starts_at());
+        let description = loop {
+            let Ok(page) = core.schedule(lookup.query()) else {
+                break None;
+            };
+            match lookup.accept(&page) {
+                DescriptionPage::Next(next) => lookup = next,
+                DescriptionPage::Finished(description) => break description,
+            }
+        };
+        Some((key, description))
+    });
+
+    let mut icons = Vec::new();
+    if let Some(disk) = icon_cache {
+        let mut seen = HashSet::new();
+        for icon in screen
+            .preview_family()
+            .into_iter()
+            .chain(screen.families().iter().take(STARTUP_ICON_LIMIT))
+            .filter_map(|family| family.variants().first()?.channel().icon())
+        {
+            let location = icon.as_str();
+            if !seen.insert(location) {
+                continue;
+            }
+            if let Some(hit) = disk.load(location) {
+                let source = hit.icon.source_dimensions();
+                let (width, height, mut rgba) = hit.icon.into_bgra();
+                let tint = crate::channel_icons::dominant_hue(&rgba, width, height);
+                for pixel in rgba.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+                icons.push(StartupIcon {
+                    location: Arc::from(location),
+                    width,
+                    height,
+                    source,
+                    rgba,
+                    tint,
+                    stale: hit.stale,
+                });
+            }
+        }
+    }
+
+    Some(StartupGuide {
+        generation,
+        group_exclusions: exclusions,
+        groups_query,
+        groups_page,
+        guide_query,
+        guide_page,
+        preview,
+        icons,
+    })
 }
 
 #[cfg(feature = "fixture")]

@@ -120,15 +120,21 @@ pub(super) fn init_once(cache_dir: Option<PathBuf>, version_name: &str, release_
             .flatten();
         let enabled = client.is_some();
 
-        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.current = current;
-        guard.cache_dir = updates_dir;
-        guard.client = client;
-        guard.phase = if enabled {
-            UpdatePhase::Idle
-        } else {
-            UpdatePhase::Disabled
+        let snapshot = {
+            let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.current = current;
+            guard.cache_dir = updates_dir;
+            guard.client = client;
+            set_phase(
+                &mut guard,
+                if enabled {
+                    UpdatePhase::Idle
+                } else {
+                    UpdatePhase::Disabled
+                },
+            )
         };
+        UPDATER.broadcast(snapshot);
     });
 }
 
