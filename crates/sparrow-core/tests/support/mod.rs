@@ -474,6 +474,7 @@ impl MemorySnapshotStore {
             snapshot.metadata.source(),
             bytes.len() as u64,
             checksum,
+            snapshot.metadata.acquired_at(),
             snapshot.metadata.validated_at(),
             snapshot.metadata.validators().clone(),
         );
@@ -487,6 +488,7 @@ impl MemorySnapshotStore {
             snapshot.metadata.source(),
             decoded_bytes,
             *snapshot.metadata.checksum(),
+            snapshot.metadata.acquired_at(),
             snapshot.metadata.validated_at(),
             snapshot.metadata.validators().clone(),
         );
@@ -499,6 +501,7 @@ impl MemorySnapshotStore {
             snapshot.metadata.source(),
             snapshot.metadata.decoded_bytes(),
             checksum,
+            snapshot.metadata.acquired_at(),
             snapshot.metadata.validated_at(),
             snapshot.metadata.validators().clone(),
         );
@@ -511,6 +514,7 @@ impl MemorySnapshotStore {
             snapshot.metadata.source(),
             snapshot.metadata.decoded_bytes(),
             *snapshot.metadata.checksum(),
+            snapshot.metadata.acquired_at(),
             validated_at,
             snapshot.metadata.validators().clone(),
         );
@@ -653,6 +657,7 @@ impl SnapshotStore for MemorySnapshotStore {
             snapshot.metadata.source(),
             snapshot.metadata.decoded_bytes(),
             *snapshot.metadata.checksum(),
+            snapshot.metadata.acquired_at(),
             revalidation.validated_at(),
             revalidation.validators().clone(),
         );
