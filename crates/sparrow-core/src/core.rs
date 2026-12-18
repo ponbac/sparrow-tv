@@ -18,9 +18,9 @@ use crate::{
     catalog::ChannelCatalog,
     domain::{
         CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
-        ChannelGroupView, ChannelId, ChannelQuery, ChannelSummary, CoreError, CoreEvent,
-        EventQuery, EventSummary, GuideWindowChannel, GuideWindowQuery, LifecycleSignal, Page,
-        PageRequest, ProgrammeSummary, RefreshOutcome, RefreshReport, RefreshTrigger,
+        ChannelGroupView, ChannelId, ChannelProfile, ChannelQuery, ChannelSummary, CoreError,
+        CoreEvent, EventQuery, EventSummary, GuideWindowChannel, GuideWindowQuery, LifecycleSignal,
+        Page, PageRequest, ProgrammeSummary, RefreshOutcome, RefreshReport, RefreshTrigger,
         ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults,
         SearchTerm, SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason,
         SourceAccessError, SourceConfiguration, SourceConfigurationInput, SourceKind, SourceState,
@@ -479,6 +479,14 @@ impl CatalogAccess {
 
     pub fn channel(&self, id: &ChannelId) -> Result<ChannelDetails, CoreError> {
         self.query_catalog(|catalog| catalog.channel(id))
+    }
+
+    /// Answers from one publication how a Channel is shown (its base name
+    /// and Channel Group), which Channels share its guide row, and the Event
+    /// it carries with this Carrier's Service Label. Separate reads could
+    /// straddle a refresh; this one cannot.
+    pub fn channel_profile(&self, id: &ChannelId) -> Result<ChannelProfile, CoreError> {
+        self.query_catalog(|catalog| catalog.channel_profile(id))
     }
 
     /// Resolves one opaque Channel Identifier to a private, publication-pinned

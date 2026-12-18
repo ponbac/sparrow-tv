@@ -121,12 +121,14 @@ fn init_logging() {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Warn)
-            // Dependency diagnostics can include private Source metadata.
+            // Dependency diagnostics can include private Source metadata, so only
+            // these crates log. Their warnings must hold no name, address or token.
             .with_filter(
                 android_logger::FilterBuilder::new()
                     .filter_level(log::LevelFilter::Off)
                     .filter_module("sparrow_shield", log::LevelFilter::Warn)
                     .filter_module("sparrow_guide_rune", log::LevelFilter::Warn)
+                    .filter_module("sparrow_guide_session", log::LevelFilter::Warn)
                     .build(),
             )
             .with_tag("SparrowShield"),
