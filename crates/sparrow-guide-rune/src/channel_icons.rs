@@ -37,7 +37,7 @@ impl IconImage {
     fn new(decoded: DecodedChannelIcon) -> Self {
         let source = decoded.source_dimensions();
         let (w, h, mut rgba) = decoded.into_bgra();
-        let tint = channel_icons::dominant_hue(&rgba);
+        let tint = channel_icons::dominant_hue(&rgba, w, h);
         for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
