@@ -19,6 +19,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use sparrow_core::{ChannelId, Clock};
+use sparrow_installed_catalog::WatchHistoryError;
 use tokio::sync::{mpsc, oneshot};
 
 pub use driver::record_watch_history;
@@ -45,6 +46,9 @@ pub(crate) enum ViewingMessage {
     },
     /// Acknowledged once every message sent before it has been applied.
     Flush(oneshot::Sender<()>),
+    /// Clears Watch History after every message sent before it, so no
+    /// checkpoint or close from before the clear can land after it.
+    Clear(oneshot::Sender<Result<(), WatchHistoryError>>),
 }
 
 /// The playback owner's end of the viewing signals.
