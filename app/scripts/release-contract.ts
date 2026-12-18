@@ -69,6 +69,7 @@ const COMMAND_OUTPUT_LIMIT = 4 * 1024 * 1024;
 const APPIMAGE_TOOL_SIZE_LIMIT = 64 * 1024 * 1024;
 const APPIMAGE_TOOL_DOWNLOAD_TIMEOUT_MS = 60_000;
 const APPIMAGE_SMOKE_MS = 8_000;
+const APPIMAGE_SMOKE_OUTPUT_LIMIT = 16 * 1024;
 const LINUX_DESKTOP_FILE = "xyz.ponbac.sparrow.desktop";
 const ANDROID_PROJECT = join(REPOSITORY_ROOT, "app/src-shield/android");
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -901,17 +902,36 @@ async function smokeAppImage(
     const child = spawn(appRun, [], {
       env: {
         ...process.env,
+        RUST_BACKTRACE: process.env.RUST_BACKTRACE ?? "1",
         XDG_CACHE_HOME: join(privateRoot, "cache"),
         XDG_CONFIG_HOME: join(privateRoot, "config"),
         XDG_DATA_HOME: join(privateRoot, "data"),
       },
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
     });
+    const stdout = collectBoundedStream(child.stdout, APPIMAGE_SMOKE_OUTPUT_LIMIT);
+    const stderr = collectBoundedStream(child.stderr, APPIMAGE_SMOKE_OUTPUT_LIMIT);
     try {
       await waitForLaunchWindow(child, APPIMAGE_SMOKE_MS);
       if (child.exitCode !== null || child.signalCode !== null) {
+        await Promise.race([
+          Promise.all([stdout.done, stderr.done]),
+          delay(250),
+        ]);
+        const detail =
+          child.signalCode !== null
+            ? `signal ${child.signalCode}`
+            : `exit code ${String(child.exitCode)}`;
+        const capturedStdout = stdout.read().trim();
+        const capturedStderr = stderr.read().trim();
+        if (capturedStdout.length > 0) {
+          process.stderr.write(`AppImage smoke stdout:\n${capturedStdout}\n`);
+        }
+        if (capturedStderr.length > 0) {
+          process.stderr.write(`AppImage smoke stderr:\n${capturedStderr}\n`);
+        }
         throw new ContractFailure(
-          "the AppImage exited during the bounded launch smoke check",
+          `the AppImage exited during the bounded launch smoke check (${detail})`,
         );
       }
     } finally {
@@ -923,6 +943,8 @@ async function smokeAppImage(
           await waitForExitWindow(child, 2_000);
         }
       }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     }
   } finally {
     await rm(privateRoot, { recursive: true, force: true });
@@ -1700,20 +1722,68 @@ function run(
   return { stdout: result.stdout, stderr: result.stderr };
 }
 
+function collectBoundedStream(
+  stream: NodeJS.ReadableStream | null,
+  limitChars: number,
+): { readonly read: () => string; readonly done: Promise<void> } {
+  let text = "";
+  if (stream === null) {
+    return { read: () => text, done: Promise.resolve() };
+  }
+  const done = new Promise<void>((resolveDone) => {
+    const finish = (): void => {
+      stream.off("end", finish);
+      stream.off("close", finish);
+      stream.off("error", finish);
+      resolveDone();
+    };
+    stream.once("end", finish);
+    stream.once("close", finish);
+    stream.once("error", finish);
+  });
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk: string) => {
+    text += chunk;
+    if (text.length > limitChars) {
+      text = text.slice(text.length - limitChars);
+    }
+  });
+  return { read: () => text, done };
+}
+
+function delay(durationMs: number): Promise<void> {
+  return new Promise((resolveDelay) => {
+    setTimeout(resolveDelay, durationMs);
+  });
+}
+
 function waitForLaunchWindow(
   child: ChildProcess,
   durationMs: number,
 ): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
   return new Promise((resolveDelay, reject) => {
-    const onError = (): void => {
+    const cleanup = (): void => {
       clearTimeout(timer);
+      child.off("error", onError);
+      child.off("exit", onExit);
+    };
+    const onError = (): void => {
+      cleanup();
       reject(new ContractFailure("the AppImage could not start"));
     };
+    const onExit = (): void => {
+      cleanup();
+      resolveDelay();
+    };
     const timer = setTimeout(() => {
-      child.off("error", onError);
+      cleanup();
       resolveDelay();
     }, durationMs);
     child.once("error", onError);
+    child.once("exit", onExit);
   });
 }
 
