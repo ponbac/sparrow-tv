@@ -2400,6 +2400,7 @@ mod tests {
             if fault.is_none() || fault == Some(FileOperation::SyncRevalidatedDirectory) {
                 let updated = updated.expect("revalidation succeeds");
                 assert_eq!(updated.metadata.validated_at, instant(2));
+                assert_eq!(updated.metadata.acquired_at, instant(1));
                 let token = store
                     .begin_stage(source, Some(&updated))
                     .expect("the returned exact handle protects the revalidated slot");
@@ -2417,6 +2418,7 @@ mod tests {
                 recovered.metadata.validated_at == instant(1)
                     || recovered.metadata.validated_at == instant(2)
             );
+            assert_eq!(recovered.metadata.acquired_at, instant(1));
             if recovered.metadata.validated_at == instant(2) {
                 assert_eq!(
                     recovered.metadata.validators.etag.as_deref(),
@@ -2730,6 +2732,7 @@ mod tests {
             source,
             decoded_bytes: payload.len() as u64,
             checksum: *blake3::hash(payload).as_bytes(),
+            acquired_at: validated_at,
             validated_at,
             validators: DiskValidators::default(),
         }
