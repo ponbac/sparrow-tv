@@ -12,7 +12,6 @@ pub struct GuideDiagnostics {
     pub focus: &'static str,
     pub channel: Option<u32>,
     pub group_index: Option<usize>,
-    pub chip_index: Option<usize>,
     pub programme_index: Option<usize>,
     pub pan_minutes: Option<i64>,
     pub first_row: usize,
@@ -57,7 +56,6 @@ impl Default for GuideDiagnostics {
             focus: "None",
             channel: None,
             group_index: None,
-            chip_index: None,
             programme_index: None,
             pan_minutes: None,
             first_row: 0,
@@ -79,28 +77,24 @@ pub(crate) fn guide_diagnostics(
         GroupChooserFocus::Pick(row) => ("GroupPick", Some(row)),
         GroupChooserFocus::Toggle(row) => ("GroupToggle", Some(row)),
     });
-    let (focus, family, group_index, chip_index, programme_index) = match screen.focus() {
-        ScreenFocus::None => ("None", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None, None),
-        ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::Phase) => ("Phase", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::All) => ("All", None, None, None, None),
-        ScreenFocus::GroupLane(LaneFocus::Group(index)) => ("Group", None, Some(index), None, None),
-        ScreenFocus::GroupLane(LaneFocus::ChooseGroups) => ("ChooseGroups", None, None, None, None),
+    let (focus, family, group_index, programme_index) = match screen.focus() {
+        ScreenFocus::None => ("None", None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None),
+        ScreenFocus::GroupLane(LaneFocus::Phase) => ("Phase", None, None, None),
+        ScreenFocus::GroupLane(LaneFocus::All) => ("All", None, None, None),
+        ScreenFocus::GroupLane(LaneFocus::Group(index)) => ("Group", None, Some(index), None),
+        ScreenFocus::GroupLane(LaneFocus::ChooseGroups) => ("ChooseGroups", None, None, None),
         ScreenFocus::Board(NowFocus::Channel(family))
         | ScreenFocus::TimelineBoard(TimelineFocus::Channel(family)) => {
-            ("Channel", Some(family), None, None, None)
-        }
-        ScreenFocus::Board(NowFocus::Variant { family, chip })
-        | ScreenFocus::TimelineBoard(TimelineFocus::Variant { family, chip }) => {
-            ("Quality", Some(family), None, Some(chip), None)
+            ("Channel", Some(family), None, None)
         }
         ScreenFocus::TimelineBoard(TimelineFocus::Programme { family, cell }) => {
-            ("Programme", Some(family), None, None, Some(cell))
+            ("Programme", Some(family), None, Some(cell))
         }
         ScreenFocus::Board(NowFocus::Retry) | ScreenFocus::TimelineBoard(TimelineFocus::Retry) => {
-            ("Retry", None, None, None, None)
+            ("Retry", None, None, None)
         }
     };
     let channel = family
@@ -116,7 +110,6 @@ pub(crate) fn guide_diagnostics(
         focus,
         channel,
         group_index,
-        chip_index,
         programme_index,
         pan_minutes: screen.timeline().map(|timeline| {
             (timeline.starts_at() - screen.displayed_window().starts_at()).num_minutes()

@@ -42,12 +42,16 @@ pub(super) fn seeded(
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let mut channels = String::from("#EXTM3U\n");
     for i in 1usize..=160 {
-        writeln!(
-            channels,
-            "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"Local {:02}\",Channel {i}\n{origin}/{i}.ts",
-            i.div_ceil(5)
-        )
-        .unwrap();
+        // The last Channel has two Quality Variants.
+        let qualities: &[&str] = if i == 160 { &[" SD", " HD"] } else { &[""] };
+        for quality in qualities {
+            writeln!(
+                channels,
+                "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"Local {:02}\",Channel {i}{quality}\n{origin}/{i}.ts",
+                i.div_ceil(5)
+            )
+            .unwrap();
+        }
     }
     let now = Local::now()
         .to_utc()
@@ -857,6 +861,66 @@ mod player {
             Some(playback_ui::Control::Restart)
         );
         assert!(rt.state.marker.is_none());
+    }
+    #[test]
+    fn a_failing_stream_still_offers_its_other_qualities() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        let generation = rt.state.screen.generation().unwrap();
+        let family = rt
+            .state
+            .catalog
+            .playback_query(move |core| core.channel_family(generation, 160).ok()?)
+            .unwrap();
+        let family = rt
+            .state
+            .catalog
+            .runtime()
+            .unwrap()
+            .block_on(family)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let [_, hd] = family.variants() else {
+            panic!("the last Channel has two Quality Variants");
+        };
+        state.selected = Some(TvTuneTarget::new(hd.id().clone(), 160));
+        publish(&mut rt, &state);
+        while rt.state.playback.shown_subject().is_none() {
+            let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+            rt.state.sender.send(msg);
+            rt.frame(0.);
+        }
+        let failure = TvPlaybackFailure::StreamInterrupted;
+        let offers_quality = |rt: &mut Runtime<Guide>, state: &TvPlaybackSnapshot| {
+            publish(rt, state);
+            assert!(rt.state.playback.shown_subject().is_some());
+            let actions = rt.state.playback.more_actions();
+            actions.contains(&playback_ui::Control::Quality)
+        };
+        for phase in [
+            Phase::Starting,
+            Phase::Playing,
+            Phase::Recovering {
+                failure,
+                attempt: 1,
+            },
+            Phase::Failed {
+                failure,
+                can_restart: true,
+            },
+        ] {
+            state.phase = phase;
+            assert!(offers_quality(&mut rt, &state), "{phase:?}");
+        }
+        state.phase = Phase::Failed {
+            failure: TvPlaybackFailure::CleanupUnconfirmed,
+            can_restart: false,
+        };
+        assert!(!offers_quality(&mut rt, &state));
+        state.phase = Phase::Stopping;
+        state.last_played = state.selected.take();
+        assert!(!offers_quality(&mut rt, &state));
     }
     #[test]
     fn accepted_zap_shows_the_dial_until_idle_or_explicit_focus() {

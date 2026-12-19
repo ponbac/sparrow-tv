@@ -59,7 +59,7 @@ async fn focus_reveals_only_the_pixels_needed_to_clear_the_bottom_margin() {
 }
 
 #[tokio::test]
-async fn playback_focus_reveals_the_exact_family_and_preserves_its_fullscreen_origin() {
+async fn playback_focus_reveals_the_exact_family() {
     let mut m3u = catalog(29);
     m3u.push_str(
         "#EXTINF:-1 group-title=\"Local\",Film SD\nhttps://fixture.invalid/film-sd.ts\n\
@@ -83,11 +83,11 @@ async fn playback_focus_reveals_the_exact_family_and_preserves_its_fullscreen_or
     assert_eq!(screen.focus(), channel(family));
     assert!(screen.visible_families(0).contains(&family));
 
+    // Quality Variants take no presses between neighbouring Channels.
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(screen.focus(), channel(family - 1));
     arrow(&mut screen, Direction::Right);
-    let origin = ScreenFocus::Board(NowFocus::Variant { family, chip: 0 });
-    assert_eq!(screen.focus(), origin);
-    screen.restore_playback_focus(Some(&playing), true);
-    assert_eq!(screen.focus(), origin);
+    assert_eq!(screen.focus(), channel(family));
 
     screen.restore_playback_focus(None, true);
     assert_eq!(screen.focus(), channel(0));
@@ -566,7 +566,7 @@ async fn displays_compatible_rows_while_the_selected_group_loads() {
 }
 
 #[tokio::test]
-async fn replacing_retained_rows_keeps_quality_focus_on_the_same_channel() {
+async fn replacing_retained_rows_keeps_focus_on_the_same_channel() {
     let fixture = support::open(three_groups_with_variants(), None).await;
     let core = fixture.core();
     let mut screen = open_screen(core, HashSet::new());
@@ -586,22 +586,15 @@ async fn replacing_retained_rows_keeps_quality_focus_on_the_same_channel() {
     activate(&mut screen);
     let all = guide_request(&mut screen);
     arrow(&mut screen, Direction::Down);
-    arrow(&mut screen, Direction::Right);
-    assert_eq!(
-        screen.focus(),
-        ScreenFocus::Board(NowFocus::Variant { family: 0, chip: 0 })
-    );
+    assert_eq!(screen.focus(), channel(0));
     let focused_number = screen.families()[0].number();
 
     complete_guide(&mut screen, core, all);
     assert_eq!(screen.families()[0].title(), "Fixture One");
-    assert_eq!(
-        screen.focus(),
-        ScreenFocus::Board(NowFocus::Variant { family: 1, chip: 0 })
-    );
-    assert_eq!(screen.preview_family().unwrap().number(), focused_number);
-    arrow(&mut screen, Direction::Left);
     assert_eq!(screen.focus(), channel(1));
+    assert_eq!(screen.preview_family().unwrap().number(), focused_number);
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), channel(2));
 }
 
 #[tokio::test]
@@ -909,6 +902,10 @@ async fn timeline_keeps_programme_preview_and_returns_through_the_rail_and_toolb
     arrow(&mut screen, Direction::Right);
     assert_eq!(screen.focus(), programme(0, 2));
 
+    let playing = screen.families()[0].variants()[0].channel().id().clone();
+    screen.restore_playback_focus(Some(&playing), true);
+    assert_eq!(screen.focus(), programme(0, 2));
+
     arrow(&mut screen, Direction::Up);
     activate(&mut screen);
     assert_eq!(screen.preview_cell(), Some(2));
@@ -921,16 +918,7 @@ async fn timeline_keeps_programme_preview_and_returns_through_the_rail_and_toolb
     arrow(&mut screen, Direction::Right);
     assert_eq!(screen.focus(), programme(0, 0));
     arrow(&mut screen, Direction::Left);
-    assert_eq!(
-        screen.focus(),
-        ScreenFocus::TimelineBoard(TimelineFocus::Variant { family: 0, chip: 1 })
-    );
-    arrow(&mut screen, Direction::Left);
-    assert_eq!(
-        screen.focus(),
-        ScreenFocus::TimelineBoard(TimelineFocus::Variant { family: 0, chip: 0 })
-    );
-    arrow(&mut screen, Direction::Right);
+    assert_eq!(screen.focus(), ScreenFocus::GroupLane(LaneFocus::Phase));
     arrow(&mut screen, Direction::Right);
     assert_eq!(screen.focus(), programme(0, 0));
 }

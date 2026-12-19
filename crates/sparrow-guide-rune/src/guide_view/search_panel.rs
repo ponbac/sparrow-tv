@@ -2,7 +2,7 @@ use super::layout::TOOLBAR_HEIGHT;
 use super::{
     ACCENT, Backdrop, CELL, ControlStyle, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM,
     PANEL, SAIRA, SCRIM, TEXT, WASH,
-    board::quality_chip,
+    board::quality_tags,
     channel_icon::{Plate, plate},
     clock_time, group_name, icons,
     layout::{BAND_TOP, POCKET_GUTTER},
@@ -304,22 +304,12 @@ fn channel_title(l: Layout, hit: &SearchChannelRow, focused: bool, has_icon: boo
         );
     }
     name = name.child(result_title(l, hit.title(), focused));
-    if hit.channel().variant().is_some() {
-        name = name.child(
-            row()
-                .gap(l.px(4.))
-                .children(hit.variants().iter().filter_map(|v| {
-                    Some(quality_chip(
-                        l,
-                        v.variant()?.quality(),
-                        v.id() == hit.channel().id(),
-                        focused,
-                        false,
-                        false,
-                    ))
-                })),
-        );
-    }
+    name = name.children(quality_tags(
+        l,
+        hit.variants().iter(),
+        hit.channel(),
+        focused,
+    ));
     name
 }
 

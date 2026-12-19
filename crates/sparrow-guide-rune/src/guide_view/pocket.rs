@@ -200,7 +200,7 @@ pub(super) fn channel(
     mut card: El,
 ) -> El {
     let family = &s.screen.families()[index];
-    let (_, source) = family.preferred_with_schedule(s.screen.variant_preferences());
+    let (preferred, source) = family.preferred_with_schedule(s.screen.variant_preferences());
     let programmes = source.programmes();
     let viewing = s.screen.viewing_instant();
     let instant = viewing.unwrap_or(s.now.to_utc());
@@ -247,9 +247,6 @@ pub(super) fn channel(
                 .fill(Color::srgb(t.edge)),
         );
     }
-    if focused {
-        card = card.border(l.px(3.), Color::srgb(ACCENT));
-    }
     let title = match live {
         Some(p) => programme_title(p),
         None if programmes.is_empty() => "No guide data. The channel still plays.".into(),
@@ -286,38 +283,40 @@ pub(super) fn channel(
         );
     }
     let icon = channel_icon::family_icon(family).and_then(|i| s.icons.get(i));
-    card.child(
-        channel_icon::plate(l, channel_icon::Plate::Now, family.number(), focused, icon)
-            .absolute(l.px(POCKET_ROW_INSET), l.px((h - 54.) / 2.)),
-    )
-    .child(
-        l.rect(
-            x,
-            12.,
-            w - family.quality_variants().count() as f32 * board::QUALITY_CHIP_PITCH,
-            28.,
-        )
-        .center_y()
-        .gap(l.px(10.))
+    card = card
         .child(
-            l.text(family.number().to_string(), SAIRA, 20., 28., 600.)
-                .color(dim),
+            channel_icon::plate(l, channel_icon::Plate::Now, family.number(), focused, icon)
+                .absolute(l.px(POCKET_ROW_INSET), l.px((h - 54.) / 2.)),
         )
         .child(
-            l.text(family.title(), SAIRA, 22., 28., 600.)
-                .truncate()
-                .shrink()
-                .color(l.guide_text()),
-        ),
-    )
-    .child(
-        l.rect(x, 42., w, 36.).child(
-            l.text(title, SAIRA_TITLE, 29., 36., 650.)
-                .truncate()
-                .shrink()
-                .color(if live.is_some() { l.guide_text() } else { dim }),
-        ),
-    )
-    .child(line)
-    .child(meter)
+            l.rect(x, 12., w, 28.)
+                .center_y()
+                .gap(l.px(10.))
+                .child(
+                    l.text(family.number().to_string(), SAIRA, 20., 28., 600.)
+                        .color(dim),
+                )
+                .child(
+                    l.text(family.title(), SAIRA, 22., 28., 600.)
+                        .truncate()
+                        .shrink()
+                        .grow(1.)
+                        .color(l.guide_text()),
+                )
+                .children(board::quality_label(l, preferred.channel(), false)),
+        )
+        .child(
+            l.rect(x, 42., w, 36.).child(
+                l.text(title, SAIRA_TITLE, 29., 36., 650.)
+                    .truncate()
+                    .shrink()
+                    .color(if live.is_some() { l.guide_text() } else { dim }),
+            ),
+        )
+        .child(line)
+        .child(meter);
+    if focused {
+        card = card.child(board::outline(l, 3., Color::srgb(ACCENT)));
+    }
+    card
 }

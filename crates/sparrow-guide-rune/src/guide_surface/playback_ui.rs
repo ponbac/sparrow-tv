@@ -265,12 +265,25 @@ impl PlaybackUi {
             if self.selected_audio_track().is_some() {
                 actions.push(Control::AudioTrack);
             }
-            if self
+        }
+        // The player is the only place to change quality, so offer it while a
+        // stream is failing too, unless the player cannot tune.
+        let can_tune = !matches!(
+            self.state.phase,
+            TvPlaybackPhase::Failed {
+                can_restart: false,
+                ..
+            }
+        );
+        if self.stage() != Stage::Stopping
+            && can_tune
+            && self
                 .shown_subject()
                 .is_some_and(|s| s.family.variants().len() > 1)
-            {
-                actions.push(Control::Quality);
-            }
+        {
+            actions.push(Control::Quality);
+        }
+        if matches!(self.stage(), Stage::Playing | Stage::Paused) {
             actions.push(Control::Restart);
         }
         if self.stage() == Stage::Failed {

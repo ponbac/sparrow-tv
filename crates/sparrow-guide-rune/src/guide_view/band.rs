@@ -183,24 +183,11 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
                 .color(dim),
         )
         .child(l.text(f.title(), SAIRA, 20., 30., 600.).truncate().shrink());
-    let preferred = f.preferred_variant(s.screen.variant_preferences());
-    let lone = f.quality_variants().count() == 1;
-    let mut tags = el().gap(l.px(4.));
-    for row in f.quality_variants() {
-        if let Some(v) = row.channel().variant() {
-            tags = tags.child(board::quality_chip(
-                l,
-                v.quality(),
-                row.channel().id() == preferred.channel().id(),
-                false,
-                false,
-                lone,
-            ));
-        }
-    }
-    if f.quality_variants().next().is_some() {
-        meta = meta.child(tags);
-    }
+    let preferred = f
+        .preferred_variant(s.screen.variant_preferences())
+        .channel();
+    let channels = f.variants().iter().map(|row| row.channel());
+    meta = meta.children(board::quality_tags(l, channels, preferred, false));
     if !f.group().is_empty() {
         meta = meta.child(
             l.text(f.group(), SAIRA, 20., 30., 400.)

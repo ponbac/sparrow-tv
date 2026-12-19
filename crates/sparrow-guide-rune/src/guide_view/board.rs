@@ -6,7 +6,8 @@ use super::{
 use crate::Guide;
 use chrono::{DateTime, Utc};
 use rune::{Color, El, Tx, el};
-use sparrow_core::{ChannelQuality, GuideProgramme};
+use sparrow_core::{ChannelQuality, ChannelSummary, GuideProgramme};
+use sparrow_guide_session::playback::quality_name;
 use sparrow_tv_guide::{
     PageStatus,
     guide_screen::{NOW_MORE_HEIGHT, NOW_RETAINED_RETRY_HEIGHT, ScreenFocus, ScreenNotice},
@@ -16,13 +17,6 @@ use sparrow_tv_guide::{
 const CONTENT_X: f32 = 96.;
 const TITLE_HEIGHT: f32 = 35.65;
 const LINE_GAP: f32 = 4.;
-const QUALITY_CHIP_WIDTH: f32 = 48.;
-const QUALITY_CHIP_HEIGHT: f32 = 28.;
-const QUALITY_CHIP_GAP: f32 = 4.;
-pub(super) const QUALITY_CHIP_PITCH: f32 = QUALITY_CHIP_WIDTH + QUALITY_CHIP_GAP;
-/// Where a card's or row's Quality Variant chips sit, from its top right corner.
-const QUALITY_TAGS_TOP: f32 = 10.;
-const QUALITY_TAGS_RIGHT: f32 = 18.;
 const NOTICE_HEIGHT: f32 = 285.;
 const ACTION_HEIGHT: f32 = 54.;
 const RETRY_WIDTH: f32 = 168.;
@@ -47,18 +41,6 @@ pub(crate) fn card_bounds(layout: Layout, index: usize, scroll: f32) -> [f32; 4]
         board.top + board.row_top + (index / columns) as f32 * board.pitch - scroll,
         column_width,
         board.row_height,
-    ]
-}
-
-/// Chip `chip` of a card's `count` Quality Variant chips, as `quality_tags`
-/// paints them at the card's top right.
-fn card_chip_bounds(card: [f32; 4], count: usize, chip: usize) -> [f32; 4] {
-    let tags = count as f32 * QUALITY_CHIP_PITCH - QUALITY_CHIP_GAP;
-    [
-        card[0] + card[2] - QUALITY_TAGS_RIGHT - tags + chip as f32 * QUALITY_CHIP_PITCH,
-        card[1] + QUALITY_TAGS_TOP,
-        QUALITY_CHIP_WIDTH,
-        QUALITY_CHIP_HEIGHT,
     ]
 }
 
@@ -141,9 +123,9 @@ pub(crate) fn render(s: &Guide) -> El {
         let mut selected = None;
         for i in visible {
             let [x, y, cw, ch] = card_bounds(l, i, 0.);
-            let card_focus = focus.filter(|target| target.family() == Some(i));
-            let el = memo_card(s, l, i, [x - left, y - top, cw, ch], card_focus);
-            if card_focus.is_some() {
+            let focused = focus == Some(NowFocus::Channel(i));
+            let el = memo_card(s, l, i, [x - left, y - top, cw, ch], focused);
+            if focused {
                 selected = Some(el);
             } else {
                 content = content.child(el);
@@ -170,7 +152,7 @@ pub(crate) fn render(s: &Guide) -> El {
                     l,
                     i,
                     [x - left, 0., cw, ch],
-                    focus.filter(|target| target.family() == Some(i)),
+                    focus == Some(NowFocus::Channel(i)),
                 ));
             }
             content = content.child(s.band.slide.row_item(
@@ -249,12 +231,12 @@ pub(super) fn finish(mut board: El, s: &Guide, w: f32, h: f32, retry: bool) -> E
     board
 }
 
-fn memo_card(s: &Guide, l: Layout, index: usize, bounds: [f32; 4], focus: Option<NowFocus>) -> El {
+fn memo_card(s: &Guide, l: Layout, index: usize, bounds: [f32; 4], focused: bool) -> El {
     let screen = &s.screen;
     let family = &screen.families()[index];
     let (preferred, source) = family.preferred_with_schedule(screen.variant_preferences());
     let tv = s.form == sparrow_guide_session::FormFactor::Television;
-    let hovered = !tv && s.hover.and_then(NowFocus::family) == Some(index) && focus.is_none();
+    let hovered = !tv && s.hover == Some(NowFocus::Channel(index)) && !focused;
     let tint = s
         .marker
         .as_ref()
@@ -278,7 +260,7 @@ fn memo_card(s: &Guide, l: Layout, index: usize, bounds: [f32; 4], focus: Option
             bounds[1].to_bits(),
         ),
         (
-            focus,
+            focused,
             hovered,
             tint,
             icon_id,
@@ -296,16 +278,15 @@ fn memo_card(s: &Guide, l: Layout, index: usize, bounds: [f32; 4], focus: Option
     );
     rune::memo(format!("card-{index}"), version, || {
         let rect = l.rect(bounds[0], bounds[1], bounds[2], bounds[3]);
-        card(s, l, index, rect, focus)
+        card(s, l, index, rect, focused)
     })
 }
 
-fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -> El {
+fn card(s: &Guide, l: Layout, index: usize, rect: El, focused: bool) -> El {
     let screen = &s.screen;
     let family = &screen.families()[index];
-    let focused = matches!(focus, Some(NowFocus::Channel(_)));
     let tv = s.form == sparrow_guide_session::FormFactor::Television;
-    let hovered = !tv && s.hover.and_then(NowFocus::family) == Some(index) && focus.is_none();
+    let hovered = !tv && s.hover == Some(NowFocus::Channel(index)) && !focused;
     let mut card = rect
         .radius(l.px(8.))
         .role("button")
@@ -327,7 +308,18 @@ fn card(s: &Guide, l: Layout, index: usize, rect: El, focus: Option<NowFocus>) -
     } else {
         wide_card(s, l, index, focused, hovered, card)
     };
-    quality_tags(s, l, index, focus, hovered, card)
+    if hovered {
+        card = card.child(outline(l, 1., Color::srgba(HOVER_EDGE)));
+    }
+    card
+}
+
+/// A card edge painted above the programme progress fill. The card's own border
+/// sits below its children, so the fill would cover part of it.
+pub(super) fn outline(l: Layout, width: f32, color: Color) -> El {
+    l.rect(0., 0., l.column_width(), l.m.board.now.row_height)
+        .radius(l.px(8.))
+        .border(l.px(width), color)
 }
 
 fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, mut card: El) -> El {
@@ -343,7 +335,8 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     } else {
         (CELL, CELL_ELAPSED)
     };
-    let (_, source) = family.preferred_with_schedule(screen.variant_preferences());
+    let (preferred, source) = family.preferred_with_schedule(screen.variant_preferences());
+    let quality = quality_label(l, preferred.channel(), focused);
     let programmes = source.programmes();
     let viewing = screen.viewing_instant();
     let instant = viewing.unwrap_or(s.now.to_utc());
@@ -352,7 +345,7 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
         .map(|p| format!("{} {}", clock_time(p.starts_at()), programme_title(p)))
         .or_else(|| programmes.is_empty().then(|| "No guide data.".into()));
     let icon = family_icon(family).and_then(|i| s.icons.get(i));
-    let caption = if live.is_some() || icon.is_some() {
+    let caption = if live.is_some() || icon.is_some() || quality.is_some() {
         28.
     } else {
         0.
@@ -365,7 +358,6 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     let height = l.m.board.now.row_height;
     let top = (height - caption - TITLE_HEIGHT - last - LINE_GAP * 2.) / 2.;
     let title_y = top + caption + LINE_GAP;
-    let count = family.quality_variants().count();
     let ink = Color::srgba(if focused { ON_ACCENT_DIM } else { DIM });
     let r = l.px(8.);
     let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
@@ -405,12 +397,7 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     }
     if caption > 0. {
         let mut line = l
-            .rect(
-                CONTENT_X,
-                top,
-                content_width(l) - (count.max(1) as f32 * QUALITY_CHIP_PITCH + 6.),
-                28.,
-            )
+            .rect(CONTENT_X, top, content_width(l), 28.)
             .center_y()
             .gap(l.px(10.));
         if icon.is_some() {
@@ -423,11 +410,15 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
             line = line.child(
                 l.text(family.title(), SAIRA, 18., 28., 400.)
                     .color(ink)
-                    .truncate(),
+                    .truncate()
+                    .shrink(),
             );
         }
         if starting {
             line = line.child(minute::badge(l, focused, index));
+        }
+        if let Some(quality) = quality {
+            line = line.child(el().grow(1.)).child(quality);
         }
         card = card.child(line);
     }
@@ -491,172 +482,74 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     card
 }
 
-fn quality_tags(
-    s: &Guide,
-    l: Layout,
-    index: usize,
-    focus: Option<NowFocus>,
-    hovered: bool,
-    mut card: El,
-) -> El {
-    let screen = &s.screen;
-    let family = &screen.families()[index];
-    let (preferred, source) = family.preferred_with_schedule(screen.variant_preferences());
-    let count = family.quality_variants().count();
-    let height = l.m.board.now.row_height;
-    let focused = matches!(focus, Some(NowFocus::Channel(_))) && !l.compact_pocket();
-    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift && !l.compact_pocket();
-    let (base_bg, meter_bg, progress_w) = if solid_board {
-        let tint = s.marker.as_ref().filter(|m| m.matches(family));
-        let (base, meter) = if focused {
-            (ACCENT, ACCENT_ELAPSED)
-        } else if let Some(t) = tint {
-            (t.base, t.elapsed)
-        } else if hovered {
-            (CARD_HOVER, CELL_ELAPSED)
-        } else {
-            (CELL, CELL_ELAPSED)
-        };
-        let viewing = screen.viewing_instant();
-        let instant = viewing.unwrap_or(s.now.to_utc());
-        let pw = if viewing.is_none() {
-            programme_at(source.programmes(), instant).map_or(0., |p| {
-                l.column_width() * elapsed_fraction(p, instant) as f32
-            })
-        } else {
-            0.
-        };
-        (
-            Some(l.board_surface(base, true)),
-            Some(l.board_surface(meter, true)),
-            pw,
-        )
-    } else {
-        (None, None, 0.)
-    };
-    for (chip, row) in family.quality_variants().enumerate() {
-        let Some(quality) = row.channel().variant().map(|v| v.quality()) else {
-            continue;
-        };
-        let chip_focus = focus
-            == Some(NowFocus::Variant {
-                family: index,
-                chip,
-            });
-        let [x, y, _, _] = card_chip_bounds([0., 0., l.column_width(), height], count, chip);
-        let chip_bg = if x + QUALITY_CHIP_WIDTH * 0.5 < progress_w {
-            meter_bg
-        } else {
-            base_bg
-        };
-        let mut tag = quality_chip_on(
-            l,
-            quality,
-            row.channel().id() == preferred.channel().id(),
-            focused,
-            chip_focus,
-            count == 1,
-            chip_bg,
-        )
-        .absolute(l.px(x), l.px(y));
-        if count > 1 {
-            if s.form != sparrow_guide_session::FormFactor::Television {
-                tag = tag.control_hover();
-            }
-            tag = tag.pressable().on_press(move |s: &mut Guide, tx: &mut Tx| {
-                s.click(
-                    NowFocus::Variant {
-                        family: index,
-                        chip,
-                    },
-                    tx,
-                );
-            });
-        }
-        card = card.child(tag);
-    }
-    if matches!(focus, Some(NowFocus::Variant { .. })) {
-        card = card.border(l.px(2.), Color::srgb(ACCENT));
-    }
-    if hovered {
-        card = card.border(1., Color::srgba(HOVER_EDGE));
-    }
-    card
-}
-
-pub(super) fn quality_chip(
-    layout: Layout,
-    quality: ChannelQuality,
-    selected: bool,
-    card_focus: bool,
-    chip_focus: bool,
-    lone: bool,
-) -> El {
-    quality_chip_on(
-        layout, quality, selected, card_focus, chip_focus, lone, None,
+/// The quality a Channel plays in, as plain text.
+pub(super) fn quality_label(l: Layout, channel: &ChannelSummary, on_accent: bool) -> Option<El> {
+    let quality = channel.variant()?.quality();
+    Some(
+        l.text(quality_name(quality), SAIRA, 16., 28., 700.)
+            .color(Color::srgb(if on_accent { ON_ACCENT } else { TEXT })),
     )
 }
 
-pub(super) fn quality_chip_on(
-    layout: Layout,
+/// The qualities a Channel comes in: chips with the selected one filled, or
+/// plain text when there is no choice.
+pub(super) fn quality_tags<'a>(
+    l: Layout,
+    channels: impl Iterator<Item = &'a ChannelSummary>,
+    selected: &ChannelSummary,
+    on_accent: bool,
+) -> Option<El> {
+    let channels: Vec<_> = channels.collect();
+    if let [only] = channels[..] {
+        return quality_label(l, only, on_accent);
+    }
+    let chips = channels.into_iter().filter_map(|channel| {
+        let quality = channel.variant()?.quality();
+        let selected = channel.id() == selected.id();
+        Some(quality_chip(l, quality, selected, on_accent))
+    });
+    Some(el().gap(l.px(4.)).children(chips))
+}
+
+/// One of several Quality Variants, outlined, with the selected one filled.
+pub(super) fn quality_chip(
+    l: Layout,
     quality: ChannelQuality,
     selected: bool,
-    card_focus: bool,
-    chip_focus: bool,
-    lone: bool,
-    opaque_bg: Option<Color>,
+    on_accent: bool,
 ) -> El {
-    let (ink, mut fill, mut rim) = match (chip_focus, card_focus, selected) {
-        (true, _, _) => (Color::srgb(ON_ACCENT), Color::srgb(ACCENT), Color::srgba(0)),
-        (false, true, true) => (
+    let (ink, fill, rim) = match (on_accent, selected) {
+        (true, true) => (
             Color::srgb(ON_ACCENT),
             Color::srgba(ON_ACCENT << 8 | 0x1a),
             Color::srgba(ON_ACCENT_DIM),
         ),
-        (false, true, false) => (
+        (true, false) => (
             Color::srgba(ON_ACCENT_DIM),
             Color::srgba(0),
             Color::srgba(ON_ACCENT << 8 | 0x4d),
         ),
-        (false, false, true) => (
+        (false, true) => (
             Color::srgb(TEXT),
             Color::srgba(TEXT << 8 | 0x24),
             Color::srgba(TEXT << 8 | 0x99),
         ),
-        (false, false, false) => (
+        (false, false) => (
             Color::srgba(TEXT << 8 | 0xbd),
             Color::srgba(0),
             Color::srgba(TEXT << 8 | 0x42),
         ),
     };
-    let label = match quality {
-        ChannelQuality::Sd => "SD",
-        ChannelQuality::Hd => "HD",
-        ChannelQuality::Fhd => "FHD",
-        ChannelQuality::Uhd => "UHD",
-    };
-    let mut tag = el()
-        .size(
-            layout.px(QUALITY_CHIP_WIDTH),
-            layout.px(QUALITY_CHIP_HEIGHT),
-        )
+    el().size(l.px(48.), l.px(28.))
         .center()
-        .pt(layout.px(2.))
-        .radius(layout.px(5.));
-    if !lone {
-        if let Some(bg) = opaque_bg {
-            fill = layout::blend_over(fill, bg);
-            if rim.a > 0. {
-                rim = layout::blend_over(rim, bg);
-                tag = tag.border(layout.px(1.5), rim).fill(fill);
-            } else {
-                tag = tag.fill(fill);
-            }
-        } else {
-            tag = tag.border(layout.px(1.5), rim).fill(fill);
-        }
-    }
-    tag.child(layout.text(label, SAIRA, 16., 16., 700.).color(ink))
+        .pt(l.px(2.))
+        .radius(l.px(5.))
+        .border(l.px(1.5), rim)
+        .fill(fill)
+        .child(
+            l.text(quality_name(quality), SAIRA, 16., 16., 700.)
+                .color(ink),
+        )
 }
 
 fn panel(l: Layout, width: f32, top: f32, notice: ScreenNotice, focused: bool) -> El {
@@ -794,9 +687,6 @@ mod tests {
             let row = card_bounds(guide, 0, 0.);
             assert_eq!(row[0], 9.);
             assert!((row[0] + row[2] - (guide.width - 9.)).abs() < 0.01);
-            // The chips end on the toolbar's right edge.
-            let chip = card_chip_bounds(row, 3, 2);
-            assert!((chip[0] + chip[2] - (guide.width - 27.)).abs() < 0.01);
         }
     }
 }

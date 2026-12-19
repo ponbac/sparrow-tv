@@ -45,12 +45,6 @@ impl GuideFamily {
             .unwrap_or(&self.variants[0])
     }
 
-    pub fn quality_variants(&self) -> impl Iterator<Item = &GuideWindowChannel> {
-        self.variants
-            .iter()
-            .filter(|row| variant_quality(row).is_some())
-    }
-
     /// Selects a variant for display and the row supplying its best available schedule.
     pub fn preferred_with_schedule(
         &self,
@@ -152,10 +146,6 @@ pub(crate) fn append_families(
             });
         }
     }
-}
-
-fn variant_quality(row: &GuideWindowChannel) -> Option<ChannelQuality> {
-    row.channel().variant().map(|variant| variant.quality())
 }
 
 /// Normalizes a family title for the version 1 Quality Variant preference key.

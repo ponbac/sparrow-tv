@@ -25,28 +25,22 @@ pub(crate) struct Tune {
 
 impl Guide {
     pub(in super::super) fn tune(&mut self) {
-        let (index, chip) = match self.screen.focus() {
-            ScreenFocus::Board(NowFocus::Channel(index))
-            | ScreenFocus::TimelineBoard(
-                TimelineFocus::Channel(index) | TimelineFocus::Programme { family: index, .. },
-            ) => (index, None),
-            ScreenFocus::Board(NowFocus::Variant { family, chip })
-            | ScreenFocus::TimelineBoard(TimelineFocus::Variant { family, chip }) => {
-                (family, Some(chip))
-            }
-            _ => return,
+        let (ScreenFocus::Board(NowFocus::Channel(index))
+        | ScreenFocus::TimelineBoard(
+            TimelineFocus::Channel(index) | TimelineFocus::Programme { family: index, .. },
+        )) = self.screen.focus()
+        else {
+            return;
         };
         let Some(family) = self.screen.families().get(index) else {
             return;
         };
-        let preferred = family.preferred_variant(self.screen.variant_preferences());
-        let channel = chip
-            .and_then(|chip| family.quality_variants().nth(chip))
-            .unwrap_or(preferred)
+        let channel = family
+            .preferred_variant(self.screen.variant_preferences())
             .channel()
             .id()
             .clone();
-        self.tune_channel(channel, chip.is_some());
+        self.tune_channel(channel, false);
         self.show_watch();
     }
     pub(crate) fn tune_channel(&mut self, channel: ChannelId, prefer: bool) {
