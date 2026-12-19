@@ -1,0 +1,4 @@
+# The Hub's wrangler and vitest need Node 22.12 or later. Pinned here, not in the root
+# mise.toml, so only the Hub (and its CI job, which runs mise in hub/) gets this Node.
+[tools]
+node = "24.23.0"
