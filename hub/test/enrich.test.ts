@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseHubConfig } from '../src/config'
 import { createD1EnrichmentCache } from '../src/d1-enrichment-cache'
 import {
+  createGatewayDecisionModel,
   DecisionModelMalformed,
   DecisionModelRefused,
   DecisionModelRejected,
@@ -320,6 +321,23 @@ describe('POST /v1/events/enrich', () => {
       modelUnavailable: false,
     })
     expect(line).not.toContain('slow')
+  })
+
+  it('logs a gateway 402 as a refusal, hints the long wait and records no failure', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const spent = createGatewayDecisionModel(
+      { endpoint: new URL('https://gateway.test/v1/decisions'), modelId: 'test/decisions', apiKey: 'test-key', timeoutMs: 1000 },
+      () => Promise.resolve(new Response(null, { status: 402 })),
+    )
+    expect(await results(await enrich(hub(spent), [event('k')]))).toEqual([
+      { key: 'k', state: 'pending', retryAfterSeconds: ENRICHMENT_POLICY.retryAfterSeconds.modelUnavailable },
+    ])
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      attempts: 1,
+      failures: { refused_402: 1 },
+      modelUnavailable: true,
+    })
+    expect(await env.DB.prepare('SELECT count(*) AS n FROM enrichment_failure').first('n')).toBe(0)
   })
 
   it('answers rejected for an item carrying a location, without sending or storing its text', async () => {

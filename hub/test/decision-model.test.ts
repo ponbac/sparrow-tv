@@ -82,6 +82,11 @@ describe('gateway decision model', () => {
     expect(result.ok ? undefined : result.error._tag).toBe(tag)
   })
 
+  it('refuses the Hub, with the status, when credits are spent or a spend cap is hit', async () => {
+    const result = await createGatewayDecisionModel(settings, answering(402, {}).fetch).classifySport(event)
+    expect(result.ok ? undefined : result.error).toMatchObject({ _tag: 'DecisionModelRefused', status: 402 })
+  })
+
   it('classifies a refusal by its status even when the response body is broken', async () => {
     const broken: Fetch = () =>
       Promise.resolve(
