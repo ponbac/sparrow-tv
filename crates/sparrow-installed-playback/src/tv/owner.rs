@@ -898,40 +898,20 @@ impl Owner {
             try_lower,
         } = setback;
         self.cancel_deadlines();
-        let downgrade = if try_lower
-            && self.snapshot.pending_zap.is_none()
-            && self.snapshot.quality_fallback.is_none()
-        {
-            self.session
-                .as_ref()
-                .filter(|session| session.opens == 1)
-                .and_then(|session| {
-                    let target = &session.target;
-                    let from = target.quality?;
-                    let lower = target
-                        .lower
-                        .as_ref()
-                        .filter(|lower| lower.quality < from && lower.channel != target.channel)?;
-                    Some((
-                        TvTuneTarget {
-                            channel: lower.channel.clone(),
-                            number: target.number,
-                            quality: Some(lower.quality),
-                            lower: None,
-                        },
-                        (from, lower.quality),
-                    ))
-                })
-        } else {
-            None
-        };
-        if let Some((target, quality)) = downgrade {
+        let lowered = self
+            .session
+            .as_ref()
+            .filter(|session| {
+                try_lower && session.opens == 1 && self.snapshot.pending_zap.is_none()
+            })
+            .and_then(|session| session.target.lowered());
+        if let Some(target) = lowered {
             if self.stop_session().await.is_err() {
                 self.cleanup_unconfirmed();
                 return;
             }
             self.select(target, self.snapshot.controls.fullscreen);
-            self.snapshot.quality_fallback = Some(quality);
+            self.snapshot.quality_fallback = true;
             return;
         }
         // The host can park a visible picture briefly, for example while the
@@ -1191,7 +1171,7 @@ impl Owner {
         self.snapshot.selected = Some(target);
         self.snapshot.controls.fullscreen = fullscreen;
         self.snapshot.recovery_attempts = 0;
-        self.snapshot.quality_fallback = None;
+        self.snapshot.quality_fallback = false;
         if self.session.is_some() {
             self.snapshot.phase = Phase::Stopping;
         } else {
@@ -1418,7 +1398,7 @@ struct Setback {
     failure: Failure,
     /// Restart within the recovery budget.
     retryable: bool,
-    /// On the first open, play the lower Quality Variant instead.
+    /// On the first open, play the next lower Quality Variant instead.
     try_lower: bool,
 }
 

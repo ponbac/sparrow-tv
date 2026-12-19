@@ -281,13 +281,19 @@ fn target(number: u32) -> TvTuneTarget {
     )
 }
 
-fn fhd_with_hd_lower() -> TvTuneTarget {
+/// Channel 1 in FHD, with HD as Channel 2 and SD as Channel 3.
+fn fhd_hd_sd() -> TvTuneTarget {
+    let variant = |number, quality| TvQualityVariant {
+        channel: target(number).channel,
+        quality,
+    };
     TvTuneTarget {
         quality: Some(ChannelQuality::Fhd),
-        lower: Some(TvQualityVariant {
-            channel: target(2).channel,
-            quality: ChannelQuality::Hd,
-        }),
+        variants: Arc::new([
+            variant(3, ChannelQuality::Sd),
+            variant(1, ChannelQuality::Fhd),
+            variant(2, ChannelQuality::Hd),
+        ]),
         ..target(1)
     }
 }
@@ -327,6 +333,11 @@ async fn tune(owner: &mut Owner, target: TvTuneTarget) -> TvPresentationKey {
             repeat: false,
         })
         .await;
+    present(owner).await
+}
+
+/// Opens the selected target and shows its first frame.
+async fn present(owner: &mut Owner) -> TvPresentationKey {
     open(owner).await;
     assert!(owner.drive().await);
     let key = owner.current_picture().unwrap().clone();
@@ -451,7 +462,7 @@ async fn a_visibility_pause_reopens_the_pinned_session_but_user_pause_survives_h
 }
 
 #[tokio::test]
-async fn an_initial_timeout_uses_one_lower_variant_before_the_finite_recovery_budget() {
+async fn initial_timeouts_walk_every_lower_variant_before_the_finite_recovery_budget() {
     let (fixture, mut owner) = setup();
     visible(&mut owner, 1).await;
     fixture
@@ -459,27 +470,26 @@ async fn an_initial_timeout_uses_one_lower_variant_before_the_finite_recovery_bu
         .lock()
         .unwrap()
         .fail_open
-        .extend([PlaybackAccessError::TimedOut; 5]);
+        .extend([PlaybackAccessError::TimedOut; 6]);
     owner
         .command(Command::Tune {
-            target: fhd_with_hd_lower(),
+            target: fhd_hd_sd(),
             repeat: false,
         })
         .await;
-    open(&mut owner).await;
-    assert_eq!(
-        owner.snapshot.quality_fallback,
-        Some((ChannelQuality::Fhd, ChannelQuality::Hd))
-    );
-    assert_eq!(
-        owner.snapshot.selected.as_ref().unwrap().channel,
-        target(2).channel
-    );
-    assert!(
-        fixture
-            .calls()
-            .ends_with(&[Call::Open(target(1).channel), Call::StopTransport])
-    );
+    for number in [2, 3] {
+        open(&mut owner).await;
+        assert!(owner.snapshot.quality_fallback);
+        assert_eq!(
+            owner.snapshot.selected.as_ref().unwrap().channel,
+            target(number).channel
+        );
+        assert!(
+            fixture
+                .calls()
+                .ends_with(&[Call::Open(target(number - 1).channel), Call::StopTransport])
+        );
+    }
     for (index, seconds) in [1, 5, 15].into_iter().enumerate() {
         let before = Instant::now();
         open(&mut owner).await;
@@ -508,7 +518,42 @@ async fn an_initial_timeout_uses_one_lower_variant_before_the_finite_recovery_bu
 }
 
 #[tokio::test]
-async fn an_initial_rejection_plays_the_lower_variant() {
+async fn initial_rejections_play_the_next_accepted_variant() {
+    for (rejections, number) in [(1, 2), (2, 3)] {
+        let (fixture, mut owner) = setup();
+        visible(&mut owner, 1).await;
+        fixture
+            .0
+            .lock()
+            .unwrap()
+            .fail_open
+            .extend(vec![PlaybackAccessError::Rejected; rejections]);
+        owner
+            .command(Command::Tune {
+                target: fhd_hd_sd(),
+                repeat: false,
+            })
+            .await;
+        for _ in 0..rejections {
+            open(&mut owner).await;
+        }
+        present(&mut owner).await;
+        assert!(owner.snapshot.quality_fallback);
+        assert_eq!(
+            owner.snapshot.selected.as_ref().unwrap().channel,
+            target(number).channel
+        );
+        assert_eq!(
+            opens(&fixture),
+            (1..=number)
+                .map(|number| target(number).channel)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_lowered_variant_that_has_settled_is_retried_instead_of_lowered_again() {
     let (fixture, mut owner) = setup();
     visible(&mut owner, 1).await;
     fixture
@@ -519,28 +564,35 @@ async fn an_initial_rejection_plays_the_lower_variant() {
         .push_back(PlaybackAccessError::Rejected);
     owner
         .command(Command::Tune {
-            target: fhd_with_hd_lower(),
+            target: fhd_hd_sd(),
             repeat: false,
         })
         .await;
     open(&mut owner).await;
-    assert_eq!(
-        owner.snapshot.quality_fallback,
-        Some((ChannelQuality::Fhd, ChannelQuality::Hd))
-    );
+    let key = present(&mut owner).await;
+    let settled = owner.session.as_ref().unwrap().first_frame.unwrap() + EARLY_STALL;
 
-    open(&mut owner).await;
-    assert!(owner.drive().await);
-    let key = owner.current_picture().unwrap().clone();
     owner
-        .presentation_event(&key, TvPresentationEvent::FirstFrame, Instant::now())
+        .presentation_event(&key, TvPresentationEvent::StreamInterrupted, settled)
         .await;
-    assert_eq!(owner.snapshot.phase, Phase::Playing);
-    assert_eq!(
-        owner.snapshot.selected.as_ref().unwrap().channel,
-        target(2).channel
-    );
-    assert_eq!(opens(&fixture), [target(1).channel, target(2).channel]);
+    let recovering = |owner: &Owner, attempt, failure| {
+        assert_eq!(owner.snapshot.phase, Phase::Recovering { attempt, failure });
+        assert_eq!(
+            owner.snapshot.selected.as_ref().unwrap().channel,
+            target(2).channel
+        );
+    };
+    recovering(&owner, 1, Failure::StreamInterrupted);
+
+    fixture
+        .0
+        .lock()
+        .unwrap()
+        .fail_open
+        .push_back(PlaybackAccessError::TimedOut);
+    owner.on_deadline(owner.retry_at.unwrap()).await;
+    open(&mut owner).await;
+    recovering(&owner, 2, Failure::SourceTimeout);
 }
 
 #[tokio::test]
@@ -548,9 +600,9 @@ async fn a_rejection_is_final_once_no_lower_variant_is_left() {
     for (tuned, rejections, expected_opens) in [
         (target(1), 1, vec![target(1).channel]),
         (
-            fhd_with_hd_lower(),
-            2,
-            vec![target(1).channel, target(2).channel],
+            fhd_hd_sd(),
+            3,
+            vec![target(1).channel, target(2).channel, target(3).channel],
         ),
     ] {
         let (fixture, mut owner) = setup();
@@ -951,14 +1003,14 @@ async fn sampled_failure_does_not_override_the_exact_presentation_event() {
     ] {
         let (fixture, mut owner) = setup();
         visible(&mut owner, 1).await;
-        let high = fhd_with_hd_lower();
+        let high = fhd_hd_sd();
         let key = tune(&mut owner, high.clone()).await;
         fixture.0.lock().unwrap().status_state = Some(sample);
         owner.on_deadline(owner.status_at.unwrap()).await;
         assert_eq!(owner.snapshot.phase, Phase::Playing);
         assert_eq!(owner.snapshot.status.unwrap().phase(), sample_phase);
         assert_eq!(owner.snapshot.selected, Some(high.clone()));
-        assert_eq!(owner.snapshot.quality_fallback, None);
+        assert!(!owner.snapshot.quality_fallback);
 
         owner
             .command(Command::PresentationEvent { key, event })
@@ -972,17 +1024,14 @@ async fn sampled_failure_does_not_override_the_exact_presentation_event() {
                 }
             );
             assert_eq!(owner.snapshot.selected, Some(high));
-            assert_eq!(owner.snapshot.quality_fallback, None);
+            assert!(!owner.snapshot.quality_fallback);
         } else {
             assert_eq!(owner.snapshot.phase, Phase::Starting);
             assert_eq!(
                 owner.snapshot.selected.as_ref().unwrap().channel,
                 target(2).channel
             );
-            assert_eq!(
-                owner.snapshot.quality_fallback,
-                Some((ChannelQuality::Fhd, ChannelQuality::Hd))
-            );
+            assert!(owner.snapshot.quality_fallback);
         }
     }
 }
@@ -1415,7 +1464,7 @@ async fn generic_presentation_ack_errors_use_the_recovery_budget_without_downgra
     for operation in ["start", "status", "controls", "viewport"] {
         let (fixture, mut owner) = setup();
         visible(&mut owner, 1).await;
-        let high = fhd_with_hd_lower();
+        let high = fhd_hd_sd();
         if operation == "start" {
             fixture.0.lock().unwrap().fail_start_picture = true;
             owner
@@ -1446,7 +1495,7 @@ async fn generic_presentation_ack_errors_use_the_recovery_budget_without_downgra
         }
 
         assert_eq!(owner.snapshot.selected, Some(high));
-        assert_eq!(owner.snapshot.quality_fallback, None);
+        assert!(!owner.snapshot.quality_fallback);
         assert_eq!(owner.snapshot.recovery_attempts, 1, "{operation}");
         assert_eq!(
             owner.snapshot.phase,

@@ -298,9 +298,7 @@ impl PlaybackUi {
         match self.state.phase {
             TvPlaybackPhase::Recovering { failure, .. }
             | TvPlaybackPhase::Failed { failure, .. } => Some(failure_label(failure)),
-            _ if self.state.quality_fallback.is_some() => {
-                Some("Switched to a lower Quality Variant.")
-            }
+            _ if self.state.quality_fallback => Some("Switched to a lower Quality Variant."),
             _ => None,
         }
     }

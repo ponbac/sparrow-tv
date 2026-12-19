@@ -73,9 +73,9 @@ pub trait TvPresentation: Send + Sync + 'static {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TvQualityVariant {
-    pub channel: ChannelId,
-    pub quality: ChannelQuality,
+struct TvQualityVariant {
+    channel: ChannelId,
+    quality: ChannelQuality,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -83,8 +83,8 @@ pub struct TvTuneTarget {
     pub channel: ChannelId,
     pub number: u32,
     pub quality: Option<ChannelQuality>,
-    /// The nearest lower variant of the same Channel Number, if any.
-    pub lower: Option<TvQualityVariant>,
+    /// Every Quality Variant of the same Channel Number, this one included.
+    variants: Arc<[TvQualityVariant]>,
 }
 
 impl TvTuneTarget {
@@ -93,31 +93,41 @@ impl TvTuneTarget {
             channel,
             number,
             quality: None,
-            lower: None,
+            variants: Arc::default(),
         }
     }
 
     pub fn from_family(family: &ChannelFamily, channel: &ChannelSummary) -> Self {
-        let quality = channel.variant().map(|variant| variant.quality());
-        let lower = quality.and_then(|quality| {
-            family
-                .variants()
-                .iter()
-                .filter_map(|channel| {
-                    let candidate = channel.variant()?.quality();
-                    (candidate < quality).then(|| TvQualityVariant {
-                        channel: channel.id().clone(),
-                        quality: candidate,
-                    })
-                })
-                .max_by_key(|candidate| candidate.quality)
-        });
         Self {
             number: channel.number(),
             channel: channel.id().clone(),
-            quality,
-            lower,
+            quality: channel.variant().map(|variant| variant.quality()),
+            variants: family
+                .variants()
+                .iter()
+                .filter_map(|channel| {
+                    Some(TvQualityVariant {
+                        channel: channel.id().clone(),
+                        quality: channel.variant()?.quality(),
+                    })
+                })
+                .collect(),
         }
+    }
+
+    /// The same Channel Number at its next lower quality, if it has one.
+    fn lowered(&self) -> Option<Self> {
+        let quality = self.quality?;
+        let lower = self
+            .variants
+            .iter()
+            .filter(|variant| variant.quality < quality)
+            .max_by_key(|variant| variant.quality)?;
+        Some(Self {
+            channel: lower.channel.clone(),
+            quality: Some(lower.quality),
+            ..self.clone()
+        })
     }
 }
 
@@ -291,7 +301,8 @@ pub struct TvPlaybackSnapshot {
     pub still_handoff: Option<TvStillHandoff>,
     pub recovery_frame: Option<Arc<TvRecoveryFrame>>,
     pub recovery_attempts: u8,
-    pub quality_fallback: Option<(ChannelQuality, ChannelQuality)>,
+    /// A lower Quality Variant plays in place of the one asked for.
+    pub quality_fallback: bool,
 }
 
 impl Default for TvPlaybackSnapshot {
@@ -310,7 +321,7 @@ impl Default for TvPlaybackSnapshot {
             recovery_frame: None,
             still_handoff: None,
             recovery_attempts: 0,
-            quality_fallback: None,
+            quality_fallback: false,
         }
     }
 }
