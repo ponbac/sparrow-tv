@@ -218,10 +218,7 @@ fn memo_channel(s: &Guide, l: Layout, index: usize, focus: Option<TimelineFocus>
         .as_ref()
         .filter(|m| m.matches(family))
         .map(|m| (m.base, m.elapsed, m.edge));
-    let header_focus = match focus {
-        Some(f @ (TimelineFocus::Channel(_) | TimelineFocus::Variant { .. })) => Some(f),
-        _ => None,
-    };
+    let focused = matches!(focus, Some(TimelineFocus::Channel(_)));
     let tv = s.form == sparrow_guide_session::FormFactor::Television;
     let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
     let version = (
@@ -230,7 +227,7 @@ fn memo_channel(s: &Guide, l: Layout, index: usize, focus: Option<TimelineFocus>
         family.number(),
         preferred,
         index,
-        header_focus,
+        focused,
         icon_id,
         tint,
         tv,
@@ -238,18 +235,11 @@ fn memo_channel(s: &Guide, l: Layout, index: usize, focus: Option<TimelineFocus>
         l.memo_key(),
     );
     rune::memo(format!("timeline-ch-hdr-{index}"), version, || {
-        channel(s, l, index, header_focus, tv, solid_board)
+        channel(s, l, index, focused, tv, solid_board)
     })
 }
 
-fn channel(
-    s: &Guide,
-    l: Layout,
-    index: usize,
-    focus: Option<TimelineFocus>,
-    tv: bool,
-    solid_board: bool,
-) -> El {
+fn channel(s: &Guide, l: Layout, index: usize, focused: bool, tv: bool, solid_board: bool) -> El {
     let family = &s.screen.families()[index];
     let icon = family_icon(family).and_then(|i| s.icons.get(i));
     let height = l.m.board.timeline.row_height;
@@ -262,13 +252,9 @@ fn channel(
             ),
         );
     }
-    let focused = matches!(focus, Some(TimelineFocus::Channel(_)));
     let tint = s.marker.as_ref().filter(|m| m.matches(family));
-    let count = family.quality_variants().count();
-    let preferred = family
-        .preferred_variant(s.screen.variant_preferences())
-        .channel()
-        .id();
+    let preferred = family.preferred_variant(s.screen.variant_preferences());
+    let quality = board::quality_label(l, preferred.channel(), focused);
     let width = CHANNEL_WIDTH - 52. - 16.;
     let mut ch_rect = l
         .rect(52., (height - 70.) / 2., width, 70.)
@@ -304,57 +290,13 @@ fn channel(
         )
         .child(
             l.text(family.title(), SAIRA, 22., 24.2, 600.)
-                .absolute(l.px(94.), l.px(if count > 0 { 8.8 } else { 22.9 }))
+                .absolute(l.px(94.), l.px(if quality.is_some() { 8.8 } else { 22.9 }))
                 .size(l.px(width - 106.), l.px(24.2))
                 .color(Color::srgb(if focused { ON_ACCENT } else { TEXT }))
                 .truncate(),
         );
-    let chip_bg = if solid_board {
-        Some(if focused {
-            Color::srgb(ACCENT)
-        } else if let Some(t) = tint {
-            l.board_surface(t.base, true)
-        } else {
-            Color::srgb(INK)
-        })
-    } else {
-        None
-    };
-    for (chip, variant) in family.quality_variants().enumerate() {
-        let Some(quality) = variant.channel().variant().map(|v| v.quality()) else {
-            continue;
-        };
-        let target = TimelineFocus::Variant {
-            family: index,
-            chip,
-        };
-        let mut tag = board::quality_chip_on(
-            l,
-            quality,
-            variant.channel().id() == preferred,
-            focused,
-            focus == Some(target),
-            count == 1,
-            chip_bg,
-        )
-        .absolute(
-            l.px(94. + chip as f32 * board::QUALITY_CHIP_PITCH),
-            l.px(37.),
-        );
-        if count > 1 {
-            tag = button(
-                tag.key(format!("timeline-variant-{index}-{chip}")),
-                ScreenFocus::TimelineBoard(target),
-                tv,
-            );
-        }
-        channel = channel.child(tag);
-    }
-    if matches!(focus, Some(TimelineFocus::Variant { .. })) {
-        row = row.child(
-            l.rect(0., 0., CHANNEL_WIDTH, height)
-                .border(l.px(2.), Color::srgb(ACCENT)),
-        );
+    if let Some(quality) = quality {
+        channel = channel.child(quality.absolute(l.px(94.), l.px(37.)));
     }
     row.child(channel)
 }

@@ -11,16 +11,13 @@ use crate::{
 pub enum TimelineFocus {
     Channel(usize),
     Programme { family: usize, cell: usize },
-    Variant { family: usize, chip: usize },
     Retry,
 }
 
 impl TimelineFocus {
     pub fn family(self) -> Option<usize> {
         match self {
-            Self::Channel(family)
-            | Self::Programme { family, .. }
-            | Self::Variant { family, .. } => Some(family),
+            Self::Channel(family) | Self::Programme { family, .. } => Some(family),
             Self::Retry => None,
         }
     }

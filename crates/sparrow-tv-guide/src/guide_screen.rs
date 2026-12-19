@@ -147,7 +147,6 @@ struct PreviewFocus {
 
 struct BoardTarget {
     family: FamilyTarget,
-    variant: Option<ChannelId>,
     programme: Option<ProgrammeFocus>,
 }
 
@@ -991,14 +990,11 @@ impl GuideScreen {
                 GuideMode::Timeline => self.rail_arrow(lane, direction, now),
             },
             ScreenFocus::Board(focus) => {
-                if let Some(board) = self.board() {
-                    let count = focus
-                        .family()
-                        .map_or(0, |family| self.variant_count(family));
-                    if let BoardMode::Now { navigation, .. } = &mut self.mode {
-                        let movement = navigation.press(focus, direction, count, board);
-                        self.apply_movement(movement);
-                    }
+                if let Some(board) = self.board()
+                    && let BoardMode::Now { navigation, .. } = &mut self.mode
+                {
+                    let movement = navigation.press(focus, direction, board);
+                    self.apply_movement(movement);
                 }
             }
             ScreenFocus::TimelineBoard(focus) => self.timeline_arrow(focus, direction, now),
@@ -1099,13 +1095,10 @@ impl GuideScreen {
                 }
             }
             Direction::Left | Direction::Right => {
-                if let Some(index) = focus.family()
-                    && let Some(family) = current
-                {
-                    let count = self.variant_count(index);
+                if let Some(family) = current {
                     let cells = family.programmes(&self.preferences);
-                    let target = self
-                        .timeline_horizontal_target(focus, direction, anchor, axis, cells, count);
+                    let target =
+                        self.timeline_horizontal_target(focus, direction, anchor, axis, cells);
                     if target != self.focus() {
                         self.move_focus(target);
                     }
@@ -1121,7 +1114,6 @@ impl GuideScreen {
         anchor: DateTime<Utc>,
         axis: Timeline,
         cells: &[GuideProgramme],
-        count: usize,
     ) -> ScreenFocus {
         let current = ScreenFocus::TimelineBoard(focus);
         let Some(family) = focus.family() else {
@@ -1129,29 +1121,21 @@ impl GuideScreen {
         };
         let rail = ScreenFocus::GroupLane(self.lane_return());
         let programme = |cell| TimelineFocus::Programme { family, cell };
-        let variant = |chip| TimelineFocus::Variant { family, chip };
-        let here = || axis.cell_at(cells, anchor).map(programme);
         let board = ScreenFocus::TimelineBoard;
         match (focus, direction) {
-            (TimelineFocus::Channel(_), Direction::Left)
-            | (TimelineFocus::Variant { chip: 0, .. }, Direction::Left) => rail,
-            (TimelineFocus::Channel(_), Direction::Right) => here()
-                .or_else(|| (count > 0).then(|| variant(0)))
+            (TimelineFocus::Channel(_), Direction::Left) => rail,
+            (TimelineFocus::Channel(_), Direction::Right) => axis
+                .cell_at(cells, anchor)
+                .map(programme)
                 .map_or(current, board),
             (TimelineFocus::Programme { cell, .. }, Direction::Left) => axis
                 .step_programme(cells, cell, ProgrammeStep::Earlier)
                 .map(programme)
-                .or_else(|| count.checked_sub(1).map(variant))
                 .map_or(rail, board),
             (TimelineFocus::Programme { cell, .. }, Direction::Right) => axis
                 .step_programme(cells, cell, ProgrammeStep::Later)
                 .map(programme)
                 .map_or(current, board),
-            (TimelineFocus::Variant { chip, .. }, Direction::Left) => board(variant(chip - 1)),
-            (TimelineFocus::Variant { chip, .. }, Direction::Right) if chip + 1 < count => {
-                board(variant(chip + 1))
-            }
-            (TimelineFocus::Variant { .. }, Direction::Right) => here().map_or(current, board),
             _ => current,
         }
     }
@@ -1206,13 +1190,6 @@ impl GuideScreen {
     fn board_entry_row(&self) -> usize {
         let tolerance = BOARD_ENTRY_TOLERANCE.min(self.viewport.height);
         self.first_row_after(self.scroll_offset() + tolerance)
-    }
-
-    fn variant_count(&self, index: usize) -> usize {
-        self.families().get(index).map_or(0, |family| {
-            let count = family.quality_variants().count();
-            if count > 1 { count } else { 0 }
-        })
     }
 
     fn board(&self) -> Option<BoardView> {
@@ -1541,14 +1518,6 @@ impl GuideScreen {
         let focus = self.focus();
         let index = board_family(focus)?;
         let family = self.families().get(index)?;
-        let chip = match focus {
-            ScreenFocus::Board(NowFocus::Variant { chip, .. })
-            | ScreenFocus::TimelineBoard(TimelineFocus::Variant { chip, .. }) => Some(chip),
-            _ => None,
-        };
-        let variant = chip
-            .and_then(|chip| family.quality_variants().nth(chip))
-            .map(|row| row.channel().id().clone());
         let programme = match focus {
             ScreenFocus::TimelineBoard(TimelineFocus::Programme { cell, .. }) => {
                 ProgrammeFocus::at(family.programmes(&self.preferences), cell)
@@ -1560,7 +1529,6 @@ impl GuideScreen {
                 index,
                 number: family.number(),
             },
-            variant,
             programme,
         })
     }
@@ -1576,46 +1544,22 @@ impl GuideScreen {
             .family
             .resolve(families)
             .map_or(ScreenFocus::None, |index| {
-                let family = &families[index];
-                let chip = prior
-                    .variant
-                    .as_ref()
-                    .filter(|_| self.variant_count(index) > 0)
-                    .and_then(|variant| {
-                        family
-                            .quality_variants()
-                            .position(|row| row.channel().id() == variant)
-                    });
-                if let Some(mut axis) = self.timeline() {
-                    let target = if let Some(chip) = chip {
-                        TimelineFocus::Variant {
+                let Some(mut axis) = self.timeline() else {
+                    return ScreenFocus::Board(NowFocus::Channel(index));
+                };
+                let cell = prior.programme.as_ref().and_then(|programme| {
+                    let cells = families[index].programmes(&self.preferences);
+                    if let Some(cell) = axis.exact_focus(cells, programme) {
+                        retained_programme = Some(TimelineFocus::Programme {
                             family: index,
-                            chip,
-                        }
-                    } else {
-                        let cell = prior.programme.as_ref().and_then(|programme| {
-                            let cells = family.programmes(&self.preferences);
-                            if let Some(cell) = axis.exact_focus(cells, programme) {
-                                retained_programme = Some(TimelineFocus::Programme {
-                                    family: index,
-                                    cell,
-                                });
-                                Some(cell)
-                            } else {
-                                axis.restore_focus(cells, programme)
-                            }
+                            cell,
                         });
-                        timeline_cell(index, cell)
-                    };
-                    ScreenFocus::TimelineBoard(target)
-                } else {
-                    ScreenFocus::Board(chip.map_or(NowFocus::Channel(index), |chip| {
-                        NowFocus::Variant {
-                            family: index,
-                            chip,
-                        }
-                    }))
-                }
+                        Some(cell)
+                    } else {
+                        axis.restore_focus(cells, programme)
+                    }
+                });
+                ScreenFocus::TimelineBoard(timeline_cell(index, cell))
             });
         if let ScreenFocus::TimelineBoard(origin @ TimelineFocus::Programme { .. }) = previous
             && let BoardMode::Timeline { navigation, .. } = &mut self.mode
@@ -1910,7 +1854,6 @@ impl GuideScreen {
                 self.mode() == GuideMode::Now
                     && match target {
                         NowFocus::Channel(family) => family < families,
-                        NowFocus::Variant { family, chip } => chip < self.variant_count(family),
                         NowFocus::Retry => self.retry_available(),
                     }
             }
@@ -1918,9 +1861,6 @@ impl GuideScreen {
                 self.mode() == GuideMode::Timeline
                     && match target {
                         TimelineFocus::Channel(family) => family < families,
-                        TimelineFocus::Variant { family, chip } => {
-                            chip < self.variant_count(family)
-                        }
                         TimelineFocus::Programme { family, cell } => self
                             .families()
                             .get(family)

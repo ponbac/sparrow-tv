@@ -75,7 +75,7 @@ synthetic run. Drive focus with `adb shell input keyevent KEYCODE_DPAD_DOWN`,
 controller on Shield.
 
 - Switch between Now and Timeline and check D-pad focus on the Guide,
-  Channel Groups, Quality Variant chips, and Sources. Check keyboard dismissal.
+  Channel Groups, and Sources. Check keyboard dismissal.
 - Center or gamepad **A** tunes a Channel in the dock. A fresh press on the
   playing Channel opens fullscreen. Back returns to the Guide, restores focus,
   and leaves playback docked. Try it with a paused picture.

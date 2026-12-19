@@ -13,18 +13,17 @@ pub enum Direction {
     Right,
 }
 
-/// A Channel, one of its Quality Variant controls, or the retained retry control.
+/// A Channel or the retained retry control. Quality Variants are chosen in the player.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum NowFocus {
     Channel(usize),
-    Variant { family: usize, chip: usize },
     Retry,
 }
 
 impl NowFocus {
     pub fn family(self) -> Option<usize> {
         match self {
-            Self::Channel(family) | Self::Variant { family, .. } => Some(family),
+            Self::Channel(family) => Some(family),
             Self::Retry => None,
         }
     }
@@ -46,14 +45,7 @@ pub struct NowNavigation {
 
 impl NowNavigation {
     /// Moves over loaded families by index, independent of the rendered viewport.
-    /// `variant_count` is the visible Quality Variant control count in the current family.
-    pub fn press(
-        &mut self,
-        focus: NowFocus,
-        direction: Direction,
-        variant_count: usize,
-        board: BoardView,
-    ) -> NowMove {
+    pub fn press(&mut self, focus: NowFocus, direction: Direction, board: BoardView) -> NowMove {
         if direction != Direction::Down {
             self.down.clear();
         }
@@ -65,9 +57,7 @@ impl NowNavigation {
                 _ => NowMove::Stay,
             };
         };
-        if family >= board.families
-            || matches!(focus, NowFocus::Variant { chip, .. } if chip >= variant_count)
-        {
+        if family >= board.families {
             self.down.clear();
             return NowMove::Stay;
         }
@@ -77,31 +67,11 @@ impl NowNavigation {
         match direction {
             Direction::Up if family < columns => NowMove::ToGroupLane,
             Direction::Up => NowMove::Focus(NowFocus::Channel(family - columns)),
-            Direction::Left => match focus {
-                NowFocus::Variant { chip: 0, .. } => NowMove::Focus(NowFocus::Channel(family)),
-                NowFocus::Variant { chip, .. } => NowMove::Focus(NowFocus::Variant {
-                    family,
-                    chip: chip - 1,
-                }),
-                _ if column > 0 => NowMove::Focus(NowFocus::Channel(family - 1)),
-                _ => NowMove::Stay,
-            },
-            Direction::Right => {
-                let next_chip = match focus {
-                    NowFocus::Variant { chip, .. } => chip + 1,
-                    _ => 0,
-                };
-                if next_chip < variant_count {
-                    NowMove::Focus(NowFocus::Variant {
-                        family,
-                        chip: next_chip,
-                    })
-                } else if column + 1 < columns && family + 1 < board.families {
-                    NowMove::Focus(NowFocus::Channel(family + 1))
-                } else {
-                    NowMove::Stay
-                }
+            Direction::Left if column > 0 => NowMove::Focus(NowFocus::Channel(family - 1)),
+            Direction::Right if column + 1 < columns && family + 1 < board.families => {
+                NowMove::Focus(NowFocus::Channel(family + 1))
             }
+            Direction::Left | Direction::Right => NowMove::Stay,
             Direction::Down => movement(self.down.down(focus, family, (), board)),
         }
     }
@@ -152,7 +122,6 @@ mod tests {
             navigation.press(
                 NowFocus::Channel(2),
                 Direction::Right,
-                0,
                 board(4, PageStatus::Complete),
             ),
             NowMove::Stay,
@@ -161,7 +130,6 @@ mod tests {
             navigation.press(
                 NowFocus::Channel(2),
                 Direction::Down,
-                0,
                 board(4, PageStatus::Complete),
             ),
             NowMove::Focus(NowFocus::Channel(3)),
@@ -170,7 +138,6 @@ mod tests {
             navigation.press(
                 NowFocus::Channel(3),
                 Direction::Left,
-                0,
                 board(4, PageStatus::Complete),
             ),
             NowMove::Stay,
@@ -179,7 +146,6 @@ mod tests {
             navigation.press(
                 NowFocus::Channel(3),
                 Direction::Up,
-                0,
                 board(4, PageStatus::Complete)
             ),
             NowMove::Focus(NowFocus::Channel(0)),
@@ -188,7 +154,6 @@ mod tests {
             navigation.press(
                 NowFocus::Channel(0),
                 Direction::Up,
-                0,
                 board(4, PageStatus::Complete)
             ),
             NowMove::ToGroupLane,
@@ -200,7 +165,7 @@ mod tests {
         let mut navigation = NowNavigation::default();
         for columns in [1, 2, 4, 6] {
             let board = grid(13, PageStatus::Complete, columns);
-            let mut press = |focus, direction| navigation.press(focus, direction, 0, board);
+            let mut press = |focus, direction| navigation.press(focus, direction, board);
             assert_eq!(
                 press(NowFocus::Channel(0), Direction::Down),
                 NowMove::Focus(NowFocus::Channel(columns)),
@@ -222,30 +187,21 @@ mod tests {
     }
 
     #[test]
-    fn right_visits_own_quality_controls_and_vertical_navigation_returns_to_channels() {
+    fn left_and_right_move_one_channel_per_press() {
         let mut navigation = NowNavigation::default();
-        let channel = NowFocus::Channel(1);
-        let sd = NowFocus::Variant { family: 1, chip: 0 };
-        let hd = NowFocus::Variant { family: 1, chip: 1 };
-        let mut press = |focus, direction| {
-            navigation.press(focus, direction, 2, board(4, PageStatus::Complete))
-        };
-        assert_eq!(press(channel, Direction::Right), NowMove::Focus(sd));
-        assert_eq!(press(sd, Direction::Right), NowMove::Focus(hd));
-        assert_eq!(
-            press(hd, Direction::Right),
-            NowMove::Focus(NowFocus::Channel(2))
-        );
-        assert_eq!(
-            press(NowFocus::Channel(2), Direction::Left),
-            NowMove::Focus(channel)
-        );
-        assert_eq!(press(hd, Direction::Left), NowMove::Focus(sd));
-        assert_eq!(press(sd, Direction::Left), NowMove::Focus(channel));
-        assert_eq!(
-            press(sd, Direction::Down),
-            NowMove::Focus(NowFocus::Channel(3))
-        );
+        let board = board(4, PageStatus::Complete);
+        let mut press =
+            |family, direction| navigation.press(NowFocus::Channel(family), direction, board);
+        for family in 0..2 {
+            assert_eq!(
+                press(family, Direction::Right),
+                NowMove::Focus(NowFocus::Channel(family + 1)),
+            );
+            assert_eq!(
+                press(family + 1, Direction::Left),
+                NowMove::Focus(NowFocus::Channel(family)),
+            );
+        }
     }
 
     #[test]
@@ -253,7 +209,7 @@ mod tests {
         let mut navigation = NowNavigation::default();
         let origin = NowFocus::Channel(1);
         assert_eq!(
-            navigation.press(origin, Direction::Down, 0, board(4, PageStatus::Ready)),
+            navigation.press(origin, Direction::Down, board(4, PageStatus::Ready)),
             NowMove::LoadMore
         );
         assert_eq!(
@@ -280,7 +236,7 @@ mod tests {
         let origin = NowFocus::Channel(1);
         for _ in 0..30 {
             assert_eq!(
-                navigation.press(origin, Direction::Down, 0, board(3, PageStatus::Loading)),
+                navigation.press(origin, Direction::Down, board(3, PageStatus::Loading)),
                 NowMove::Stay
             );
         }
@@ -294,22 +250,22 @@ mod tests {
     fn final_page_resolves_deferred_down_or_moves_focus_to_retry_on_failure() {
         let mut navigation = NowNavigation::default();
         let origin = NowFocus::Channel(2);
-        navigation.press(origin, Direction::Down, 0, board(3, PageStatus::Loading));
+        navigation.press(origin, Direction::Down, board(3, PageStatus::Loading));
         assert_eq!(
             navigation.settle(Some(origin), board(4, PageStatus::Complete)),
             NowMove::Focus(NowFocus::Channel(3))
         );
-        navigation.press(origin, Direction::Down, 0, board(3, PageStatus::Loading));
+        navigation.press(origin, Direction::Down, board(3, PageStatus::Loading));
         assert_eq!(
             navigation.settle(Some(origin), board(3, PageStatus::Failed)),
             NowMove::Focus(NowFocus::Retry)
         );
         assert_eq!(
-            navigation.press(origin, Direction::Down, 0, board(4, PageStatus::Failed)),
+            navigation.press(origin, Direction::Down, board(4, PageStatus::Failed)),
             NowMove::Focus(NowFocus::Channel(3))
         );
         assert_eq!(
-            navigation.press(origin, Direction::Down, 0, board(3, PageStatus::Failed)),
+            navigation.press(origin, Direction::Down, board(3, PageStatus::Failed)),
             NowMove::Focus(NowFocus::Retry)
         );
     }
@@ -318,7 +274,7 @@ mod tests {
     fn page_arrival_cannot_steal_focus_after_navigation_changes() {
         let mut navigation = NowNavigation::default();
         let origin = NowFocus::Channel(1);
-        navigation.press(origin, Direction::Down, 0, board(3, PageStatus::Loading));
+        navigation.press(origin, Direction::Down, board(3, PageStatus::Loading));
         assert_eq!(
             navigation.settle(Some(NowFocus::Channel(0)), board(6, PageStatus::Complete)),
             NowMove::Stay
@@ -328,9 +284,9 @@ mod tests {
             NowMove::Stay
         );
 
-        navigation.press(origin, Direction::Down, 0, board(3, PageStatus::Loading));
+        navigation.press(origin, Direction::Down, board(3, PageStatus::Loading));
         assert_eq!(
-            navigation.press(origin, Direction::Up, 0, board(3, PageStatus::Loading)),
+            navigation.press(origin, Direction::Up, board(3, PageStatus::Loading)),
             NowMove::ToGroupLane
         );
         assert_eq!(
@@ -344,7 +300,7 @@ mod tests {
         let mut navigation = NowNavigation::default();
         let origin = NowFocus::Channel(0);
         assert_eq!(
-            navigation.press(origin, Direction::Down, 0, board(3, PageStatus::Ready)),
+            navigation.press(origin, Direction::Down, board(3, PageStatus::Ready)),
             NowMove::LoadMore,
         );
         let replacement = BoardView {
@@ -358,21 +314,11 @@ mod tests {
             NowMove::Focus(NowFocus::Retry),
         );
         assert_eq!(
-            navigation.press(
-                NowFocus::Retry,
-                Direction::Up,
-                0,
-                board(0, PageStatus::Failed)
-            ),
+            navigation.press(NowFocus::Retry, Direction::Up, board(0, PageStatus::Failed)),
             NowMove::ToGroupLane,
         );
         assert_eq!(
-            navigation.press(
-                NowFocus::Retry,
-                Direction::Up,
-                0,
-                board(4, PageStatus::Failed)
-            ),
+            navigation.press(NowFocus::Retry, Direction::Up, board(4, PageStatus::Failed)),
             NowMove::Focus(NowFocus::Channel(3)),
         );
     }

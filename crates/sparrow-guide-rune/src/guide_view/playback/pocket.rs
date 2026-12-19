@@ -236,7 +236,7 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
                 let id = channel.id().clone();
                 let selected = p.shown().is_some_and(|target| target.channel == id);
                 chips = chips.child(
-                    board::quality_chip(l, v.quality(), selected, false, false, false)
+                    board::quality_chip(l, v.quality(), selected, false)
                         .control_hover()
                         .pressable()
                         .on_press(move |s: &mut Guide| s.tune_channel(id.clone(), true)),

@@ -66,7 +66,6 @@ async fn clock_rollover_replaces_a_loaded_window_only_after_catching_up() {
         NowNavigation::default().press(
             NowFocus::Channel(38),
             Direction::Down,
-            0,
             pages.board(BoardMetrics::TV_NOW.columns)
         ),
         NowMove::Focus(NowFocus::Channel(40)),
