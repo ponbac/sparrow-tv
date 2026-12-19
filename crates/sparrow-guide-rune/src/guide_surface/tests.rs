@@ -8,6 +8,29 @@ use tokio::{
     net::TcpListener,
 };
 
+/// Answers every request until the runtime stops. A first refresh can fetch a source twice,
+/// once for the save and once for its schedule, so the request count is not fixed. A client that
+/// hangs up must not stop it either.
+async fn serve(
+    listener: TcpListener,
+    route: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + 'static,
+) {
+    while let Ok((mut stream, _)) = listener.accept().await {
+        let mut request = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut request)
+            .await
+            .ok();
+        let (content_type, body) = route(request.split(' ').nth(1).unwrap_or_default());
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(header.as_bytes()).await.ok();
+        stream.write_all(&body).await.ok();
+    }
+}
+
 pub(super) fn seeded(
     host: Option<Arc<dyn sparrow_guide_session::PlaybackHost>>,
 ) -> (Guide, tempfile::TempDir) {
@@ -44,27 +67,10 @@ pub(super) fn seeded(
             stamp(now + TimeDelta::minutes(40+30*i))).unwrap();
     }
     epg.push_str("</tv>");
-    worker.spawn(async move {
-        for _ in 0..2 {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = String::new();
-            BufReader::new(&mut stream)
-                .read_line(&mut request)
-                .await
-                .unwrap();
-            let body = if request.contains("/guide.xml") {
-                &epg
-            } else {
-                &channels
-            };
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.write_all(header.as_bytes()).await.unwrap();
-            stream.write_all(body.as_bytes()).await.unwrap();
-        }
-    });
+    worker.spawn(serve(listener, move |path| match path {
+        "/guide.xml" => ("application/xml", epg.clone().into()),
+        _ => ("text/plain", channels.clone().into()),
+    }));
     let ready = catalog
         .seed_fixture(
             format!("{origin}/catalog.m3u"),
@@ -1909,6 +1915,7 @@ fn television_setup_keeps_the_secure_field_above_the_keyboard_and_commits_next()
 
 #[test]
 fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
+    use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult, CacheFlushOutcome};
     use sparrow_installed_catalog::GuideBackdrop;
 
     let directory = tempfile::tempdir().unwrap();
@@ -1919,7 +1926,6 @@ fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
         63, 3, 30, 192, 132, 79, 114, 248, 40, 0, 0, 206, 218, 2, 199, 150, 34, 112, 46, 0, 0, 0,
         0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
-    let logo_png: &'static [u8] = LOGO_PNG;
     let logo_url: String;
 
     // 1. Seed a catalog + cache channel 1's icon on disk + enable ChannelTint.
@@ -1956,31 +1962,11 @@ fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
             stamp(now - TimeDelta::minutes(10)),
             stamp(now + TimeDelta::minutes(20))
         );
-        worker.spawn(async move {
-            for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut request = String::new();
-                BufReader::new(&mut stream)
-                    .read_line(&mut request)
-                    .await
-                    .unwrap();
-                let (ctype, body): (&str, &[u8]) = if request.contains("/guide.xml") {
-                    ("application/xml", epg.as_bytes())
-                } else if request.contains("/logo1.png") {
-                    ("image/png", logo_png)
-                } else {
-                    ("text/plain", channels.as_bytes())
-                };
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                stream.write_all(header.as_bytes()).await.unwrap();
-                stream.write_all(body).await.unwrap();
-            }
-        });
+        worker.spawn(serve(listener, move |path| match path {
+            "/guide.xml" => ("application/xml", epg.clone().into()),
+            "/logo1.png" => ("image/png", LOGO_PNG.into()),
+            _ => ("text/plain", channels.clone().into()),
+        }));
         let ready = catalog
             .seed_fixture(
                 format!("{origin}/catalog.m3u"),
@@ -1988,6 +1974,19 @@ fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
             )
             .unwrap();
         assert!(ready.blocking_recv().unwrap());
+        // The catalog cache is written in the background. A background refresh waits for it.
+        let settled = catalog
+            .run_background_refresh(directory.path().to_owned(), BackgroundRefreshCancel::new());
+        assert!(
+            matches!(
+                settled,
+                BackgroundRefreshResult::SkippedFresh {
+                    cache_flush: CacheFlushOutcome::Verified,
+                    ..
+                }
+            ),
+            "the warm session must leave a catalog cache behind: {settled:?}"
+        );
         assert!(
             catalog
                 .save_backdrop(GuideBackdrop::ChannelTint)
@@ -2009,22 +2008,37 @@ fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
         assert!(disk.load(&logo_url).is_some());
     }
 
+    // Startup hydration and the Guide each read the clock, and the hydrated page only fits the
+    // half-hour window it was read for. Start clear of the boundary so both see the same one.
+    let into_window = Local::now().time().num_seconds_from_midnight() % 1800;
+    if into_window >= 1790 {
+        std::thread::sleep(Duration::from_secs((1800 - into_window).into()));
+    }
+
     // 2. Cold launch on the same directory with ZERO network server running.
     let cold = Arc::new(Catalog::new(None));
     cold.start(directory.path().to_owned());
     cold.set_active(HOST, true);
     let mut updates = cold.subscribe();
     cold.runtime().unwrap().block_on(async {
-        loop {
-            {
-                let p = updates.borrow_and_update();
-                if p.phase() == Phase::Ready && p.activation(HOST).is_some() {
-                    break;
-                }
-            }
-            updates.changed().await.unwrap();
-        }
+        let ready = updates.wait_for(|p| {
+            assert!(
+                matches!(p.phase(), Phase::Starting | Phase::Ready),
+                "the cold launch must open the cached catalog: {:?}",
+                p.phase()
+            );
+            p.phase() == Phase::Ready && p.activation(HOST).is_some()
+        });
+        tokio::time::timeout(Duration::from_secs(30), ready)
+            .await
+            .expect("the cold launch must become ready")
+            .unwrap();
     });
+    assert_eq!(
+        cold.bootstrap_diagnostics().cache_hit,
+        Some(true),
+        "the cold launch must start from the catalog cache"
+    );
 
     // 3. Open Guide and render Frame 1 at t=0 without prepare_snapshot() or dwell.
     let guide = Guide::for_host(cold, None, (960., 540.), HOST, FormFactor::Television);

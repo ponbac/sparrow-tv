@@ -5,7 +5,7 @@ use sparrow_installed_catalog::{GuideBackdrop, GuidePreferenceChange};
 use sparrow_tv_guide::{
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
     guide_screen::{GroupVisibilityChange, ScreenAction, ScreenFocus, ScreenNotice},
-    preview::{DescriptionPage, PreviewProgramme, select_programme},
+    preview::{PreviewProgramme, select_programme},
 };
 
 #[derive(Default)]
@@ -204,34 +204,16 @@ impl Guide {
         let Some(key) = self.band.programme.clone() else {
             return;
         };
-        let Some(rt) = self.catalog.runtime() else {
-            return;
-        };
-        let catalog = Arc::clone(&self.catalog);
         let start = self.screen.displayed_window().starts_at();
         let revision = self.band.revision;
         let sender = self.sender.clone();
-        self.band.read = Some(AbortOnDrop(
-            rt.spawn(async move {
-                let mut lookup = key.description(start);
-                let description = loop {
-                    let query = lookup.query();
-                    let Some(read) = catalog.read(move |core| core.schedule(query)) else {
-                        break None;
-                    };
-                    let _cancel = AbortOnDrop(read.abort_handle());
-                    let Ok(Ok(page)) = read.await else { break None };
-                    match lookup.accept(&page) {
-                        DescriptionPage::Next(next) => lookup = next,
-                        DescriptionPage::Finished(description) => {
-                            break description;
-                        }
-                    }
-                };
+        self.band.read = self
+            .catalog
+            .read(move |core| {
+                let description = key.read_description(core, start);
                 sender.send(Message::Description(revision, description));
             })
-            .abort_handle(),
-        ));
+            .map(|read| AbortOnDrop(read.abort_handle()));
     }
 
     pub(super) fn prepare_description(
@@ -339,5 +321,35 @@ impl Band {
         self.read = None;
         self.description = description;
         self.description.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::tests::seeded, *};
+
+    #[test]
+    fn a_description_read_does_not_keep_the_catalog_open() {
+        let (mut guide, _dir) = seeded(None);
+        guide.prepare_snapshot().unwrap();
+        assert_eq!(guide.band.description.as_deref(), Some("Åland today"));
+
+        // A fresh slot, so only the read below reports. The waker runs inside the read's task.
+        let (owners, finished) = mpsc::channel();
+        let catalog = Arc::downgrade(&guide.catalog);
+        guide.sender.1 = Arc::default();
+        guide.sender.1.get_or_init(|| {
+            Arc::new(move || {
+                owners.send(catalog.strong_count()).ok();
+            })
+        });
+        let before = Arc::strong_count(&guide.catalog);
+        guide.read_description();
+
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(30)).unwrap(),
+            before,
+            "the Catalog owns the runtime the read runs on, so the read must not own the Catalog"
+        );
     }
 }

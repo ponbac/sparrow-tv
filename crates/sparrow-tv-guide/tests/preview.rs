@@ -7,8 +7,7 @@ use sparrow_core::{ChannelQuality, ChannelQuery, GuideWindowQuery, PageLimit, Pa
 use sparrow_tv_guide::{
     GuidePages, GuideWindow, PageUpdate, VariantPreferences,
     preview::{
-        DescriptionPage, PreviewProgramme, PreviewTiming, following_programmes, preview_timing,
-        select_programme,
+        PreviewProgramme, PreviewTiming, following_programmes, preview_timing, select_programme,
     },
 };
 
@@ -149,14 +148,7 @@ async fn description_finds_the_focused_duplicate_on_the_next_schedule_page() {
     let earlier = PreviewProgramme::for_row(guide.generation(), row, &slots[0]).unwrap();
     assert!(chosen != earlier);
 
-    let lookup = chosen.description(from + TimeDelta::minutes(30));
-    let first = core.schedule(lookup.query()).unwrap();
-    let DescriptionPage::Next(lookup) = lookup.accept(&first) else {
-        panic!("the fifth occurrence belongs to the second schedule page");
-    };
-    let second = core.schedule(lookup.query()).unwrap();
-    let DescriptionPage::Finished(Some(description)) = lookup.accept(&second) else {
-        panic!("the second page contains the focused occurrence");
-    };
-    assert_eq!(description, format!("Chosen {}", "🌍".repeat(254)));
+    // Four occurrences fill a schedule page, so the fifth is on the second.
+    let description = chosen.read_description(core, from + TimeDelta::minutes(30));
+    assert_eq!(description, Some(format!("Chosen {}", "🌍".repeat(254))));
 }
