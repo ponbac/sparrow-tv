@@ -18,7 +18,7 @@ tokio = { version = "1", features = ["sync", "rt"] }
 [dev-dependencies]
 tempfile = "3"
 sparrow-guide-session = { path = "../sparrow-guide-session", features = ["fixture"] }
-tokio = { version = "1", features = ["net","io-util"] }
+tokio = { version = "1", features = ["net","io-util","time"] }
 
 [lints]
 workspace = true

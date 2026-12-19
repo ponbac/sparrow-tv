@@ -2,8 +2,8 @@
 
 use chrono::{DateTime, Utc};
 use sparrow_core::{
-    CatalogGeneration, ChannelId, GuideProgramme, GuideWindowChannel, Page, PageCursor, PageLimit,
-    PageRequest, ProgrammeSummary, ScheduleQuery,
+    CatalogAccess, CatalogGeneration, ChannelId, GuideProgramme, GuideWindowChannel, PageLimit,
+    PageRequest, ScheduleQuery,
 };
 
 use crate::{
@@ -113,62 +113,39 @@ impl PreviewProgramme {
         })
     }
 
-    pub fn description(&self, displayed_window_start: DateTime<Utc>) -> DescriptionLookup<'_> {
-        DescriptionLookup {
-            target: self,
-            from: self.starts_at.max(displayed_window_start),
-            remaining: self.ordinal,
-            cursor: None,
-        }
-    }
-}
-
-pub struct DescriptionLookup<'a> {
-    target: &'a PreviewProgramme,
-    from: DateTime<Utc>,
-    remaining: usize,
-    cursor: Option<PageCursor>,
-}
-
-pub enum DescriptionPage<'a> {
-    Finished(Option<String>),
-    Next(DescriptionLookup<'a>),
-}
-
-impl<'a> DescriptionLookup<'a> {
-    pub fn query(&self) -> ScheduleQuery {
+    /// Pages through the Channel's schedule to this occurrence and reads its description.
+    /// Blocks on the catalog, so call it off the UI thread.
+    pub fn read_description(
+        &self,
+        core: &CatalogAccess,
+        displayed_window_start: DateTime<Utc>,
+    ) -> Option<String> {
         let limit = PageLimit::new(4).expect("four is a valid schedule page size");
-        ScheduleQuery::new(
-            self.target.channel.clone(),
-            PageRequest::new(self.cursor.clone(), limit),
-        )
-        .with_from(self.from)
-    }
-
-    pub fn accept(mut self, page: &Page<ProgrammeSummary>) -> DescriptionPage<'a> {
-        if page.generation() != self.target.generation {
-            return DescriptionPage::Finished(None);
-        }
-        for programme in page.items() {
-            if programme.starts_at() > self.target.starts_at {
-                return DescriptionPage::Finished(None);
+        let from = self.starts_at.max(displayed_window_start);
+        let mut remaining = self.ordinal;
+        let mut cursor = None;
+        loop {
+            let request = PageRequest::new(cursor, limit);
+            let query = ScheduleQuery::new(self.channel.clone(), request).with_from(from);
+            let page = core.schedule(query).ok()?;
+            if page.generation() != self.generation {
+                return None;
             }
-            if programme.starts_at() == self.target.starts_at
-                && programme.ends_at() == self.target.ends_at
-            {
-                if self.remaining == 0 {
-                    return DescriptionPage::Finished(programme.description().map(|description| {
-                        description[..description.floor_char_boundary(DESCRIPTION_LIMIT)].to_owned()
-                    }));
+            for programme in page.items() {
+                if programme.starts_at() > self.starts_at {
+                    return None;
                 }
-                self.remaining -= 1;
+                if programme.starts_at() == self.starts_at && programme.ends_at() == self.ends_at {
+                    if remaining == 0 {
+                        return programme.description().map(|description| {
+                            description[..description.floor_char_boundary(DESCRIPTION_LIMIT)]
+                                .to_owned()
+                        });
+                    }
+                    remaining -= 1;
+                }
             }
-        }
-        if let Some(next) = page.next() {
-            self.cursor = Some(next.clone());
-            DescriptionPage::Next(self)
-        } else {
-            DescriptionPage::Finished(None)
+            cursor = Some(page.next()?.clone());
         }
     }
 }

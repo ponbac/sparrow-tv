@@ -26,7 +26,7 @@ use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
 use crate::{GuideDiagnostics, PlaybackHost, WorkflowDiagnostics};
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
-use sparrow_tv_guide::preview::{DescriptionPage, PreviewProgramme, select_programme};
+use sparrow_tv_guide::preview::{PreviewProgramme, select_programme};
 use sparrow_tv_guide::search::{SearchCompletion, SearchRead};
 use tokio::{
     runtime::{Builder, Runtime},
@@ -1281,16 +1281,7 @@ fn build_startup_guide(
             now.to_utc(),
         )?;
         let key = PreviewProgramme::for_row(generation, row, programme)?;
-        let mut lookup = key.description(screen.displayed_window().starts_at());
-        let description = loop {
-            let Ok(page) = core.schedule(lookup.query()) else {
-                break None;
-            };
-            match lookup.accept(&page) {
-                DescriptionPage::Next(next) => lookup = next,
-                DescriptionPage::Finished(description) => break description,
-            }
-        };
+        let description = key.read_description(core, screen.displayed_window().starts_at());
         Some((key, description))
     });
 
