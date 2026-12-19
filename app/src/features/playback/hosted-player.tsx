@@ -35,7 +35,7 @@ export function HostedPlayer({
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<PlayerState>({ _tag: "starting" });
   const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(1);
+  const [volume, setVolume] = useState(0.75);
   const [fullscreen, setFullscreen] = useState(false);
 
   useEffect(() => {
