@@ -53,7 +53,7 @@ impl IconImage {
         }
     }
 
-    fn from_startup(icon: StartupIcon) -> Self {
+    pub(crate) fn from_startup(icon: StartupIcon) -> Self {
         // Charge both copies: `Pixels` keeps this buffer and Rune uploads it to the GPU.
         let bytes = icon.rgba.capacity() + icon.rgba.len();
         Self {

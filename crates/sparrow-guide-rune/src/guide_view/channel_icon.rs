@@ -1,6 +1,6 @@
 use super::{DIM, FOCUSED_PLATE, INK, Layout, PLATE, SAIRA_NUMBER, TEXT, layout::blend_over};
 use crate::channel_icons::IconImage;
-use rune::{Color, El, el};
+use rune::{Color, El, PixelsWrap, el};
 use sparrow_core::ChannelIcon;
 use sparrow_tv_guide::GuideFamily;
 pub(crate) fn family_icon(family: &GuideFamily) -> Option<&ChannelIcon> {
@@ -57,11 +57,10 @@ pub(crate) fn plate(
         // every card/row plate stays eligible for Rune's GPU ScrollBlit path.
         if square {
             let rim = blend_over(Color::srgba(INK << 8 | 0x24), Color::srgb(PLATE));
-            let inner = l
-                .rect(1., 1., (w - 2.).max(0.), (h - 2.).max(0.))
-                .radius(l.px((r - 1.).max(0.)))
-                .pixels_fit(&icon.pixels, rune::SurfaceFit::Fill);
-            return plate.fill(Color::WHITE).border(l.px(1.), rim).child(inner);
+            return plate
+                .fill(Color::WHITE)
+                .border(l.px(1.), rim)
+                .child(square_image(l, kind, 1., icon));
         }
         let rim = blend_over(Color::srgba(TEXT << 8 | 0x1c), bg);
         let [x, y, iw, ih] = shape.place([w, h], icon.source);
@@ -71,9 +70,7 @@ pub(crate) fn plate(
             .child(l.rect(x, y, iw, ih).pixels(&icon.pixels));
     }
     let image = if square {
-        l.rect(0., 0., w, h)
-            .radius(l.px(r))
-            .pixels_fit(&icon.pixels, rune::SurfaceFit::Fill)
+        square_image(l, kind, 0., icon)
     } else {
         let [x, y, iw, ih] = shape.place([w, h], icon.source);
         l.rect(x, y, iw, ih).pixels(&icon.pixels)
@@ -94,6 +91,26 @@ pub(crate) fn plate(
         .child(image)
         .child(rim)
 }
+
+/// Draws a square icon zoomed past the plate's edges. Providers bake a border
+/// into square logos, and the zoom keeps it out of view. `pixels_wrap` crops
+/// the overflow without an offscreen clip layer.
+fn square_image(l: Layout, kind: Plate, inset: f32, icon: &IconImage) -> El {
+    let (w, h, r, ..) = kind.geometry();
+    let [x, y, iw, ih] = IconShape::Square.place([w, h], icon.source);
+    // ScrollBlit redraws a plate whose image origin rounds differently after a
+    // scroll. Eighths add exactly at display scales in steps of 1/4, which
+    // covers the Shield. Other scales, such as 5/3, still redraw some plates.
+    let exact = |length| (l.px(length) * 8.).round() / 8.;
+    l.rect(inset, inset, w - 2. * inset, h - 2. * inset)
+        .radius(l.px(r - inset))
+        .pixels_wrap(
+            &icon.pixels,
+            [x - inset, y - inset, iw, ih].map(exact),
+            PixelsWrap::Extend,
+        )
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum IconShape {
     Square,
@@ -148,7 +165,10 @@ impl IconShape {
 
 #[cfg(test)]
 mod tests {
-    use super::IconShape;
+    use super::super::layout::{DesktopClass, Profile};
+    use super::{IconImage, IconShape, Layout, Plate, plate};
+    use rune::{Env, Runtime, el};
+    use sparrow_guide_session::catalog::StartupIcon;
 
     #[test]
     fn square_tiles_zoom_and_wordmarks_fit_within_their_padding() {
@@ -175,5 +195,82 @@ mod tests {
             IconShape::Tall.place(plate, (100, 300)),
             [28.92, 5.76, 14.16, 42.48],
         );
+    }
+
+    /// The plate's image element and the larger image it crops, in device pixels.
+    fn drawn_image(kind: Plate, y: f32, scale: f32) -> ([f32; 4], [f32; 4]) {
+        let icon = IconImage::from_startup(StartupIcon {
+            location: "https://logos.invalid/square.png".into(),
+            width: 256,
+            height: 256,
+            source: (320, 320),
+            rgba: vec![255; 256 * 256 * 4],
+            tint: None,
+            stale: false,
+        });
+        let layout = Layout::new(Profile::Desktop(DesktopClass::Wide), (1280., 720.));
+        let mut rt = Runtime::new(
+            (layout, kind, icon, y),
+            |(layout, kind, icon, y), _| {
+                el().child(plate(*layout, *kind, 1, false, Some(icon)).absolute(0., *y))
+            },
+            (400., 1000.),
+            Env::new(true, scale),
+        );
+        rt.frame(0.);
+        let image = rt
+            .instances
+            .iter()
+            .find(|i| i.params[1] == rune::render::KIND_IMAGE)
+            .unwrap();
+        (image.rect, image.border)
+    }
+
+    #[test]
+    fn scrolling_moves_the_image_exactly_as_far_as_its_plate() {
+        for (kind, scale) in [
+            (Plate::Now, 1.),
+            (Plate::Now, 2.),
+            (Plate::Timeline, 1.),
+            (Plate::Timeline, 2.),
+        ] {
+            let offset = |y| {
+                let (element, image) = drawn_image(kind, y, scale);
+                element[1] - image[1]
+            };
+            let at_rest = offset(0.);
+            // An inexact origin still matches at some positions, so try many.
+            for y in (7..700).step_by(7) {
+                let moved = offset(y as f32);
+                assert!(
+                    moved == at_rest,
+                    "{kind:?} at {scale}x, y={y}: {moved} != {at_rest}, so ScrollBlit redraws it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_plate_shows_the_border_baked_into_a_square_icon() {
+        // Real tiles end their border 12 px into a 256 px frame.
+        const BORDER: f32 = 12. / 256.;
+        for kind in [
+            Plate::Now,
+            Plate::Timeline,
+            Plate::Poster,
+            Plate::Preview,
+            Plate::InlineSearch,
+            Plate::SearchDesk,
+        ] {
+            let (plate, image) = drawn_image(kind, 0., 1.);
+            for axis in [0, 1] {
+                let start = (plate[axis] - image[axis]) / image[axis + 2];
+                let end = 1. - start - plate[axis + 2] / image[axis + 2];
+                assert!(
+                    start > BORDER && end > BORDER,
+                    "{kind:?}, axis {axis}: {start} {end}"
+                );
+            }
+        }
     }
 }
