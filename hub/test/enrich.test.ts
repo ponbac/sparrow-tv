@@ -137,6 +137,37 @@ describe('POST /v1/events/enrich', () => {
     expect(model.seen).toHaveLength(2)
   })
 
+  it('answers unknown when the listing does not say which sport, stores no Sport, and asks again after a day', async () => {
+    let now = FIXED_NOW
+    let verdict: SportVerdict = { sport: undefined }
+    const model = fakeModel(() => ok(verdict))
+    // Even a threshold of 0, which labels every answer naming a Sport, does not label it.
+    const send = hub(model, { config: { ...testConfig(), confidenceThreshold: 0 }, now: () => now })
+    const countries = event('k', { home: 'Alphaland', away: 'Betaland', title: 'Alphaland ‧ Betaland' })
+
+    expect(await body(await enrich(send, [countries]))).toEqual({ results: [{ key: 'k', state: 'unknown' }] })
+    const { results: rows } = await env.DB.prepare('SELECT sport, confidence FROM event_enrichment').run()
+    expect(rows).toEqual([{ sport: '', confidence: 0 }])
+
+    now = new Date(FIXED_NOW.getTime() + ENRICHMENT_POLICY.unknownTtlMs - 1000)
+    expect(await body(await enrich(send, [countries]))).toEqual({ results: [{ key: 'k', state: 'unknown' }] })
+    expect(model.seen).toHaveLength(1)
+
+    // Asked again after a day, the same answer stays unknown and restarts the day.
+    now = new Date(FIXED_NOW.getTime() + ENRICHMENT_POLICY.unknownTtlMs)
+    expect(await body(await enrich(send, [countries]))).toEqual({ results: [{ key: 'k', state: 'unknown' }] })
+    expect(model.seen).toHaveLength(2)
+    const stored = await env.DB.prepare('SELECT sport, confidence, last_classified_at FROM event_enrichment').run()
+    expect(stored.results).toEqual([{ sport: '', confidence: 0, last_classified_at: now.toISOString() }])
+
+    now = new Date(now.getTime() + ENRICHMENT_POLICY.unknownTtlMs)
+    verdict = { sport: 'handball', confidence: 0.9 }
+    expect(await body(await enrich(send, [countries]))).toEqual({
+      results: [{ key: 'k', state: 'ready', sport: 'handball', confidence: 0.9 }],
+    })
+    expect(model.seen).toHaveLength(3)
+  })
+
   it.each([
     ['another model', 'other/decisions\nquestion-1'],
     ['another question', 'fake/decisions\nquestion-2'],
@@ -556,6 +587,36 @@ describe('enrichment cache races', () => {
         await record(cache, [{ key, ...write }])
       }
       expect(await storedValues(cache, key)).toEqual([{ key, ...expected }])
+    }
+  })
+
+  it('keeps an answer naming a Sport over one naming none, in either write order, even at confidence 0', async () => {
+    const none = { sport: undefined, confidence: 0, lastClassifiedAt: '2026-12-06T18:00:00.000Z' } as const
+    for (const confidence of [0.4, 0]) {
+      const named = { sport: 'bandy', confidence, lastClassifiedAt: '2026-12-05T18:00:00.000Z' } as const
+      for (const order of [
+        [named, none],
+        [none, named],
+      ] as const) {
+        const title = `A ${confidence} ${order[0].sport ?? 'none'} first`
+        const cache = createD1EnrichmentCache(env.DB)
+        const key = await keyOf(title)
+        for (const write of order) {
+          await record(cache, [{ key, ...write }])
+        }
+        expect(await storedValues(cache, key)).toEqual([{ key, ...named, lastClassifiedAt: none.lastClassifiedAt }])
+        // At a threshold of 0 the stored Sport labels the Event, with no model call.
+        const unused = fakeModel(() => ok({ sport: 'golf', confidence: 1 }))
+        const { results } = await enrichEvents([{ ...item, text: { title, group: 'XYZ' } }], {
+          cache,
+          model: unused,
+          confidenceThreshold: 0,
+          now: () => FIXED_NOW,
+          policy: ENRICHMENT_POLICY,
+        })
+        expect(results).toEqual([{ key: 'mine', state: 'ready', sport: 'bandy', confidence }])
+        expect(unused.seen).toHaveLength(0)
+      }
     }
   })
 

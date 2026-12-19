@@ -38,7 +38,7 @@ export interface EnrichmentPolicy {
   readonly maxClassificationsPerRequest: number
   /** Most model calls in flight at once. */
   readonly concurrency: number
-  /** How long an answer below the confidence threshold counts as a hit. */
+  /** How long an answer below the confidence threshold, or naming no Sport, counts as a hit. */
   readonly unknownTtlMs: number
   /** Wait after the first consecutive model failure of a key; doubles per failure. */
   readonly failureBackoffBaseMs: number
@@ -76,7 +76,13 @@ export const ENRICHMENT_POLICY: EnrichmentPolicy = {
  */
 export interface StoredAnswer {
   readonly key: CacheKey
-  readonly sport: SportId
+  /**
+   * `undefined` when the model said the listing does not say which sport. Such an answer
+   * is stored at confidence 0 and is never `ready`, whatever the threshold; it is asked
+   * again after `unknownTtlMs` like any answer below the threshold, and any answer naming
+   * a Sport replaces it, at any confidence.
+   */
+  readonly sport: SportId | undefined
   readonly confidence: number
   /**
    * Canonical UTC timestamp of the latest classification of this key, whichever
@@ -108,7 +114,8 @@ export interface EnrichmentCache {
    * other requests' writes. Merges `answers` and
    * clears their failure records, and adds one failure at `failedAt` for each of
    * `failed`. A key keeps the most confident answer ever stored for it (on equal
-   * confidence the lower Sport id), and `lastClassifiedAt` keeps the latest time.
+   * confidence one naming a Sport over one naming none, then the lower Sport id), and
+   * `lastClassifiedAt` keeps the latest time.
    */
   record(outcome: {
     readonly answers: readonly StoredAnswer[]
@@ -250,11 +257,14 @@ export async function enrichEvents(
     return waitUntil > now.getTime() ? Math.ceil((waitUntil - now.getTime()) / 1000) : undefined
   }
 
-  /** A stored answer is used at or above the threshold, and below it until it is due for a retry. */
+  /** Whether a stored answer labels its Event: it names a Sport at or above the threshold. */
+  const labels = (answer: StoredAnswer): answer is StoredAnswer & { readonly sport: SportId } =>
+    answer.sport !== undefined && answer.confidence >= confidenceThreshold
+
+  /** A stored answer that labels is used; any other until it is due for a retry. */
   const usable = (answer: StoredAnswer | undefined): answer is StoredAnswer =>
     answer !== undefined &&
-    (answer.confidence >= confidenceThreshold ||
-      now.getTime() - Date.parse(answer.lastClassifiedAt) < policy.unknownTtlMs)
+    (labels(answer) || now.getTime() - Date.parse(answer.lastClassifiedAt) < policy.unknownTtlMs)
 
   const snapshot = await deps.cache.lookup([...inputs.keys()])
   const outcomes = new Map<CacheKey, Outcome>()
@@ -309,7 +319,9 @@ export async function enrichEvents(
     }
     attempted.push(miss.key)
     if (attempt.kind === 'answered') {
-      answers.push({ key: miss.key, ...attempt.verdict, lastClassifiedAt: now.toISOString() })
+      const { verdict } = attempt
+      const answer = verdict.sport === undefined ? { sport: undefined, confidence: 0 } : verdict
+      answers.push({ key: miss.key, ...answer, lastClassifiedAt: now.toISOString() })
       return
     }
     const kind = failureKind(attempt.error)
@@ -353,9 +365,9 @@ export async function enrichEvents(
         : outcome.retryAfterSeconds
       return { key: item.key, state: 'pending', retryAfterSeconds }
     }
-    const { sport, confidence } = outcome.answer
-    return confidence >= confidenceThreshold
-      ? { key: item.key, state: 'ready', sport, confidence }
+    const { answer } = outcome
+    return labels(answer)
+      ? { key: item.key, state: 'ready', sport: answer.sport, confidence: answer.confidence }
       : { key: item.key, state: 'unknown' }
   })
   return {

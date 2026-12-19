@@ -9,11 +9,13 @@ import type { ClassifierInput } from './event'
 import { err, ok, type Result } from './result'
 import { SPORTS, SPORT_IDS, type SportId } from './sport'
 
-/** A model's most likely Sport and its probability in `[0, 1]`. */
-export interface SportVerdict {
-  readonly sport: SportId
-  readonly confidence: number
-}
+/**
+ * A model's answer: its most likely Sport and that choice's probability in `[0, 1]`, or
+ * `sport: undefined` when it chose {@link UNSTATED_CHOICE}, which is never a Sport.
+ */
+export type SportVerdict =
+  | { readonly sport: SportId; readonly confidence: number }
+  | { readonly sport: undefined }
 
 /** No API key is configured, so no call was made. */
 export class DecisionModelUnavailable extends Error {
@@ -109,6 +111,17 @@ export type Fetch = (request: Request) => Promise<Response>
 
 const SPORT_QUESTION = 'sport'
 
+/** `T`, unless it is a Sport id. */
+type NotASport<T extends string> = T extends SportId ? never : T
+
+/**
+ * The model-only choice for "the listing does not say which sport". Without it the model
+ * must pick a Sport, and two countries with no sport named came back as a confident
+ * football. It is not a Sport, so it never reaches the wire or a stored Sport: the
+ * answer parser maps it to `sport: undefined`, and the type fails if a Sport takes its id.
+ */
+const UNSTATED_CHOICE: NotASport<'unstated'> = 'unstated'
+
 /**
  * HTTP statuses that refuse the Hub rather than the input. The gateway answers 402 when
  * the team's credits are spent or a spend cap is hit; counted against the input, it
@@ -116,12 +129,24 @@ const SPORT_QUESTION = 'sport'
  */
 const REFUSAL_STATUSES: ReadonlySet<number> = new Set([401, 402, 403, 429])
 
-/** Fixed instructions; listing text never enters them (it travels only in `input`). */
+/**
+ * Fixed instructions; listing text never enters them (it travels only in `input`). Tuned
+ * on a day's real listings: the unstated sentence took wrong labels from about one in ten
+ * to none with as many correct ones, and the sentence before it keeps a sport named in
+ * the group (a hockey service listing two countries) deciding.
+ */
 const SPORT_INSTRUCTIONS =
   'Which sport is this live TV broadcast listing about? The listing is a channel name that ' +
-  'announces one fixture or event; the channel group names the service or country and may ' +
-  'hint at the sport. Team names may be lower-league Nordic clubs. Choose not_sport only for ' +
-  'programmes that are clearly not sport.'
+  'announces one fixture or event; the channel group and label name the service and may name the ' +
+  'sport or competition. A sport or competition named anywhere in the listing decides, even when the ' +
+  `sides are countries. Choose ${UNSTATED_CHOICE} when the listing does not say which sport: two national ` +
+  'teams or countries, or names that exist in several sports, with no sport or competition named ' +
+  'in the group, label or title. Clubs known for one sport get that sport, including lower-league ' +
+  'Nordic clubs. Choose not_sport only for programmes that are clearly not sport.'
+
+const UNSTATED_DESCRIPTION =
+  'The listing does not say which sport: it names no sport or competition, and its names, such as ' +
+  'two countries or national teams, could be teams in more than one sport'
 
 const decisionResponseSchema = z.object({
   answers: z.array(
@@ -137,7 +162,7 @@ const decisionResponseSchema = z.object({
 const sportAnswerSchema = z.object({
   type: z.literal('choice'),
   name: z.literal(SPORT_QUESTION),
-  choice: z.enum(SPORT_IDS),
+  choice: z.union([z.enum(SPORT_IDS), z.literal(UNSTATED_CHOICE)]),
   confidence: z.number().min(0).max(1),
 })
 
@@ -157,7 +182,10 @@ export function createGatewayDecisionModel(
         type: 'choice',
         name: SPORT_QUESTION,
         instructions: SPORT_INSTRUCTIONS,
-        choices: SPORT_IDS.map((value) => ({ value, description: SPORTS[value] })),
+        choices: [
+          ...SPORT_IDS.map((value) => ({ value, description: SPORTS[value] })),
+          { value: UNSTATED_CHOICE, description: UNSTATED_DESCRIPTION },
+        ],
       },
     ],
   }
@@ -207,7 +235,8 @@ export function createGatewayDecisionModel(
       if (answer === undefined || !answer.success) {
         return err(new DecisionModelMalformed())
       }
-      return ok({ sport: answer.data.choice, confidence: answer.data.confidence })
+      const { choice, confidence } = answer.data
+      return ok(choice === UNSTATED_CHOICE ? { sport: undefined } : { sport: choice, confidence })
     },
   }
 }

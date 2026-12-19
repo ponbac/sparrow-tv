@@ -59,10 +59,25 @@ describe('gateway decision model', () => {
     expect(sent?.questions).toHaveLength(1)
     expect(sent?.questions[0]?.type).toBe('choice')
     expect(JSON.stringify(sent?.questions)).not.toContain('Paris FC')
-    expect(sent?.questions[0]?.choices.map((choice) => choice.value)).toEqual(SPORT_IDS)
+    // Every Sport, then the one choice that is not a Sport.
+    expect(sent?.questions[0]?.choices.map((choice) => choice.value)).toEqual([...SPORT_IDS, 'unstated'])
     // The cache identity is exactly what was sent apart from the input, so any change to
     // the model id, instructions or a choice description changes every cache key.
     expect(sent).toEqual({ ...(JSON.parse(model.cacheIdentity) as object), input: event })
+  })
+
+  it('reads the unstated choice as an answer that names no Sport', async () => {
+    const transport = answering(200, sportAnswer('unstated', 0.97))
+    const result = await createGatewayDecisionModel(settings, transport.fetch).classifySport(event)
+    expect(result).toEqual({ ok: true, value: { sport: undefined } })
+  })
+
+  it('has a new cache identity since the unstated choice, so every listing is asked again', async () => {
+    const model = createGatewayDecisionModel(settings, answering(200, {}).fetch)
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(model.cacheIdentity)))
+    const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    // The identity of the question before the unstated choice, with these settings.
+    expect(hex).not.toBe('4426ddaac8a3683af0f32acff8eb79ff0ac9b341ad14da0076e1bb0e785213da')
   })
 
   it.each([
