@@ -1,5 +1,6 @@
 use super::*;
 use rune::{Tx, col};
+use sparrow_installed_playback::tv::TvPlaybackControls;
 const HEIGHT: f32 = 144.;
 const ROW: f32 = 80.;
 pub(super) fn bounds(l: Layout, aspect: f32, dial: bool) -> [f32; 4] {
@@ -178,18 +179,14 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
         .truncate()
         .color(dim),
     );
+    let percent = |volume: f32| (100. * volume).round() as u8;
+    let volume = percent(p.state.controls.volume);
     if p.state.controls.muted {
         secondary = secondary.child(l.icon(&MUTED, 26., Color::srgb(ACCENT)));
-    } else if !small && p.state.controls.volume < 1. {
+    } else if !small && volume != percent(TvPlaybackControls::default().volume) {
         secondary = secondary.child(
-            l.text(
-                format!("{:.0}%", 100. * p.state.controls.volume),
-                SAIRA,
-                26.,
-                32.,
-                500.,
-            )
-            .color(dim),
+            l.text(format!("{volume}%"), SAIRA, 26., 32., 500.)
+                .color(dim),
         );
     }
     if p.feedback().is_none() {
