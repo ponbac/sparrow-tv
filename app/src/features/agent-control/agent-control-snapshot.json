@@ -9,7 +9,7 @@
       "engine": "embedded-libmpv",
       "recoveryCount": 0,
       "media": null,
-      "controls": { "volumePercent": 100.0, "muted": false, "fullscreen": false }
+      "controls": { "volumePercent": 75.0, "muted": false, "fullscreen": false }
     }
   }
 }

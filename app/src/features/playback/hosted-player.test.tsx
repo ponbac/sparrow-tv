@@ -263,7 +263,7 @@ describe("HostedPlayer", () => {
     expect(screen.getByRole("heading", { name: "Cinema One" })).toBeVisible();
   });
 
-  it("keeps the viewer's volume when the Channel changes", async () => {
+  it("starts at 75% and keeps the viewer's volume when the Channel changes", async () => {
     const engine = recordingEngine();
     const client = createHttpSparrowClient();
     const view = render(
@@ -275,9 +275,13 @@ describe("HostedPlayer", () => {
       />,
     );
     await screen.findByText("On air");
-    fireEvent.change(screen.getByRole("slider", { name: "Volume" }), {
-      target: { value: "35" },
-    });
+    const volume = screen.getByRole("slider", { name: "Volume" });
+    expect(volume).toHaveValue("75");
+    expect(screen.getByLabelText("World News live video")).toHaveProperty(
+      "volume",
+      0.75,
+    );
+    fireEvent.change(volume, { target: { value: "35" } });
     expect(screen.getByLabelText("World News live video")).toHaveProperty(
       "volume",
       0.35,

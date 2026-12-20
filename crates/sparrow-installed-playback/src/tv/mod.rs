@@ -240,7 +240,12 @@ pub struct TvPlaybackControls {
 impl Default for TvPlaybackControls {
     fn default() -> Self {
         Self {
-            volume: 1.,
+            // Android's volume keys adjust system volume, not the player.
+            volume: if cfg!(target_os = "android") {
+                1.
+            } else {
+                0.75
+            },
             muted: false,
             fullscreen: false,
         }

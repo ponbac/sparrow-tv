@@ -799,6 +799,35 @@ mod player {
         assert!(rt.state.player_cursor_idle());
     }
     #[test]
+    fn fullscreen_hides_the_default_volume_but_shows_adjustments() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, true);
+        publish(&mut rt, &state);
+        rt.pointer_move(400., 200.);
+        rt.frame(0.);
+        rt.settle_all();
+        assert!(rt.find("player-Pause").is_some());
+        let shows = |rt: &Runtime<Guide>, text: &str| {
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some(text))
+        };
+        assert!(!shows(&rt, "75%"));
+
+        state.controls.volume = 0.8;
+        publish(&mut rt, &state);
+        assert!(shows(&rt, "80%"));
+
+        state.controls.volume = 1.;
+        publish(&mut rt, &state);
+        assert_eq!(shows(&rt, "100%"), !cfg!(target_os = "android"));
+
+        state.controls.muted = true;
+        publish(&mut rt, &state);
+        assert!(!shows(&rt, "100%"));
+    }
+
+    #[test]
     fn hover_pause_and_keyboard_focus_hold_controls_until_released() {
         let (mut rt, _dir) = open();
         let mut state = snapshot(&rt, true);
