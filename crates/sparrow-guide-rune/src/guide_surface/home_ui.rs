@@ -1,0 +1,284 @@
+//! Home on this surface: it reads the events, takes the keys, plays, and learns
+//! what the viewer watches.
+
+use super::{playback_ui::Stage, *};
+use crate::guide_view::home;
+use sparrow_core::{
+    CatalogAccess, CatalogGeneration, ChannelId, PageLimit, PageRequest, ScheduleQuery, SportsEvent,
+};
+use sparrow_tv_guide::{
+    guide_screen::ScreenKey,
+    home::{Home, HomeAction, HomeChannel, HomeFocus, HomeIntent, HomeTab},
+    now_focus::Direction,
+};
+use tokio::sync::oneshot;
+
+const CHANNELS: usize = 10;
+/// Viewing is saved in steps of this many minutes.
+const WATCHED: u32 = 5;
+
+#[derive(Default)]
+pub(crate) struct HomeUi {
+    pub state: Home,
+    /// The viewer went to the Guide.
+    closed: bool,
+    /// Whether the layout has room for Home.
+    placed: bool,
+    read: Option<AbortOnDrop>,
+    /// The Channel that plays, and for how many minutes in a row.
+    watching: Option<(ChannelId, u32)>,
+}
+
+pub(crate) struct HomeRead {
+    generation: CatalogGeneration,
+    /// Only for a new catalog. They stay the same until the next one.
+    events: Option<Vec<SportsEvent>>,
+    channels: Vec<HomeChannel>,
+}
+
+impl HomeUi {
+    pub(super) fn reads(&self) -> bool {
+        self.read.is_some()
+    }
+}
+
+impl Guide {
+    /// Home takes the place of the Guide.
+    pub(crate) fn home_open(&self) -> bool {
+        !self.home.closed && self.home.state.is_available() && self.setup.is_none()
+    }
+
+    /// Whether the app starts on Home depends on the events in the catalog.
+    pub(crate) fn home_undecided(&self) -> bool {
+        self.screen.generation().is_some() && self.home.state.generation().is_none()
+    }
+
+    pub(super) fn read_home(&mut self) {
+        let Some(generation) = self.screen.generation() else {
+            return;
+        };
+        let (now, new) = (self.now, self.home.state.generation() != Some(generation));
+        let channels = self.home.state.taste().channels(CHANNELS);
+        let read = self.catalog.read(move |core| {
+            let events = new.then(|| core.sports_events(generation, now).unwrap_or_default());
+            let channels = channels.into_iter().filter_map(|id| {
+                home_channel(core, generation, &ChannelId::parse(id).ok()?, now.to_utc())
+            });
+            Message::Home(HomeRead {
+                generation,
+                channels: channels.collect(),
+                events,
+            })
+        });
+        if let Some(read) = read {
+            self.home.read = Some(AbortOnDrop(read.abort_handle()));
+            self.deliver(async { read.await.ok() });
+        }
+    }
+
+    pub(super) fn home_read(&mut self, read: HomeRead) -> bool {
+        if Some(read.generation) != self.screen.generation() {
+            return false;
+        }
+        self.home.read = None;
+        let home = &mut self.home.state;
+        home.set_hidden_groups(self.screen.exclusions());
+        home.set_clock(self.now.to_utc());
+        home.set_channels(read.channels);
+        if let Some(events) = read.events {
+            home.set_events(read.generation, events);
+        }
+        // Without anything to show the app is on the Guide, and it stays there.
+        self.home.closed |= !self.home.state.is_available();
+        true
+    }
+
+    /// Decides on the first frame whether the app starts on Home. Only watched
+    /// Channels without any event need another read first.
+    pub(super) fn hydrate_home(&mut self, generation: CatalogGeneration, events: Vec<SportsEvent>) {
+        let taste = self.catalog.taste();
+        if events.is_empty() && !taste.channels(1).is_empty() {
+            return;
+        }
+        let home = &mut self.home.state;
+        home.set_taste(taste);
+        home.set_hidden_groups(self.screen.exclusions());
+        home.set_clock(self.now.to_utc());
+        home.set_events(generation, events);
+        self.home.closed |= !self.home.state.is_available();
+    }
+
+    pub(super) fn home_catalog(&mut self) {
+        self.home.state.set_taste(self.catalog.taste());
+        self.read_home();
+    }
+
+    pub(super) fn home_minute(&mut self) {
+        self.home.state.set_clock(self.now.to_utc());
+        self.note_viewing();
+        if self.home_open() && self.home.read.is_none() {
+            self.read_home();
+        }
+    }
+
+    fn note_viewing(&mut self) {
+        let playback = &self.playback;
+        let channel = match &playback.state.selected {
+            Some(target) if playback.stage() == Stage::Playing => target.channel.clone(),
+            _ => {
+                self.home.watching = None;
+                return;
+            }
+        };
+        let minutes = match &self.home.watching {
+            Some((last, minutes)) if *last == channel => minutes + 1,
+            _ => 0,
+        };
+        if minutes > 0 && minutes % WATCHED == 0 {
+            let habits = self.home.state.habits(&channel);
+            self.await_taste(self.catalog.watched(habits, WATCHED));
+        }
+        self.home.watching = Some((channel, minutes));
+    }
+
+    fn await_taste(&self, save: Option<oneshot::Receiver<bool>>) {
+        if let Some(saved) = save {
+            self.deliver(async move {
+                saved.await.ok();
+                Some(Message::TasteSaved)
+            });
+        }
+    }
+
+    pub(super) fn taste_saved(&mut self) -> bool {
+        self.home.state.set_taste(self.catalog.taste());
+        self.home_open()
+    }
+
+    /// Goes to Home, or from Home to the Guide.
+    pub(crate) fn show_home(&mut self, open: bool, tx: &mut Tx) {
+        self.home.closed = !open;
+        self.playback.dock_focus = false;
+        self.hover = None;
+        if open {
+            let home = &mut self.home.state;
+            home.set_hidden_groups(self.screen.exclusions());
+            home.reset();
+            self.read_home();
+        } else {
+            let playing = self.marker.as_ref().map(|marker| &marker.channel);
+            self.screen.restore_playback_focus(playing, false);
+        }
+        tx.instant();
+        self.place_home(tx);
+        self.reveal_home(tx);
+    }
+
+    /// Lays out again when Home came or went. The docked picture moves with it.
+    pub(super) fn place_home(&mut self, tx: &mut Tx) {
+        if self.home.placed != self.home_open() {
+            let l = self.layout;
+            self.resize((l.px(l.width), l.px(l.height)), tx);
+        }
+    }
+
+    pub(super) fn place_home_dock(&mut self) {
+        self.home.placed = self.home_open();
+        if self.home.placed
+            && let Some(dock) = home::dock(self.layout)
+        {
+            self.layout.geometry.m.dock = dock;
+        }
+    }
+
+    pub(super) fn home_key(&mut self, key: ScreenKey, tx: &mut Tx) {
+        match key {
+            ScreenKey::Arrow(direction) => {
+                self.icons.navigate();
+                let on_action = matches!(self.home.state.focus(), HomeFocus::Action(_));
+                if !self.home.state.move_focus(direction)
+                    && on_action
+                    && direction == Direction::Right
+                {
+                    self.playback.dock_focus = self.playback.state.selected.is_some();
+                }
+                self.reveal_home(tx);
+            }
+            ScreenKey::Activate => self.activate_home(tx),
+        }
+        self.sync(tx.clock());
+    }
+
+    /// The first press on a card selects it, and the next one plays it.
+    pub(crate) fn press_home(&mut self, focus: HomeFocus, tx: &mut Tx) {
+        self.layout.focus_visible = false;
+        self.playback.dock_focus = false;
+        let home = &mut self.home.state;
+        let selects = match focus {
+            HomeFocus::Card(row, index) => home.item(row, index) != home.selected(),
+            _ => false,
+        };
+        home.set_focus(focus);
+        if selects {
+            tx.scroll_to_y("home-page", 0.);
+        } else {
+            self.activate_home(tx);
+        }
+        self.sync(tx.clock());
+    }
+
+    fn activate_home(&mut self, tx: &mut Tx) {
+        match self.home.state.activate() {
+            HomeIntent::None => self.reveal_home(tx),
+            HomeIntent::Open(HomeTab::Home) => {}
+            HomeIntent::Open(HomeTab::Guide) => self.show_home(false, tx),
+            HomeIntent::Open(HomeTab::Search) => self.open_search(tx),
+            HomeIntent::Open(HomeTab::Sources) => self.open_sources(),
+            HomeIntent::Act(HomeAction::Watch { channel, .. }) => self.watch(channel),
+            HomeIntent::Act(HomeAction::Follow { team, followed }) => {
+                self.await_taste(self.catalog.follow_team(team.name(), !followed));
+            }
+        }
+    }
+
+    fn watch(&mut self, channel: ChannelId) {
+        let selected = self.playback.state.selected.as_ref();
+        if selected.is_none_or(|playing| playing.channel != channel) {
+            self.tune_from_home(channel);
+        } else if !self.portrait(self.layout.profile) {
+            self.toggle_fullscreen();
+        }
+        self.show_watch();
+    }
+
+    fn reveal_home(&self, tx: &mut Tx) {
+        match self.home.state.focus() {
+            HomeFocus::Card(row, index) => {
+                tx.scroll_into_view(home::row_key(row));
+                tx.scroll_into_view_in(home::row_key(row), home::card_key(row, index));
+            }
+            _ => {
+                tx.scroll_to_y("home-page", 0.);
+                tx.scroll_to_y("home-rows", 0.);
+            }
+        }
+    }
+}
+
+fn home_channel(
+    core: &CatalogAccess,
+    generation: CatalogGeneration,
+    id: &ChannelId,
+    now: DateTime<chrono::Utc>,
+) -> Option<HomeChannel> {
+    let number = core.channel_number(generation, id).ok()??;
+    let family = core.channel_family(generation, number).ok()??;
+    let channel = family.variants().iter().find(|c| c.id() == id)?.clone();
+    let first = PageRequest::first(PageLimit::new(1).ok()?);
+    let schedule = core.schedule(ScheduleQuery::new(id.clone(), first).with_from(now));
+    let programme = schedule.ok().and_then(|page| page.items().first().cloned());
+    Some(HomeChannel {
+        channel,
+        programme: programme.filter(|programme| programme.starts_at() <= now),
+    })
+}

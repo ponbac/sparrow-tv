@@ -16,7 +16,7 @@ use sparrow_core::{
     BackgroundRefreshCancel, BackgroundRefreshResult, BootstrapDiagnostics, CatalogAccess,
     CatalogGeneration, CatalogStatus, ChannelGroupView, CoreError, CoreEvent, CoreScheduleIntent,
     GuideWindowChannel, GuideWindowQuery, InputField, LifecycleSignal, Page, PageRequest,
-    RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
+    RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState, SportsEvent,
 };
 use sparrow_installed_catalog::{
     GuidePreferenceChange, GuidePreferenceWrite, InstalledCatalog, SavedSourceLocations,
@@ -27,6 +27,7 @@ use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
 use crate::{GuideDiagnostics, PlaybackHost, WorkflowDiagnostics};
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
+use sparrow_tv_guide::home::Taste;
 use sparrow_tv_guide::preview::{PreviewProgramme, select_programme};
 use sparrow_tv_guide::search::{SearchCompletion, SearchRead};
 use tokio::{
@@ -135,6 +136,7 @@ pub struct StartupGuide {
     pub guide_page: Option<Page<GuideWindowChannel>>,
     pub preview: Option<(PreviewProgramme, Option<String>)>,
     pub icons: Vec<StartupIcon>,
+    pub events: Vec<SportsEvent>,
 }
 
 const STARTUP_ICON_LIMIT: usize = 18;
@@ -699,15 +701,15 @@ impl Catalog {
     /// Read [`Self::recent_searches`] again once this completes, whether or not
     /// it was saved.
     pub fn remember_search(&self, search: String) -> Option<oneshot::Receiver<bool>> {
-        self.save_searches(GuidePreferenceWrite::RememberSearch(search))
+        self.save_preference(GuidePreferenceWrite::RememberSearch(search))
     }
 
     /// Completes like [`Self::remember_search`].
     pub fn clear_searches(&self) -> Option<oneshot::Receiver<bool>> {
-        self.save_searches(GuidePreferenceWrite::ClearSearches)
+        self.save_preference(GuidePreferenceWrite::ClearSearches)
     }
 
-    fn save_searches(&self, write: GuidePreferenceWrite) -> Option<oneshot::Receiver<bool>> {
+    fn save_preference(&self, write: GuidePreferenceWrite) -> Option<oneshot::Receiver<bool>> {
         let worker = self.worker.get()?.as_ref()?;
         let (completed, result) = oneshot::channel();
         worker
@@ -715,6 +717,39 @@ impl Catalog {
             .try_send(PreferenceWrite::Save { write, completed })
             .ok()?;
         Some(result)
+    }
+
+    /// What Home knows about this viewer today.
+    pub fn taste(&self) -> Taste {
+        let Some(catalog) = self.state.catalog.get() else {
+            return Taste::default();
+        };
+        let preferences = catalog.guide_preferences();
+        let home = preferences.home();
+        Taste {
+            teams: home.teams().map(str::to_owned).collect(),
+            minutes: home
+                .habits(today())
+                .map(|(key, minutes)| (key.to_owned(), minutes))
+                .collect(),
+        }
+    }
+
+    /// Read [`Self::taste`] again once this completes.
+    pub fn follow_team(&self, team: &str, follow: bool) -> Option<oneshot::Receiver<bool>> {
+        self.save_preference(GuidePreferenceWrite::FollowTeam {
+            team: team.to_owned(),
+            follow,
+        })
+    }
+
+    /// Completes like [`Self::follow_team`].
+    pub fn watched(&self, keys: Vec<String>, minutes: u32) -> Option<oneshot::Receiver<bool>> {
+        self.save_preference(GuidePreferenceWrite::Watched {
+            keys,
+            minutes,
+            day: today(),
+        })
     }
 
     pub fn playback_query<T: Send + 'static>(
@@ -807,6 +842,11 @@ impl Catalog {
         let core = self.state.catalog.get()?.core().clone();
         Some(worker.runtime.spawn_blocking(move || read(&core)))
     }
+}
+
+fn today() -> u32 {
+    let days = chrono::Utc::now().timestamp().div_euclid(24 * 60 * 60);
+    days.try_into().unwrap_or_default()
 }
 
 #[derive(Clone, Copy)]
@@ -1061,17 +1101,20 @@ impl State {
             let icon_cache = self.icon_cache.get().cloned();
             let catalog_for_seed = Arc::clone(&catalog);
             let status_for_seed = status.clone();
-            if let Ok(Some(seed)) = tokio::task::spawn_blocking(move || {
-                build_startup_guide(
-                    &catalog_for_seed,
-                    &status_for_seed,
-                    exclusions,
-                    variants,
-                    icon_cache.as_deref(),
-                )
-            })
-            .await
-            {
+            let (events, seed) = tokio::join!(
+                read_startup_events(Arc::clone(&catalog)),
+                tokio::task::spawn_blocking(move || {
+                    build_startup_guide(
+                        &catalog_for_seed,
+                        &status_for_seed,
+                        exclusions,
+                        variants,
+                        icon_cache.as_deref(),
+                    )
+                })
+            );
+            if let Ok(Some(mut seed)) = seed {
+                seed.events = events;
                 *self.startup_guide.lock().unwrap() = Some(seed);
             }
         }
@@ -1272,6 +1315,16 @@ impl State {
     }
 }
 
+/// Reads beside the rest of the first screen, because it goes over the whole catalog.
+async fn read_startup_events(catalog: Arc<InstalledCatalog>) -> Vec<SportsEvent> {
+    let read = tokio::task::spawn_blocking(move || {
+        let now = Local::now().fixed_offset();
+        let generation = catalog.status().generation()?;
+        catalog.core().sports_events(generation, now).ok()
+    });
+    read.await.ok().flatten().unwrap_or_default()
+}
+
 fn build_startup_guide(
     catalog: &InstalledCatalog,
     status: &CatalogStatus,
@@ -1371,6 +1424,7 @@ fn build_startup_guide(
         guide_page,
         preview,
         icons,
+        events: Vec::new(),
     })
 }
 

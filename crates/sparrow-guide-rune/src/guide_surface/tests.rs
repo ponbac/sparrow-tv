@@ -37,6 +37,14 @@ async fn serve(
 pub(super) fn seeded(
     host: Option<Arc<dyn sparrow_guide_session::PlaybackHost>>,
 ) -> (Guide, tempfile::TempDir) {
+    seeded_with(host, &[])
+}
+
+/// With `extra` Channels at the end.
+fn seeded_with(
+    host: Option<Arc<dyn sparrow_guide_session::PlaybackHost>>,
+    extra: &[String],
+) -> (Guide, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let catalog = Arc::new(Catalog::new(host));
     catalog.start(directory.path().to_owned());
@@ -55,6 +63,13 @@ pub(super) fn seeded(
             )
             .unwrap();
         }
+    }
+    for (i, name) in extra.iter().enumerate() {
+        writeln!(
+            channels,
+            "#EXTINF:-1 group-title=\"Arena SE\",{name}\n{origin}/extra{i}.ts"
+        )
+        .unwrap();
     }
     let now = Local::now()
         .to_utc()
@@ -2380,7 +2395,11 @@ fn handheld_keyboard_keeps_secure_fields_in_the_visible_window() {
 }
 
 fn television() -> (Runtime<Guide>, tempfile::TempDir) {
-    let (first, dir) = seeded(None);
+    television_with(&[])
+}
+
+fn television_with(extra: &[String]) -> (Runtime<Guide>, tempfile::TempDir) {
+    let (first, dir) = seeded_with(None, extra);
     let catalog = Arc::clone(&first.catalog);
     drop(first);
     let mut guide = Guide::for_host(catalog, None, SIZE, HOST, FormFactor::Television);
@@ -2389,6 +2408,47 @@ fn television() -> (Runtime<Guide>, tempfile::TempDir) {
     rt.frame(0.);
     rt.settle_all();
     (rt, dir)
+}
+
+/// A Channel that a service made for a match, which started twenty minutes ago.
+fn match_on_now() -> String {
+    let started = Local::now() - TimeDelta::minutes(20);
+    format!(
+        "{} Harbour Town ‧ Barcelona Arena SE {}",
+        started.format("%H:%M"),
+        started.format("%d/%m")
+    )
+}
+
+#[test]
+fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
+    let (mut rt, _dir) = television_with(&[match_on_now()]);
+    let catalog = Arc::clone(&rt.state.catalog);
+    let on_home = || catalog.guide_diagnostics().1.home_open;
+    assert!(on_home());
+    assert!(rt.find("home-Live-0").is_some() && rt.find("card-0").is_none());
+
+    // Follow the second side, the only one that Home knows.
+    key(&mut rt, Key::Right);
+    key(&mut rt, Key::Enter);
+    wait_until(&mut rt, |s| !s.home.state.taste().teams.is_empty());
+    let teams = &rt.state.home.state.taste().teams;
+    assert!(teams.contains("Barcelona"));
+
+    key(&mut rt, Key::Left);
+    let tunes = rt.state.playback.tune_revision;
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.playback.tune_revision > tunes);
+
+    for k in [Key::Up, Key::Right, Key::Enter] {
+        key(&mut rt, k);
+    }
+    assert!(!on_home());
+    assert!(rt.find("card-0").is_some());
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Escape);
+    rt.frame(0.);
+    assert!(on_home());
 }
 
 #[test]
@@ -2434,9 +2494,79 @@ fn television_setup_keeps_the_secure_field_above_the_keyboard_and_commits_next()
     assert!(!rt.accessibility_json().to_string().contains("private"));
 }
 
+/// The catalog cache is written in the background. A background refresh waits for it.
+fn flush_catalog_cache(catalog: &Catalog, directory: &tempfile::TempDir) {
+    use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult, CacheFlushOutcome};
+    let settled =
+        catalog.run_background_refresh(directory.path().to_owned(), BackgroundRefreshCancel::new());
+    assert!(
+        matches!(
+            settled,
+            BackgroundRefreshResult::SkippedFresh {
+                cache_flush: CacheFlushOutcome::Verified,
+                ..
+            }
+        ),
+        "the warm session must leave a catalog cache behind: {settled:?}"
+    );
+}
+
+/// Opens the cached catalog again, as when the app starts.
+fn cold_launch(directory: &tempfile::TempDir) -> Arc<Catalog> {
+    // Startup hydration and the Guide each read the clock, and the hydrated page only fits the
+    // half-hour window it was read for. Start clear of the boundary so both see the same one.
+    let into_window = Local::now().time().num_seconds_from_midnight() % 1800;
+    if into_window >= 1790 {
+        std::thread::sleep(Duration::from_secs((1800 - into_window).into()));
+    }
+    let cold = Arc::new(Catalog::new(None));
+    cold.start(directory.path().to_owned());
+    cold.set_active(HOST, true);
+    let mut updates = cold.subscribe();
+    cold.runtime().unwrap().block_on(async {
+        let ready = updates.wait_for(|p| {
+            assert!(
+                matches!(p.phase(), Phase::Starting | Phase::Ready),
+                "the cold launch must open the cached catalog: {:?}",
+                p.phase()
+            );
+            p.phase() == Phase::Ready && p.activation(HOST).is_some()
+        });
+        tokio::time::timeout(Duration::from_secs(30), ready)
+            .await
+            .expect("the cold launch must become ready")
+            .unwrap();
+    });
+    assert_eq!(
+        cold.bootstrap_diagnostics().cache_hit,
+        Some(true),
+        "the cold launch must start from the catalog cache"
+    );
+    cold
+}
+
+#[test]
+fn a_cached_launch_with_a_match_on_draws_home_in_the_first_frame() {
+    let (guide, directory) = seeded_with(None, &[match_on_now()]);
+    flush_catalog_cache(&guide.catalog, &directory);
+    drop(guide);
+
+    let guide = Guide::for_host(
+        cold_launch(&directory),
+        None,
+        SIZE,
+        HOST,
+        FormFactor::Television,
+    );
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.frame(0.);
+    assert!(rt.find("opening").is_none());
+    assert!(rt.find("home-Live-0").is_some());
+    assert!(rt.find("card-0").is_none(), "the Guide never flashes by");
+}
+
 #[test]
 fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
-    use sparrow_core::{BackgroundRefreshCancel, BackgroundRefreshResult, CacheFlushOutcome};
     use sparrow_installed_catalog::GuideBackdrop;
 
     let directory = tempfile::tempdir().unwrap();
@@ -2495,19 +2625,7 @@ fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
             )
             .unwrap();
         assert!(ready.blocking_recv().unwrap());
-        // The catalog cache is written in the background. A background refresh waits for it.
-        let settled = catalog
-            .run_background_refresh(directory.path().to_owned(), BackgroundRefreshCancel::new());
-        assert!(
-            matches!(
-                settled,
-                BackgroundRefreshResult::SkippedFresh {
-                    cache_flush: CacheFlushOutcome::Verified,
-                    ..
-                }
-            ),
-            "the warm session must leave a catalog cache behind: {settled:?}"
-        );
+        flush_catalog_cache(&catalog, &directory);
         assert!(
             catalog
                 .save_backdrop(GuideBackdrop::ChannelTint)
@@ -2529,37 +2647,8 @@ fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
         assert!(disk.load(&logo_url).is_some());
     }
 
-    // Startup hydration and the Guide each read the clock, and the hydrated page only fits the
-    // half-hour window it was read for. Start clear of the boundary so both see the same one.
-    let into_window = Local::now().time().num_seconds_from_midnight() % 1800;
-    if into_window >= 1790 {
-        std::thread::sleep(Duration::from_secs((1800 - into_window).into()));
-    }
-
     // 2. Cold launch on the same directory with ZERO network server running.
-    let cold = Arc::new(Catalog::new(None));
-    cold.start(directory.path().to_owned());
-    cold.set_active(HOST, true);
-    let mut updates = cold.subscribe();
-    cold.runtime().unwrap().block_on(async {
-        let ready = updates.wait_for(|p| {
-            assert!(
-                matches!(p.phase(), Phase::Starting | Phase::Ready),
-                "the cold launch must open the cached catalog: {:?}",
-                p.phase()
-            );
-            p.phase() == Phase::Ready && p.activation(HOST).is_some()
-        });
-        tokio::time::timeout(Duration::from_secs(30), ready)
-            .await
-            .expect("the cold launch must become ready")
-            .unwrap();
-    });
-    assert_eq!(
-        cold.bootstrap_diagnostics().cache_hit,
-        Some(true),
-        "the cold launch must start from the catalog cache"
-    );
+    let cold = cold_launch(&directory);
 
     // 3. Open Guide and render Frame 1 at t=0 without prepare_snapshot() or dwell.
     let guide = Guide::for_host(cold, None, (960., 540.), HOST, FormFactor::Television);

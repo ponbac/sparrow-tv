@@ -23,6 +23,8 @@ Recorded at **1× speed** on a 1080p Android TV emulator with scripted remote an
 
 ## Find something worth watching
 
+**See what’s worth watching.** When your playlist lists matches and other events, the installed apps open on **Home**. It joins every service that shows a match, tells you which competition it is, and puts the teams you follow first. Your viewing stays on the device and moves what you like up the list.
+
 **Catch the start.** The **Now** grid shows what’s on, how far along it is and what comes next. Switch to **Timeline** to see whether the film ends before kick-off. Search by programme or channel name, or hide whole groups you never watch.
 
 **Keep your place.** Bring the match back into the Guide while you look around. In fullscreen, **Pause** and **More** sit in the corner, leaving the bottom-right scoreboard clear. Older Android devices using OpenGL get a slim control strip. Change channels and a dial briefly shows the neighbouring stations.

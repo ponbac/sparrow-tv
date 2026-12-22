@@ -13,6 +13,7 @@ use sparrow_tv_guide::{
 pub(super) use super::layout::TOOLBAR_HEIGHT;
 const UPDATE_PILL_RESERVED: f32 = 204.;
 const TOOLBAR_TRAILING_WIDTH: f32 = 259.4;
+const HOME_RESERVED: f32 = 140.;
 fn poster_width(l: Layout) -> f32 {
     l.m.dock[2] * 21. / 40.
 }
@@ -26,9 +27,14 @@ fn panel_bounds(l: Layout, docked: bool) -> (f32, f32) {
 }
 pub(crate) fn fits_update(s: &Guide) -> bool {
     let l = s.layout.region(s.layout.m.guide);
+    let home = if s.screen.home_toolbar_visible() {
+        HOME_RESERVED
+    } else {
+        0.
+    };
     !l.compact_pocket()
         && panel_bounds(l, s.playback.shown().is_some()).1
-            >= TOOLBAR_TRAILING_WIDTH + UPDATE_PILL_RESERVED + 220.
+            >= TOOLBAR_TRAILING_WIDTH + UPDATE_PILL_RESERVED + 220. + home
 }
 
 pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
@@ -51,6 +57,7 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
             fits_update(s),
             s.update.toolbar_pill_label(),
             s.update.shows_indicator(),
+            s.screen.home_toolbar_visible(),
             still,
             l.memo_key(),
         ),
@@ -304,6 +311,7 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
 
 pub(crate) fn toolbar_action(target: ToolbarFocus) -> &'static str {
     match target {
+        ToolbarFocus::Home => "home-open",
         ToolbarFocus::Search => "search-open",
         ToolbarFocus::Sources => "sources-open",
         ToolbarFocus::Update => "update-open",
@@ -350,8 +358,27 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
         .rect(x, BAND_TOP, w, TOOLBAR_HEIGHT)
         .key("toolbar")
         .center_y()
-        .gap(l.px(20.))
-        .child(search);
+        .gap(l.px(20.));
+    if s.screen.home_toolbar_visible() {
+        let active = focused(ToolbarFocus::Home);
+        let ink = if active {
+            Color::srgb(ON_ACCENT)
+        } else {
+            l.guide_text()
+        };
+        let home = button(
+            ToolbarFocus::Home,
+            el().h(l.px(48.)).px(l.px(16.)).gap(l.px(9.)),
+        )
+        .child(l.icon(&icons::HOME, 22., ink))
+        .child(l.text("Home", SAIRA, 20., 28., 500.).color(ink));
+        bar = bar.child(if active {
+            home.fill(Color::srgb(ACCENT))
+        } else {
+            home.control_hover()
+        });
+    }
+    bar = bar.child(search);
     if fits_update(s)
         && let Some(label) = s.update.toolbar_pill_label()
     {
@@ -410,7 +437,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
         .child(minute::clock(s, l))
         .instant_changes()
 }
-fn duration(minutes: i64) -> String {
+pub(super) fn duration(minutes: i64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, minutes) => format!("{minutes} min"),
         (hours, 0) => format!("{hours} h"),

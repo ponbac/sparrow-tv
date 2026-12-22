@@ -12,7 +12,7 @@ const GLOW_SIZE: u32 = 128;
 
 const BAYER4: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
-fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
+pub(super) fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
     let channel = |offset: f32| {
         let k = (offset + hue * 12.).rem_euclid(12.);
         let c = lightness
