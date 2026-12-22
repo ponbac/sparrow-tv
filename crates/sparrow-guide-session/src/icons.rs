@@ -3,6 +3,7 @@ pub const APPEARANCE: &[u8] = include_bytes!("../assets/icons/appearance.svg");
 pub const CHECK: &[u8] = include_bytes!("../assets/icons/check.svg");
 pub const CHEVRON_DOWN: &[u8] = include_bytes!("../assets/icons/chevron-down.svg");
 pub const CHEVRON_LEFT: &[u8] = include_bytes!("../assets/icons/chevron-left.svg");
+pub const CHEVRON_UP: &[u8] = include_bytes!("../assets/icons/chevron-up.svg");
 pub const CHOOSE_GROUPS: &[u8] = include_bytes!("../assets/icons/choose-groups.svg");
 pub const CLOSE: &[u8] = include_bytes!("../assets/icons/close.svg");
 pub const NOW: &[u8] = include_bytes!("../assets/icons/now.svg");

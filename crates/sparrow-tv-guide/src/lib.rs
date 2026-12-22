@@ -5,6 +5,7 @@
 mod board_focus;
 mod families;
 pub mod group_chooser;
+mod group_order;
 pub mod guide_screen;
 pub mod now_focus;
 mod pages;

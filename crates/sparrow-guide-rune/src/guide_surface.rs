@@ -18,6 +18,7 @@ use sparrow_guide_session::{
 use sparrow_guide_session::{control_name, step_name};
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
+    group_chooser::GroupChooser,
     guide_screen::{GROUP_PREFETCH_DELAY, GroupPrefetchTicket, GuideRead, GuideScreen},
     now_focus::NowFocus,
     setup::{Setup, SetupGate},
@@ -407,7 +408,8 @@ impl Guide {
         let handoff = self.playback.state.still_handoff.clone();
         let search_focus = self.search.flow.focus();
         let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
-        let selected = self.screen.selected_lane();
+        let lane = guide_view::lane::current(&self.screen);
+        let chooser_focus = self.screen.group_chooser().map(GroupChooser::focus);
         let mut scrolls = false;
         while let Ok(msg) = self.inbox.try_recv() {
             match msg {
@@ -443,11 +445,12 @@ impl Guide {
             tx.scroll_into_view(format!("sources-{focus:?}"));
             scrolls = true;
         }
-        if selected != self.screen.selected_lane()
-            && self.screen.timeline().is_some()
-            && let Some(i) = guide_view::lane::index(self.screen.selected_lane())
-        {
-            tx.scroll_into_view(format!("timeline-group-{i}"));
+        if lane != guide_view::lane::current(&self.screen) {
+            guide_view::lane::reveal(&self.screen, guide_view::lane::current(&self.screen), tx);
+            scrolls = true;
+        }
+        if chooser_focus != self.screen.group_chooser().map(GroupChooser::focus) {
+            self.reveal_chooser_focus(tx);
             scrolls = true;
         }
         changed |= self.poll_fling(clock, tx);
@@ -542,6 +545,9 @@ impl Guide {
                 if self.status_revision.is_none() {
                     if let Some(groups) = self.catalog.group_exclusions() {
                         self.screen.set_group_exclusions(groups);
+                    }
+                    if let Some(order) = self.catalog.group_order() {
+                        self.screen.set_group_order(order);
                     }
                     let variants = self.catalog.variant_preferences().borrow().clone();
                     self.screen.set_variant_preferences(variants);

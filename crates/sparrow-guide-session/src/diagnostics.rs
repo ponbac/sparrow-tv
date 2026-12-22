@@ -1,6 +1,6 @@
 use sparrow_tv_guide::{
     PageStatus,
-    group_chooser::GroupChooserFocus,
+    group_chooser::{GroupChooserFocus, Step},
     guide_screen::{GuideMode, GuideScreen, LaneFocus, ScreenFocus, ToolbarFocus},
     now_focus::NowFocus,
     search::SearchView,
@@ -72,9 +72,12 @@ pub(crate) fn guide_diagnostics(
 ) -> GuideDiagnostics {
     let chooser_focus = screen.group_chooser().map(|chooser| match chooser.focus() {
         GroupChooserFocus::Close => ("GroupClose", None),
+        GroupChooserFocus::ResetOrder => ("GroupResetOrder", None),
         GroupChooserFocus::Filter => ("GroupFilter", None),
         GroupChooserFocus::ShowAll => ("GroupShowAll", None),
         GroupChooserFocus::Pick(row) => ("GroupPick", Some(row)),
+        GroupChooserFocus::Move(Step::Up, row) => ("GroupMoveUp", Some(row)),
+        GroupChooserFocus::Move(Step::Down, row) => ("GroupMoveDown", Some(row)),
         GroupChooserFocus::Toggle(row) => ("GroupToggle", Some(row)),
     });
     let (focus, family, group_index, programme_index) = match screen.focus() {

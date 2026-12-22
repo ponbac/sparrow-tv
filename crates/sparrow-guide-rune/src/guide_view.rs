@@ -5,7 +5,7 @@ pub(crate) mod band;
 pub mod board;
 pub mod channel_icon;
 pub(crate) mod group_slide;
-mod groups;
+pub(crate) mod groups;
 pub mod icons;
 pub(crate) mod lane;
 pub mod layout;

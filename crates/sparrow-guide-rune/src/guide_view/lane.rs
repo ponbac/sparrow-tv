@@ -1,12 +1,31 @@
 use super::*;
 use rune::{Color, Curve, Drag, Easing, Phase, Tx, el};
-use sparrow_tv_guide::guide_screen::{GuideMode, LaneFocus, ScreenFocus};
+use sparrow_tv_guide::guide_screen::{GuideMode, GuideScreen, LaneFocus, ScreenFocus};
 
 pub(crate) fn index(focus: LaneFocus) -> Option<usize> {
     match focus {
         LaneFocus::All => Some(0),
         LaneFocus::Group(i) => Some(i + 1),
         _ => None,
+    }
+}
+
+/// The group to keep in view: the focused one, or else the selected one.
+pub(crate) fn current(screen: &GuideScreen) -> LaneFocus {
+    match screen.focus() {
+        ScreenFocus::GroupLane(lane) if index(lane).is_some() => lane,
+        _ => screen.selected_lane(),
+    }
+}
+
+/// Scrolls the group lane, or the Timeline's rail, to one of its groups.
+pub(crate) fn reveal(screen: &GuideScreen, lane: LaneFocus, tx: &mut Tx) {
+    if let Some(i) = index(lane) {
+        let prefix = match screen.mode() {
+            GuideMode::Now => "lane",
+            GuideMode::Timeline => "timeline-group",
+        };
+        tx.scroll_into_view(format!("{prefix}-{i}"));
     }
 }
 
@@ -127,7 +146,7 @@ fn drag(s: &mut Guide, d: &mut Drag, tx: &mut Tx) {
     tx.live_only();
 }
 
-pub(super) fn groups_fingerprint(screen: &sparrow_tv_guide::guide_screen::GuideScreen) -> u64 {
+pub(super) fn groups_fingerprint(screen: &GuideScreen) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     screen.generation().hash(&mut hasher);

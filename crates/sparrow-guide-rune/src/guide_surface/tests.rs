@@ -1,4 +1,5 @@
 use super::*;
+use crate::guide_view::groups::key as group_key;
 use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus};
@@ -1454,7 +1455,7 @@ fn chooser_filters_hides_and_restores_groups() {
     rt.frame(0.);
     assert_eq!(rt.state.screen.group_chooser().unwrap().matches().len(), 1);
     key(&mut rt, Key::Escape);
-    click(&mut rt, "chooser-Toggle(1)");
+    click(&mut rt, &group_key("toggle", "Local 05"));
     assert!(rt.state.screen.exclusions().contains("Local 05"));
     click(&mut rt, "chooser-ShowAll");
     assert!(rt.state.screen.exclusions().is_empty());
@@ -1462,6 +1463,207 @@ fn chooser_filters_hides_and_restores_groups() {
     assert!(rt.state.screen.group_chooser().is_none());
     click(&mut rt, "choose-groups");
     assert!(rt.state.screen.group_chooser().unwrap().filter().is_empty());
+}
+
+/// Delivers messages until the last group write has been answered.
+fn finish_group_writes(rt: &mut Runtime<Guide>) {
+    while rt.state.band.writes_groups() {
+        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+        rt.state.sender.send(msg);
+        rt.frame(0.);
+    }
+}
+
+fn first_groups(rt: &Runtime<Guide>) -> [&str; 3] {
+    [0, 1, 2].map(|i| rt.state.screen.groups()[i].name())
+}
+
+#[test]
+fn television_remote_moves_a_group_and_the_order_outlives_the_guide() {
+    let (mut rt, _dir) = television();
+    let catalog = Arc::clone(&rt.state.catalog);
+    let focus = || catalog.guide_diagnostics().0;
+    for k in [Key::Up, Key::Up, Key::Right, Key::Down, Key::Enter] {
+        key(&mut rt, k);
+    }
+    for k in [Key::Down, Key::Down, Key::Down, Key::Right] {
+        key(&mut rt, k);
+    }
+    assert_eq!(
+        (focus().focus, focus().group_index),
+        ("GroupMoveUp", Some(3))
+    );
+    key(&mut rt, Key::Enter);
+    // Holding OK must not send the group on past where the viewer let go.
+    rt.repeat_key(KeyEvent::from(Key::Enter));
+    rt.frame(1. / 60.);
+    assert_eq!(
+        (focus().focus, focus().group_index),
+        ("GroupMoveUp", Some(2))
+    );
+    assert_eq!(first_groups(&rt), ["Local 01", "Local 03", "Local 02"]);
+    key(&mut rt, Key::Enter);
+    assert_eq!(first_groups(&rt), ["Local 03", "Local 01", "Local 02"]);
+    finish_group_writes(&mut rt);
+    drop(rt);
+
+    let mut guide = Guide::for_host(catalog, None, SIZE, HOST, FormFactor::Television);
+    guide.prepare_snapshot().unwrap();
+    assert_eq!(guide.screen.groups()[0].name(), "Local 03");
+}
+
+#[test]
+fn clicking_an_arrow_moves_the_group_and_keeps_its_row_in_view() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "choose-groups");
+    let board = rt.state.screen.scroll_offset();
+    click(&mut rt, &group_key("down", "Local 01"));
+    click(&mut rt, &group_key("down", "Local 01"));
+    assert_eq!(first_groups(&rt), ["Local 02", "Local 03", "Local 01"]);
+    assert!(
+        rt.state.band.slide.is_settled(),
+        "the board has not changed"
+    );
+    assert_eq!(rt.state.screen.scroll_offset(), board);
+    for _ in 0..20 {
+        key(&mut rt, Key::Enter);
+    }
+    assert_eq!(rt.state.screen.groups()[22].name(), "Local 01");
+    let (_, y) = rt.find(&group_key("down", "Local 01")).unwrap();
+    assert!((0. ..SIZE.1).contains(&y), "row left the sheet at {y}");
+    click(&mut rt, "chooser-ResetOrder");
+    assert_eq!(first_groups(&rt), ["Local 01", "Local 02", "Local 03"]);
+    assert!(rt.find("chooser-ResetOrder").is_none());
+}
+
+#[test]
+fn a_press_lands_on_the_group_it_began_on_when_the_rows_move_under_it() {
+    let (mut rt, _dir) = open();
+    click(&mut rt, "choose-groups");
+    let (x, y) = rt.find(&group_key("toggle", "Local 02")).unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(1. / 60.);
+    rt.update(|s, _| {
+        s.screen.set_group_order(vec!["Local 20".into()]);
+    });
+    rt.frame(1. / 60.);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let hidden: Vec<_> = rt.state.screen.exclusions().iter().collect();
+    assert_eq!(hidden, ["Local 02"]);
+    assert_ne!(
+        group_key("up", "Sport 1/2"),
+        group_key("up", "Sport 1\u{2044}2")
+    );
+}
+
+#[test]
+fn a_failed_group_write_is_reported_only_when_it_cost_an_edit() {
+    use sparrow_tv_guide::group_chooser::{
+        GroupChooserFocus::{Move, Toggle},
+        GroupChooserIntent::Activate,
+        Step,
+    };
+    let (mut rt, dir) = open();
+    click(&mut rt, "choose-groups");
+    let pending = dir.path().join("private-v1/.guide-preferences.pending");
+    let mut fail_then = |first, second| {
+        rt.update(|s, tx| {
+            std::fs::create_dir(&pending).unwrap();
+            s.choose(Activate(first), tx);
+            let failure = loop {
+                let msg = s.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+                if matches!(msg, Message::GroupSaved(..)) {
+                    break msg;
+                }
+            };
+            std::fs::remove_dir(&pending).unwrap();
+            s.choose(Activate(second), tx);
+            s.sender.send(failure);
+        });
+        finish_group_writes(&mut rt);
+        let order = first_groups(&rt).map(str::to_owned);
+        (rt.state.band.error.is_some(), order)
+    };
+    let (reported, order) = fail_then(Move(Step::Down, 1), Toggle(9));
+    assert!(reported);
+    assert_eq!(order, ["Local 01", "Local 02", "Local 03"]);
+    // Each order write holds the whole order, so the second one saves both moves.
+    let (reported, order) = fail_then(Move(Step::Down, 1), Move(Step::Down, 2));
+    assert!(!reported);
+    assert_eq!(order, ["Local 02", "Local 03", "Local 01"]);
+    assert!(rt.state.screen.exclusions().contains("Local 09"));
+}
+
+#[test]
+fn the_lane_keeps_its_group_in_view_when_the_order_or_the_view_changes() {
+    use rune::WheelEvent;
+    use sparrow_tv_guide::guide_screen::{LaneFocus, ScreenAction};
+    let (mut rt, _dir) = open();
+    let visible = |rt: &Runtime<Guide>, id: &str| {
+        let (x, _) = rt.find(id).unwrap();
+        (0. ..SIZE.0).contains(&x)
+    };
+    rt.update(|s, _| {
+        s.screen.set_group_order(vec!["Local 30".into()]);
+    });
+    key(&mut rt, Key::Up);
+    key(&mut rt, Key::Right);
+    let lane = |i| ScreenFocus::GroupLane(LaneFocus::Group(i));
+    assert_eq!(rt.state.screen.focus(), lane(0));
+    // This order cannot be saved, so the group returns to its catalog place.
+    rt.update(|s, tx| s.group_action(ScreenAction::GroupOrderChanged(vec!["\u{1}".into()]), tx));
+    finish_group_writes(&mut rt);
+    rt.settle_all();
+    assert_eq!(rt.state.screen.focus(), lane(29));
+    assert!(visible(&rt, "lane-30"));
+
+    let phase = |rt: &mut Runtime<Guide>| {
+        click(rt, "view-switch");
+        rt.settle_all();
+    };
+    phase(&mut rt);
+    click(&mut rt, "timeline-group-1");
+    phase(&mut rt);
+    phase(&mut rt);
+    let (x, y) = rt.find("timeline-group-1").unwrap();
+    rt.wheel_event(WheelEvent::new(0., -3000.).at(x, y));
+    rt.frame(0.);
+    rt.settle_all();
+    click(&mut rt, "timeline-group-32");
+    phase(&mut rt);
+    assert!(visible(&rt, "lane-32"));
+
+    rt.update(|s, _| {
+        s.screen.set_group_order(vec!["Local 01".into()]);
+    });
+    let (x, y) = rt.find("lane-32").unwrap();
+    rt.wheel_event(WheelEvent::new(9000., 0.).at(x, y));
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(!visible(&rt, "lane-32"));
+    click(&mut rt, "choose-groups");
+    click(&mut rt, "chooser-ResetOrder");
+    assert!(visible(&rt, "lane-32"));
+}
+
+#[test]
+fn reset_order_leaves_room_for_the_title_on_a_narrow_sheet() {
+    let size = (600., 900.);
+    let (first, _dir) = seeded(None);
+    let catalog = Arc::clone(&first.catalog);
+    drop(first);
+    let mut guide = Guide::for_host(catalog, None, size, HOST, FormFactor::Handheld);
+    guide.prepare_snapshot().unwrap();
+    let mut rt = guide.app().headless_runtime(size, Env::default());
+    rt.frame(0.);
+    rt.settle_all();
+    click(&mut rt, "choose-groups");
+    click(&mut rt, &group_key("down", "Local 01"));
+    rt.settle_all();
+    let title = rt.presented("group-title").unwrap().0;
+    let reset = rt.presented("chooser-ResetOrder").unwrap().0;
+    assert!(title[0] + title[2] <= reset[0], "{title:?} {reset:?}");
 }
 
 #[test]
@@ -1520,7 +1722,7 @@ fn wheel_over_group_controls_does_not_scroll_the_board() {
     rt.settle_all();
     assert!(rt.scroll_offset_f64("lane").unwrap().0 > 0.);
     click(&mut rt, "choose-groups");
-    let (x, y) = rt.find("group-row-4").unwrap();
+    let (x, y) = rt.find(&group_key("row", "Local 04")).unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., -180.).at(x, y));
     rt.frame(0.1);
     rt.settle_all();

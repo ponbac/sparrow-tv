@@ -1,4 +1,5 @@
 use super::Guide;
+use crate::guide_view::group_slide::Shown;
 use rune::{Key, KeyEvent, Tx};
 use sparrow_tv_guide::{
     guide_screen::{ScreenAction, ScreenFocus, ScreenKey, ToolbarFocus},
@@ -95,14 +96,14 @@ impl Guide {
         }
         self.rollover = None;
         self.icons.navigate();
-        let previous = (self.screen.mode(), self.screen.selected_lane());
+        let previous = Shown::on(&self.screen);
         self.note_board_nav(matches!(key, ScreenKey::Arrow(_)), tx);
         let now = chrono::DateTime::<chrono::Local>::from(tx.wall_time());
         let action = self.screen.press(key, now.to_utc(), *now.offset());
-        if (self.screen.mode(), self.screen.selected_lane()) != previous {
+        if Shown::on(&self.screen) != previous {
             self.clear_preview_hold();
         }
-        self.band.slide.change(previous, &self.screen, tx);
+        self.band.slide.change(&previous, &self.screen, tx);
         if key == ScreenKey::Activate && action == ScreenAction::Unavailable {
             match self.screen.focus() {
                 ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => self.tune(),
@@ -121,14 +122,8 @@ impl Guide {
         self.group_action(action, tx);
         if self.screen.group_chooser().is_none()
             && let ScreenFocus::GroupLane(lane) = self.screen.focus()
-            && let Some(i) = crate::guide_view::lane::index(lane)
         {
-            let prefix = if self.screen.timeline().is_some() {
-                "timeline-group"
-            } else {
-                "lane"
-            };
-            tx.scroll_into_view(format!("{prefix}-{i}"));
+            crate::guide_view::lane::reveal(&self.screen, lane, tx);
         }
         self.sync(tx.clock());
         self.sync_board_scroll(tx);

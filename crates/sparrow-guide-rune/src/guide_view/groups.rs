@@ -2,16 +2,31 @@ use super::*;
 use rune::{Color, Key, Tx};
 use sparrow_tv_guide::{
     PageStatus,
-    group_chooser::{GroupChooserFocus as Focus, GroupChooserIntent as Intent},
+    group_chooser::{GroupChooserFocus as Focus, GroupChooserIntent as Intent, Step},
+    guide_screen::GuideScreen,
 };
 
+/// Names one control of a group's row. The key follows the group, so a press that began
+/// before the rows moved still acts on the group it began on.
+pub(crate) fn key(control: &str, name: &str) -> String {
+    // Rune reads a slash as a path between keys.
+    let name = name.replace('%', "%25").replace('/', "%2F");
+    format!("group-{control}-{name}")
+}
+
+pub(crate) fn row_key(screen: &GuideScreen, row: usize) -> String {
+    let group = screen
+        .group_chooser()
+        .and_then(|chooser| chooser.matches().get(row.checked_sub(1)?))
+        .map(|index| screen.group_roster()[*index].name());
+    group.map_or_else(|| "group-all".into(), |name| key("row", name))
+}
+
 fn button(rect: El, focus: Focus, selected: bool, base: u32) -> El {
-    let mut button =
-        rect.key(format!("chooser-{focus:?}"))
-            .on_press(move |s: &mut Guide, tx: &mut Tx| {
-                tx.blur();
-                s.choose(Intent::Activate(focus), tx);
-            });
+    let mut button = rect.on_press(move |s: &mut Guide, tx: &mut Tx| {
+        tx.blur();
+        s.choose(Intent::Activate(focus), tx);
+    });
     if selected {
         button = button.fill(Color::srgb(ACCENT));
     } else {
@@ -53,6 +68,8 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
     };
     let focus = chooser.focus();
     let w = l.sheet_width();
+    // Room for the title beside Reset order, and for names beside the arrows.
+    let narrow = w < 490.;
     let dim = Color::srgba(DIM);
     let ink = |target| Color::srgb(if focus == target { ON_ACCENT } else { TEXT });
     let pill = |rect: El, target, label: &'static str| {
@@ -60,6 +77,29 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
             .radius(l.px(22.))
             .center()
             .child(l.text(label, SAIRA, 18., 24., 600.).color(ink(target)))
+    };
+    let arrow = |rect: El, step, row, name: &str| {
+        let target = Focus::Move(step, row);
+        let focused = focus == target;
+        let (control, icon) = match step {
+            Step::Up => ("up", &icons::CHEVRON_UP),
+            Step::Down => ("down", &icons::CHEVRON_DOWN),
+        };
+        let rect = rect.label(format!("Move {} {control}", group_name(name)));
+        let (rect, color) = if chooser.neighbour(step, row).is_some() {
+            (button(rect, target, focused, PLATE), ink(target))
+        } else if focused {
+            (
+                rect.fill(Color::srgb(ACCENT)),
+                Color::srgba(ON_ACCENT << 8 | 0x66),
+            )
+        } else {
+            (rect, Color::srgba(TEXT << 8 | 0x38))
+        };
+        rect.key(key(control, name))
+            .radius(l.px(22.))
+            .center()
+            .child(l.icon(icon, 22., color))
     };
     let restore = screen.group_chooser_can_show_all();
     let fw = w - 60. - if restore { 248. } else { 136. };
@@ -76,17 +116,22 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         .fill(Color::srgb(PANEL))
         .clip_soft(0.)
         .on_backdrop_press(|_: &mut Guide| {})
-        .child(l.rect(30., 30., w - 130., 48.).child(l.text(
-            "Channel groups",
-            SAIRA_TITLE,
-            40.,
-            42.,
-            700.,
-        )))
+        .child(
+            l.rect(30., 30., w - 130., 48.).child(
+                l.text(
+                    if narrow { "Groups" } else { "Channel groups" },
+                    SAIRA_TITLE,
+                    40.,
+                    42.,
+                    700.,
+                )
+                .key("group-title"),
+            ),
+        )
         .child(
             l.rect(30., 81., w - 130., 28.).child(
                 l.text(
-                    "Pick a group to show in the guide, or hide the ones you never watch.",
+                    "Pick a group to watch, order them with the arrows, or hide the rest.",
                     SAIRA,
                     17.,
                     24.,
@@ -103,6 +148,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                 focus == Focus::Close,
                 PLATE,
             )
+            .key("chooser-Close")
             .radius(l.px(24.))
             .center()
             .child(l.icon(&icons::CLOSE, 22., ink(Focus::Close))),
@@ -143,11 +189,20 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                 ),
         );
     if restore {
-        sheet = sheet.child(pill(
-            l.rect(w - 126., 122., 96., 44.),
-            Focus::ShowAll,
-            "Show all",
-        ));
+        sheet = sheet.child(
+            pill(l.rect(w - 126., 122., 96., 44.), Focus::ShowAll, "Show all")
+                .key("chooser-ShowAll"),
+        );
+    }
+    if screen.group_chooser_can_reset_order() {
+        sheet = sheet.child(
+            pill(
+                l.rect(w - 218., 32., 124., 44.),
+                Focus::ResetOrder,
+                "Reset order",
+            )
+            .key("chooser-ResetOrder"),
+        );
     }
     let width = w - 60.;
     let mut list = rune::col()
@@ -169,46 +224,69 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let target = Focus::Pick(row);
         let picked = focus == target;
         let label = group.map_or("All channels", |g| group_name(g.name()));
-        let mut pick = button(
-            l.rect(0., 0., width - if group.is_some() { 108. } else { 0. }, 60.),
-            target,
-            picked,
-            CELL,
-        )
-        .center_y()
-        .px(l.px(16.))
-        .gap(l.px(16.))
-        .child(
-            l.text(label, SAIRA, 20., 24., 700.)
-                .color(if hidden && !picked {
-                    Color::srgba(MUTE)
-                } else {
-                    ink(target)
-                })
-                .grow(1.)
-                .shrink()
-                .truncate(),
-        );
+        let arrows = chooser.has_arrows(row);
+        let controls = match (group, arrows) {
+            (None, _) => 0.,
+            (Some(_), false) => 108.,
+            (Some(_), true) => 204.,
+        };
+        let mut pick = button(l.rect(0., 0., width - controls, 60.), target, picked, CELL)
+            .key(group.map_or_else(|| "group-all-pick".into(), |g| key("pick", g.name())))
+            .center_y()
+            .px(l.px(16.))
+            .gap(l.px(16.))
+            .child(
+                l.text(label, SAIRA, 20., 24., 700.)
+                    .color(if hidden && !picked {
+                        Color::srgba(MUTE)
+                    } else {
+                        ink(target)
+                    })
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            );
         let mut tile = rune::el()
             .size(l.px(width), l.px(60.))
-            .key(format!("group-row-{row}"))
+            .key(row_key(screen, row))
             .radius(l.px(8.))
             .clip_rounded(l.px(8.))
             .fill(Color::srgb(CELL));
         if let Some(group) = group {
-            pick = pick.child(
-                l.text(group.channel_count().to_string(), SAIRA, 16., 22., 500.)
-                    .color(if picked { ink(target) } else { dim }),
+            if !narrow {
+                pick = pick.child(
+                    l.text(group.channel_count().to_string(), SAIRA, 16., 22., 500.)
+                        .color(if picked { ink(target) } else { dim }),
+                );
+            }
+            tile = tile.child(
+                pill(
+                    l.rect(width - 100., 8., 92., 44.),
+                    Focus::Toggle(row),
+                    if hidden { "Show" } else { "Hide" },
+                )
+                .key(key("toggle", group.name())),
             );
-            tile = tile.child(pill(
-                l.rect(width - 100., 8., 92., 44.),
-                Focus::Toggle(row),
-                if hidden { "Show" } else { "Hide" },
-            ));
+            if arrows {
+                for (step, x) in [(Step::Up, width - 196.), (Step::Down, width - 148.)] {
+                    tile = tile.child(arrow(l.rect(x, 8., 44., 44.), step, row, group.name()));
+                }
+            }
         }
         tile = tile.child(pick);
         if selected && !picked {
             tile = tile.child(l.rect(0., 0., 4., 60.).fill(Color::srgb(ACCENT)));
+        }
+        if hidden && row == chooser.shown() + 1 {
+            list = list.child(
+                rune::el()
+                    .key("group-hidden-heading")
+                    .w_full()
+                    .h(l.px(44.))
+                    .center_y()
+                    .px(l.px(16.))
+                    .child(l.text("Hidden", SAIRA, 17., 24., 600.).color(dim)),
+            );
         }
         list = list.child(tile);
     }
