@@ -280,6 +280,22 @@ async fn adjacent_families_follow_catalog_order_skip_exact_hidden_groups_and_sto
                 .is_none()
         );
     }
+
+    // From a hidden family the order wraps, so either direction leads back.
+    let hidden_ends = HashSet::from(["Kids".into(), "".into()]);
+    let family = |number, direction, hidden: &HashSet<String>| {
+        core.adjacent_channel_family(generation, number, direction, hidden)
+            .unwrap()
+            .map(|family| family.number())
+    };
+    assert_eq!(family(8, Next, &hidden_ends), Some(1));
+    assert_eq!(family(8, Previous, &hidden_ends), Some(6));
+    let hidden_start = HashSet::from(["Sports".into()]);
+    assert_eq!(family(1, Previous, &hidden_start), Some(8));
+    let everything = ["Sports", "News", "Culture", "", "Kids"];
+    let everything = everything.map(str::to_owned).into();
+    assert_eq!(family(4, Next, &everything), None);
+    assert_eq!(family(4, Previous, &everything), None);
     assert_eq!(source.open_count(), 1);
 }
 

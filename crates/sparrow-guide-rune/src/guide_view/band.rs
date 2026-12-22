@@ -11,12 +11,12 @@ use sparrow_tv_guide::{
 };
 
 pub(super) use super::layout::TOOLBAR_HEIGHT;
-pub(crate) const UPDATE_PILL_RESERVED: f32 = 204.;
-pub(crate) const INLINE_TRAILING_WIDTH: f32 = 259.4;
+const UPDATE_PILL_RESERVED: f32 = 204.;
+const TOOLBAR_TRAILING_WIDTH: f32 = 259.4;
 fn poster_width(l: Layout) -> f32 {
     l.m.dock[2] * 21. / 40.
 }
-pub(crate) fn panel_bounds(l: Layout, docked: bool) -> (f32, f32) {
+fn panel_bounds(l: Layout, docked: bool) -> (f32, f32) {
     let x = if docked {
         l.dock_preview_x()
     } else {
@@ -28,7 +28,7 @@ pub(crate) fn fits_update(s: &Guide) -> bool {
     let l = s.layout.region(s.layout.m.guide);
     !l.compact_pocket()
         && panel_bounds(l, s.playback.shown().is_some()).1
-            >= INLINE_TRAILING_WIDTH + UPDATE_PILL_RESERVED + 220.
+            >= TOOLBAR_TRAILING_WIDTH + UPDATE_PILL_RESERVED + 220.
 }
 
 pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {

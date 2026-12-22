@@ -186,6 +186,11 @@ enum PreferenceWrite {
         change: GuidePreferenceChange,
         completed: oneshot::Sender<bool>,
     },
+    /// Remembers one search, or clears them all.
+    Searches {
+        remember: Option<String>,
+        completed: oneshot::Sender<bool>,
+    },
 }
 
 /// The Guide's typed catalog state and the host that owns each active window.
@@ -687,6 +692,30 @@ impl Catalog {
         Some(result)
     }
 
+    /// What the viewer searched for on this device, newest first.
+    pub fn recent_searches(&self) -> Arc<[String]> {
+        self.state
+            .catalog
+            .get()
+            .map(|catalog| Arc::clone(catalog.guide_preferences().recent_searches()))
+            .unwrap_or_default()
+    }
+
+    /// Remembers one search, or clears them all. Read [`Self::recent_searches`]
+    /// again once this completes, whether or not it was saved.
+    pub fn save_searches(&self, remember: Option<String>) -> Option<oneshot::Receiver<bool>> {
+        let worker = self.worker.get()?.as_ref()?;
+        let (completed, result) = oneshot::channel();
+        worker
+            .preference_changes
+            .try_send(PreferenceWrite::Searches {
+                remember,
+                completed,
+            })
+            .ok()?;
+        Some(result)
+    }
+
     pub fn playback_query<T: Send + 'static>(
         &self,
         query: impl FnOnce(&CatalogAccess) -> T + Send + 'static,
@@ -1119,6 +1148,17 @@ impl State {
                     completed.send(saved).ok();
                 }
                 PreferenceWrite::Groups { write, completed } => {
+                    let saved = catalog.update_guide_preferences(write).await.is_ok();
+                    completed.send(saved).ok();
+                }
+                PreferenceWrite::Searches {
+                    remember,
+                    completed,
+                } => {
+                    use sparrow_installed_catalog::GuidePreferenceWrite::{
+                        ClearSearches, RememberSearch,
+                    };
+                    let write = remember.map_or(ClearSearches, RememberSearch);
                     let saved = catalog.update_guide_preferences(write).await.is_ok();
                     completed.send(saved).ok();
                 }

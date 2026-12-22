@@ -471,6 +471,19 @@ impl GuideScreen {
         true
     }
 
+    /// Shows a hidden group again, wherever the viewer found it.
+    pub fn show_group(&mut self, name: &str) -> ScreenAction {
+        let mut exclusions = self.exclusions.clone();
+        if !exclusions.remove(name) {
+            return ScreenAction::None;
+        }
+        self.set_group_exclusions(exclusions);
+        ScreenAction::GroupVisibilityChanged(GroupVisibilityChange::Set {
+            name: name.to_owned(),
+            hidden: false,
+        })
+    }
+
     pub fn group_chooser_intent(&mut self, intent: GroupChooserIntent) -> ScreenAction {
         if self.group_chooser.is_none() {
             return ScreenAction::None;

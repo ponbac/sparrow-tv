@@ -642,10 +642,7 @@ impl Guide {
         if changed || zap || was_full != full || had_menu != p.menu.is_some() {
             p.arm(clock);
         }
-        if was_full
-            && !full
-            && self.search.flow.state().view() == sparrow_tv_guide::search::SearchView::Closed
-        {
+        if was_full && !full && !self.search.flow.is_open() {
             let channel = p
                 .state
                 .selected

@@ -1,244 +1,203 @@
-use super::layout::TOOLBAR_HEIGHT;
+//! The Search page: the field and the groups with matches beside the results.
+
 use super::{
-    ACCENT, Backdrop, CELL, ControlStyle, DIM, FAINT, INK, Layout, MUTE, ON_ACCENT, ON_ACCENT_DIM,
-    PANEL, SAIRA, SCRIM, TEXT, WASH,
+    ACCENT, ACCENT_ELAPSED, Backdrop, CELL, CELL_ELAPSED, ControlStyle, DIM, FAINT, INK, Layout,
+    MUTE, ON_ACCENT, ON_ACCENT_DIM, PLATE, SAIRA, SAIRA_NOTICE, SAIRA_TITLE, TEXT, WASH,
     board::quality_tags,
     channel_icon::{Plate, plate},
     clock_time, group_name, icons,
-    layout::{BAND_TOP, POCKET_GUTTER},
+    layout::{BAND_TOP, GUTTER, POCKET_GUTTER, TOOLBAR_HEIGHT},
     programme_title,
 };
 use crate::Guide;
-use rune::{Color, El, col, el, row};
-use sparrow_core::{ChannelIcon, ProgrammeSearchHit};
-use sparrow_guide_session::search_flow::{SearchFlow, SearchFocus};
-use sparrow_tv_guide::{
-    GuideFamily,
-    search::{SearchChannelRow, SearchState, SearchStatus, SearchView},
-    time::minutes_left,
+use chrono::{DateTime, FixedOffset, TimeDelta};
+use rune::{Color, El, ScrollSpec, col, el, row};
+use sparrow_core::{ChannelIcon, GuideProgramme, GuideSearchGroup, GuideSearchSection};
+use sparrow_guide_session::{
+    FormFactor,
+    search_flow::{SearchFlow, SearchFocus},
 };
-use std::ops::Range;
+use sparrow_tv_guide::{
+    search::{SearchLine, SearchRow, SearchStatus},
+    time::{elapsed_fraction, minutes_left, timeline_day_label},
+};
+use std::{borrow::Cow, ops::Range};
 
-const DESK_TITLE: &str = "Sparrow Guide 76";
+/// Narrower pages put the groups in a row above the results.
+const COLUMNS_MIN: f32 = 1100.;
+const RAIL_ROW: f32 = 54.;
+const ROW_HEIGHT: f32 = 78.;
+const STACKED_ROW_HEIGHT: f32 = 92.;
+const ROW_GAP: f32 = 4.;
+const MORE_HEIGHT: f32 = 50.;
+const HEADING_HEIGHT: f32 = 50.;
+const FOLD_HEIGHT: f32 = 84.;
+const TITLE_HEIGHT: f32 = 92.;
+const CHIP_HEIGHT: f32 = 50.;
 
-const INLINE_TEXT_LEFT: f32 = 54.;
-const INLINE_CLEAR_INSET: f32 = 50.;
-const INLINE_POPUP_Y: f32 = BAND_TOP + TOOLBAR_HEIGHT + 14.;
-const INLINE_ROW_HEIGHT: f32 = 56.;
-const INLINE_PITCH: f32 = INLINE_ROW_HEIGHT + 2.;
-const INLINE_PADDING: f32 = 8.;
-
-const DESK_PADDING: f32 = 30.;
-const DESK_FILTER_Y: f32 = 126.2;
-const DESK_FILTER_HEIGHT: f32 = 56.;
-const DESK_LIST_Y: f32 = DESK_FILTER_Y + DESK_FILTER_HEIGHT + 18.;
-const DESK_ROW_HEIGHT: f32 = 78.;
-const DESK_PITCH: f32 = DESK_ROW_HEIGHT + 4.;
-const DESK_FOOTER_SPACE: f32 = 96.;
-const INCLUDE_WIDTH: f32 = 140.6;
-/// The Desk notice reserves two lines for its message above the retry button.
-const DESK_NOTICE_TOP: f32 = 12.;
-const DESK_NOTICE_HEIGHT: f32 = 48.;
-const DESK_BUTTON_HEIGHT: f32 = 44.;
-const DESK_RETRY_WIDTH: f32 = 170.;
-fn desk_retry_label(status: SearchStatus) -> Option<&'static str> {
-    match status {
-        SearchStatus::Failed => Some("Try again"),
-        SearchStatus::ReconcileGeneration => Some("Search again"),
-        _ => None,
-    }
+/// Whether the page has room only for one column.
+pub(crate) fn stacked(layout: Layout) -> bool {
+    layout.m.safe[2] < COLUMNS_MIN
 }
 
-fn desk_x(layout: Layout) -> f32 {
-    layout.width - layout.sheet_width()
-}
-
-fn desk_content_width(layout: Layout) -> f32 {
-    layout.sheet_width() - DESK_PADDING * 2.
-}
-enum InlineRow<'a> {
-    Desk,
-    Retry,
-    Channel(&'a SearchChannelRow),
-    Programme(usize, &'a ProgrammeSearchHit),
-    Notice(&'static str),
-}
-
-impl<'a> InlineRow<'a> {
-    fn focus(&self) -> Option<SearchFocus> {
-        match self {
-            Self::Desk => Some(SearchFocus::Desk),
-            Self::Retry => Some(SearchFocus::Retry),
-            Self::Channel(row) => Some(SearchFocus::Channel(row.channel().number())),
-            Self::Programme(index, _) => Some(SearchFocus::Programme(*index)),
-            Self::Notice(_) => None,
-        }
-    }
-
-    fn icon(&self) -> Option<&'a ChannelIcon> {
-        match self {
-            Self::Channel(hit) => hit.channel().icon(),
-            Self::Programme(_, hit) => hit.channel().icon(),
-            _ => None,
-        }
-    }
-}
-
-fn inline_rows<'a>(state: &'a SearchState, term: &str) -> Vec<InlineRow<'a>> {
-    use SearchStatus::*;
-    let status = state.status();
-    if term.trim().is_empty() || status == Idle {
-        return Vec::new();
-    }
-    if matches!(status, Invalid | Unavailable) {
-        return status_text(status, SearchView::Inline)
-            .map(InlineRow::Notice)
-            .into_iter()
-            .collect();
-    }
-
-    let mut rows = Vec::with_capacity(18);
-    if status == ReconcileGeneration {
-        rows.push(InlineRow::Retry);
-    }
-    rows.push(InlineRow::Desk);
-    if status == Ready {
-        rows.extend(state.channels().iter().map(InlineRow::Channel));
-        rows.extend(
-            state
-                .programmes()
-                .iter()
-                .enumerate()
-                .map(|(index, hit)| InlineRow::Programme(index, hit)),
-        );
-    } else if let Some(message) = status_text(status, SearchView::Inline) {
-        rows.push(InlineRow::Notice(message));
-    }
-    rows
-}
-
-fn inline_height(layout: Layout, row_count: usize) -> f32 {
-    let all_rows = row_count as f32 * INLINE_PITCH - 2.;
-    let available = (layout.height - INLINE_POPUP_Y).clamp(0., 720.);
-    (all_rows + INLINE_PADDING * 2.).min(available)
-}
-
-fn desk_field_width(layout: Layout, state: &SearchState, has_exclusions: bool) -> f32 {
-    // Advances measured from the bundled Saira 92 at 16 units. Digits are tabular.
-    let digits = |count: usize| {
-        count
-            .checked_ilog10()
-            .map_or(1., |length| (length + 1) as f32)
-    };
-    let mut tally = 43.84 + 9.25 * digits(state.channels().len());
-    if state.hidden_count() != 0 {
-        tally += 57.6 + 9.25 * digits(state.hidden_count());
-    }
-    let controls = if has_exclusions {
-        18. + INCLUDE_WIDTH
-    } else {
-        0.
-    };
-    (desk_content_width(layout) - tally - 18. - controls).max(0.)
-}
-
-fn status_text(status: SearchStatus, view: SearchView) -> Option<&'static str> {
-    use SearchStatus::*;
-    let desk = view == SearchView::Desk;
-    match status {
-        Idle if desk => Some("Type a channel name to search."),
-        Invalid => Some("That search is too long. Shorten it and try again."),
-        Unavailable => Some("Search is ready once the channels have loaded."),
-        Loading => Some("Searching…"),
-        ReconcileGeneration => Some("The channels changed while you searched."),
-        Failed if desk => Some("Search is not available right now."),
-        Failed => Some("Search is not available right now. Try again in a moment."),
-        Hidden if desk => {
-            Some("The only matches are in hidden groups. Choose Include hidden to see them.")
-        }
-        Hidden => Some("The only matches are in hidden groups."),
-        Empty if desk => Some("No channel matches that search."),
-        Empty => Some("Nothing matches that search."),
-        Idle | Ready => None,
-    }
-}
-
+/// The Channel Icons of the visible lines.
 pub(crate) fn visible_icons(flow: &SearchFlow, visible: Range<usize>) -> Vec<&ChannelIcon> {
     let state = flow.state();
-    match state.view() {
-        SearchView::Inline => inline_rows(state, flow.term())
-            .iter()
-            .take(visible.end)
-            .skip(visible.start)
-            .filter_map(InlineRow::icon)
-            .collect(),
-        SearchView::Desk if state.status() == SearchStatus::Ready => state
-            .channels()
-            .iter()
-            .take(visible.end)
-            .skip(visible.start)
-            .filter_map(|hit| hit.channel().icon())
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn results(key: &'static str, pitch: f32) -> El {
-    col()
-        .key(key)
-        .w_full()
-        .growth(rune::GrowthSpec::default())
-        .virtualize(pitch)
-        .on_visible_rows(|s: &mut Guide, rows| {
-            s.search.visible = rows;
-            s.reconcile_icons();
-            false
+    state
+        .lines()
+        .iter()
+        .take(visible.end)
+        .skip(visible.start)
+        .filter_map(|line| match line {
+            SearchLine::Row(index) => state.rows()[*index].channel().icon(),
+            _ => None,
         })
+        .collect()
 }
 
-fn action(e: El, target: SearchFocus, focused: bool) -> El {
-    let e = e
-        .key(format!("search-{target:?}"))
-        .on_press(move |s: &mut Guide, tx: &mut rune::Tx| s.search_action(target, tx))
-        .pressable();
-    if focused {
-        e.fill(Color::srgb(ACCENT))
+pub(crate) fn render(s: &Guide, keyboard: f32) -> El {
+    let l = s.layout.region(s.layout.m.safe);
+    let page = el()
+        .key("search-page")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .fill(Color::srgb(INK))
+        .on_backdrop_press(|_: &mut Guide| {});
+    let height = l.height - keyboard;
+    let content = if stacked(s.layout) {
+        stacked_page(s, l, height)
     } else {
-        e.control_hover()
+        columns_page(s, l, height)
+    };
+    page.child(l.place(content))
+}
+
+fn columns_page(s: &Guide, l: Layout, height: f32) -> El {
+    let rail = (l.width * 0.27).clamp(330., 480.);
+    let x = GUTTER + rail + GUTTER;
+    let below = BAND_TOP + TOOLBAR_HEIGHT + 18.;
+    let flow = &s.search.flow;
+    let mut groups = col()
+        .key("search-groups")
+        .absolute(l.px(GUTTER), l.px(below))
+        .size(l.px(rail), l.px((height - below).max(0.)))
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .clip_soft(0.)
+        .gap(l.px(ROW_GAP))
+        .pb(l.px(BAND_TOP));
+    groups = groups.children(flow.scopes().map(|scope| {
+        let inset = if matches!(scope, SearchFocus::Group(_)) {
+            24.
+        } else {
+            0.
+        };
+        el().w_full().pl(l.px(inset)).child(
+            scope_control(s, l, scope)
+                .w_full()
+                .h(l.px(RAIL_ROW))
+                .px(l.px(16.))
+                .radius(l.px(8.)),
+        )
+    }));
+    groups = groups.children(recents(s, l));
+    el().w_full()
+        .h_full()
+        .child(head(s, l, GUTTER, rail))
+        .child(groups)
+        .child(results(
+            s,
+            l,
+            [x, BAND_TOP, l.width - x - GUTTER, height - BAND_TOP],
+        ))
+}
+
+fn stacked_page(s: &Guide, l: Layout, height: f32) -> El {
+    let width = l.width - 2. * POCKET_GUTTER;
+    let mut page = el()
+        .w_full()
+        .h_full()
+        .child(head(s, l, POCKET_GUTTER, width));
+    let mut top = BAND_TOP + TOOLBAR_HEIGHT + 14.;
+    let flow = &s.search.flow;
+    if flow.scopes().next().is_some() {
+        page = page.child(
+            row()
+                .key("search-groups")
+                .absolute(0., l.px(top))
+                .size(l.px(l.width), l.px(CHIP_HEIGHT))
+                .scroll_x()
+                .scroll_x_wheel(true)
+                .clip_soft(0.)
+                .gap(l.px(8.))
+                .px(l.px(POCKET_GUTTER))
+                .children(flow.scopes().map(|scope| {
+                    scope_control(s, l, scope)
+                        .h(l.px(CHIP_HEIGHT))
+                        .max_w(l.px(width))
+                        .px(l.px(18.))
+                        .radius(l.px(CHIP_HEIGHT / 2.))
+                })),
+        );
+        top += CHIP_HEIGHT + 10.;
     }
+    let area = [POCKET_GUTTER, top, width, (height - top).max(0.)];
+    if !flow.recent().is_empty() {
+        return page.child(
+            col()
+                .key("search-groups")
+                .absolute(l.px(area[0]), l.px(area[1]))
+                .size(l.px(area[2]), l.px(area[3]))
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .clip_soft(0.)
+                .gap(l.px(ROW_GAP))
+                .children(recents(s, l)),
+        );
+    }
+    page.child(results(s, l, area))
 }
 
-fn ink(focused: bool) -> Color {
-    Color::srgb(if focused { ON_ACCENT } else { TEXT })
-}
-fn supporting(focused: bool) -> Color {
-    Color::srgba(if focused { ON_ACCENT_DIM } else { DIM })
+/// The way back for a pointer, then the field. A remote has its own Back.
+fn head(s: &Guide, l: Layout, x: f32, width: f32) -> El {
+    let back = if s.form == FormFactor::Television {
+        0.
+    } else {
+        TOOLBAR_HEIGHT + 10.
+    };
+    let mut head = l.rect(x, BAND_TOP, width, TOOLBAR_HEIGHT);
+    if back > 0. {
+        head = head.child(
+            l.rect(0., 0., TOOLBAR_HEIGHT, TOOLBAR_HEIGHT)
+                .key("search-close")
+                .role("button")
+                .label("Close search")
+                .radius(l.px(TOOLBAR_HEIGHT / 2.))
+                .center()
+                .fill(Color::srgb(CELL))
+                .control_hover()
+                .pressable()
+                .on_press(Guide::dismiss_search)
+                .child(l.icon(&icons::CHEVRON_LEFT, 26., Color::srgb(TEXT))),
+        );
+    }
+    head.child(field(s, l, back, width - back))
 }
 
-fn field(s: &Guide, l: Layout, rect: El, width: f32, desk: bool) -> El {
+fn field(s: &Guide, l: Layout, x: f32, width: f32) -> El {
+    const TEXT_LEFT: f32 = 54.;
+    const CLEAR: f32 = 50.;
     let flow = &s.search.flow;
     let focused = flow.focus() == SearchFocus::Field;
-    let height = if desk {
-        DESK_FILTER_HEIGHT
-    } else {
-        TOOLBAR_HEIGHT
-    };
-    let label = if desk {
-        "Search channels"
-    } else {
-        "Search channels and programmes"
-    };
-    let mut field = rect
-        .radius(l.px(height / 2.))
-        .fill(Color::srgb(if desk { INK } else { CELL }))
+    let mut field = l
+        .rect(x, 0., width, TOOLBAR_HEIGHT)
+        .radius(l.px(TOOLBAR_HEIGHT / 2.))
+        .fill(Color::srgb(CELL))
         .border(
-            l.px(if focused {
-                3.
-            } else if desk {
-                2.
-            } else {
-                0.
-            }),
+            l.px(if focused { 3. } else { 2. }),
             if focused {
                 Color::srgb(ACCENT)
             } else {
@@ -248,20 +207,17 @@ fn field(s: &Guide, l: Layout, rect: El, width: f32, desk: bool) -> El {
         .pressable()
         .cursor(rune::Cursor::Text)
         .hover_border(Color::srgba(super::HOVER_EDGE))
-        .on_press(|s: &mut Guide, tx: &mut rune::Tx| s.search_action(SearchFocus::Field, tx))
+        .on_press(|s: &mut Guide, tx: &mut rune::Tx| s.search_press(SearchFocus::Field, tx))
         .child(
             l.icon(&icons::SEARCH, 22., Color::srgba(DIM))
-                .absolute(l.px(20.), l.px((height - 22.) / 2.)),
+                .absolute(l.px(20.), l.px((TOOLBAR_HEIGHT - 22.) / 2.)),
         )
         .child(
-            l.text_field(&s.search.editor, label, if desk { 21. } else { 20. }, 28.)
+            l.text_field(&s.search.editor, "Search channels and programmes", 21., 28.)
                 .input_mode(rune::InputMode::Search)
                 .key("search-input")
-                .absolute(l.px(INLINE_TEXT_LEFT), l.px((height - 28.) / 2.))
-                .w(l.px(
-                    (width - INLINE_TEXT_LEFT - if desk { 16. } else { INLINE_CLEAR_INSET })
-                        .max(1.),
-                ))
+                .absolute(l.px(TEXT_LEFT), l.px((TOOLBAR_HEIGHT - 28.) / 2.))
+                .w(l.px((width - TEXT_LEFT - CLEAR).max(1.)))
                 .on_edit(|s: &mut Guide| &mut s.search.editor)
                 .on_input_change(Guide::search_changed)
                 .on_input_key(Guide::search_key)
@@ -271,429 +227,554 @@ fn field(s: &Guide, l: Layout, rect: El, width: f32, desk: bool) -> El {
                     }
                 }),
         );
-    if !desk && !flow.term().is_empty() {
-        let clear = flow.focus() == SearchFocus::Clear;
+    if !flow.term().is_empty() {
+        let focused = shown_focus(s) == Some(SearchFocus::Clear);
         field = field.child(
             action(
-                l.rect(width - INLINE_CLEAR_INSET, 8., 42., 42.)
+                s,
+                l.rect(width - CLEAR, 8., 42., 42.)
                     .radius(l.px(21.))
                     .center()
                     .label("Clear search"),
                 SearchFocus::Clear,
-                clear,
             )
-            .child(l.icon(&icons::CLOSE, 20., supporting(clear))),
+            .child(l.icon(&icons::CLOSE, 20., supporting(focused))),
         );
     }
     field
 }
 
-fn result_title(l: Layout, title: &str, focused: bool) -> El {
-    l.text(title, super::SAIRA_NOTICE, 21., 24., 650.)
-        .color(ink(focused))
-        .shrink()
-        .truncate()
+/// The focus that a key moved. A pointer hides it.
+fn shown_focus(s: &Guide) -> Option<SearchFocus> {
+    s.layout.focus_visible.then(|| s.search.flow.focus())
 }
 
-fn channel_title(l: Layout, hit: &SearchChannelRow, focused: bool, has_icon: bool) -> El {
-    let mut name = row().center_y().gap(l.px(10.)).w_full();
-    if has_icon {
-        name = name.child(
-            l.text(hit.channel().number().to_string(), SAIRA, 20., 24., 600.)
+fn action(s: &Guide, e: El, target: SearchFocus) -> El {
+    let e = e
+        .key(focus_key(target))
+        .on_press(move |s: &mut Guide, tx: &mut rune::Tx| s.search_press(target, tx))
+        .pressable();
+    if shown_focus(s) == Some(target) {
+        e.fill(Color::srgb(ACCENT))
+    } else {
+        e.control_hover()
+    }
+}
+
+fn focus_key(target: SearchFocus) -> String {
+    format!("search-{target:?}")
+}
+
+fn ink(focused: bool) -> Color {
+    Color::srgb(if focused { ON_ACCENT } else { TEXT })
+}
+
+fn supporting(focused: bool) -> Color {
+    Color::srgba(if focused { ON_ACCENT_DIM } else { DIM })
+}
+
+/// One group choice and its number of matches.
+fn scope_control(s: &Guide, l: Layout, scope: SearchFocus) -> El {
+    let flow = &s.search.flow;
+    let state = flow.state();
+    let (label, count) = match scope {
+        SearchFocus::Own => ("Your groups", state.own_count()),
+        SearchFocus::Hidden => ("Hidden groups", state.hidden_count()),
+        SearchFocus::Group(id) => state
+            .hidden_group(id)
+            .map_or(("", 0), |group| (group_name(group.name()), group.count)),
+        _ => ("", 0),
+    };
+    let focused = shown_focus(s) == Some(scope);
+    let selected = flow.scope_focus() == scope;
+    let base = row()
+        .center_y()
+        .gap(l.px(12.))
+        .fill(Color::srgb(if selected {
+            WASH
+        } else if stacked(s.layout) {
+            CELL
+        } else {
+            INK
+        }));
+    let weight = if matches!(scope, SearchFocus::Group(_)) {
+        500.
+    } else {
+        650.
+    };
+    action(s, base, scope)
+        .child(
+            l.text(label, SAIRA, 20., 28., weight)
+                .color(ink(focused))
+                .grow(1.)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            l.text(count.to_string(), SAIRA, 19., 28., 500.)
                 .color(supporting(focused)),
+        )
+}
+
+fn recents(s: &Guide, l: Layout) -> Vec<El> {
+    let recent = s.search.flow.recent();
+    if recent.is_empty() {
+        return Vec::new();
+    }
+    let entry = |target, label: &str, weight, dim: bool| {
+        let focused = shown_focus(s) == Some(target);
+        action(
+            s,
+            row()
+                .w_full()
+                .h(l.px(RAIL_ROW))
+                .center_y()
+                .px(l.px(16.))
+                .radius(l.px(8.)),
+            target,
+        )
+        .child(
+            l.text(label, SAIRA, 20., 28., weight)
+                .color(if dim {
+                    supporting(focused)
+                } else {
+                    ink(focused)
+                })
+                .shrink()
+                .truncate(),
+        )
+    };
+    std::iter::once(heading(l, "Recent searches", None))
+        .chain(
+            recent
+                .iter()
+                .enumerate()
+                .map(|(index, search)| entry(SearchFocus::Recent(index), search, 600., false)),
+        )
+        .chain(std::iter::once(entry(
+            SearchFocus::ClearRecent,
+            "Clear recent searches",
+            500.,
+            true,
+        )))
+        .collect()
+}
+
+fn heading(l: Layout, label: &str, count: Option<usize>) -> El {
+    let mut heading = row()
+        .w_full()
+        .h(l.px(HEADING_HEIGHT))
+        .items_end()
+        .gap(l.px(12.))
+        .px(l.px(16.))
+        .pb(l.px(8.))
+        .child(
+            l.text(label, SAIRA, 18., 24., 600.)
+                .color(Color::srgba(DIM))
+                .shrink()
+                .truncate(),
+        );
+    if let Some(count) = count {
+        heading = heading.child(
+            l.text(count.to_string(), SAIRA, 18., 24., 500.)
+                .color(Color::srgba(MUTE)),
         );
     }
-    name = name.child(result_title(l, hit.title(), focused));
-    name = name.children(quality_tags(
-        l,
-        hit.variants().iter(),
-        hit.channel(),
-        focused,
-    ));
-    name
+    heading
 }
 
-fn channel_row(s: &Guide, l: Layout, hit: &SearchChannelRow, base: El, desk: bool) -> El {
-    let number = hit.channel().number();
-    let target = SearchFocus::Channel(number);
-    let focused = s.search.flow.focus() == target;
+fn title(l: Layout, title: &str, detail: &str) -> El {
+    col()
+        .shrink()
+        .grow(1.)
+        .gap(l.px(2.))
+        .child(
+            l.text(title, SAIRA_TITLE, 34., 40., 700.)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            l.text(detail, SAIRA, 18., 24., 400.)
+                .color(Color::srgba(DIM))
+                .shrink()
+                .truncate(),
+        )
+}
+
+fn results(s: &Guide, l: Layout, [x, y, w, h]: [f32; 4]) -> El {
+    let flow = &s.search.flow;
+    let state = flow.state();
+    let mut area = l.rect(x, y, w, h);
+    if state.status() != SearchStatus::Ready {
+        return area.child(notice(s, l, w));
+    }
+    let mut top = 0.;
+    if let Some(name) = flow.listed_group() {
+        let button = 190.;
+        let focused = shown_focus(s) == Some(SearchFocus::ShowGroup);
+        area = area.child(
+            l.rect(16., 0., w - 16., TITLE_HEIGHT)
+                .center_y()
+                .gap(l.px(20.))
+                .child(title(l, group_name(&name), "Hidden from your guide"))
+                .child(
+                    action(
+                        s,
+                        el().size(l.px(button), l.px(CHIP_HEIGHT))
+                            .center()
+                            .radius(l.px(CHIP_HEIGHT / 2.))
+                            .fill(Color::srgb(PLATE)),
+                        SearchFocus::ShowGroup,
+                    )
+                    .child(
+                        l.text("Show in guide", SAIRA, 20., 28., 600.)
+                            .color(ink(focused)),
+                    ),
+                ),
+        );
+        top = TITLE_HEIGHT;
+    }
+    let narrow = stacked(s.layout);
+    area.child(
+        col()
+            .absolute(0., l.px(top))
+            .size(l.px(w), l.px((h - top).max(0.)))
+            .key("search-results")
+            .clip_soft(0.)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .scroll_edge_fade(l.px(24.))
+            .scroll_margin(l.px(HEADING_HEIGHT))
+            .child(
+                col()
+                    .key("search-lines")
+                    .w_full()
+                    .growth(rune::GrowthSpec::default())
+                    .virtual_rows(
+                        state.lines().len(),
+                        l.px(ROW_HEIGHT + ROW_GAP),
+                        |s: &Guide, index| line_key(s, index),
+                        move |s: &Guide, index| line(s, l, index),
+                    )
+                    .virtual_row_heights(move |s: &Guide, index| {
+                        s.search
+                            .flow
+                            .state()
+                            .lines()
+                            .get(index)
+                            .map(|line| l.px(line_height(*line, narrow)))
+                    })
+                    .on_visible_rows(|s: &mut Guide, lines| {
+                        s.search_seen(lines);
+                        false
+                    })
+                    .pb(l.px(GUTTER)),
+            ),
+    )
+}
+
+fn line_key(s: &Guide, index: usize) -> Cow<'_, str> {
+    let state = s.search.flow.state();
+    match state.lines().get(index) {
+        Some(SearchLine::Row(row)) => focus_key(SearchFocus::Row(state.rows()[*row].id())).into(),
+        Some(SearchLine::GroupMore(id)) => focus_key(SearchFocus::GroupMore(*id)).into(),
+        Some(line) => format!("search-line-{line:?}").into(),
+        None => "search-end".into(),
+    }
+}
+
+fn line_height(line: SearchLine, narrow: bool) -> f32 {
+    match line {
+        SearchLine::NothingInOwnGroups => TITLE_HEIGHT,
+        SearchLine::Section(_) | SearchLine::Group(_) => HEADING_HEIGHT,
+        SearchLine::Fold => FOLD_HEIGHT,
+        SearchLine::Row(_) if narrow => STACKED_ROW_HEIGHT + ROW_GAP,
+        SearchLine::Row(_) => ROW_HEIGHT + ROW_GAP,
+        SearchLine::GroupMore(_) => MORE_HEIGHT + ROW_GAP,
+    }
+}
+
+fn line(s: &Guide, l: Layout, index: usize) -> El {
+    let state = s.search.flow.state();
+    let Some(line) = state.lines().get(index) else {
+        return el();
+    };
+    match *line {
+        SearchLine::NothingInOwnGroups => el()
+            .w_full()
+            .h(l.px(TITLE_HEIGHT))
+            .center_y()
+            .px(l.px(16.))
+            .child(title(
+                l,
+                "Nothing in your groups",
+                &hidden_tally(state.hidden_groups()),
+            )),
+        SearchLine::Section(section) => heading(l, section_title(section), None),
+        SearchLine::Fold => col()
+            .w_full()
+            .h(l.px(FOLD_HEIGHT))
+            .child(
+                el().w_full()
+                    .h(l.px(22.))
+                    .items_end()
+                    .child(el().w_full().h(l.px(2.)).fill(Color::srgba(FAINT))),
+            )
+            .child(
+                el().w_full()
+                    .h(l.px(FOLD_HEIGHT - 22.))
+                    .items_end()
+                    .px(l.px(16.))
+                    .pb(l.px(6.))
+                    .child(l.text(
+                        format!("{} more in hidden groups", state.hidden_count()),
+                        SAIRA_NOTICE,
+                        24.,
+                        32.,
+                        650.,
+                    )),
+            ),
+        SearchLine::Group(id) => state.hidden_group(id).map_or_else(el, |group| {
+            heading(l, group_name(group.name()), Some(group.count))
+        }),
+        SearchLine::Row(index) => {
+            el().w_full()
+                .pb(l.px(ROW_GAP))
+                .child(result(s, l, &state.rows()[index]))
+        }
+        SearchLine::GroupMore(id) => state.hidden_group(id).map_or_else(el, |group| {
+            let target = SearchFocus::GroupMore(id);
+            let focused = shown_focus(s) == Some(target);
+            el().w_full().pb(l.px(ROW_GAP)).child(
+                action(
+                    s,
+                    row()
+                        .w_full()
+                        .h(l.px(MORE_HEIGHT))
+                        .center_y()
+                        .px(l.px(16.))
+                        .radius(l.px(8.)),
+                    target,
+                )
+                .child(
+                    l.text(
+                        format!("All {} in {}", group.count, group_name(group.name())),
+                        SAIRA,
+                        19.,
+                        26.,
+                        600.,
+                    )
+                    .color(if focused {
+                        ink(true)
+                    } else {
+                        Color::srgb(ACCENT)
+                    })
+                    .shrink()
+                    .truncate(),
+                ),
+            )
+        }),
+    }
+}
+
+fn section_title(section: GuideSearchSection) -> &'static str {
+    match section {
+        GuideSearchSection::Channels => "Channels",
+        GuideSearchSection::OnNow => "On now",
+        GuideSearchSection::Later => "Later",
+        GuideSearchSection::GroupChannels => "Channels in matching groups",
+    }
+}
+
+fn hidden_tally(groups: &[GuideSearchGroup]) -> String {
+    let count: usize = groups.iter().map(|group| group.count).sum();
+    format!(
+        "{count} {} in {} hidden {}",
+        if count == 1 { "match" } else { "matches" },
+        groups.len(),
+        if groups.len() == 1 { "group" } else { "groups" }
+    )
+}
+
+fn result(s: &Guide, l: Layout, hit: &SearchRow) -> El {
+    let target = SearchFocus::Row(hit.id());
+    let focused = shown_focus(s) == Some(target);
+    let narrow = stacked(s.layout);
+    let height = if narrow {
+        STACKED_ROW_HEIGHT
+    } else {
+        ROW_HEIGHT
+    };
+    let now = s.now.to_utc();
+    let programme = hit
+        .programme()
+        .filter(|programme| programme.ends_at() > now);
+    let on_now = programme.filter(|programme| programme.starts_at() <= now);
+    let marker = s
+        .marker
+        .as_ref()
+        .filter(|marker| hit.channel().id() == &marker.channel);
+    let (base, elapsed) = marker.map_or((CELL, CELL_ELAPSED), |m| (m.base, m.elapsed));
+    let mut item = action(
+        s,
+        el().w_full()
+            .h(l.px(height))
+            .center_y()
+            .radius(l.px(8.))
+            .clip_rounded(l.px(8.))
+            .pl(l.px(12.))
+            .pr(l.px(20.))
+            .gap(l.px(16.))
+            .fill(Color::srgb(base)),
+        target,
+    );
+    if let Some(programme) = on_now {
+        item = item.child(
+            el().absolute(0., 0.)
+                .w_frac(elapsed_fraction(programme, now) as f32)
+                .h_full()
+                .fill(Color::srgb(if focused { ACCENT_ELAPSED } else { elapsed })),
+        );
+    }
+    if let Some(marker) = marker {
+        item = item.child(l.rect(0., 0., 5., height).fill(Color::srgb(marker.edge)));
+    }
     let icon = hit
         .channel()
         .icon()
         .and_then(|location| s.icons.get(location));
-    let mut base = base;
-    if let Some(marker) = s
-        .marker
-        .as_ref()
-        .filter(|m| hit.variants().iter().any(|v| v.id() == &m.channel))
-    {
-        let h = if desk {
-            DESK_ROW_HEIGHT
-        } else {
-            INLINE_ROW_HEIGHT
-        };
-        base = base.fill(Color::srgb(marker.base)).child(
-            l.rect(0., 6., 5., h - 12.)
-                .radius(l.px(2.5))
-                .fill(Color::srgb(marker.edge)),
+    let number = hit.channel().number();
+    let programme_text = programme.map(programme_title);
+    let mut lead = row().center_y().gap(l.px(12.)).shrink();
+    let mut detail = row().center_y().gap(l.px(12.)).shrink();
+    let strong = |text: &str| {
+        l.text(text, SAIRA_NOTICE, 22., 28., 650.)
+            .color(ink(focused))
+            .shrink()
+            .truncate()
+    };
+    let quiet = |text: &str| {
+        l.text(text, SAIRA, 18., 24., 400.)
+            .color(supporting(focused))
+            .shrink()
+            .truncate()
+    };
+    if hit.matches_programme() {
+        lead = lead.child(strong(programme_text.as_deref().unwrap_or("Just ended")));
+        detail = detail.child(quiet(hit.channel_title()));
+    } else {
+        lead = lead
+            .child(strong(hit.channel_title()))
+            .children(quality_tags(l, hit.variants(), hit.channel(), focused));
+        detail = detail.children(programme_text.as_deref().map(quiet));
+    }
+    if !hit.is_hidden() && !narrow {
+        detail = detail.child(el().grow(1.));
+    }
+    let time = programme.map(|programme| {
+        l.text(when(programme, s.now), SAIRA, 18., 24., 400.)
+            .color(supporting(focused))
+    });
+    let mut item = item.child(plate(l, Plate::Search, number, focused, icon));
+    if narrow {
+        return item.child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .gap(l.px(4.))
+                .child(lead.w_full())
+                .child(detail.w_full().child(el().grow(1.)).children(time)),
         );
     }
-    let kind = if desk {
-        Plate::SearchDesk
-    } else {
-        Plate::InlineSearch
-    };
-    let mut body =
-        col()
+    item = item.child(
+        row()
             .grow(1.)
             .shrink()
-            .gap(l.px(8.))
-            .child(channel_title(l, hit, focused, icon.is_some()));
-    let families = s.screen.families();
-    let now = s.now.to_utc();
-    if desk
-        && let Ok(i) = families.binary_search_by_key(&number, GuideFamily::number)
-        && let Some(programme) = hit.programme_on_now(&families[i], now)
-    {
-        body = body.child(
-            row()
-                .gap(l.px(12.))
-                .w_full()
-                .child(
-                    l.text(programme_title(programme), SAIRA, 16., 19., 400.)
-                        .color(supporting(focused))
-                        .shrink()
-                        .truncate(),
-                )
-                .child(
-                    l.text(
-                        format!("·   {} min left", minutes_left(programme.ends_at(), now)),
-                        SAIRA,
-                        16.,
-                        19.,
-                        400.,
-                    )
-                    .color(supporting(focused)),
-                ),
-        );
+            .min_w(0.)
+            .center_y()
+            .gap(l.px(14.))
+            .child(lead)
+            .child(detail),
+    );
+    if !hit.is_hidden() {
+        item = item.child(quiet(group_name(hit.channel().group())).max_w(l.px(240.)));
     }
-    let mut item = action(base, target, focused)
-        .child(plate(l, kind, number, focused, icon))
-        .child(body);
-    if desk && hit.is_hidden() {
-        item = item.child(
-            l.text("Hidden", SAIRA, 16., 22., 500.)
-                .color(supporting(focused)),
-        );
-    }
-    item.child(detail(
-        l,
-        group_name(hit.channel().group()),
-        focused,
-        if desk { 172. } else { 336. },
-    ))
+    item.children(time.map(|time| el().min_w(l.px(120.)).justify_end().child(time)))
 }
 
-fn detail(l: Layout, text: &str, focused: bool, max: f32) -> El {
-    l.text(text, SAIRA, 16., 22., 400.)
-        .color(supporting(focused))
-        .max_w(l.px(max))
-        .truncate()
+/// How long a Programme that is on has left, or when a later one starts.
+fn when(programme: &GuideProgramme, now: DateTime<FixedOffset>) -> String {
+    let starts_at = programme.starts_at();
+    if starts_at <= now {
+        return format!(
+            "{} min left",
+            minutes_left(programme.ends_at(), now.to_utc())
+        );
+    }
+    let time = clock_time(starts_at);
+    let start = starts_at.with_timezone(now.offset());
+    match timeline_day_label(start, now) {
+        "Today" => time,
+        day if start - now < TimeDelta::days(6) => format!("{day} {time}"),
+        _ => format!("{} {time}", start.format("%-d %b")),
+    }
 }
 
-fn inline_row(s: &Guide, l: Layout, base: El, item: &InlineRow<'_>) -> El {
-    let focused = item.focus() == Some(s.search.flow.focus());
-    let (target, lead, title, extra) = match item {
-        InlineRow::Channel(hit) => return channel_row(s, l, hit, base, false),
-        InlineRow::Programme(index, hit) => {
-            let icon = hit.channel().icon().and_then(|v| s.icons.get(v));
-            (
-                SearchFocus::Programme(*index),
-                plate(
-                    l,
-                    Plate::InlineSearch,
-                    hit.channel().number(),
-                    focused,
-                    icon,
-                ),
-                hit.title(),
-                format!(
-                    "{}, {} to {}",
-                    hit.channel().name(),
-                    clock_time(hit.starts_at()),
-                    clock_time(hit.ends_at())
-                ),
-            )
-        }
-        InlineRow::Desk | InlineRow::Retry => {
-            let (target, icon, title, detail) = if matches!(item, InlineRow::Desk) {
-                (
-                    SearchFocus::Desk,
-                    &icons::SEARCH,
-                    "Open full channel search",
-                    "All matches",
-                )
-            } else {
-                (
-                    SearchFocus::Retry,
-                    &icons::SEARCH_AGAIN,
-                    "Search again",
-                    "Reload channels",
-                )
-            };
-            (
-                target,
-                el().w(l.px(56.))
-                    .center()
-                    .child(l.icon(icon, 21., supporting(focused))),
-                title,
-                detail.to_owned(),
-            )
-        }
-        InlineRow::Notice(text) => {
-            return base.key("search-notice").child(
-                l.text(*text, SAIRA, 18., 24., 400.)
-                    .shrink()
-                    .truncate()
-                    .color(Color::srgba(DIM)),
-            );
-        }
+fn notice(s: &Guide, l: Layout, width: f32) -> El {
+    let status = s.search.flow.state().status();
+    let (heading, detail) = match status {
+        SearchStatus::Idle if s.search.flow.recent().is_empty() => (
+            "Search every group",
+            "Find a channel or a programme, also in the groups you hide.",
+        ),
+        SearchStatus::Idle | SearchStatus::Ready => return el(),
+        SearchStatus::Invalid => ("That search is too long", "Shorten it and try again."),
+        SearchStatus::Unavailable => (
+            "Search is not ready",
+            "It starts once the channels have loaded.",
+        ),
+        SearchStatus::Loading => ("Searching…", ""),
+        SearchStatus::Empty => (
+            "Nothing matches that search",
+            "No channel or upcoming programme in any group has those words.",
+        ),
+        SearchStatus::Failed => ("Search is not available right now", ""),
+        SearchStatus::ReconcileGeneration => ("The channels changed while you searched", ""),
     };
-    action(base, target, focused)
-        .child(lead)
-        .child(result_title(l, title, focused).grow(1.))
-        .child(detail(l, &extra, focused, 336.))
-}
-
-fn inline_bounds(l: Layout, s: &Guide) -> (f32, f32, f32) {
-    if l.compact_pocket() {
-        let w = l.width - 2. * POCKET_GUTTER;
-        return (POCKET_GUTTER, super::pocket::search_width(l.width), w);
-    }
-    let (left, panel) = super::band::panel_bounds(l, s.playback.shown().is_some());
-    let w = panel
-        - super::band::INLINE_TRAILING_WIDTH
-        - if super::band::fits_update(s) && s.update.shows_indicator() {
-            super::band::UPDATE_PILL_RESERVED
-        } else {
-            0.
-        };
-    (left, w, w)
-}
-
-pub(crate) fn render(s: &Guide) -> El {
-    let l = s.layout.region(s.layout.m.sheet);
-    let flow = &s.search.flow;
-    let (x, width, popup) = inline_bounds(l, s);
-    let rect = l.rect(x, BAND_TOP, width, TOOLBAR_HEIGHT);
-    let view = flow.state().view();
-    let mut overlay = l
-        .rect(0., 0., l.width, l.height)
-        .key("search-overlay")
-        .on_backdrop_press(Guide::dismiss_search);
-    if view == SearchView::Desk {
-        return l.place(
-            overlay
-                .fill(Color::srgba(SCRIM << 8 | 0xb3))
-                .child(desk(s, l)),
-        );
-    }
-    let rows = inline_rows(flow.state(), flow.term());
-    if !rows.is_empty() {
-        let list = col()
-            .absolute(l.px(x), l.px(INLINE_POPUP_Y))
-            .size(l.px(popup), l.px(inline_height(l, rows.len())))
-            .key("search-results")
-            .radius(l.px(12.))
-            .clip_rounded(l.px(12.))
-            .fill(Color::srgb(PANEL))
-            .border(l.px(1.), Color::srgba(FAINT))
-            .shadow(l.px(24.), l.px(60.), Color::srgba(0x00000073))
-            .on_backdrop_press(|_: &mut Guide| {})
-            .scroll(rune::ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(
-                results("inline-rows", l.px(INLINE_PITCH))
-                    .padding(l.px(INLINE_PADDING))
-                    .gap(l.px(2.))
-                    .children(rows.iter().map(|item| {
-                        let base = el()
-                            .w_full()
-                            .h(l.px(INLINE_ROW_HEIGHT))
-                            .center_y()
-                            .radius(l.px(8.))
-                            .pl(l.px(7.))
-                            .pr(l.px(18.))
-                            .gap(l.px(16.));
-                        inline_row(s, l, base, item)
-                    })),
-            );
-        overlay = overlay.fill(Color::srgba(INK << 8 | 0xb8)).child(list);
-    }
-    l.place(overlay.child(field(s, l, rect, width, false)))
-}
-
-fn button(s: &Guide, l: Layout, base: El, target: SearchFocus, label: &str) -> El {
-    let focused = s.search.flow.focus() == target;
-    let selected = target == SearchFocus::IncludeHidden && s.search.flow.state().include_hidden();
-    action(
-        base.radius(l.px(22.))
-            .fill(Color::srgb(if selected { WASH } else { CELL }))
-            .center(),
-        target,
-        focused,
-    )
-    .child(l.text(label, SAIRA, 17., 22., 550.).color(ink(focused)))
-}
-
-fn desk(s: &Guide, l: Layout) -> El {
-    let flow = &s.search.flow;
-    let state = flow.state();
-    let w = desk_content_width(l);
-    let fw = desk_field_width(l, state, flow.has_exclusions());
-    let close = flow.focus() == SearchFocus::Close;
-    let mut tally = format!("{} found", state.channels().len());
-    if state.hidden_count() != 0 {
-        tally.push_str(&format!(", {} hidden", state.hidden_count()));
-    }
-    let mut sheet = l
-        .rect(desk_x(l), 0., l.sheet_width(), l.height)
-        .key("search-desk")
-        .fill(Color::srgb(PANEL))
-        .shadow(0., l.px(60.), Color::srgba(0x00000066))
-        .on_backdrop_press(|_: &mut Guide| {})
-        .child(
-            l.text("Find a channel", DESK_TITLE, 40., 42., 700.)
-                .absolute(l.px(DESK_PADDING), l.px(30.)),
-        )
-        .child(
-            l.text(
-                "Search every channel by name. Hidden groups are left out.",
-                SAIRA,
-                18.,
-                25.2,
-                400.,
-            )
-            .color(Color::srgba(DIM))
-            .absolute(l.px(DESK_PADDING), l.px(80.))
-            .w(l.px(w))
-            .truncate(),
-        )
-        .child(
-            action(
-                l.rect(l.sheet_width() - 78., 30., 48., 48.)
-                    .center()
-                    .radius(l.px(24.))
-                    .fill(Color::srgb(CELL))
-                    .label("Close search"),
-                SearchFocus::Close,
-                close,
-            )
-            .child(l.icon(&icons::CLOSE, 22., ink(close))),
-        )
-        .child(field(
-            s,
-            l,
-            l.rect(DESK_PADDING, DESK_FILTER_Y, fw, DESK_FILTER_HEIGHT),
-            fw,
-            true,
-        ))
-        .child(
-            l.text(tally, SAIRA, 16., 24., 400.)
+    let mut notice = col()
+        .key("search-notice")
+        .w(l.px(width))
+        .px(l.px(16.))
+        .pt(l.px(10.))
+        .gap(l.px(6.))
+        .child(l.text(heading, SAIRA_TITLE, 30., 38., 700.).w_full().wrap());
+    if !detail.is_empty() {
+        notice = notice.child(
+            l.text(detail, SAIRA, 19., 27., 400.)
                 .color(Color::srgba(DIM))
-                .absolute(l.px(DESK_PADDING + fw + 18.), l.px(DESK_FILTER_Y + 16.)),
-        );
-    if flow.has_exclusions() {
-        sheet = sheet.child(button(
-            s,
-            l,
-            l.rect(
-                DESK_PADDING + w - INCLUDE_WIDTH,
-                DESK_FILTER_Y + 6.,
-                INCLUDE_WIDTH,
-                DESK_BUTTON_HEIGHT,
-            ),
-            SearchFocus::IncludeHidden,
-            "Include hidden",
-        ));
-    }
-    sheet.child(desk_list(s, l))
-}
-
-fn desk_list(s: &Guide, l: Layout) -> El {
-    let state = s.search.flow.state();
-    let width = desk_content_width(l);
-    let height = (l.height - DESK_LIST_Y).max(0.);
-    let mut list = col()
-        .absolute(l.px(DESK_PADDING), l.px(DESK_LIST_Y))
-        .size(l.px(width), l.px(height))
-        .key("search-desk-list")
-        .clip_soft(0.);
-    if let Some(message) = status_text(state.status(), SearchView::Desk) {
-        list = list.child(
-            l.text(message, SAIRA, 17., 24., 500.)
                 .w_full()
-                .absolute(0., l.px(DESK_NOTICE_TOP))
-                .color(Color::srgba(DIM))
                 .wrap(),
         );
-        if let Some(label) = desk_retry_label(state.status()) {
-            list = list.child(button(
-                s,
-                l,
-                l.rect(
-                    0.,
-                    DESK_NOTICE_TOP + DESK_NOTICE_HEIGHT + 10.,
-                    DESK_RETRY_WIDTH,
-                    DESK_BUTTON_HEIGHT,
-                ),
-                SearchFocus::Retry,
-                label,
-            ));
-        }
-        return list;
     }
-    let rows = state.channels();
-    let stack = results("desk-rows", l.px(DESK_PITCH))
-        .gap(l.px(4.))
-        .children(rows.iter().map(|hit| {
-            let base = el()
-                .w_full()
-                .h(l.px(DESK_ROW_HEIGHT))
-                .center_y()
-                .pl(l.px(10.))
-                .pr(l.px(21.))
-                .gap(l.px(14.))
-                .radius(l.px(8.))
-                .fill(Color::srgb(CELL));
-            channel_row(s, l, hit, base, true)
-        }));
-    let base = el().w_full().h(l.px(DESK_BUTTON_HEIGHT));
-    let footer = if state.has_more() {
-        let label = if state.loading_more() {
-            "Loading more channels…"
-        } else {
-            "More channels"
-        };
-        button(s, l, base, SearchFocus::More, label)
-    } else {
-        let message =
-            "That is every channel found. To search again, go up to the search field and press OK.";
-        base.key("search-end").child(
-            l.text(message, SAIRA, 16., 22.4, 400.)
-                .w_full()
-                .wrap()
-                .color(Color::srgba(MUTE)),
-        )
+    let retry = match status {
+        SearchStatus::Failed => "Try again",
+        SearchStatus::ReconcileGeneration => "Search again",
+        _ => return notice,
     };
-    list.scroll(rune::ScrollSpec {
-        stick_bottom: false,
-    })
-    .scroll_edge_fade(l.px(24.))
-    .child(
-        stack
-            .child(footer)
-            .pb(l.px(DESK_FOOTER_SPACE - DESK_BUTTON_HEIGHT)),
+    let focused = shown_focus(s) == Some(SearchFocus::Retry);
+    notice.child(
+        el().pt(l.px(8.)).child(
+            action(
+                s,
+                el().size(l.px(180.), l.px(CHIP_HEIGHT))
+                    .center()
+                    .radius(l.px(CHIP_HEIGHT / 2.))
+                    .fill(Color::srgb(PLATE)),
+                SearchFocus::Retry,
+            )
+            .child(l.text(retry, SAIRA, 19., 26., 600.).color(ink(focused))),
+        ),
     )
 }

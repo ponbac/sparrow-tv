@@ -3,7 +3,6 @@ use sparrow_tv_guide::{
     group_chooser::{GroupChooserFocus, Step},
     guide_screen::{GuideMode, GuideScreen, LaneFocus, ScreenFocus, ToolbarFocus},
     now_focus::NowFocus,
-    search::SearchView,
     timeline_focus::TimelineFocus,
 };
 #[derive(Clone, Copy)]
@@ -22,9 +21,9 @@ pub struct GuideDiagnostics {
 
 #[derive(Clone, Copy)]
 pub struct WorkflowDiagnostics {
-    pub search: SearchView,
-    pub channel_results: usize,
-    pub programme_results: usize,
+    pub search_open: bool,
+    pub own_results: usize,
+    pub hidden_results: usize,
     pub hidden_groups: usize,
     pub groups_open: bool,
     pub sources_open: bool,
@@ -36,9 +35,9 @@ pub struct WorkflowDiagnostics {
 impl Default for WorkflowDiagnostics {
     fn default() -> Self {
         Self {
-            search: SearchView::Closed,
-            channel_results: 0,
-            programme_results: 0,
+            search_open: false,
+            own_results: 0,
+            hidden_results: 0,
             hidden_groups: 0,
             groups_open: false,
             sources_open: false,

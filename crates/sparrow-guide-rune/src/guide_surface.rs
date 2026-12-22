@@ -137,6 +137,8 @@ pub(crate) enum Message {
     ),
     Icon(Completion),
     Search(sparrow_tv_guide::search::SearchCompletion),
+    /// The recent searches changed, or could not be saved.
+    SearchesSaved,
     Source(u64, source_flow::SourceResult),
     Tune(Tune),
     Host(host::Event),
@@ -384,9 +386,9 @@ impl Guide {
                 .filter(|_| self.playback.dock_focus)
                 .map(|target| target.number),
             sparrow_guide_session::WorkflowDiagnostics {
-                search: self.search.flow.state().view(),
-                channel_results: self.search.flow.state().channels().len(),
-                programme_results: self.search.flow.state().programmes().len(),
+                search_open: self.search.flow.is_open(),
+                own_results: self.search.flow.state().own_count(),
+                hidden_results: self.search.flow.state().hidden_count(),
                 hidden_groups: self.screen.exclusions().len(),
                 groups_open: self.screen.group_chooser().is_some(),
                 sources_open: self.source.sheet.is_some(),
@@ -482,6 +484,7 @@ impl Guide {
                 self.now = now;
                 self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
+                self.sync_search_clock();
                 self.sync(clock);
                 changed = true;
             }
@@ -588,6 +591,10 @@ impl Guide {
             }
             Message::Icon(completion) => return self.icons.apply(completion),
             Message::Search(result) => self.finish_search(result, clock),
+            Message::SearchesSaved => {
+                self.searches_saved();
+                return self.search.flow.is_open();
+            }
             Message::Source(session, result) => {
                 if !self.source_result(session, result) {
                     return false;

@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod flat;
+mod guide_search;
 mod schedule;
 mod search;
 mod variants;
@@ -165,28 +166,34 @@ impl ChannelCatalog {
     ) -> Option<ChannelFamily> {
         let anchor = self.flat.channel_index_by_number(number)?;
         let current = self.flat.channel_family_range(anchor);
-        let mut index = match direction {
-            ChannelDirection::Previous => current.start.checked_sub(1)?,
-            ChannelDirection::Next => current.end,
-        };
         let channels = self.flat.channels_hot();
-        while let Some(channel) = channels.get(index) {
-            let group_index = channel.group_index.get() as usize;
-            if !excluded_groups.contains(self.flat.group_name(group_index)) {
-                return Some(self.project_channel_family(index));
+        let hidden = |index: usize| {
+            let group = channels[index].group_index.get() as usize;
+            excluded_groups.contains(self.flat.group_name(group))
+        };
+        let visible_from = |mut index: Option<usize>| loop {
+            let at = index.filter(|&at| at < channels.len())?;
+            if !hidden(at) {
+                return Some(at);
             }
-
             // Group records cover contiguous runs, so an excluded group costs
             // one lookup regardless of how many Channels it contains.
-            let group = &self.flat.groups()[group_index];
+            let group = &self.flat.groups()[channels[at].group_index.get() as usize];
             index = match direction {
-                ChannelDirection::Previous => {
-                    (group.channel_start.get() as usize).checked_sub(1)?
-                }
-                ChannelDirection::Next => group.channel_end.get() as usize,
+                ChannelDirection::Previous => (group.channel_start.get() as usize).checked_sub(1),
+                ChannelDirection::Next => Some(group.channel_end.get() as usize),
             };
-        }
-        None
+        };
+        let (neighbour, far_end) = match direction {
+            ChannelDirection::Previous => {
+                (current.start.checked_sub(1), channels.len().checked_sub(1))
+            }
+            ChannelDirection::Next => (Some(current.end), Some(0)),
+        };
+        visible_from(neighbour)
+            // A viewer on a hidden Channel always has a way back to their own.
+            .or_else(|| hidden(anchor).then(|| visible_from(far_end)).flatten())
+            .map(|index| self.project_channel_family(index))
     }
 
     fn project_channel_family(&self, index: usize) -> ChannelFamily {

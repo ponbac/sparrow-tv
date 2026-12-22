@@ -44,8 +44,7 @@ impl Guide {
         if self.activation.is_none() || tx.text_focused() || event.mods.logo || event.mods.alt {
             return false;
         }
-        let searching =
-            self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
+        let searching = self.search.flow.is_open();
         let control = event.mods.ctrl || event.mods.cmd;
         let choosing = self.screen.group_chooser().is_some();
         let first = !tx.key_repeat();

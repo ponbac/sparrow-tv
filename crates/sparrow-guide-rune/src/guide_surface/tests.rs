@@ -2,6 +2,7 @@ use super::*;
 use crate::guide_view::groups::key as group_key;
 use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use sparrow_guide_session::search_flow::SearchFocus;
 use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus};
 use std::fmt::Write;
 use tokio::{
@@ -397,10 +398,18 @@ mod player {
         let l = rt.state.layout;
         assert!((l.px(l.m.safe[3]) - (915. - 340. - 32.)).abs() < 0.1);
         assert!(rt.find("watch").is_none());
-        assert_ne!(
-            rt.state.search.flow.state().view(),
-            sparrow_tv_guide::search::SearchView::Closed
-        );
+        assert!(rt.state.search.flow.is_open());
+        rt.paste("Channel");
+        rt.frame(0.);
+        wait_for_search(&mut rt);
+        rt.settle_all();
+        let elements = rt.elements();
+        let list = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("search-results"))
+            .unwrap();
+        let [_, y, _, h] = list.rect;
+        assert!(y > 32. && h > 100. && y + h <= 915. - 340. + 0.1);
         rt.set_keyboard_inset(0.);
         rt.frame(0.);
         rt.settle_all();
@@ -759,7 +768,7 @@ mod player {
         // The field's padding, left of the editor, reads as text too.
         let [x, y, _, h] = rect(&rt, "search-input");
         assert_eq!(cursor(&mut rt, (x - 6., y + h / 2.)), Text);
-        let [x, y, w, _] = rect(&rt, "search-overlay");
+        let [x, y, w, _] = rect(&rt, "search-notice");
         assert_eq!(cursor(&mut rt, (x + w / 2., y + 300.)), Arrow);
         key(&mut rt, Key::Escape);
         state.controls.fullscreen = true;
@@ -1044,10 +1053,7 @@ fn search_shortcuts_leave_plain_letters_and_modified_arrows_alone() {
             ScreenFocus::Toolbar(ToolbarFocus::Search)
         );
         key(&mut rt, Key::Escape);
-        assert_eq!(
-            rt.state.search.flow.state().view(),
-            sparrow_tv_guide::search::SearchView::Closed
-        );
+        assert!(!rt.state.search.flow.is_open());
         key(&mut rt, Key::Escape);
         assert_eq!(rt.state.screen.focus(), board);
     }
@@ -1245,12 +1251,13 @@ fn television_search_follows_the_word_the_keyboard_is_composing() {
     rt.frame(0.);
     assert_eq!(rt.state.search.flow.term(), "on air");
     wait_for_search(&mut rt);
-    assert_eq!(rt.state.search.flow.state().programmes().len(), 1);
+    let rows = rt.state.search.flow.state().rows();
+    assert!(rows.len() == 1 && rows[0].matches_programme());
 }
 
 #[test]
 fn search_shortcuts_replace_composed_text_and_escape_restores_the_toolbar() {
-    use sparrow_tv_guide::{guide_screen::ToolbarFocus, search::SearchView};
+    use sparrow_tv_guide::guide_screen::ToolbarFocus;
     let (mut rt, _dir) = open();
     key(&mut rt, Key::Text("/".into()));
     rt.ime(rune::Ime::Preedit("Å".into(), None, vec![]));
@@ -1274,14 +1281,12 @@ fn search_shortcuts_replace_composed_text_and_escape_restores_the_toolbar() {
         assert_eq!(rt.state.search.flow.term(), term);
     }
     wait_for_search(&mut rt);
-    assert_eq!(rt.state.search.flow.state().programmes().len(), 1);
-    key(&mut rt, Key::Up);
-    assert_eq!(
-        rt.state.search.flow.focus(),
-        sparrow_guide_session::search_flow::SearchFocus::Programme(0)
-    );
+    let rows = rt.state.search.flow.state().rows();
+    assert!(rows.len() == 1 && rows[0].matches_programme());
+    key(&mut rt, Key::Down);
+    assert_eq!(rt.state.search.flow.focus(), search_row(&rt, 0));
     key(&mut rt, Key::Escape);
-    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
+    assert!(!rt.state.search.flow.is_open());
     assert_eq!(
         rt.state.screen.focus(),
         ScreenFocus::Toolbar(ToolbarFocus::Search)
@@ -1290,55 +1295,127 @@ fn search_shortcuts_replace_composed_text_and_escape_restores_the_toolbar() {
     assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(_)));
 }
 
-#[test]
-fn search_desk_scroll_and_scrim_leave_the_board_in_place() {
-    use sparrow_guide_session::search_flow::SearchFocus;
-    use sparrow_tv_guide::search::SearchView;
-    let (mut rt, _dir) = open();
-    let (x, y) = rt.find("search-open").unwrap();
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
+fn search_row(rt: &Runtime<Guide>, index: usize) -> SearchFocus {
+    SearchFocus::Row(rt.state.search.flow.state().rows()[index].id())
+}
+
+fn search(rt: &mut Runtime<Guide>, term: &str) {
+    key(rt, Key::Text("/".into()));
+    rt.paste(term);
     rt.frame(0.);
-    rt.paste("Channel");
-    rt.frame(0.);
-    wait_for_search(&mut rt);
-    key(&mut rt, Key::Enter);
-    assert_eq!(rt.state.search.flow.focus(), SearchFocus::Desk);
-    key(&mut rt, Key::Enter);
-    wait_for_search(&mut rt);
-    assert_eq!(rt.state.search.flow.state().view(), SearchView::Desk);
+    wait_for_search(rt);
     rt.settle_all();
-    let (x, y) = rt.find("search-Channel(1)").unwrap();
+}
+
+fn hide_groups(rt: &mut Runtime<Guide>, groups: &[&str]) {
+    for group in groups {
+        let change = sparrow_installed_catalog::GuidePreferenceChange::SetGroupVisibility {
+            name: (*group).into(),
+            hidden: true,
+        };
+        let (_, saved) = rt.state.catalog.save_group_visibility(change).unwrap();
+        assert!(saved.blocking_recv().unwrap());
+    }
+    rt.state
+        .screen
+        .set_group_exclusions(groups.iter().map(|&group| group.into()).collect());
+    rt.update(|s, tx| {
+        s.sync_search(tx.clock());
+        s.sync(tx.clock());
+    });
+    rt.frame(0.);
+}
+
+#[test]
+fn search_results_scroll_and_load_more_without_moving_the_board() {
+    let (mut rt, _dir) = open();
+    search(&mut rt, "Channel");
+    let offset = |rt: &Runtime<Guide>| rt.scroll_offset_f64("search-results").unwrap().1;
+    let (x, y) = rt
+        .find(&format!("search-{:?}", search_row(&rt, 0)))
+        .unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., -220.).at(x, y));
     rt.frame(0.);
     rt.settle_all();
-    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 > 100.);
-    assert_eq!(rt.state.screen.scroll_offset(), 0.);
-    key(&mut rt, Key::Down);
-    assert!(rt.find("search-Channel(2)").is_some());
-    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 < 100.);
-    let count = rt.state.search.flow.state().channels().len();
+    assert!(offset(&rt) > 100.);
+    let count = rt.state.search.flow.state().rows().len();
     assert!(rt.state.search.flow.state().has_more());
-    for _ in 0..count {
+    key(&mut rt, Key::Down);
+    assert_eq!(rt.state.search.flow.focus(), search_row(&rt, 0));
+    rt.settle_all();
+    assert!(offset(&rt) < 100.);
+    for _ in 0..count - 1 {
         key(&mut rt, Key::Down);
     }
-    assert!(rt.scroll_offset_f64("search-desk-list").unwrap().1 > 100.);
-    while rt.state.search.flow.state().loading_more() {
+    assert!(offset(&rt) > 1000.);
+    while rt.state.search.flow.state().rows().len() == count {
         let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
         rt.state.sender.send(msg);
         rt.frame(0.);
     }
-    assert!(rt.state.search.flow.state().channels().len() > count);
-    assert!(rt.state.search.visible.end > count);
-    rt.pointer_down(5., 5.);
-    rt.pointer_up(5., 5.);
-    rt.frame(0.);
-    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
+    assert_eq!(
+        rt.state.search.flow.focus(),
+        search_row(&rt, count - 1),
+        "more matches leave the focus alone"
+    );
+    assert_eq!(rt.state.screen.scroll_offset(), 0.);
+    click(&mut rt, "search-close");
+    assert!(!rt.state.search.flow.is_open());
+}
+
+#[test]
+fn a_hidden_match_plays_and_its_group_stays_hidden() {
+    let (mut rt, _dir) = open();
+    hide_groups(&mut rt, &["Local 10"]);
+    search(&mut rt, "Channel 47");
+    let state = rt.state.search.flow.state();
+    assert_eq!((state.own_count(), state.hidden_count()), (0, 1));
+    assert!(state.rows()[0].is_hidden());
+    let hidden = rt.state.screen.exclusions().clone();
+    let name = format!("search-{:?}", search_row(&rt, 0));
+    click(&mut rt, &name);
+    assert!(!rt.state.search.flow.is_open());
+    assert_eq!(rt.state.playback.tune_revision, 1);
+    assert_eq!(*rt.state.screen.exclusions(), hidden);
+}
+
+#[test]
+fn show_in_guide_brings_back_only_the_listed_group() {
+    let (mut rt, _dir) = open();
+    hide_groups(&mut rt, &["Local 10", "Local 11"]);
+    search(&mut rt, "Channel 5");
+    let groups = rt.state.search.flow.state().hidden_groups();
+    let group = groups.iter().find(|group| group.name() == "Local 10");
+    let name = format!("search-{:?}", SearchFocus::Group(group.unwrap().id));
+    click(&mut rt, &name);
+    wait_for_search(&mut rt);
+    // Back from the field returns to every group and stops the typing.
+    click(&mut rt, "search-input");
+    key(&mut rt, Key::Escape);
+    wait_for_search(&mut rt);
+    assert_eq!(rt.state.search.flow.focus(), SearchFocus::Own);
+    assert!(!rt.state.catalog.guide_diagnostics().1.editor_open);
+    rt.settle_all();
+    click(&mut rt, &name);
+    wait_for_search(&mut rt);
+    click(&mut rt, "search-ShowGroup");
+    wait_for_search(&mut rt);
+    let left: Vec<_> = rt.state.screen.exclusions().iter().cloned().collect();
+    assert_eq!(left, ["Local 11"]);
+    let state = rt.state.search.flow.state();
+    assert!(rt.state.search.flow.is_open());
+    assert!(
+        state
+            .hidden_groups()
+            .iter()
+            .all(|group| group.name() == "Local 11")
+    );
+    assert!(state.own_count() > 0);
 }
 
 #[test]
 fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
-    use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus, SearchView};
+    use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus};
     let (mut rt, _dir) = open();
     rt.enable_key_warnings();
     rt.key(KeyEvent {
@@ -1360,8 +1437,7 @@ fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(SEARCH_DEBOUNCE.as_secs_f64());
-    assert_eq!(rt.state.search.flow.state().view(), SearchView::Closed);
-    key(&mut rt, Key::Enter);
+    assert!(rt.state.search.flow.is_open());
     assert_eq!(rt.state.search.flow.state().status(), SearchStatus::Idle);
     assert!(rt.state.search.editor.text.is_empty());
     rt.paste("nothing like this");
@@ -1370,7 +1446,7 @@ fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
     assert!(
         rt.elements()
             .iter()
-            .any(|e| e.text.as_deref() == Some("Nothing matches that search."))
+            .any(|e| e.text.as_deref() == Some("Nothing matches that search"))
     );
 }
 fn click(rt: &mut Runtime<Guide>, name: &str) {
@@ -1943,15 +2019,12 @@ fn failed_first_page_retries_from_the_loading_screen() {
 }
 
 #[test]
-fn failed_desk_read_retries_the_same_search() {
+fn a_failed_search_retries_the_same_term() {
     use sparrow_tv_guide::search::SearchStatus;
     let (mut rt, _dir) = open();
     key(&mut rt, Key::Text("/".into()));
     rt.paste("Channel");
     rt.frame(0.);
-    wait_for_search(&mut rt);
-    key(&mut rt, Key::Enter);
-    key(&mut rt, Key::Enter);
     let search = &mut rt.state.search;
     let (ticket, _) = search.dwell.take().unwrap();
     let read = search.flow.finish_debounce(ticket).unwrap();
@@ -1962,7 +2035,8 @@ fn failed_desk_read_retries_the_same_search() {
     click(&mut rt, "search-Retry");
     wait_for_search(&mut rt);
     assert_eq!(rt.state.search.flow.term(), "Channel");
-    assert!(rt.find("search-Channel(1)").is_some());
+    let name = format!("search-{:?}", search_row(&rt, 0));
+    assert!(rt.find(&name).is_some());
 }
 
 #[test]
@@ -2166,7 +2240,6 @@ fn television() -> (Runtime<Guide>, tempfile::TempDir) {
 
 #[test]
 fn television_held_center_does_not_submit_and_back_blurs_before_closing_search() {
-    use sparrow_tv_guide::search::SearchView;
     let (mut rt, _dir) = television();
     let catalog = Arc::clone(&rt.state.catalog);
     for k in [Key::Up, Key::Up, Key::Enter] {
@@ -2181,10 +2254,10 @@ fn television_held_center_does_not_submit_and_back_blurs_before_closing_search()
     key(&mut rt, Key::Escape);
     rt.frame(0.);
     assert!(!catalog.guide_diagnostics().1.editor_open);
-    assert_ne!(catalog.guide_diagnostics().1.search, SearchView::Closed);
+    assert!(catalog.guide_diagnostics().1.search_open);
     key(&mut rt, Key::Escape);
     rt.frame(0.);
-    assert_eq!(catalog.guide_diagnostics().1.search, SearchView::Closed);
+    assert!(!catalog.guide_diagnostics().1.search_open);
     assert_eq!(catalog.guide_diagnostics().0.focus, "Search");
     key(&mut rt, Key::Escape);
     assert_eq!(catalog.guide_diagnostics().0.focus, "Channel");

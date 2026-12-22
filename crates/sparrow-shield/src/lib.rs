@@ -392,7 +392,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
     let (playback, playback_channel, fullscreen, decoded_frames) = playback::diagnostics();
     #[allow(unused_mut)]
     let mut snapshot = format!(
-        "sparrow-shield-v3 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer=Rune guide_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search={:?} channel_results={} programme_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={}",
+        "sparrow-shield-v3 phase={:?} generation_changes={} active={} refreshing={} https={:?} seed={:?} bootstrap_cache_hit={:?} raw_m3u_parses={} raw_epg_parses={} renderer=Rune guide_windows={} windows_opened={} catalog_subscriptions={} mode={:?} focus={} channel={:?} group_index={:?} programme_index={:?} pan_minutes={:?} first_row={} scroll_offset_units={} loaded_families={} page_status={:?} search_open={} own_results={} hidden_results={} hidden_groups={} groups_open={} sources_open={} editor_open={} setup={} setup_focus={} playback={} playback_channel={:?} fullscreen={} decoded_frames={}",
         catalog.phase,
         catalog.generation_changes,
         catalog.active,
@@ -415,9 +415,9 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeSnaps
         guide.scroll_offset_units,
         guide.loaded_families,
         guide.page_status,
-        workflows.search,
-        workflows.channel_results,
-        workflows.programme_results,
+        workflows.search_open,
+        workflows.own_results,
+        workflows.hidden_results,
         workflows.hidden_groups,
         workflows.groups_open,
         workflows.sources_open,
