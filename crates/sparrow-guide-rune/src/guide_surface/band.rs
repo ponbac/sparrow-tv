@@ -139,6 +139,8 @@ impl Guide {
     }
     pub(super) fn sync_band(&mut self, clock: f64) {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;
+        self.screen
+            .set_home_toolbar_visible(self.home.state.is_available());
         self.sync_update_toolbar();
         self.band.presented |= self.screen.notice() != Some(ScreenNotice::Loading);
         if self.band.preview_hold.is_some()

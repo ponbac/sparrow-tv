@@ -115,7 +115,7 @@ impl Guide {
             }
             return handled;
         }
-        if self.fullscreen() || self.playback.menu.is_some() {
+        if self.fullscreen() || self.playback.menu.is_some() || self.home_open() {
             return false;
         }
         match event.key {

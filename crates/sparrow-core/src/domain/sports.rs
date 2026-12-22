@@ -1,0 +1,78 @@
+use chrono::{DateTime, Utc};
+
+use super::ChannelSummary;
+
+/// A club or national team that Home can draw.
+#[derive(Debug)]
+pub struct SportsTeam {
+    pub(crate) names: Vec<&'static str>,
+    pub(crate) league: &'static str,
+    pub(crate) crest: Option<String>,
+    pub(crate) colours: [u32; 2],
+}
+
+impl SportsTeam {
+    /// The name that identifies the team, also in saved preferences.
+    pub fn name(&self) -> &'static str {
+        self.names[0]
+    }
+
+    /// Where the crest is served, if there is one.
+    pub fn crest(&self) -> Option<&str> {
+        self.crest.as_deref()
+    }
+
+    /// The home and away kit colours, as `0xRRGGBB`.
+    pub const fn colours(&self) -> [u32; 2] {
+        self.colours
+    }
+}
+
+impl Eq for SportsTeam {}
+
+impl PartialEq for SportsTeam {
+    fn eq(&self, other: &Self) -> bool {
+        self.name() == other.name()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SportsSide {
+    /// What the playlist calls this side.
+    pub name: String,
+    pub team: Option<&'static SportsTeam>,
+}
+
+/// One Channel that shows an event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SportsWay {
+    pub channel: ChannelSummary,
+    /// The service that lists the event, or the name of an ordinary Channel.
+    pub label: String,
+    pub uhd: bool,
+    /// The playlist made this Channel for the event. Tomorrow it shows another one.
+    pub dedicated: bool,
+}
+
+/// A match, race or other broadcast that the playlist announces with Channels
+/// of its own, joined over every service that lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SportsEvent {
+    pub starts_at: DateTime<Utc>,
+    /// A guess from how long such an event takes. No listing says.
+    pub ends_at: DateTime<Utc>,
+    /// Both sides for a match, or else what the playlist calls the broadcast.
+    pub title: String,
+    pub sides: Option<[SportsSide; 2]>,
+    pub competition: Option<&'static str>,
+    /// Another squad of these clubs plays, such as the women's team, as far as
+    /// the Programme Guide tells.
+    pub other_squad: bool,
+    pub description: Option<String>,
+    /// Never empty. Services come before ordinary Channels, each with those of the
+    /// viewer's country first.
+    pub ways: Vec<SportsWay>,
+    /// How many people care, judged by how widely the event is broadcast and by
+    /// its competition.
+    pub appeal: u32,
+}

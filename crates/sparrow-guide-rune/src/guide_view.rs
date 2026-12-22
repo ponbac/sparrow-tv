@@ -6,6 +6,7 @@ pub mod board;
 pub mod channel_icon;
 pub(crate) mod group_slide;
 pub(crate) mod groups;
+pub(crate) mod home;
 pub mod icons;
 pub(crate) mod lane;
 pub mod layout;
@@ -152,11 +153,15 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         .on_layout_tx(move |s: &mut Guide, [_, _, w, h], tx| {
             s.resize((w, h), tx);
         });
-    if s.backdrop() == GuideBackdrop::Flat || uncovered < 1. || s.setup.is_some() {
+    let home = s.home_open();
+    if home || s.backdrop() == GuideBackdrop::Flat || uncovered < 1. || s.setup.is_some() {
         root = root.fill(rune::Color::srgb(INK));
     }
     root = still(root);
-    let mut backdrop_stage = stage("backdrop").child(backdrop::render(s, l, calm));
+    let mut backdrop_stage = stage("backdrop");
+    if !home {
+        backdrop_stage = backdrop_stage.child(backdrop::render(s, l, calm));
+    }
     if uncovered < 1. {
         backdrop_stage = backdrop_stage.opacity(uncovered);
     }
@@ -196,16 +201,15 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     if let Some(setup) = &s.setup {
         return root.child(setup::render(s, setup, calm, keyboard));
     }
-    if !s.band.presented
-        && s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
-    {
+    let loading = s.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading);
+    if !s.band.presented && loading || s.home_undecided() {
         return root.child(arrival::loading(s, l));
     }
     let mut ambient = stage("ambient");
     if uncovered < 1. {
         ambient = ambient.opacity(uncovered);
     }
-    if !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light() {
+    if !home && !s.fullscreen() && s.playback.shown().is_some() && s.ambient_light() {
         ambient = s.playback.ambient.paint(ambient, l, s.playback.stage());
     }
     if l.pocket()
@@ -213,48 +217,19 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     {
         return playback::render(root.child(ambient), s, cx.is_reduced_motion());
     }
-    let g = l.region(l.m.guide);
     let mut guide = rune::el()
-        .key("guide-content")
+        .key(if home { "home" } else { "guide-content" })
         .absolute(0., 0.)
         .w_full()
         .h_full();
     if uncovered < 1. {
         guide = guide.opacity(uncovered);
     }
-    let board = match s.screen.timeline() {
-        Some(axis) => timeline::render(s, axis),
-        None => board::render(s),
-    };
-    let board = rune::el()
-        .key("board-arrival")
-        .w_full()
-        .h_full()
-        .child(board);
-    // Mount the static lane and upper preview band BEFORE the scrolling board so during
-    // rapid scrolling (when `preview_hold` keeps the upper band steady) they sit in the
-    // unchanged upload/damage prefix and leave zero opaque suffix occluders after the board,
-    // unlocking Rune's `PreplanScroll::FastAccept` O(N) scroll-blit path.
-    // Keep `ambient` and docked `playback` after `board` so idle docked video keeps 100%
-    // upload-prefix reuse across lane + band + board.
-    guide = guide.child(g.place(lane::render(s, g)));
-    if g.compact_pocket() {
-        guide = guide.child(g.place(pocket::toolbar(s, g, calm)));
-        if s.playback.shown().is_none() {
-            guide = guide.child(playback::pocket::idle(l));
-        }
+    guide = if home {
+        guide.child(home::render(s))
     } else {
-        guide = guide.child(g.place(band::render(s, g, calm)));
-    }
-    guide = guide
-        .child(
-            g.place(
-                board
-                    .instant_changes()
-                    .transition(rune::Transition::identity()),
-            ),
-        )
-        .child(ambient);
+        guide_content(guide, s, calm).child(ambient)
+    };
     let content = rune::el().key("content").w_full().h_full().child(guide);
     let mut content = playback::render(content, s, cx.is_reduced_motion());
     if s.source.sheet.is_some() || searching {
@@ -283,4 +258,40 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         );
     }
     root
+}
+
+fn guide_content(mut guide: El, s: &Guide, calm: bool) -> El {
+    let l = s.layout;
+    let g = l.region(l.m.guide);
+    let board = match s.screen.timeline() {
+        Some(axis) => timeline::render(s, axis),
+        None => board::render(s),
+    };
+    let board = rune::el()
+        .key("board-arrival")
+        .w_full()
+        .h_full()
+        .child(board);
+    // Mount the static lane and upper preview band BEFORE the scrolling board so during
+    // rapid scrolling (when `preview_hold` keeps the upper band steady) they sit in the
+    // unchanged upload/damage prefix and leave zero opaque suffix occluders after the board,
+    // unlocking Rune's `PreplanScroll::FastAccept` O(N) scroll-blit path.
+    // Keep `ambient` and docked `playback` after `board` so idle docked video keeps 100%
+    // upload-prefix reuse across lane + band + board.
+    guide = guide.child(g.place(lane::render(s, g)));
+    if g.compact_pocket() {
+        guide = guide.child(g.place(pocket::toolbar(s, g, calm)));
+        if s.playback.shown().is_none() {
+            guide = guide.child(playback::pocket::idle(l));
+        }
+    } else {
+        guide = guide.child(g.place(band::render(s, g, calm)));
+    }
+    guide.child(
+        g.place(
+            board
+                .instant_changes()
+                .transition(rune::Transition::identity()),
+        ),
+    )
 }
