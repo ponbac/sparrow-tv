@@ -77,7 +77,7 @@ impl VariantPreferences {
         self.preferred(family.variants(), |channel| channel)
     }
 
-    fn preferred<'a, T>(
+    pub(crate) fn preferred<'a, T>(
         &self,
         variants: &'a [T],
         channel: impl Fn(&T) -> &ChannelSummary,

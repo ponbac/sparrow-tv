@@ -4,7 +4,10 @@ mod support;
 use std::{collections::HashSet, sync::Arc};
 
 use chrono::{DateTime, TimeZone, Utc};
-use sparrow_core::CatalogAccess;
+use sparrow_core::{
+    CatalogAccess,
+    GuideSearchScope::{Group, Hidden, Overview},
+};
 use sparrow_guide_session::search_flow::{SearchEffect, SearchFlow, SearchFocus, SearchLayout};
 use sparrow_tv_guide::{
     guide_screen::ScreenKey,
@@ -89,11 +92,11 @@ async fn arrows_move_between_the_groups_and_the_results_beside_them() {
     viewer.search("court");
     let events = viewer.flow.state().hidden_groups()[0].id;
 
-    assert_eq!(viewer.arrows(&[Down]), SearchFocus::Own);
+    assert_eq!(viewer.arrows(&[Down]), SearchFocus::Scope(Overview));
     assert_eq!(viewer.arrows(&[Right]), viewer.row(0));
     assert_eq!(viewer.arrows(&[Up]), viewer.row(0));
     assert_eq!(viewer.arrows(&[Down, Down]), viewer.row(2));
-    assert_eq!(viewer.arrows(&[Left]), SearchFocus::Own);
+    assert_eq!(viewer.arrows(&[Left]), SearchFocus::Scope(Overview));
     assert_eq!(
         viewer.arrows(&[Right]),
         viewer.row(2),
@@ -117,7 +120,7 @@ async fn arrows_move_between_the_groups_and_the_results_beside_them() {
         .flow
         .set_preferences(&HashSet::from(["Arena".into()]), Arc::default());
     viewer.run(read.into());
-    assert_eq!(viewer.flow.focus(), SearchFocus::Own);
+    assert_eq!(viewer.flow.focus(), SearchFocus::Scope(Overview));
     assert_eq!(viewer.flow.state().own_count(), 7);
 }
 
@@ -127,9 +130,12 @@ async fn stacked_arrows_walk_the_groups_sideways() {
     let mut viewer = Viewer::new(fixture.core(), SearchLayout::Stacked);
     viewer.search("court");
     let events = viewer.flow.state().hidden_groups()[0].id;
-    assert_eq!(viewer.arrows(&[Down]), SearchFocus::Own);
-    assert_eq!(viewer.arrows(&[Left]), SearchFocus::Own);
-    assert_eq!(viewer.arrows(&[Right, Right]), SearchFocus::Group(events));
+    assert_eq!(viewer.arrows(&[Down]), SearchFocus::Scope(Overview));
+    assert_eq!(viewer.arrows(&[Left]), SearchFocus::Scope(Overview));
+    assert_eq!(
+        viewer.arrows(&[Right, Right]),
+        SearchFocus::Scope(Group(events))
+    );
     assert_eq!(viewer.arrows(&[Down]), viewer.row(0));
     assert_eq!(viewer.arrows(&[Left, Right]), viewer.row(0));
     assert_eq!(viewer.arrows(&[Up, Up]), SearchFocus::Field);
@@ -140,14 +146,17 @@ async fn back_leaves_a_hidden_group_before_it_closes_the_page() {
     let fixture = fixture().await;
     let mut viewer = Viewer::new(fixture.core(), SearchLayout::Columns);
     viewer.search("court");
-    assert_eq!(viewer.arrows(&[Down, Down]), SearchFocus::Hidden);
+    assert_eq!(viewer.arrows(&[Down, Down]), SearchFocus::Scope(Hidden));
     viewer.activate();
     assert_eq!(viewer.flow.state().rows().len(), 7);
     let effect = viewer.flow.back();
     assert!(matches!(viewer.run(effect), SearchEffect::None));
-    assert_eq!(viewer.flow.focus(), SearchFocus::Own);
+    assert_eq!(viewer.flow.focus(), SearchFocus::Scope(Overview));
     assert_eq!(viewer.flow.state().rows().len(), 1 + 4 + 1);
-    assert!(matches!(viewer.flow.back(), SearchEffect::Dismiss));
+    assert!(matches!(
+        viewer.flow.back(),
+        SearchEffect::Close { tune: None, .. }
+    ));
     assert!(!viewer.flow.is_open());
     assert!(viewer.flow.term().is_empty());
 }
@@ -156,15 +165,10 @@ async fn back_leaves_a_hidden_group_before_it_closes_the_page() {
 async fn leaving_the_field_waits_for_results_without_playing_one() {
     let fixture = fixture().await;
     let mut viewer = Viewer::new(fixture.core(), SearchLayout::Columns);
-    assert!(matches!(
-        viewer.flow.leave_editor(ScreenKey::Arrow(Down)),
-        SearchEffect::None
-    ));
+    viewer.flow.leave_editor(ScreenKey::Arrow(Down));
+    assert_eq!(viewer.flow.focus(), SearchFocus::Field);
     let ticket = viewer.flow.edit("court".into()).unwrap();
-    assert!(matches!(
-        viewer.flow.leave_editor(ScreenKey::Activate),
-        SearchEffect::None
-    ));
+    viewer.flow.leave_editor(ScreenKey::Activate);
     assert_eq!(viewer.flow.focus(), SearchFocus::Field);
     viewer.run(SearchEffect::Debounce(ticket));
     assert_eq!(viewer.flow.focus(), viewer.row(0));
@@ -182,8 +186,35 @@ async fn leaving_the_field_waits_for_results_without_playing_one() {
     assert!(matches!(viewer.flow.activate(row), SearchEffect::None));
     viewer.run(SearchEffect::Debounce(ticket));
     let row = viewer.row(0);
-    assert!(matches!(viewer.flow.activate(row), SearchEffect::Tune(_)));
+    assert!(matches!(
+        viewer.flow.activate(row),
+        SearchEffect::Close { tune: Some(_), .. }
+    ));
     assert!(!viewer.flow.is_open());
+}
+
+#[tokio::test]
+async fn a_group_without_matches_gives_way_to_the_overview() {
+    let fixture = fixture().await;
+    let mut viewer = Viewer::new(fixture.core(), SearchLayout::Columns);
+    viewer.search("court");
+    let events = viewer.flow.state().hidden_groups()[0].id;
+
+    // The groups of the earlier term are still listed while the new one waits.
+    let ticket = viewer.flow.edit("arena".into()).unwrap();
+    let effect = viewer.flow.activate(SearchFocus::Scope(Group(events)));
+    viewer.run(effect);
+    assert!(viewer.flow.finish_debounce(ticket).is_none());
+    assert_eq!(viewer.flow.state().scope(), Overview);
+    assert_eq!(viewer.flow.state().rows().len(), 1);
+    assert_eq!(viewer.flow.focus(), SearchFocus::Scope(Overview));
+}
+
+fn remembered(effect: SearchEffect) -> Option<String> {
+    match effect {
+        SearchEffect::Close { remember, .. } => remember,
+        _ => panic!("the page stayed open"),
+    }
 }
 
 #[tokio::test]
@@ -194,8 +225,7 @@ async fn a_search_is_remembered_once_its_results_were_used() {
         viewer.flow.open(now());
         viewer.search(term);
         viewer.arrows(keys);
-        viewer.flow.dismiss();
-        viewer.flow.take_remembered()
+        remembered(viewer.flow.dismiss())
     };
     assert_eq!(visit("cour", &[]), None, "a passing glance");
     assert_eq!(visit("court", &[Down]), Some("court".into()));
@@ -213,8 +243,15 @@ async fn a_search_is_remembered_once_its_results_were_used() {
         viewer.flow.recent().is_empty(),
         "only an empty field offers them"
     );
-    viewer.flow.dismiss();
-    assert_eq!(viewer.flow.take_remembered(), Some("arena".into()));
+    assert_eq!(remembered(viewer.flow.dismiss()), Some("arena".into()));
+
+    // Leaving a hidden group and the page at once still counts.
+    viewer.flow.open(now());
+    viewer.search("court");
+    viewer.arrows(&[Down, Down]);
+    viewer.activate();
+    assert!(matches!(viewer.flow.back(), SearchEffect::Read(_)));
+    assert_eq!(remembered(viewer.flow.back()), Some("court".into()));
 
     viewer.flow.open(now());
     assert_eq!(viewer.arrows(&[Down, Down, Down]), SearchFocus::ClearRecent);

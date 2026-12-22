@@ -2,6 +2,7 @@ use super::*;
 use crate::guide_view::groups::key as group_key;
 use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use sparrow_core::GuideSearchScope;
 use sparrow_guide_session::search_flow::SearchFocus;
 use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus};
 use std::fmt::Write;
@@ -1228,7 +1229,11 @@ mod timeline {
 fn wait_for_search(rt: &mut Runtime<Guide>) {
     use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus};
     rt.frame(SEARCH_DEBOUNCE.as_secs_f64() + 0.01);
-    while rt.state.search.flow.state().status() == SearchStatus::Loading {
+    // Rows from before a change stay listed until their replacement arrives.
+    while match rt.state.search.flow.state().status() {
+        SearchStatus::Ready => !rt.state.search.flow.state().is_current(),
+        status => status == SearchStatus::Loading,
+    } {
         let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
         rt.state.sender.send(msg);
         rt.frame(0.);
@@ -1386,14 +1391,20 @@ fn show_in_guide_brings_back_only_the_listed_group() {
     search(&mut rt, "Channel 5");
     let groups = rt.state.search.flow.state().hidden_groups();
     let group = groups.iter().find(|group| group.name() == "Local 10");
-    let name = format!("search-{:?}", SearchFocus::Group(group.unwrap().id));
+    let name = format!(
+        "search-{:?}",
+        SearchFocus::Scope(GuideSearchScope::Group(group.unwrap().id))
+    );
     click(&mut rt, &name);
     wait_for_search(&mut rt);
     // Back from the field returns to every group and stops the typing.
     click(&mut rt, "search-input");
     key(&mut rt, Key::Escape);
     wait_for_search(&mut rt);
-    assert_eq!(rt.state.search.flow.focus(), SearchFocus::Own);
+    assert_eq!(
+        rt.state.search.flow.focus(),
+        SearchFocus::Scope(GuideSearchScope::Overview)
+    );
     assert!(!rt.state.catalog.guide_diagnostics().1.editor_open);
     rt.settle_all();
     click(&mut rt, &name);

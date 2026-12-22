@@ -12,10 +12,9 @@ use std::{
 use chrono::{DateTime, Utc};
 use sparrow_bounded_blocking::BlockingTaskCancellation;
 use sparrow_core::{
-    CatalogAccess, CatalogGeneration, ChannelId, ChannelQuality, ChannelSummary, CoreError,
-    GuideProgramme, GuideSearchGroup, GuideSearchGroupId, GuideSearchRequest, GuideSearchResults,
-    GuideSearchRow, GuideSearchRowId, GuideSearchScope, GuideSearchSection, InputReason,
-    SearchTerm,
+    CatalogAccess, CatalogGeneration, ChannelId, ChannelSummary, CoreError, GuideProgramme,
+    GuideSearchGroup, GuideSearchGroupId, GuideSearchRequest, GuideSearchResults, GuideSearchRow,
+    GuideSearchRowId, GuideSearchScope, GuideSearchSection, InputReason, SearchTerm,
 };
 
 use crate::{PageUpdate, VariantPreferences};
@@ -95,7 +94,8 @@ pub struct SearchRow {
 
 impl SearchRow {
     fn new(mut row: GuideSearchRow, preferences: &VariantPreferences) -> Self {
-        row.copies.sort_by_key(|copy| quality(&copy.channel));
+        row.copies
+            .sort_by_key(|copy| copy.channel.variant().map(|variant| variant.quality()));
         let mut row = Self { row, selected: 0 };
         row.select(preferences);
         row
@@ -103,15 +103,10 @@ impl SearchRow {
 
     fn select(&mut self, preferences: &VariantPreferences) {
         let copies = &self.row.copies;
-        let first = &copies[0].channel;
-        let wanted = preferences.quality(first.group(), channel_title(first));
-        self.selected = copies
-            .iter()
-            .position(|copy| wanted.is_some() && quality(&copy.channel) == wanted)
-            .unwrap_or_else(|| {
-                let best = copies.last().and_then(|copy| quality(&copy.channel));
-                copies.partition_point(|copy| quality(&copy.channel) < best)
-            });
+        self.selected = preferences
+            .preferred(copies, |copy| &copy.channel)
+            .and_then(|preferred| copies.iter().position(|copy| std::ptr::eq(copy, preferred)))
+            .unwrap_or_default();
     }
 
     pub fn id(&self) -> GuideSearchRowId {
@@ -149,10 +144,6 @@ impl SearchRow {
             .as_ref()
             .or_else(|| copies.iter().find_map(|copy| copy.programme.as_ref()))
     }
-}
-
-fn quality(channel: &ChannelSummary) -> Option<ChannelQuality> {
-    channel.variant().map(|variant| variant.quality())
 }
 
 fn channel_title(channel: &ChannelSummary) -> &str {
@@ -498,7 +489,30 @@ impl SearchState {
         }
     }
 
-    pub fn complete(&mut self, outcome: SearchCompletion) -> PageUpdate {
+    /// Applies a read, and returns the one to make next when these results are
+    /// already out of date or their hidden group has no matches left. A failed
+    /// read waits for the next clock tick instead.
+    pub fn complete(&mut self, outcome: SearchCompletion) -> (PageUpdate, Option<SearchRead>) {
+        let update = self.apply(outcome);
+        let next = match update {
+            PageUpdate::Applied if self.scope_is_gone() => {
+                self.set_scope(GuideSearchScope::Overview)
+            }
+            PageUpdate::Applied => self.refresh(),
+            _ => None,
+        };
+        (update, next)
+    }
+
+    fn scope_is_gone(&self) -> bool {
+        match self.scope {
+            GuideSearchScope::Overview => false,
+            GuideSearchScope::Hidden => self.hidden_groups().is_empty(),
+            GuideSearchScope::Group(id) => self.hidden_group(id).is_none(),
+        }
+    }
+
+    fn apply(&mut self, outcome: SearchCompletion) -> PageUpdate {
         if !matches!(self.pending, Pending::Reading { id, .. } if id == outcome.id) {
             return PageUpdate::Superseded;
         }
@@ -522,12 +536,6 @@ impl SearchState {
                 PageUpdate::Failed
             }
         }
-    }
-
-    /// The read to make after a completion, when a match has started or ended
-    /// while it ran.
-    pub fn follow_up(&mut self) -> Option<SearchRead> {
-        self.refresh()
     }
 
     /// Resolves a listed match to the Channel it plays.

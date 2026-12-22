@@ -313,6 +313,79 @@ async fn a_channel_row_absorbs_the_match_it_already_shows() {
     assert_eq!(variants[1].programme.as_ref().unwrap().title(), "News");
 }
 
+/// Quality Variants with different guide data. The viewer may prefer either.
+#[tokio::test]
+async fn a_match_stays_listed_and_current_for_every_quality_variant() {
+    let mut fixture = Fixture::default();
+    fixture.shared("Mine", "Court HD", "hd", &[("1100", "1300", "Court Final")]);
+    fixture.shared("Mine", "Court FHD", "fhd", &[("1400", "1500", "News")]);
+    let core = fixture.core().await;
+    assert_eq!(
+        labels(&Query::new(&core, "court", &[]).run().rows),
+        ["Court HD+Court FHD: Court Final", "Court HD: Court Final"],
+        "the FHD row shows News, so the match keeps its own"
+    );
+
+    let mut fixture = Fixture::default();
+    fixture.shared("Mine", "Relay HD", "hd", &[("1100", "1300", "Kings")]);
+    fixture.shared("Mine", "Relay FHD", "fhd", &[("1100", "1215", "Kings")]);
+    let core = fixture.core().await;
+    let mut query = Query::new(&core, "kings", &[]);
+    let results = query.run();
+    assert_eq!(labels(&results.rows), ["Relay HD+Relay FHD: Kings"]);
+    assert_eq!(results.changes_at, Some(query.now + TimeDelta::minutes(15)));
+    query.now += TimeDelta::minutes(15);
+    assert_eq!(labels(&query.run().rows), ["Relay HD: Kings"]);
+}
+
+#[tokio::test]
+async fn a_programme_listed_twice_shows_the_one_that_is_still_on() {
+    let mut fixture = Fixture::default();
+    fixture.channel(
+        "Mine",
+        "One",
+        &[
+            ("0800", "1400", "Marathon"),
+            ("1100", "1130", "Kings"),
+            ("1100", "1300", "Kings"),
+        ],
+    );
+    let core = fixture.core().await;
+    let query = Query::new(&core, "kings", &[]);
+    let results = query.run();
+    assert_eq!(labels(&results.rows), ["One: Kings"]);
+    let programme = results.rows[0].copies[0].programme.as_ref().unwrap();
+    assert_eq!(programme.ends_at(), query.now + TimeDelta::hours(1));
+}
+
+#[tokio::test]
+async fn the_total_counts_the_rows_each_scope_lists() {
+    let mut fixture = Fixture::default();
+    for n in 0..7 {
+        fixture.channel("Mine", &format!("Gym {n}"), &[]);
+        fixture.channel("Hall", &format!("Gym Hall {n}"), &[]);
+    }
+    fixture.channel("Arena", "Gym Arena", &[]);
+    let core = fixture.core().await;
+    let mut query = Query::new(&core, "gym", &["Hall", "Arena"]);
+    let hall = query.run().hidden[0].id;
+    for scope in [
+        GuideSearchScope::Overview,
+        GuideSearchScope::Hidden,
+        GuideSearchScope::Group(hall),
+    ] {
+        query.scope = scope;
+        query.limit = 100;
+        let listed = query.run().rows.len();
+        for limit in [0, 1, 5, 100] {
+            query.limit = limit;
+            let results = query.run();
+            assert_eq!(results.total, listed, "{scope:?} with limit {limit}");
+            assert_eq!(results.rows.len(), listed.min(limit));
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_matching_group_name_lists_its_channels_after_better_matches() {
     let mut fixture = Fixture::default();

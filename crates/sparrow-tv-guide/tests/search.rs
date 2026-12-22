@@ -95,7 +95,7 @@ async fn a_group_pages_to_its_end_and_a_failed_page_keeps_what_is_listed() {
     let listed = state.rows().len();
     let read = state.request_more().unwrap();
     assert!(state.request_more().is_none());
-    assert_eq!(state.complete(read.unavailable()), PageUpdate::Failed);
+    assert_eq!(state.complete(read.unavailable()).0, PageUpdate::Failed);
     assert_eq!(state.status(), SearchStatus::Ready);
     assert_eq!(state.rows().len(), listed);
 
@@ -164,12 +164,41 @@ async fn an_open_search_follows_programmes_that_start_and_end() {
     let ticket = state.set_term("signal live").unwrap();
     let read = state.finish_debounce(ticket).unwrap();
     assert!(state.set_clock(ended).is_none());
-    assert_eq!(state.complete(read.run(core)), PageUpdate::Applied);
-    assert_eq!(state.own_count(), 1);
-    let read = state.follow_up();
+    let (update, next) = state.complete(read.run(core));
+    assert_eq!((update, state.own_count()), (PageUpdate::Applied, 1));
+
+    // A refresh that fails waits for the clock instead of trying again at once.
+    let (update, retry) = state.complete(next.unwrap().unavailable());
+    assert_eq!((update, state.own_count()), (PageUpdate::Failed, 1));
+    assert!(retry.is_none());
+    let read = state.set_clock(ended + TimeDelta::minutes(1));
     finish(&mut state, core, read);
     assert_eq!(state.status(), SearchStatus::Empty);
-    assert!(state.follow_up().is_none());
+}
+
+#[tokio::test]
+async fn a_hidden_group_whose_last_match_ended_gives_way_to_the_overview() {
+    let mut m3u = String::from("#EXTM3U\n");
+    add(&mut m3u, 1, VISIBLE, "Signal One");
+    add(&mut m3u, 2, HIDDEN, "Two");
+    let mut epg = String::from("<tv>");
+    programme(&mut epg, 2, "Signal Live");
+    epg.push_str("</tv>");
+    let fixture = support::open(m3u, Some(epg)).await;
+    let core = fixture.core();
+    let mut state = open(core);
+    state.set_preferences(&hidden(), Arc::default());
+    populate(&mut state, core, "signal");
+    let group = state.hidden_groups()[0].id;
+    let read = state.set_scope(GuideSearchScope::Group(group));
+    finish(&mut state, core, read);
+    assert!(state.rows()[0].is_hidden());
+
+    let read = state.set_clock(now() + TimeDelta::minutes(45)).unwrap();
+    let (_, next) = state.complete(read.run(core));
+    assert_eq!(state.scope(), GuideSearchScope::Overview);
+    finish(&mut state, core, next);
+    assert_eq!(state.rows()[0].channel().name(), "Signal One");
 }
 
 #[tokio::test]
@@ -190,12 +219,12 @@ async fn superseded_debounce_and_reads_cannot_replace_the_active_generation() {
     let read = state.set_scope(GuideSearchScope::Hidden).unwrap();
     assert!(delayed.is_cancelled());
     assert_eq!(
-        state.complete(delayed.run(first.core())),
+        state.complete(delayed.run(first.core())).0,
         PageUpdate::Superseded
     );
 
     assert_eq!(
-        state.complete(read.run(second.core())),
+        state.complete(read.run(second.core())).0,
         PageUpdate::ReconcileGeneration
     );
     assert_eq!(state.status(), SearchStatus::ReconcileGeneration);
@@ -232,7 +261,7 @@ fn populate(state: &mut SearchState, core: &CatalogAccess, term: &str) {
 
 fn finish(state: &mut SearchState, core: &CatalogAccess, read: Option<SearchRead>) {
     let read = read.expect("Search starts a read");
-    assert_eq!(state.complete(read.run(core)), PageUpdate::Applied);
+    assert_eq!(state.complete(read.run(core)).0, PageUpdate::Applied);
 }
 
 fn add(m3u: &mut String, id: u32, group: &str, name: &str) {

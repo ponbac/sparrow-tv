@@ -2,7 +2,6 @@ use super::{Deadline, Guide, Message};
 use crate::guide_view::search_panel;
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
-use sparrow_core::GuideSearchScope;
 use sparrow_guide_session::search_flow::{SearchEffect, SearchFlow, SearchFocus, SearchLayout};
 use sparrow_tv_guide::{
     PageUpdate,
@@ -16,8 +15,6 @@ pub(crate) struct Search {
     pub editor: TextEdit,
     pub visible: std::ops::Range<usize>,
     pub(super) dwell: Deadline<SearchDebounce>,
-    /// The scope at the last input. A new one starts its list at the top.
-    listed: GuideSearchScope,
 }
 
 impl Search {
@@ -27,7 +24,6 @@ impl Search {
             editor: TextEdit::new(""),
             visible: Default::default(),
             dwell: None,
-            listed: GuideSearchScope::Overview,
         }
     }
 
@@ -104,8 +100,7 @@ impl Guide {
     }
 
     pub(crate) fn dismiss_search(&mut self, tx: &mut Tx) {
-        let effect = self.search.flow.dismiss();
-        self.search_input(effect, tx);
+        self.search_input(SearchFlow::dismiss, tx);
     }
 
     /// A press on the page. It hides the focus that keys move.
@@ -118,8 +113,7 @@ impl Guide {
     }
 
     pub(crate) fn search_action(&mut self, target: SearchFocus, tx: &mut Tx) {
-        let effect = self.search.flow.activate(target);
-        self.search_input(effect, tx);
+        self.search_input(|flow| flow.activate(target), tx);
     }
 
     pub(crate) fn search_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -146,8 +140,7 @@ impl Guide {
                 if editing && self.search.editor.is_composing() {
                     return false;
                 }
-                let effect = self.search.flow.back();
-                self.search_input(effect, tx);
+                self.search_input(SearchFlow::back, tx);
                 return true;
             }
             Key::Enter if !tx.key_repeat() => ScreenKey::Activate,
@@ -163,20 +156,23 @@ impl Guide {
         } else {
             SearchLayout::Columns
         };
-        let effect = if editing {
+        if editing {
             if self.search.editor.finish_composition() {
                 self.search_changed(tx);
             }
             tx.blur();
-            self.search.flow.leave_editor(key)
+            self.search.flow.leave_editor(key);
+            self.search_input(|_| SearchEffect::None, tx);
         } else {
-            self.search.flow.key(key, layout)
-        };
-        self.search_input(effect, tx);
+            self.search_input(|flow| flow.key(key, layout), tx);
+        }
         true
     }
 
-    fn search_input(&mut self, effect: SearchEffect, tx: &mut Tx) {
+    /// Runs one input on the flow, then follows it with the editor and the lists.
+    fn search_input(&mut self, input: impl FnOnce(&mut SearchFlow) -> SearchEffect, tx: &mut Tx) {
+        let listed = self.search.flow.state().scope();
+        let effect = input(&mut self.search.flow);
         tx.instant();
         if !self.search.flow.is_open() {
             self.search.dwell = None;
@@ -187,18 +183,20 @@ impl Guide {
         if self.typed(&self.search.editor) != self.search.flow.term() {
             self.search.editor = TextEdit::new(self.search.flow.term());
         }
-        if let Some(term) = self.search.flow.take_remembered() {
-            self.save_searches(Some(term));
-        }
         match effect {
             SearchEffect::Edit => tx.focus_when_shown("search-input", false),
-            SearchEffect::ClearRecent => self.save_searches(None),
+            SearchEffect::ClearRecent => self.await_searches(self.catalog.clear_searches()),
             SearchEffect::ShowGroup(name) => {
                 let action = self.screen.show_group(&name);
                 self.group_action(action, tx);
             }
-            SearchEffect::Tune(tune) => {
-                if Some(tune.generation) == self.screen.generation() {
+            SearchEffect::Close { tune, remember } => {
+                if let Some(term) = remember {
+                    self.await_searches(self.catalog.remember_search(term));
+                }
+                if let Some(tune) = tune
+                    && Some(tune.generation) == self.screen.generation()
+                {
                     self.tune_channel(tune.channel, false);
                     self.show_watch();
                 }
@@ -206,16 +204,15 @@ impl Guide {
             other => self.search_effect(other, tx.clock()),
         }
         let flow = &self.search.flow;
-        if self.search.listed != flow.state().scope() {
+        if listed != flow.state().scope() {
             tx.scroll_to_instant("search-results", 0., 0.);
         }
-        tx.scroll_into_view(format!("search-{:?}", flow.focus()));
-        self.search.listed = flow.state().scope();
+        tx.scroll_into_view(search_panel::focus_key(flow.focus()));
         self.sync(tx.clock());
     }
 
-    fn save_searches(&self, remember: Option<String>) {
-        if let Some(saved) = self.catalog.save_searches(remember) {
+    fn await_searches(&self, save: Option<tokio::sync::oneshot::Receiver<bool>>) {
+        if let Some(saved) = save {
             self.deliver(async move {
                 saved.await.ok();
                 Some(Message::SearchesSaved)

@@ -27,7 +27,7 @@ const APPEARANCE_FILE: &str = "appearance-v1.json";
 const GROUP_ORDER_FILE: &str = "group-order-v1.json";
 const SEARCHES_FILE: &str = "recent-searches-v1.json";
 const MAX_SEARCHES: usize = 8;
-const MAX_SEARCH_BYTES: usize = 256;
+const MAX_SEARCHES_BYTES: usize = 16 * 1024;
 const VERSION: u8 = 1;
 const MAX_GROUP_BYTES: usize = 1024;
 const MAX_FAMILY_UTF16: usize = 4096;
@@ -99,9 +99,6 @@ impl GuidePreferences {
     fn remember_search(&mut self, search: &str) -> Result<(), GuidePreferenceError> {
         let search = search.trim();
         let term = SearchTerm::parse(search).map_err(|_| GuidePreferenceError::Invalid)?;
-        if search.len() > MAX_SEARCH_BYTES {
-            return Err(GuidePreferenceError::Invalid);
-        }
         let earlier = self
             .recent_searches
             .iter()
@@ -282,16 +279,16 @@ impl GuidePreferenceStore {
                 .map(|record| record.groups.into_owned())
                 .filter(|order| valid_order(order))
                 .unwrap_or_default();
-        recovered.recent_searches =
-            read_private_file(&root.join(SEARCHES_FILE), MAX_RECORD_BYTES as u64)
+        let searches: Vec<String> =
+            read_private_file(&root.join(SEARCHES_FILE), MAX_SEARCHES_BYTES as u64)
                 .ok()
                 .flatten()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .filter(|searches: &Arc<[String]>| {
-                    searches.len() <= MAX_SEARCHES
-                        && searches.iter().all(|s| s.len() <= MAX_SEARCH_BYTES)
-                })
                 .unwrap_or_default();
+        for search in searches.iter().rev() {
+            // Skips a damaged entry and keeps the others.
+            recovered.remember_search(search).ok();
+        }
         if recovered != GuidePreferences::default() {
             self.active.send_replace(Arc::new(recovered));
         }
@@ -398,7 +395,7 @@ impl Record {
             ),
             Self::Searches => (
                 SEARCHES_FILE,
-                encode_record(&preferences.recent_searches, MAX_RECORD_BYTES)?,
+                encode_record(&preferences.recent_searches, MAX_SEARCHES_BYTES)?,
             ),
         })
     }
@@ -640,7 +637,7 @@ mod tests {
             "the same search moves to the top"
         );
         assert_eq!(
-            remember(&"x".repeat(MAX_SEARCH_BYTES + 1)),
+            remember(&"x".repeat(257)),
             Err(GuidePreferenceError::Invalid)
         );
         for n in 0..MAX_SEARCHES {
@@ -657,9 +654,14 @@ mod tests {
             .unwrap();
         let cleared = GuidePreferenceStore::new().load(root.path()).unwrap();
         assert!(cleared.recent_searches().is_empty());
-        std::fs::write(root.path().join(SEARCHES_FILE), b"not a list").unwrap();
-        let corrupt = GuidePreferenceStore::new().load(root.path()).unwrap();
-        assert!(corrupt.recent_searches().is_empty());
+        for (damaged, kept) in [
+            ("not a list", vec![]),
+            (r#"["", " ", "Gym", "gym", "court"]"#, vec!["Gym", "court"]),
+        ] {
+            std::fs::write(root.path().join(SEARCHES_FILE), damaged).unwrap();
+            let recovered = GuidePreferenceStore::new().load(root.path()).unwrap();
+            assert_eq!(recovered.recent_searches()[..], kept);
+        }
     }
 
     #[test]

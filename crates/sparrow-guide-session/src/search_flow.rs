@@ -23,9 +23,7 @@ pub enum SearchFocus {
     Clear,
     Recent(usize),
     ClearRecent,
-    Own,
-    Hidden,
-    Group(GuideSearchGroupId),
+    Scope(GuideSearchScope),
     Retry,
     /// Shows the listed hidden group in the Guide again.
     ShowGroup,
@@ -39,10 +37,14 @@ pub enum SearchEffect {
     Debounce(SearchDebounce),
     Read(SearchRead),
     ReconcileGeneration,
-    Dismiss,
     ClearRecent,
     ShowGroup(String),
-    Tune(SearchTune),
+    /// The page closed.
+    Close {
+        tune: Option<SearchTune>,
+        /// The term, once the viewer has used its results.
+        remember: Option<String>,
+    },
 }
 
 impl From<Option<SearchRead>> for SearchEffect {
@@ -69,9 +71,10 @@ pub struct SearchFlow {
     recent: Arc<[String]>,
     /// Enter the results as soon as they arrive.
     entering: bool,
-    /// The viewer left the field for the results, so the term is worth keeping.
+    /// The viewer left the field for the results.
     engaged: bool,
-    remember: Option<String>,
+    /// The term has had results.
+    matched: bool,
     /// Where Right returns to in the results.
     last_result: Option<SearchFocus>,
 }
@@ -85,7 +88,7 @@ impl SearchFlow {
             recent: Arc::default(),
             entering: false,
             engaged: false,
-            remember: None,
+            matched: false,
             last_result: None,
         }
     }
@@ -120,11 +123,6 @@ impl SearchFlow {
         self.reconcile_focus();
     }
 
-    /// The term to keep, once the viewer has used it and moved on.
-    pub fn take_remembered(&mut self) -> Option<String> {
-        self.remember.take()
-    }
-
     pub fn open(&mut self, now: DateTime<Utc>) {
         self.state.open(now);
         self.focus = SearchFocus::Field;
@@ -140,6 +138,7 @@ impl SearchFlow {
         self.focus = SearchFocus::Field;
         self.entering = false;
         self.engaged = false;
+        self.matched = false;
         self.last_result = None;
         self.state.set_term(&self.term)
     }
@@ -173,16 +172,19 @@ impl SearchFlow {
 
     /// Superseded completions cannot move focus.
     pub fn complete(&mut self, completion: SearchCompletion) -> (PageUpdate, SearchEffect) {
-        let update = self.state.complete(completion);
+        let (update, next) = self.state.complete(completion);
         if update == PageUpdate::Superseded {
             return (update, SearchEffect::None);
         }
-        let entering = std::mem::take(&mut self.entering);
-        if let Some(target) = self.first_result().filter(|_| entering) {
-            self.focus = target;
+        self.matched |= self.state.status() == SearchStatus::Ready;
+        if self.state.is_current() || next.is_none() {
+            let entering = std::mem::take(&mut self.entering);
+            if let Some(target) = self.first_result().filter(|_| entering) {
+                self.focus = target;
+            }
         }
         self.reconcile_focus();
-        (update, self.state.follow_up().into())
+        (update, next.into())
     }
 
     /// The results are visible down to `line`, so load what comes next.
@@ -201,23 +203,24 @@ impl SearchFlow {
                     SearchLayout::Columns => self.beside(direction),
                     SearchLayout::Stacked => self.stacked(direction),
                 };
-                self.move_focus(target)
+                self.move_focus(target);
+                SearchEffect::None
             }
         }
     }
 
     /// Leaves the text editor for the results without playing one. It waits for
     /// results that are still on their way.
-    pub fn leave_editor(&mut self, key: ScreenKey) -> SearchEffect {
+    pub fn leave_editor(&mut self, key: ScreenKey) {
         if key == ScreenKey::Arrow(Direction::Up) {
-            return SearchEffect::None;
+            return;
         }
         let target = self.first_result().or_else(|| self.first_recent());
         if target.is_none() && !self.term.is_empty() && !self.state.is_current() {
             self.entering = true;
             self.engaged = true;
         }
-        self.move_focus(target)
+        self.move_focus(target);
     }
 
     /// Activates a typed renderer target. Stale choices have no effect.
@@ -243,14 +246,12 @@ impl SearchFlow {
                 self.focus = SearchFocus::Field;
                 SearchEffect::ClearRecent
             }
-            SearchFocus::Own => self.list(GuideSearchScope::Overview),
-            SearchFocus::Hidden => self.list(GuideSearchScope::Hidden),
-            SearchFocus::Group(id) => self.list(GuideSearchScope::Group(id)),
+            SearchFocus::Scope(scope) => self.list(scope),
             SearchFocus::GroupMore(id) => {
-                let effect = self.list(GuideSearchScope::Group(id));
-                self.focus = SearchFocus::Group(id);
+                let scope = GuideSearchScope::Group(id);
+                self.focus = SearchFocus::Scope(scope);
                 self.entering = true;
-                effect
+                self.list(scope)
             }
             SearchFocus::Retry if self.state.status() == SearchStatus::ReconcileGeneration => {
                 SearchEffect::ReconcileGeneration
@@ -263,15 +264,14 @@ impl SearchFlow {
                 let Some(group) = self.listed_group() else {
                     return SearchEffect::None;
                 };
-                self.focus = SearchFocus::Own;
+                self.focus = SearchFocus::Scope(GuideSearchScope::Overview);
                 SearchEffect::ShowGroup(group)
             }
             SearchFocus::Row(id) => {
                 let Some(tune) = self.state.tune(id) else {
                     return SearchEffect::None;
                 };
-                self.close();
-                SearchEffect::Tune(tune)
+                self.close(Some(tune))
             }
         }
     }
@@ -280,7 +280,7 @@ impl SearchFlow {
     /// host handles Back from an open IME before passing it here.
     pub fn back(&mut self) -> SearchEffect {
         if self.is_open() && self.state.scope() != GuideSearchScope::Overview {
-            self.focus = SearchFocus::Own;
+            self.focus = SearchFocus::Scope(GuideSearchScope::Overview);
             return self.list(GuideSearchScope::Overview);
         }
         self.dismiss()
@@ -290,20 +290,19 @@ impl SearchFlow {
         if !self.is_open() {
             return SearchEffect::None;
         }
-        self.close();
-        SearchEffect::Dismiss
+        self.close(None)
     }
 
-    fn close(&mut self) {
-        if self.engaged && self.state.is_current() && self.state.status() == SearchStatus::Ready {
-            self.remember = Some(std::mem::take(&mut self.term));
-        }
+    fn close(&mut self, tune: Option<SearchTune>) -> SearchEffect {
+        let term = std::mem::take(&mut self.term);
+        let remember = (self.engaged && self.matched).then_some(term);
         self.state.close();
-        self.term.clear();
         self.focus = SearchFocus::Field;
         self.entering = false;
         self.engaged = false;
+        self.matched = false;
         self.last_result = None;
+        SearchEffect::Close { tune, remember }
     }
 
     fn list(&mut self, scope: GuideSearchScope) -> SearchEffect {
@@ -319,30 +318,25 @@ impl SearchFlow {
         }
     }
 
-    pub fn scope_focus(&self) -> SearchFocus {
-        match self.state.scope() {
-            GuideSearchScope::Overview => SearchFocus::Own,
-            GuideSearchScope::Hidden => SearchFocus::Hidden,
-            GuideSearchScope::Group(id) => SearchFocus::Group(id),
-        }
-    }
-
     /// The groups to choose between, from the viewer's own to each hidden one.
-    pub fn scopes(&self) -> impl Iterator<Item = SearchFocus> + '_ {
+    pub fn scopes(&self) -> impl Iterator<Item = GuideSearchScope> + '_ {
         let ready = self.state.status() == SearchStatus::Ready;
         let hidden = self.state.hidden_groups();
         [
-            ready.then_some(SearchFocus::Own),
-            (ready && !hidden.is_empty()).then_some(SearchFocus::Hidden),
+            Some(GuideSearchScope::Overview),
+            (!hidden.is_empty()).then_some(GuideSearchScope::Hidden),
         ]
         .into_iter()
         .flatten()
-        .chain(
-            hidden
-                .iter()
-                .filter(move |_| ready)
-                .map(|group| SearchFocus::Group(group.id)),
-        )
+        .chain(hidden.iter().map(|group| GuideSearchScope::Group(group.id)))
+        .filter(move |_| ready)
+    }
+
+    /// The listed scope's own control, or the field while there is none.
+    fn listed_scope(&self) -> SearchFocus {
+        Some(SearchFocus::Scope(self.state.scope()))
+            .filter(|scope| self.available(*scope))
+            .unwrap_or(SearchFocus::Field)
     }
 
     /// Everything below the field while no term is entered.
@@ -363,14 +357,17 @@ impl SearchFlow {
                     .lines()
                     .iter()
                     .filter(move |_| current)
-                    .filter_map(|line| match *line {
-                        SearchLine::Row(index) => {
-                            Some(SearchFocus::Row(self.state.rows()[index].id()))
-                        }
-                        SearchLine::GroupMore(id) => Some(SearchFocus::GroupMore(id)),
-                        _ => None,
-                    }),
+                    .filter_map(|line| self.target(*line)),
             )
+    }
+
+    /// What a line of the results activates.
+    pub fn target(&self, line: SearchLine) -> Option<SearchFocus> {
+        match line {
+            SearchLine::Row(index) => Some(SearchFocus::Row(self.state.rows()[index].id())),
+            SearchLine::GroupMore(id) => Some(SearchFocus::GroupMore(id)),
+            _ => None,
+        }
     }
 
     /// The first match, or the only thing to do instead.
@@ -393,7 +390,7 @@ impl SearchFlow {
         use Direction::*;
         let rail = || {
             std::iter::once(SearchFocus::Field)
-                .chain(self.scopes())
+                .chain(self.scopes().map(SearchFocus::Scope))
                 .chain(self.recents())
         };
         match (self.focus, direction) {
@@ -403,9 +400,7 @@ impl SearchFlow {
             (SearchFocus::Clear, Left | Up) => Some(SearchFocus::Field),
             (SearchFocus::Clear, Down) => rail().nth(1),
             _ if self.in_results() => match direction {
-                Left => Some(self.scope_focus())
-                    .filter(|scope| self.available(*scope))
-                    .or(Some(SearchFocus::Field)),
+                Left => Some(self.listed_scope()),
                 Right => None,
                 Up | Down => step(self.results(), self.focus, direction),
             },
@@ -422,8 +417,8 @@ impl SearchFlow {
                 Some(SearchFocus::Clear).filter(|clear| self.available(*clear))
             }
             (SearchFocus::Clear, Left | Up) => Some(SearchFocus::Field),
-            (SearchFocus::Field | SearchFocus::Clear, Down) => Some(self.scope_focus())
-                .filter(|scope| self.available(*scope))
+            (SearchFocus::Field | SearchFocus::Clear, Down) => Some(self.listed_scope())
+                .filter(|scope| *scope != SearchFocus::Field)
                 .or_else(|| self.first_recent())
                 .or_else(|| self.first_result()),
             (SearchFocus::Recent(_) | SearchFocus::ClearRecent, Up | Down) => step(
@@ -431,22 +426,17 @@ impl SearchFlow {
                 self.focus,
                 direction,
             ),
-            (SearchFocus::Own | SearchFocus::Hidden | SearchFocus::Group(_), _) => {
+            (SearchFocus::Scope(_), _) => {
+                let scopes = self.scopes().map(SearchFocus::Scope);
                 match direction {
                     Up => Some(SearchFocus::Field),
                     Down => self.enter_results(),
-                    Left => step(self.scopes(), self.focus, Up),
-                    Right => step(self.scopes(), self.focus, Down),
+                    Left => step(scopes, self.focus, Up),
+                    Right => step(scopes, self.focus, Down),
                 }
             }
             (_, Up | Down) if self.in_results() => step(self.results(), self.focus, direction)
-                .or_else(|| {
-                    (direction == Up).then(|| {
-                        Some(self.scope_focus())
-                            .filter(|scope| self.available(*scope))
-                            .unwrap_or(SearchFocus::Field)
-                    })
-                }),
+                .or_else(|| (direction == Up).then(|| self.listed_scope())),
             _ => None,
         }
     }
@@ -470,9 +460,7 @@ impl SearchFlow {
             SearchFocus::Clear => !self.term.is_empty(),
             SearchFocus::Recent(index) => index < self.recent().len(),
             SearchFocus::ClearRecent => !self.recent().is_empty(),
-            SearchFocus::Own | SearchFocus::Hidden | SearchFocus::Group(_) => {
-                self.scopes().any(|scope| scope == target)
-            }
+            SearchFocus::Scope(target) => self.scopes().any(|scope| scope == target),
             SearchFocus::Retry => matches!(
                 self.state.status(),
                 SearchStatus::Failed | SearchStatus::ReconcileGeneration
@@ -485,17 +473,10 @@ impl SearchFlow {
         }
     }
 
-    fn move_focus(&mut self, target: Option<SearchFocus>) -> SearchEffect {
-        let Some(target) = target.filter(|target| *target != self.focus) else {
-            return SearchEffect::None;
-        };
-        self.settle(target);
-        let line = self.state.lines().iter().position(|line| match *line {
-            SearchLine::Row(index) => SearchFocus::Row(self.state.rows()[index].id()) == target,
-            SearchLine::GroupMore(id) => SearchFocus::GroupMore(id) == target,
-            _ => false,
-        });
-        line.and_then(|line| self.seen(line)).into()
+    fn move_focus(&mut self, target: Option<SearchFocus>) {
+        if let Some(target) = target.filter(|target| *target != self.focus) {
+            self.settle(target);
+        }
     }
 
     fn settle(&mut self, target: SearchFocus) {
@@ -509,7 +490,11 @@ impl SearchFlow {
 
     fn reconcile_focus(&mut self) {
         if !self.available(self.focus) {
-            self.focus = SearchFocus::Field;
+            self.focus = match self.focus {
+                // The group has no matches left.
+                SearchFocus::Scope(_) => self.listed_scope(),
+                _ => SearchFocus::Field,
+            };
         }
     }
 }

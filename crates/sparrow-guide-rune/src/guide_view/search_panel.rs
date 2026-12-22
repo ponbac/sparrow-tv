@@ -10,9 +10,9 @@ use super::{
     programme_title,
 };
 use crate::Guide;
-use chrono::{DateTime, FixedOffset, TimeDelta};
+use chrono::{DateTime, FixedOffset, Local, TimeDelta};
 use rune::{Color, El, ScrollSpec, col, el, row};
-use sparrow_core::{ChannelIcon, GuideProgramme, GuideSearchGroup, GuideSearchSection};
+use sparrow_core::{ChannelIcon, GuideProgramme, GuideSearchScope, GuideSearchSection};
 use sparrow_guide_session::{
     FormFactor,
     search_flow::{SearchFlow, SearchFocus},
@@ -89,7 +89,7 @@ fn columns_page(s: &Guide, l: Layout, height: f32) -> El {
         .gap(l.px(ROW_GAP))
         .pb(l.px(BAND_TOP));
     groups = groups.children(flow.scopes().map(|scope| {
-        let inset = if matches!(scope, SearchFocus::Group(_)) {
+        let inset = if matches!(scope, GuideSearchScope::Group(_)) {
             24.
         } else {
             0.
@@ -261,7 +261,7 @@ fn action(s: &Guide, e: El, target: SearchFocus) -> El {
     }
 }
 
-fn focus_key(target: SearchFocus) -> String {
+pub(crate) fn focus_key(target: SearchFocus) -> String {
     format!("search-{target:?}")
 }
 
@@ -274,19 +274,19 @@ fn supporting(focused: bool) -> Color {
 }
 
 /// One group choice and its number of matches.
-fn scope_control(s: &Guide, l: Layout, scope: SearchFocus) -> El {
+fn scope_control(s: &Guide, l: Layout, scope: GuideSearchScope) -> El {
     let flow = &s.search.flow;
     let state = flow.state();
     let (label, count) = match scope {
-        SearchFocus::Own => ("Your groups", state.own_count()),
-        SearchFocus::Hidden => ("Hidden groups", state.hidden_count()),
-        SearchFocus::Group(id) => state
+        GuideSearchScope::Overview => ("Your groups", state.own_count()),
+        GuideSearchScope::Hidden => ("Hidden groups", state.hidden_count()),
+        GuideSearchScope::Group(id) => state
             .hidden_group(id)
             .map_or(("", 0), |group| (group_name(group.name()), group.count)),
-        _ => ("", 0),
     };
-    let focused = shown_focus(s) == Some(scope);
-    let selected = flow.scope_focus() == scope;
+    let target = SearchFocus::Scope(scope);
+    let focused = shown_focus(s) == Some(target);
+    let selected = state.scope() == scope;
     let base = row()
         .center_y()
         .gap(l.px(12.))
@@ -297,12 +297,12 @@ fn scope_control(s: &Guide, l: Layout, scope: SearchFocus) -> El {
         } else {
             INK
         }));
-    let weight = if matches!(scope, SearchFocus::Group(_)) {
+    let weight = if matches!(scope, GuideSearchScope::Group(_)) {
         500.
     } else {
         650.
     };
-    action(s, base, scope)
+    action(s, base, target)
         .child(
             l.text(label, SAIRA, 20., 28., weight)
                 .color(ink(focused))
@@ -475,13 +475,13 @@ fn results(s: &Guide, l: Layout, [x, y, w, h]: [f32; 4]) -> El {
 }
 
 fn line_key(s: &Guide, index: usize) -> Cow<'_, str> {
-    let state = s.search.flow.state();
-    match state.lines().get(index) {
-        Some(SearchLine::Row(row)) => focus_key(SearchFocus::Row(state.rows()[*row].id())).into(),
-        Some(SearchLine::GroupMore(id)) => focus_key(SearchFocus::GroupMore(*id)).into(),
-        Some(line) => format!("search-line-{line:?}").into(),
-        None => "search-end".into(),
-    }
+    let flow = &s.search.flow;
+    let Some(line) = flow.state().lines().get(index) else {
+        return "search-end".into();
+    };
+    flow.target(*line)
+        .map_or_else(|| format!("search-line-{line:?}"), focus_key)
+        .into()
 }
 
 fn line_height(line: SearchLine, narrow: bool) -> f32 {
@@ -509,7 +509,7 @@ fn line(s: &Guide, l: Layout, index: usize) -> El {
             .child(title(
                 l,
                 "Nothing in your groups",
-                &hidden_tally(state.hidden_groups()),
+                &hidden_tally(state.hidden_count(), state.hidden_groups().len()),
             )),
         SearchLine::Section(section) => heading(l, section_title(section), None),
         SearchLine::Fold => col()
@@ -587,13 +587,11 @@ fn section_title(section: GuideSearchSection) -> &'static str {
     }
 }
 
-fn hidden_tally(groups: &[GuideSearchGroup]) -> String {
-    let count: usize = groups.iter().map(|group| group.count).sum();
+fn hidden_tally(count: usize, groups: usize) -> String {
     format!(
-        "{count} {} in {} hidden {}",
+        "{count} {} in {groups} hidden {}",
         if count == 1 { "match" } else { "matches" },
-        groups.len(),
-        if groups.len() == 1 { "group" } else { "groups" }
+        if groups == 1 { "group" } else { "groups" }
     )
 }
 
@@ -714,7 +712,7 @@ fn when(programme: &GuideProgramme, now: DateTime<FixedOffset>) -> String {
         );
     }
     let time = clock_time(starts_at);
-    let start = starts_at.with_timezone(now.offset());
+    let start = starts_at.with_timezone(&Local).fixed_offset();
     match timeline_day_label(start, now) {
         "Today" => time,
         day if start - now < TimeDelta::days(6) => format!("{day} {time}"),

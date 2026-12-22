@@ -178,17 +178,12 @@ enum PreferenceWrite {
         enabled: bool,
         completed: oneshot::Sender<bool>,
     },
-    Groups {
+    Save {
         write: GuidePreferenceWrite,
         completed: oneshot::Sender<bool>,
     },
     Variant {
         change: GuidePreferenceChange,
-        completed: oneshot::Sender<bool>,
-    },
-    /// Remembers one search, or clears them all.
-    Searches {
-        remember: Option<String>,
         completed: oneshot::Sender<bool>,
     },
 }
@@ -701,17 +696,23 @@ impl Catalog {
             .unwrap_or_default()
     }
 
-    /// Remembers one search, or clears them all. Read [`Self::recent_searches`]
-    /// again once this completes, whether or not it was saved.
-    pub fn save_searches(&self, remember: Option<String>) -> Option<oneshot::Receiver<bool>> {
+    /// Read [`Self::recent_searches`] again once this completes, whether or not
+    /// it was saved.
+    pub fn remember_search(&self, search: String) -> Option<oneshot::Receiver<bool>> {
+        self.save_searches(GuidePreferenceWrite::RememberSearch(search))
+    }
+
+    /// Completes like [`Self::remember_search`].
+    pub fn clear_searches(&self) -> Option<oneshot::Receiver<bool>> {
+        self.save_searches(GuidePreferenceWrite::ClearSearches)
+    }
+
+    fn save_searches(&self, write: GuidePreferenceWrite) -> Option<oneshot::Receiver<bool>> {
         let worker = self.worker.get()?.as_ref()?;
         let (completed, result) = oneshot::channel();
         worker
             .preference_changes
-            .try_send(PreferenceWrite::Searches {
-                remember,
-                completed,
-            })
+            .try_send(PreferenceWrite::Save { write, completed })
             .ok()?;
         Some(result)
     }
@@ -780,7 +781,7 @@ impl Catalog {
         let (completed, result) = oneshot::channel();
         worker
             .preference_changes
-            .try_send(PreferenceWrite::Groups { write, completed })
+            .try_send(PreferenceWrite::Save { write, completed })
             .ok()?;
         Some((sequence, result))
     }
@@ -1147,18 +1148,7 @@ impl State {
                         .is_ok();
                     completed.send(saved).ok();
                 }
-                PreferenceWrite::Groups { write, completed } => {
-                    let saved = catalog.update_guide_preferences(write).await.is_ok();
-                    completed.send(saved).ok();
-                }
-                PreferenceWrite::Searches {
-                    remember,
-                    completed,
-                } => {
-                    use sparrow_installed_catalog::GuidePreferenceWrite::{
-                        ClearSearches, RememberSearch,
-                    };
-                    let write = remember.map_or(ClearSearches, RememberSearch);
+                PreferenceWrite::Save { write, completed } => {
                     let saved = catalog.update_guide_preferences(write).await.is_ok();
                     completed.send(saved).ok();
                 }
