@@ -137,7 +137,7 @@ impl Backdrop for El {
 pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     cx.press_cursor(rune::Cursor::Pointer);
     let l = s.layout;
-    let searching = s.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed;
+    let searching = s.search.flow.is_open();
     let calm = s.source.sheet.is_some()
         || searching
         || cx.is_reduced_motion()
@@ -268,6 +268,11 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     } else {
         root = root.child(content);
     }
+    if let Some(sheet) = &s.source.sheet {
+        root = root.child(sources::render(s, sheet, keyboard));
+    } else if searching {
+        root = root.child(search_panel::render(s, keyboard).key("search-layer"));
+    }
     if s.band.error.is_some() {
         root = root.child(
             l.rect(0., l.height - 88., l.width, 64.).center().child(
@@ -277,11 +282,5 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
             ),
         );
     }
-    if let Some(sheet) = &s.source.sheet {
-        root.child(sources::render(s, sheet, keyboard))
-    } else if searching {
-        root.child(search_panel::render(s).key("search-layer"))
-    } else {
-        root
-    }
+    root
 }

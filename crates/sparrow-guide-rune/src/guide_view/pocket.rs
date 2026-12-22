@@ -20,10 +20,6 @@ fn show_clock(width: f32) -> bool {
     width - 2. * POCKET_GUTTER - TRAILING >= 150.
 }
 
-pub(super) fn search_width(width: f32) -> f32 {
-    width - 2. * POCKET_GUTTER - TRAILING + if show_clock(width) { 0. } else { CLOCK + GAP }
-}
-
 pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
     static PALETTE: LazyLock<rune::Pixels> = LazyLock::new(|| icons::mask(APPEARANCE, 96));
     let focus = l.shown_focus(s.screen.focus());

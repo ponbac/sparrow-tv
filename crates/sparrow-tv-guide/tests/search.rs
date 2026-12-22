@@ -2,218 +2,203 @@ mod support;
 
 use std::{collections::HashSet, fmt::Write, sync::Arc};
 
-use chrono::{Offset, TimeZone, Utc};
-use sparrow_core::{CatalogAccess, ChannelQuality};
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use sparrow_core::{CatalogAccess, ChannelQuality, GuideSearchScope, GuideSearchSection};
 use sparrow_tv_guide::{
-    GuidePages, GuideWindow, PageUpdate, VariantPreferences,
-    search::{SearchSelection, SearchState, SearchStatus, SearchView},
+    PageUpdate, VariantPreferences,
+    search::{SearchLine, SearchRead, SearchState, SearchStatus},
 };
 
 const HIDDEN: &str = "Hidden";
 const VISIBLE: &str = "Visible";
-const EXACT_PROGRAMME_MATCH: &str = "Signal";
 
 #[tokio::test]
-async fn inline_search_filters_both_lanes_and_tunes_the_exact_programme_channel() {
+async fn a_search_lists_own_matches_first_and_plays_the_preferred_variant() {
     let mut m3u = String::from("#EXTM3U\n");
     let mut epg = String::from("<tv>");
-    add(&mut m3u, 1, HIDDEN, "Signal Hidden");
-    programme(&mut epg, 1, "Signal Hidden Report");
-    add(&mut m3u, 2, VISIBLE, "Signal One FHD");
-    programme(&mut epg, 2, EXACT_PROGRAMME_MATCH);
-    add(&mut m3u, 3, VISIBLE, "Signal One SD");
-    for id in 4..=15 {
-        add(&mut m3u, id, VISIBLE, &format!("Signal Channel {id}"));
-        programme(&mut epg, id, &format!("Signal Report {id}"));
+    for id in 1..=45 {
+        add(&mut m3u, id, HIDDEN, &format!("Signal Hidden {id}"));
     }
+    add(&mut m3u, 46, VISIBLE, "Signal One FHD");
+    add(&mut m3u, 47, VISIBLE, "Signal One SD");
+    programme(&mut epg, 46, "Evening Report");
+    add(&mut m3u, 48, VISIBLE, "Other");
+    programme(&mut epg, 48, "Signal");
     epg.push_str("</tv>");
     let fixture = support::open(m3u, Some(epg)).await;
     let core = fixture.core();
-    let generation = core.status().generation();
-    let mut state = SearchState::new(generation);
     let mut choices = VariantPreferences::default();
     choices.choose(VISIBLE, "  ＳＩＧＮＡＬ\u{a0}ＯＮＥ", ChannelQuality::Sd);
-    let choices = Arc::new(choices);
-    state.set_preferences(HashSet::from([HIDDEN.into()]), choices);
-    state.set_view(SearchView::Inline);
-    let ticket = state.set_term("  ＳＩＧＮＡＬ ").unwrap();
-    assert!(state.set_term("signal").is_none());
-    let request = state.finish_debounce(ticket).unwrap();
-    assert_eq!(state.complete(request.run(core)), PageUpdate::Applied);
-    assert_eq!(state.status(), SearchStatus::Ready);
-    assert_eq!(state.channels().len(), 8);
-    assert_eq!(state.programmes().len(), 8);
-    assert_eq!(state.hidden_count(), 2);
+    let mut state = open(core);
     assert!(
         state
-            .programmes()
-            .iter()
-            .all(|hit| hit.channel().group() == VISIBLE)
+            .set_preferences(&hidden(), Arc::new(choices))
+            .is_none()
     );
-    assert!(state.channels().iter().all(|row| !row.is_hidden()));
+    let ticket = state.set_term("  ＳＩＧＮＡＬ ").unwrap();
+    assert!(state.set_term("signal").is_none());
+    let read = state.finish_debounce(ticket).unwrap();
+    finish(&mut state, core, Some(read));
 
-    let family = &state.channels()[0];
-    assert_eq!(family.title(), "Signal One");
-    assert_eq!(family.channel().name(), "Signal One SD");
-    let fhd = family.variants()[1].id().clone();
-    let now = Utc.with_ymd_and_hms(2026, 9, 1, 20, 15, 0).unwrap();
-    let mut guide = GuidePages::new(
-        generation.unwrap(),
-        None,
-        GuideWindow::at(now, Utc.fix(), false),
-        HashSet::from([HIDDEN.into()]),
-    );
-    let page = guide.request_next().unwrap();
-    let result = core.guide_window(page.query().clone());
-    assert_eq!(guide.complete(page, result), PageUpdate::Applied);
+    assert_eq!(state.status(), SearchStatus::Ready);
+    assert_eq!((state.own_count(), state.hidden_count()), (2, 45));
+    let group = state.hidden_groups()[0].id;
     assert_eq!(
-        family
-            .programme_on_now(&guide.families()[0], now)
-            .unwrap()
-            .title(),
-        EXACT_PROGRAMME_MATCH
+        state.lines(),
+        [
+            SearchLine::Section(GuideSearchSection::Channels),
+            SearchLine::Row(0),
+            SearchLine::Section(GuideSearchSection::OnNow),
+            SearchLine::Row(1),
+            SearchLine::Fold,
+            SearchLine::Group(group),
+            SearchLine::Row(2),
+            SearchLine::Row(3),
+            SearchLine::Row(4),
+            SearchLine::Row(5),
+            SearchLine::GroupMore(group),
+        ]
     );
-    let result = state
-        .programmes()
-        .iter()
-        .position(|hit| hit.title() == EXACT_PROGRAMME_MATCH)
-        .expect("matching Programme is visible");
-    let key = state.programme_key(result).unwrap();
-    let tune = state.tune(SearchSelection::Programme(key)).unwrap();
-    assert_eq!(tune.channel, fhd);
-    assert_eq!(Some(tune.generation), generation);
-    assert_eq!(state.view(), SearchView::Closed);
+    let row = &state.rows()[0];
+    assert_eq!(row.channel_title(), "Signal One");
+    assert_eq!(row.channel().name(), "Signal One SD");
+    assert_eq!(
+        row.programme().unwrap().title(),
+        "Evening Report",
+        "a variant without guide data borrows it"
+    );
+    assert_eq!(state.tune(row.id()).unwrap().channel, *row.channel().id());
 
-    populate(&mut state, core, SearchView::Inline, "signal");
-    assert_eq!(state.channels()[0].channel().name(), "Signal One SD");
+    // Without a preference the best variant plays.
+    state.set_preferences(&hidden(), Arc::default());
+    assert_eq!(state.rows()[0].channel().name(), "Signal One FHD");
 }
 
 #[tokio::test]
-async fn filtered_programme_selection_cannot_tune_the_channel_that_inherits_its_rank() {
+async fn a_group_pages_to_its_end_and_a_failed_page_keeps_what_is_listed() {
     let mut m3u = String::from("#EXTM3U\n");
-    add(&mut m3u, 1, HIDDEN, "Hidden News");
-    add(&mut m3u, 2, VISIBLE, "Local News");
+    for id in 1..=150 {
+        add(&mut m3u, id, HIDDEN, &format!("Signal {id:03}"));
+    }
+    let fixture = support::open(m3u, None).await;
+    let core = fixture.core();
+    let mut state = open(core);
+    state.set_preferences(&hidden(), Arc::default());
+    populate(&mut state, core, "signal");
+    assert_eq!(state.lines()[0], SearchLine::NothingInOwnGroups);
+    assert!(!state.has_more(), "the overview previews the group in full");
+
+    let group = state.hidden_groups()[0].id;
+    let read = state.set_scope(GuideSearchScope::Group(group));
+    finish(&mut state, core, read);
+    assert!(state.has_more());
+    let listed = state.rows().len();
+    let read = state.request_more().unwrap();
+    assert!(state.request_more().is_none());
+    assert_eq!(state.complete(read.unavailable()).0, PageUpdate::Failed);
+    assert_eq!(state.status(), SearchStatus::Ready);
+    assert_eq!(state.rows().len(), listed);
+
+    while let Some(read) = state.request_more() {
+        finish(&mut state, core, Some(read));
+    }
+    assert_eq!(state.rows().len(), 150);
+    assert_eq!(state.rows()[149].channel().name(), "Signal 150");
+}
+
+#[tokio::test]
+async fn earlier_rows_stay_visible_but_cannot_play_until_their_replacement_arrives() {
+    let mut m3u = String::from("#EXTM3U\n");
+    add(&mut m3u, 1, VISIBLE, "Manchester One");
+    add(&mut m3u, 2, VISIBLE, "Manchester Two");
+    add(&mut m3u, 3, HIDDEN, "Manchester Three");
+    let fixture = support::open(m3u, None).await;
+    let core = fixture.core();
+    let mut state = open(core);
+    populate(&mut state, core, "man");
+    let one = state.rows()[0].id();
+    assert!(state.tune(one).is_some());
+
+    let ticket = state.set_term("manchester two").unwrap();
+    assert_eq!(state.status(), SearchStatus::Ready);
+    assert_eq!(state.rows().len(), 3);
+    assert!(state.tune(one).is_none());
+    let read = state.finish_debounce(ticket);
+    assert!(state.tune(one).is_none());
+    finish(&mut state, core, read);
+    assert_eq!(state.rows().len(), 1);
+    assert!(state.tune(state.rows()[0].id()).is_some());
+
+    // Hiding a group searches again, and its rows stop playing at once.
+    populate(&mut state, core, "man");
+    let read = state.set_preferences(&hidden(), Arc::default());
+    assert_eq!(state.rows().len(), 3);
+    assert!(state.tune(one).is_none());
+    finish(&mut state, core, read);
+    assert_eq!((state.own_count(), state.hidden_count()), (2, 1));
+
+    populate(&mut state, core, "manchester zzz");
+    assert_eq!(state.status(), SearchStatus::Empty);
+    populate(&mut state, core, "man");
+    assert!(state.set_term("").is_none());
+    assert_eq!(state.status(), SearchStatus::Idle);
+    assert!(state.rows().is_empty());
+}
+
+#[tokio::test]
+async fn an_open_search_follows_programmes_that_start_and_end() {
+    let mut m3u = String::from("#EXTM3U\n");
+    add(&mut m3u, 1, VISIBLE, "One");
     let mut epg = String::from("<tv>");
-    programme(&mut epg, 1, EXACT_PROGRAMME_MATCH);
-    programme(&mut epg, 2, "Local Signal");
+    programme(&mut epg, 1, "Signal Live");
     epg.push_str("</tv>");
     let fixture = support::open(m3u, Some(epg)).await;
     let core = fixture.core();
-    let mut state = SearchState::new(core.status().generation());
-    populate(&mut state, core, SearchView::Inline, "signal");
-    assert_eq!(state.programmes()[0].channel().group(), HIDDEN);
-    assert_eq!(state.programmes()[1].channel().group(), VISIBLE);
+    let mut state = open(core);
+    populate(&mut state, core, "signal");
+    assert_eq!(state.own_count(), 1);
+    assert!(state.set_clock(now() + TimeDelta::minutes(44)).is_none());
 
-    let removed = state.programme_key(0).unwrap();
-    let retained = state.programme_key(1).unwrap();
-    let retained_channel = state.programmes()[1].channel().id().clone();
-    state.set_preferences(HashSet::from([HIDDEN.into()]), Arc::default());
-    assert_eq!(state.programmes()[0].channel().group(), VISIBLE);
-    assert_eq!(state.programme_index(removed), None);
-    assert!(state.tune(SearchSelection::Programme(removed)).is_none());
-    assert_eq!(state.programme_index(retained), Some(0));
-    let tune = state.tune(SearchSelection::Programme(retained)).unwrap();
-    assert_eq!(tune.channel, retained_channel);
+    // The clock passes the end while a read is out, so another one follows it.
+    let ended = now() + TimeDelta::minutes(45);
+    let ticket = state.set_term("signal live").unwrap();
+    let read = state.finish_debounce(ticket).unwrap();
+    assert!(state.set_clock(ended).is_none());
+    let (update, next) = state.complete(read.run(core));
+    assert_eq!((update, state.own_count()), (PageUpdate::Applied, 1));
 
-    populate(&mut state, core, SearchView::Inline, "signal");
-    assert_eq!(state.programmes()[0].channel().id(), &retained_channel);
-    assert!(state.tune(SearchSelection::Programme(retained)).is_none());
+    // A refresh that fails waits for the clock instead of trying again at once.
+    let (update, retry) = state.complete(next.unwrap().unavailable());
+    assert_eq!((update, state.own_count()), (PageUpdate::Failed, 1));
+    assert!(retry.is_none());
+    let read = state.set_clock(ended + TimeDelta::minutes(1));
+    finish(&mut state, core, read);
+    assert_eq!(state.status(), SearchStatus::Empty);
 }
 
 #[tokio::test]
-async fn desk_advances_all_hidden_pages_and_preserves_a_family_across_continuations() {
+async fn a_hidden_group_whose_last_match_ended_gives_way_to_the_overview() {
     let mut m3u = String::from("#EXTM3U\n");
-    for id in 1..=41 {
-        add(&mut m3u, id, HIDDEN, &format!("Signal Channel {id:03}"));
-    }
-    for id in 42..=79 {
-        add(&mut m3u, id, VISIBLE, &format!("Signal Channel {id:03}"));
-    }
-    add(&mut m3u, 80, VISIBLE, "Signal Bridge SD");
-    add(&mut m3u, 81, VISIBLE, "Signal Bridge FHD");
-    let fixture = support::open(m3u, None).await;
+    add(&mut m3u, 1, VISIBLE, "Signal One");
+    add(&mut m3u, 2, HIDDEN, "Two");
+    let mut epg = String::from("<tv>");
+    programme(&mut epg, 2, "Signal Live");
+    epg.push_str("</tv>");
+    let fixture = support::open(m3u, Some(epg)).await;
     let core = fixture.core();
-    let mut state = SearchState::new(core.status().generation());
-    state.set_preferences(HashSet::from([HIDDEN.into()]), Arc::default());
-    populate(&mut state, core, SearchView::Inline, "signal");
-    assert_eq!(state.status(), SearchStatus::Hidden);
-    assert_eq!(state.hidden_count(), 40);
-    assert!(state.channels().is_empty());
+    let mut state = open(core);
+    state.set_preferences(&hidden(), Arc::default());
+    populate(&mut state, core, "signal");
+    let group = state.hidden_groups()[0].id;
+    let read = state.set_scope(GuideSearchScope::Group(group));
+    finish(&mut state, core, read);
+    assert!(state.rows()[0].is_hidden());
 
-    let timer = state.set_view(SearchView::Desk).unwrap();
-    let first_page = state.finish_debounce(timer).unwrap();
-    assert_eq!(state.complete(first_page.run(core)), PageUpdate::Applied);
-    assert_eq!(state.hidden_count(), 40);
-    assert_eq!(state.status(), SearchStatus::Loading);
-    assert!(state.should_advance_hidden());
-    state.set_include_hidden(true);
-    assert_eq!(state.status(), SearchStatus::Ready);
-    assert_eq!(state.channels().len(), 40);
-    assert!(state.channels().iter().all(|row| row.is_hidden()));
-    assert_eq!(state.hidden_count(), 0);
-    assert!(!state.should_advance_hidden());
-
-    let timer = state.set_view(SearchView::Inline).unwrap();
-    assert!(!state.include_hidden());
-    let inline = state.finish_debounce(timer).unwrap();
-    assert_eq!(state.complete(inline.run(core)), PageUpdate::Applied);
-    assert!(state.channels().is_empty());
-    let timer = state.set_view(SearchView::Desk).unwrap();
-    assert!(!state.include_hidden());
-    let reopened = state.finish_debounce(timer).unwrap();
-    assert_eq!(state.complete(reopened.run(core)), PageUpdate::Applied);
-    assert!(state.channels().is_empty());
-    assert!(state.should_advance_hidden());
-
-    let continuation = state.request_more().unwrap();
-    assert!(state.loading_more());
-    assert!(state.request_more().is_none());
-    assert_eq!(state.complete(continuation.run(core)), PageUpdate::Applied);
-    assert_eq!(state.hidden_count(), 41);
-    assert_eq!(state.channels().len(), 39);
-    assert!(!state.should_advance_hidden());
-    let bridge = &state.channels()[38];
-    assert_eq!(bridge.channel().name(), "Signal Bridge SD");
-    let number = bridge.channel().number();
-
-    let final_page = state.request_more().unwrap();
-    assert_eq!(state.complete(final_page.unavailable()), PageUpdate::Failed);
-    assert_eq!(state.status(), SearchStatus::Failed);
-    let retry = state.retry().unwrap();
-    assert_eq!(state.complete(retry.run(core)), PageUpdate::Applied);
-    assert_eq!(state.channels().len(), 39);
-    let bridge = &state.channels()[38];
-    assert_eq!(bridge.channel().number(), number);
-    assert_eq!(bridge.channel().name(), "Signal Bridge FHD");
-    assert!(!state.has_more());
-    let best = bridge.channel().id().clone();
-    assert_eq!(
-        state
-            .tune(SearchSelection::Channel(number))
-            .unwrap()
-            .channel,
-        best
-    );
-}
-
-#[tokio::test]
-async fn tuning_a_hidden_desk_channel_clears_include_hidden_for_the_next_open() {
-    let mut m3u = String::from("#EXTM3U\n");
-    add(&mut m3u, 1, HIDDEN, "Hidden News");
-    let fixture = support::open(m3u, None).await;
-    let core = fixture.core();
-    let mut state = SearchState::new(core.status().generation());
-    state.set_preferences(HashSet::from([HIDDEN.into()]), Arc::default());
-    populate(&mut state, core, SearchView::Desk, "news");
-    assert!(state.channels().is_empty());
-    state.set_include_hidden(true);
-    let selected = state.channels()[0].channel().number();
-    assert!(state.tune(SearchSelection::Channel(selected)).is_some());
-    assert_eq!(state.view(), SearchView::Closed);
-
-    populate(&mut state, core, SearchView::Desk, "news");
-    assert!(!state.include_hidden());
-    assert!(state.channels().is_empty());
+    let read = state.set_clock(now() + TimeDelta::minutes(45)).unwrap();
+    let (_, next) = state.complete(read.run(core));
+    assert_eq!(state.scope(), GuideSearchScope::Overview);
+    finish(&mut state, core, next);
+    assert_eq!(state.rows()[0].channel().name(), "Signal One");
 }
 
 #[tokio::test]
@@ -223,94 +208,60 @@ async fn superseded_debounce_and_reads_cannot_replace_the_active_generation() {
     let first = support::open(m3u.clone(), None).await;
     add(&mut m3u, 2, VISIBLE, "Local Weather");
     let second = support::open(m3u, None).await;
-    let generation = first.core().status().generation();
     let newer_generation = second.core().status().generation();
-    assert_ne!(generation, newer_generation);
+    assert_ne!(first.core().status().generation(), newer_generation);
 
-    let mut state = SearchState::new(generation);
-    state.set_view(SearchView::Inline);
+    let mut state = open(first.core());
     let superseded_timer = state.set_term("signal").unwrap();
     let timer = state.set_term("news").unwrap();
     assert!(state.finish_debounce(superseded_timer).is_none());
     let delayed = state.finish_debounce(timer).unwrap();
-    let completed = state
-        .set_view(SearchView::Desk)
-        .expect("the desk starts its own read");
+    let read = state.set_scope(GuideSearchScope::Hidden).unwrap();
     assert!(delayed.is_cancelled());
     assert_eq!(
-        state.complete(delayed.run(first.core())),
-        PageUpdate::Superseded,
+        state.complete(delayed.run(first.core())).0,
+        PageUpdate::Superseded
     );
 
-    let request = state.finish_debounce(completed).unwrap();
     assert_eq!(
-        state.complete(request.run(second.core())),
-        PageUpdate::ReconcileGeneration,
+        state.complete(read.run(second.core())).0,
+        PageUpdate::ReconcileGeneration
     );
-    assert!(state.channels().is_empty());
     assert_eq!(state.status(), SearchStatus::ReconcileGeneration);
     let restarted = state.set_generation(newer_generation).unwrap();
-    let request = state.finish_debounce(restarted).unwrap();
-    assert_eq!(
-        state.complete(request.run(second.core())),
-        PageUpdate::Applied,
-    );
-    assert_eq!(state.channels()[0].channel().name(), "Evening News");
+    let read = state.finish_debounce(restarted);
+    finish(&mut state, second.core(), read);
+    assert_eq!(state.scope(), GuideSearchScope::Overview);
+    assert_eq!(state.rows()[0].channel().name(), "Evening News");
 
     assert!(state.set_term(&"é".repeat(129)).is_none());
     assert_eq!(state.status(), SearchStatus::Invalid);
-    assert!(state.channels().is_empty());
+    assert!(state.rows().is_empty());
 }
 
-#[tokio::test]
-async fn refining_a_search_keeps_previous_results_visible_until_replacement_arrives() {
-    let mut m3u = String::from("#EXTM3U\n");
-    add(&mut m3u, 1, VISIBLE, "Manchester One");
-    add(&mut m3u, 2, VISIBLE, "Manchester Two");
-    add(&mut m3u, 3, VISIBLE, "Other News");
-    let fixture = support::open(m3u, None).await;
-    let core = fixture.core();
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 9, 1, 20, 15, 0).unwrap()
+}
+
+fn hidden() -> HashSet<String> {
+    HashSet::from([HIDDEN.into()])
+}
+
+fn open(core: &CatalogAccess) -> SearchState {
     let mut state = SearchState::new(core.status().generation());
-    populate(&mut state, core, SearchView::Inline, "man");
-    assert_eq!(state.status(), SearchStatus::Ready);
-    assert_eq!(state.channels().len(), 2);
-
-    // Typing another character keeps the existing rows visible during debounce and read.
-    let ticket = state.set_term("manchester two").unwrap();
-    assert_eq!(state.status(), SearchStatus::Ready);
-    assert_eq!(state.channels().len(), 2);
-    let request = state.finish_debounce(ticket).unwrap();
-    assert_eq!(state.status(), SearchStatus::Ready);
-    assert_eq!(state.channels().len(), 2);
-
-    // Completing replaces the previous hits cleanly without mixing old and new rows.
-    assert_eq!(state.complete(request.run(core)), PageUpdate::Applied);
-    assert_eq!(state.status(), SearchStatus::Ready);
-    assert_eq!(state.channels().len(), 1);
-    assert_eq!(state.channels()[0].channel().name(), "Manchester Two");
-
-    // Refining to a non-matching term keeps prior hits until the empty result arrives.
-    let ticket = state.set_term("manchester zzz").unwrap();
-    assert_eq!(state.status(), SearchStatus::Ready);
-    assert_eq!(state.channels().len(), 1);
-    let request = state.finish_debounce(ticket).unwrap();
-    assert_eq!(state.complete(request.run(core)), PageUpdate::Applied);
-    assert_eq!(state.status(), SearchStatus::Empty);
-    assert!(state.channels().is_empty());
-
-    // Clearing the term clears hits immediately.
-    populate(&mut state, core, SearchView::Inline, "man");
-    assert_eq!(state.channels().len(), 2);
-    assert!(state.set_term("").is_none());
-    assert_eq!(state.status(), SearchStatus::Idle);
-    assert!(state.channels().is_empty());
+    state.open(now());
+    state
 }
 
-fn populate(state: &mut SearchState, core: &CatalogAccess, view: SearchView, term: &str) {
-    state.set_view(view);
+fn populate(state: &mut SearchState, core: &CatalogAccess, term: &str) {
     let ticket = state.set_term(term).unwrap();
-    let request = state.finish_debounce(ticket).unwrap();
-    assert_eq!(state.complete(request.run(core)), PageUpdate::Applied);
+    let read = state.finish_debounce(ticket);
+    finish(state, core, read);
+}
+
+fn finish(state: &mut SearchState, core: &CatalogAccess, read: Option<SearchRead>) {
+    let read = read.expect("Search starts a read");
+    assert_eq!(state.complete(read.run(core)).0, PageUpdate::Applied);
 }
 
 fn add(m3u: &mut String, id: u32, group: &str, name: &str) {

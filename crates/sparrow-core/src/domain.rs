@@ -12,9 +12,14 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 use url::Url;
 
+mod guide_search;
 mod programmes;
 mod text;
 
+pub use guide_search::{
+    GuideSearchCopy, GuideSearchGroup, GuideSearchGroupId, GuideSearchRequest, GuideSearchResults,
+    GuideSearchRow, GuideSearchRowId, GuideSearchScope, GuideSearchSection,
+};
 use programmes::parse_instant;
 pub use programmes::{
     GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit, ProgrammeSummary,

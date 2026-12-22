@@ -19,11 +19,12 @@ use crate::{
     domain::{
         CatalogGeneration, CatalogStatus, ChannelDetails, ChannelDirection, ChannelFamily,
         ChannelGroupView, ChannelId, ChannelQuery, ChannelSummary, CoreError, CoreEvent,
-        GuideWindowChannel, GuideWindowQuery, LifecycleSignal, Page, PageRequest, ProgrammeSummary,
-        RefreshOutcome, RefreshReport, RefreshTrigger, ResolvedPlaybackSource, SafeFailure,
-        ScheduleQuery, SearchRequest, SearchResults, SearchTerm, SnapshotOperation,
-        SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError, SourceConfiguration,
-        SourceConfigurationInput, SourceKind, SourceState,
+        GuideSearchRequest, GuideSearchResults, GuideWindowChannel, GuideWindowQuery,
+        LifecycleSignal, Page, PageRequest, ProgrammeSummary, RefreshOutcome, RefreshReport,
+        RefreshTrigger, ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest,
+        SearchResults, SearchTerm, SnapshotOperation, SnapshotRecoveryDiagnostic,
+        SnapshotRecoveryReason, SourceAccessError, SourceConfiguration, SourceConfigurationInput,
+        SourceKind, SourceState,
     },
     m3u,
     ports::{
@@ -463,8 +464,10 @@ impl CatalogAccess {
     }
 
     /// Finds one adjacent visible family in whole-catalog order. The starting
-    /// family may itself be hidden. At either end there is no neighbor. A
-    /// different published generation yields [`CoreError::StaleCursor`].
+    /// family may itself be hidden, and then the order wraps so that a visible
+    /// family is always found. From a visible family there is no neighbor at
+    /// either end. A different published generation yields
+    /// [`CoreError::StaleCursor`].
     pub fn adjacent_channel_family(
         &self,
         expected: CatalogGeneration,
@@ -515,6 +518,19 @@ impl CatalogAccess {
         is_cancelled: impl Fn() -> bool,
     ) -> Result<SearchResults, CoreError> {
         self.query_catalog(|catalog| catalog.search_with_cancellation(&request, &is_cancelled))
+    }
+
+    /// Searches the native Guide: one list over Channels and Programmes, with
+    /// exact counts for the viewer's own groups and each hidden group. A
+    /// different published generation yields [`CoreError::StaleCursor`].
+    pub fn guide_search(
+        &self,
+        request: &GuideSearchRequest,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<GuideSearchResults, CoreError> {
+        self.query_generation(request.generation, |catalog| {
+            catalog.guide_search(request, &is_cancelled)
+        })?
     }
 
     /// Searches only Channels without ranking Programme documents.

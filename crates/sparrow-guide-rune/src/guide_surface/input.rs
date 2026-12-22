@@ -27,7 +27,7 @@ impl Guide {
             if self.search_key(event, tx) {
                 return true;
             }
-            if self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed {
+            if self.search.flow.is_open() {
                 return false;
             }
             if self.player_key(event, tx) {

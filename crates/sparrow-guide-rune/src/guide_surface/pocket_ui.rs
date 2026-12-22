@@ -115,7 +115,7 @@ impl Guide {
         self.setup.is_some()
             || self.source.sheet.is_some()
             || self.screen.group_chooser().is_some()
-            || self.search.flow.state().view() != sparrow_tv_guide::search::SearchView::Closed
+            || self.search.flow.is_open()
     }
 
     pub(crate) fn pocket_mode(&self, profile: Profile) -> PocketMode {

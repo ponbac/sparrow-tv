@@ -178,7 +178,7 @@ enum PreferenceWrite {
         enabled: bool,
         completed: oneshot::Sender<bool>,
     },
-    Groups {
+    Save {
         write: GuidePreferenceWrite,
         completed: oneshot::Sender<bool>,
     },
@@ -687,6 +687,36 @@ impl Catalog {
         Some(result)
     }
 
+    /// What the viewer searched for on this device, newest first.
+    pub fn recent_searches(&self) -> Arc<[String]> {
+        self.state
+            .catalog
+            .get()
+            .map(|catalog| Arc::clone(catalog.guide_preferences().recent_searches()))
+            .unwrap_or_default()
+    }
+
+    /// Read [`Self::recent_searches`] again once this completes, whether or not
+    /// it was saved.
+    pub fn remember_search(&self, search: String) -> Option<oneshot::Receiver<bool>> {
+        self.save_searches(GuidePreferenceWrite::RememberSearch(search))
+    }
+
+    /// Completes like [`Self::remember_search`].
+    pub fn clear_searches(&self) -> Option<oneshot::Receiver<bool>> {
+        self.save_searches(GuidePreferenceWrite::ClearSearches)
+    }
+
+    fn save_searches(&self, write: GuidePreferenceWrite) -> Option<oneshot::Receiver<bool>> {
+        let worker = self.worker.get()?.as_ref()?;
+        let (completed, result) = oneshot::channel();
+        worker
+            .preference_changes
+            .try_send(PreferenceWrite::Save { write, completed })
+            .ok()?;
+        Some(result)
+    }
+
     pub fn playback_query<T: Send + 'static>(
         &self,
         query: impl FnOnce(&CatalogAccess) -> T + Send + 'static,
@@ -751,7 +781,7 @@ impl Catalog {
         let (completed, result) = oneshot::channel();
         worker
             .preference_changes
-            .try_send(PreferenceWrite::Groups { write, completed })
+            .try_send(PreferenceWrite::Save { write, completed })
             .ok()?;
         Some((sequence, result))
     }
@@ -1118,7 +1148,7 @@ impl State {
                         .is_ok();
                     completed.send(saved).ok();
                 }
-                PreferenceWrite::Groups { write, completed } => {
+                PreferenceWrite::Save { write, completed } => {
                     let saved = catalog.update_guide_preferences(write).await.is_ok();
                     completed.send(saved).ok();
                 }

@@ -13,7 +13,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use sparrow_core::ChannelQuality;
+use sparrow_core::{ChannelQuality, SearchTerm};
 use tokio::sync::{Mutex, watch};
 
 use crate::config_store::{
@@ -25,6 +25,9 @@ const PREFERENCES_FILE: &str = "guide-preferences.json";
 const PENDING_FILE: &str = ".guide-preferences.pending";
 const APPEARANCE_FILE: &str = "appearance-v1.json";
 const GROUP_ORDER_FILE: &str = "group-order-v1.json";
+const SEARCHES_FILE: &str = "recent-searches-v1.json";
+const MAX_SEARCHES: usize = 8;
+const MAX_SEARCHES_BYTES: usize = 16 * 1024;
 const VERSION: u8 = 1;
 const MAX_GROUP_BYTES: usize = 1024;
 const MAX_FAMILY_UTF16: usize = 4096;
@@ -43,13 +46,15 @@ pub enum GuideBackdrop {
     NordicGradient,
 }
 
-/// A Guide preference snapshot. Names and family keys stay out of diagnostics.
+/// A Guide preference snapshot. Names, family keys and searches stay out of
+/// diagnostics.
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct GuidePreferences {
     appearance: AppearanceRecord,
     excluded_groups: HashSet<String>,
     group_order: Vec<String>,
     variant_preferences: HashMap<String, ChannelQuality>,
+    recent_searches: Arc<[String]>,
 }
 
 impl GuidePreferences {
@@ -84,6 +89,26 @@ impl GuidePreferences {
                 let canonical = serde_json::to_string(&[&group, &title]).ok()?;
                 (canonical == *family).then_some((group, title, *quality))
             })
+    }
+
+    /// What the viewer searched for on this device, newest first.
+    pub fn recent_searches(&self) -> &Arc<[String]> {
+        &self.recent_searches
+    }
+
+    fn remember_search(&mut self, search: &str) -> Result<(), GuidePreferenceError> {
+        let search = search.trim();
+        let term = SearchTerm::parse(search).map_err(|_| GuidePreferenceError::Invalid)?;
+        let earlier = self
+            .recent_searches
+            .iter()
+            .filter(|earlier| SearchTerm::parse(earlier.as_str()).ok().as_ref() != Some(&term));
+        self.recent_searches = std::iter::once(&search.to_owned())
+            .chain(earlier)
+            .take(MAX_SEARCHES)
+            .cloned()
+            .collect();
+        Ok(())
     }
 
     fn apply(&mut self, change: GuidePreferenceChange) -> Result<(), GuidePreferenceError> {
@@ -171,13 +196,18 @@ impl From<ConfigurationStoreError> for GuidePreferenceError {
 }
 
 /// Each operation replaces one private record atomically. Earlier Guide builds
-/// reject unknown fields in their record, so Appearance and the group order have
-/// their own files.
+/// reject unknown fields in their record, so Appearance, the group order and the
+/// recent searches have their own files.
 pub enum GuidePreferenceWrite {
     Guide(Vec<GuidePreferenceChange>),
     SetGroupOrder(Vec<String>),
+    /// Puts a search first among the recent ones.
+    RememberSearch(String),
+    ClearSearches,
     SetBackdrop(GuideBackdrop),
-    SetAmbientLight { enabled: bool },
+    SetAmbientLight {
+        enabled: bool,
+    },
 }
 
 impl From<Vec<GuidePreferenceChange>> for GuidePreferenceWrite {
@@ -249,6 +279,16 @@ impl GuidePreferenceStore {
                 .map(|record| record.groups.into_owned())
                 .filter(|order| valid_order(order))
                 .unwrap_or_default();
+        let searches: Vec<String> =
+            read_private_file(&root.join(SEARCHES_FILE), MAX_SEARCHES_BYTES as u64)
+                .ok()
+                .flatten()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+        for search in searches.iter().rev() {
+            // Skips a damaged entry and keeps the others.
+            recovered.remember_search(search).ok();
+        }
         if recovered != GuidePreferences::default() {
             self.active.send_replace(Arc::new(recovered));
         }
@@ -285,6 +325,14 @@ impl GuidePreferenceStore {
                 }
                 next.group_order = order;
                 Record::GroupOrder
+            }
+            GuidePreferenceWrite::RememberSearch(search) => {
+                next.remember_search(&search)?;
+                Record::Searches
+            }
+            GuidePreferenceWrite::ClearSearches => {
+                next.recent_searches = Arc::default();
+                Record::Searches
             }
             GuidePreferenceWrite::SetBackdrop(value) => {
                 next.appearance.backdrop = value;
@@ -323,6 +371,7 @@ enum Record {
     Guide,
     GroupOrder,
     Appearance,
+    Searches,
 }
 
 impl Record {
@@ -343,6 +392,10 @@ impl Record {
             Self::Appearance => (
                 APPEARANCE_FILE,
                 encode_record(&preferences.appearance, MAX_RECORD_BYTES)?,
+            ),
+            Self::Searches => (
+                SEARCHES_FILE,
+                encode_record(&preferences.recent_searches, MAX_SEARCHES_BYTES)?,
             ),
         })
     }
@@ -459,6 +512,7 @@ impl PreferenceRecord<'_> {
                 .into_iter()
                 .map(|entry| (entry.family.into_owned(), entry.quality))
                 .collect(),
+            recent_searches: Arc::default(),
         })
     }
 }
@@ -561,6 +615,53 @@ mod tests {
         assert_eq!(reopened.backdrop(), GuideBackdrop::Flat);
         assert!(!reopened.ambient_light());
         assert!(reopened.excluded_groups().contains("News"));
+    }
+
+    #[test]
+    fn recent_searches_are_bounded_and_leave_the_other_records_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GuidePreferenceStore::new();
+        let remember = |search: &str| {
+            store
+                .update(
+                    root.path(),
+                    GuidePreferenceWrite::RememberSearch(search.into()),
+                )
+                .map(|preferences| preferences.recent_searches().to_vec())
+        };
+        assert_eq!(remember("harbor kings").unwrap(), ["harbor kings"]);
+        remember("snooker").unwrap();
+        assert_eq!(
+            remember("  Harbor  Kings ").unwrap(),
+            ["Harbor  Kings", "snooker"],
+            "the same search moves to the top"
+        );
+        assert_eq!(
+            remember(&"x".repeat(257)),
+            Err(GuidePreferenceError::Invalid)
+        );
+        for n in 0..MAX_SEARCHES {
+            remember(&format!("search {n}")).unwrap();
+        }
+        let kept = GuidePreferenceStore::new().load(root.path()).unwrap();
+        assert_eq!(kept.recent_searches().len(), MAX_SEARCHES);
+        assert_eq!(kept.recent_searches()[0], "search 7");
+        assert!(!root.path().join(PREFERENCES_FILE).exists());
+        assert!(!root.path().join(APPEARANCE_FILE).exists());
+
+        store
+            .update(root.path(), GuidePreferenceWrite::ClearSearches)
+            .unwrap();
+        let cleared = GuidePreferenceStore::new().load(root.path()).unwrap();
+        assert!(cleared.recent_searches().is_empty());
+        for (damaged, kept) in [
+            ("not a list", vec![]),
+            (r#"["", " ", "Gym", "gym", "court"]"#, vec!["Gym", "court"]),
+        ] {
+            std::fs::write(root.path().join(SEARCHES_FILE), damaged).unwrap();
+            let recovered = GuidePreferenceStore::new().load(root.path()).unwrap();
+            assert_eq!(recovered.recent_searches()[..], kept);
+        }
     }
 
     #[test]

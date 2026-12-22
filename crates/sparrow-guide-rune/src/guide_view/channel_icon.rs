@@ -12,8 +12,7 @@ pub enum Plate {
     Timeline,
     Poster,
     Preview,
-    InlineSearch,
-    SearchDesk,
+    Search,
 }
 
 impl Plate {
@@ -23,8 +22,7 @@ impl Plate {
             Self::Timeline => (76., 57., 8., 24., 2.),
             Self::Poster => (276., 207., 10., 132., 0.),
             Self::Preview => (120., 90., 10., 42., 0.),
-            Self::InlineSearch => (56., 42., 6., 21., 0.),
-            Self::SearchDesk => (72., 54., 8., 30., 0.),
+            Self::Search => (72., 54., 8., 30., 0.),
         }
     }
 }
@@ -259,8 +257,7 @@ mod tests {
             Plate::Timeline,
             Plate::Poster,
             Plate::Preview,
-            Plate::InlineSearch,
-            Plate::SearchDesk,
+            Plate::Search,
         ] {
             let (plate, image) = drawn_image(kind, 0., 1.);
             for axis in [0, 1] {
