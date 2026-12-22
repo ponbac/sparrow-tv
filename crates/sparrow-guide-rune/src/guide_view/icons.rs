@@ -15,6 +15,7 @@ macro_rules! icon {
 }
 icon!(CHEVRON_DOWN);
 icon!(CHEVRON_LEFT);
+icon!(CHEVRON_UP);
 icon!(CHOOSE_GROUPS);
 icon!(CLOSE);
 icon!(NOW);

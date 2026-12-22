@@ -19,7 +19,8 @@ use sparrow_core::{
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState,
 };
 use sparrow_installed_catalog::{
-    GuidePreferenceChange, InstalledCatalog, SavedSourceLocations, SourceConfigurationUpdate,
+    GuidePreferenceChange, GuidePreferenceWrite, InstalledCatalog, SavedSourceLocations,
+    SourceConfigurationUpdate,
 };
 use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
 
@@ -165,6 +166,9 @@ struct State {
     headless_open_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
+/// A queued Channel Group write: its revision, and whether it was saved.
+pub type GroupSave = (u64, oneshot::Receiver<bool>);
+
 enum PreferenceWrite {
     Backdrop {
         choice: sparrow_installed_catalog::GuideBackdrop,
@@ -174,8 +178,8 @@ enum PreferenceWrite {
         enabled: bool,
         completed: oneshot::Sender<bool>,
     },
-    Group {
-        change: GuidePreferenceChange,
+    Groups {
+        write: GuidePreferenceWrite,
         completed: oneshot::Sender<bool>,
     },
     Variant {
@@ -636,6 +640,11 @@ impl Catalog {
         Some(preferences.excluded_groups().clone())
     }
 
+    pub fn group_order(&self) -> Option<Vec<String>> {
+        let preferences = self.state.catalog.get()?.guide_preferences();
+        Some(preferences.group_order().to_vec())
+    }
+
     pub fn variant_preferences(&self) -> watch::Receiver<Arc<VariantPreferences>> {
         self.state.variant_preferences.subscribe()
     }
@@ -728,16 +737,21 @@ impl Catalog {
         Some(result)
     }
 
-    pub fn save_group_visibility(
-        &self,
-        change: GuidePreferenceChange,
-    ) -> Option<(u64, oneshot::Receiver<bool>)> {
+    pub fn save_group_visibility(&self, change: GuidePreferenceChange) -> Option<GroupSave> {
+        self.save_groups(vec![change].into())
+    }
+
+    pub fn save_group_order(&self, order: Vec<String>) -> Option<GroupSave> {
+        self.save_groups(GuidePreferenceWrite::SetGroupOrder(order))
+    }
+
+    fn save_groups(&self, write: GuidePreferenceWrite) -> Option<GroupSave> {
         let worker = self.worker.get()?.as_ref()?;
         let sequence = self.state.next_group_write.fetch_add(1, Ordering::Relaxed) + 1;
         let (completed, result) = oneshot::channel();
         worker
             .preference_changes
-            .try_send(PreferenceWrite::Group { change, completed })
+            .try_send(PreferenceWrite::Groups { write, completed })
             .ok()?;
         Some((sequence, result))
     }
@@ -1104,8 +1118,8 @@ impl State {
                         .is_ok();
                     completed.send(saved).ok();
                 }
-                PreferenceWrite::Group { change, completed } => {
-                    let saved = catalog.update_guide_preferences(vec![change]).await.is_ok();
+                PreferenceWrite::Groups { write, completed } => {
+                    let saved = catalog.update_guide_preferences(write).await.is_ok();
                     completed.send(saved).ok();
                 }
                 PreferenceWrite::Variant { change, completed } => {

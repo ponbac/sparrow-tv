@@ -16,7 +16,10 @@ use sparrow_core::{
 use crate::{
     BoardView, ChannelGroupPages, GroupPageRequest, GuideFamily, GuidePageRequest, GuidePages,
     GuideWindow, PageStatus, PageUpdate, VariantPreferences,
-    group_chooser::{GroupChooser, GroupChooserFocus, GroupChooserIntent, GroupRosterCounts},
+    group_chooser::{
+        GroupChooser, GroupChooserFocus, GroupChooserIntent, GroupRosterCounts, Restores,
+    },
+    group_order,
     now_focus::{Direction, NowFocus, NowMove, NowNavigation},
     time::{ProgrammeFocus, ProgrammeStep, Timeline},
     timeline_focus::{TimelineFocus, TimelineMove, TimelineNavigation},
@@ -74,6 +77,8 @@ pub enum ScreenAction {
     Unavailable,
     EditGroupFilter,
     GroupVisibilityChanged(GroupVisibilityChange),
+    /// The complete Channel Group order to store. Empty follows the catalog.
+    GroupOrderChanged(Vec<String>),
 }
 
 /// A Channel Group visibility edit already applied optimistically to the Guide.
@@ -251,11 +256,14 @@ impl BoardGeometry {
 pub struct GuideScreen {
     window: GuideWindow,
     exclusions: HashSet<String>,
+    group_order: Vec<String>,
     preferences: Arc<VariantPreferences>,
     configured: Option<bool>,
     open_failed: bool,
     generation: Option<CatalogGeneration>,
     group_pages: Option<ChannelGroupPages>,
+    /// The loaded groups in the viewer's order, hidden ones included.
+    roster: Vec<ChannelGroupView>,
     visible_groups: Vec<ChannelGroupView>,
     group_chooser: Option<GroupChooser>,
     selected: Option<ChannelGroupFilter>,
@@ -282,11 +290,13 @@ impl GuideScreen {
         Self {
             window: GuideWindow::at(now, offset, false),
             exclusions,
+            group_order: Vec::new(),
             preferences: Arc::default(),
             configured: None,
             open_failed: false,
             generation: None,
             group_pages: None,
+            roster: Vec::new(),
             visible_groups: Vec::new(),
             group_chooser: None,
             selected: None,
@@ -414,11 +424,9 @@ impl GuideScreen {
         self.group_chooser.as_ref()
     }
 
-    /// The unfiltered catalog roster, including hidden groups.
+    /// The unfiltered catalog roster in the viewer's order, including hidden groups.
     pub fn group_roster(&self) -> &[ChannelGroupView] {
-        self.group_pages
-            .as_ref()
-            .map_or(&[], ChannelGroupPages::groups)
+        &self.roster
     }
 
     pub fn group_roster_counts(&self) -> GroupRosterCounts {
@@ -437,9 +445,30 @@ impl GuideScreen {
         !self.exclusions.is_empty()
     }
 
+    pub fn group_chooser_can_reset_order(&self) -> bool {
+        !self.group_order.is_empty()
+    }
+
+    fn chooser_restores(&self) -> Restores {
+        Restores {
+            show_all: self.group_chooser_can_show_all(),
+            order: self.group_chooser_can_reset_order(),
+        }
+    }
+
     /// Applies a complete preference snapshot without changing the active Guide mode.
     pub fn set_group_exclusions(&mut self, exclusions: HashSet<String>) -> bool {
         self.apply_group_exclusions(exclusions, self.selected.clone())
+    }
+
+    /// Orders the group lane and the chooser. The board keeps Channel Number order.
+    pub fn set_group_order(&mut self, order: Vec<String>) -> bool {
+        if order == self.group_order {
+            return false;
+        }
+        self.group_order = order;
+        self.rebuild_groups();
+        true
     }
 
     pub fn group_chooser_intent(&mut self, intent: GroupChooserIntent) -> ScreenAction {
@@ -452,12 +481,8 @@ impl GuideScreen {
                 ScreenAction::None
             }
             GroupChooserIntent::Filter(filter) => {
-                let groups = self
-                    .group_pages
-                    .as_ref()
-                    .map_or(&[][..], ChannelGroupPages::groups);
                 if let Some(chooser) = &mut self.group_chooser {
-                    chooser.change_filter(filter, groups);
+                    chooser.change_filter(filter, &self.roster, &self.exclusions);
                 }
                 self.focus_epoch = self.focus_epoch.wrapping_add(1);
                 ScreenAction::None
@@ -625,23 +650,18 @@ impl GuideScreen {
             self.preview = None;
             self.clear_timeline_return();
             self.group_pages = generation.map(ChannelGroupPages::new);
-            self.refresh_chooser_matches();
-            self.visible_groups.clear();
-            self.selected_lane = LaneFocus::All;
+            self.rebuild_groups();
             self.cached.clear();
             self.viewport.offset = 0.;
             self.follow_focus = true;
             self.focus_epoch = self.focus_epoch.wrapping_add(1);
             self.cancel_pending_navigation();
             self.reads.clear();
-            match self.focus() {
-                ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => {
-                    self.move_focus(ScreenFocus::None)
-                }
-                ScreenFocus::GroupLane(LaneFocus::Group(_)) => {
-                    self.move_focus(ScreenFocus::GroupLane(LaneFocus::All));
-                }
-                _ => {}
+            if matches!(
+                self.focus(),
+                ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_)
+            ) {
+                self.move_focus(ScreenFocus::None);
             }
             self.pages = generation.map(|generation| {
                 GuidePages::new(
@@ -656,12 +676,7 @@ impl GuideScreen {
                 && groups.status() == PageStatus::ReconcileGeneration
             {
                 groups.select(generation);
-                self.refresh_chooser_matches();
-                self.visible_groups.clear();
-                self.selected_lane = LaneFocus::All;
-                if matches!(self.focus(), ScreenFocus::GroupLane(LaneFocus::Group(_))) {
-                    self.move_focus(ScreenFocus::GroupLane(LaneFocus::All));
-                }
+                self.rebuild_groups();
             }
             if let Some(pages) = &mut self.pages
                 && pages.status() == PageStatus::ReconcileGeneration
@@ -721,20 +736,10 @@ impl GuideScreen {
         let Some(pages) = &mut self.group_pages else {
             return PageUpdate::Superseded;
         };
-        let prior_len = pages.groups().len();
         let update = pages.complete(request, result);
         if update == PageUpdate::Applied {
-            self.visible_groups.extend(
-                pages.groups()[prior_len..]
-                    .iter()
-                    .filter(|group| !self.exclusions.contains(group.name()))
-                    .cloned(),
-            );
             let groups_complete = pages.status() == PageStatus::Complete;
-            self.refresh_chooser_matches();
-            if self.selected_lane == LaneFocus::All {
-                self.update_selected_lane();
-            }
+            self.rebuild_groups();
             if groups_complete && self.selected.is_some() && self.selected_lane == LaneFocus::All {
                 self.select_group(None);
             }
@@ -828,9 +833,9 @@ impl GuideScreen {
             return match key {
                 ScreenKey::Activate => self.activate_group_chooser(focus),
                 ScreenKey::Arrow(direction) => {
-                    let can_show_all = self.group_chooser_can_show_all();
+                    let restores = self.chooser_restores();
                     if let Some(chooser) = &mut self.group_chooser {
-                        chooser.arrow(direction, can_show_all);
+                        chooser.arrow(direction, restores);
                         if chooser.focus() != focus {
                             self.focus_epoch = self.focus_epoch.wrapping_add(1);
                         }
@@ -896,7 +901,8 @@ impl GuideScreen {
             }
             ScreenFocus::GroupLane(LaneFocus::ChooseGroups) => {
                 self.group_chooser = Some(GroupChooser::new(
-                    self.group_roster(),
+                    &self.roster,
+                    &self.exclusions,
                     self.selected_group(),
                 ));
                 self.focus_epoch = self.focus_epoch.wrapping_add(1);
@@ -1262,17 +1268,47 @@ impl GuideScreen {
         }
     }
 
-    fn refresh_chooser_matches(&mut self) {
+    /// Applies the viewer's order and exclusions to the loaded groups. Focus stays on the
+    /// same group, which can move when a page arrives or either preference changes.
+    fn rebuild_groups(&mut self) {
+        let lane_group = match self.focus() {
+            ScreenFocus::GroupLane(LaneFocus::Group(index)) => {
+                self.visible_groups.get(index).cloned()
+            }
+            _ => None,
+        };
+        let chosen = self
+            .group_chooser()
+            .and_then(|chooser| chooser.group_index(chooser.focus().row()?))
+            .map(|index| self.roster[index].clone());
+        let catalog = self
+            .group_pages
+            .as_ref()
+            .map_or(&[][..], ChannelGroupPages::groups);
+        self.roster = group_order::sorted(catalog, &self.group_order);
+        self.visible_groups = self
+            .roster
+            .iter()
+            .filter(|group| !self.exclusions.contains(group.name()))
+            .cloned()
+            .collect();
+        self.update_selected_lane();
+        let restores = self.chooser_restores();
         if let Some(chooser) = &mut self.group_chooser {
-            let groups = self
-                .group_pages
-                .as_ref()
-                .map_or(&[][..], ChannelGroupPages::groups);
             let focus = chooser.focus();
-            chooser.rebuild_matches(groups);
+            let chosen = chosen.as_ref().map(ChannelGroupView::name);
+            chooser.update(&self.roster, &self.exclusions, chosen, restores);
             if chooser.focus() != focus {
                 self.focus_epoch = self.focus_epoch.wrapping_add(1);
             }
+        }
+        if let Some(group) = lane_group {
+            let lane = self
+                .visible_groups
+                .iter()
+                .position(|visible| visible.name() == group.name())
+                .map_or(self.selected_lane, LaneFocus::Group);
+            self.move_focus(ScreenFocus::GroupLane(lane));
         }
     }
 
@@ -1289,11 +1325,11 @@ impl GuideScreen {
     }
 
     fn activate_group_chooser(&mut self, target: GroupChooserFocus) -> ScreenAction {
-        let can_show_all = self.group_chooser_can_show_all();
+        let restores = self.chooser_restores();
         if !self
             .group_chooser
             .as_mut()
-            .is_some_and(|chooser| chooser.focus_control(target, can_show_all))
+            .is_some_and(|chooser| chooser.focus_control(target, restores))
         {
             return ScreenAction::None;
         }
@@ -1329,6 +1365,22 @@ impl GuideScreen {
                 self.close_group_chooser(self.selected_lane);
                 change
             }
+            GroupChooserFocus::Move(step, row) => {
+                let name = |row| Some(self.roster[self.group_chooser()?.group_index(row)?].name());
+                let order = self
+                    .group_chooser()
+                    .and_then(|chooser| chooser.neighbour(step, row))
+                    .and_then(|other| {
+                        let catalog = self.group_pages.as_ref()?.groups();
+                        group_order::swapped(catalog, &self.group_order, name(row)?, name(other)?)
+                    });
+                return self.change_group_order(order);
+            }
+            GroupChooserFocus::ResetOrder => {
+                let action = self.change_group_order(Some(Vec::new()));
+                self.focus_selected_in_chooser();
+                return action;
+            }
             GroupChooserFocus::Toggle(row) => {
                 let Some(group) = self.chooser_group(row) else {
                     return ScreenAction::None;
@@ -1340,21 +1392,33 @@ impl GuideScreen {
                     exclusions.insert(name.clone());
                 }
                 self.set_group_exclusions(exclusions);
+                if let Some(chooser) = &mut self.group_chooser {
+                    chooser.focus_after_toggle(row, hidden);
+                }
                 Some(GroupVisibilityChange::Set { name, hidden })
             }
             GroupChooserFocus::ShowAll => {
                 self.set_group_exclusions(HashSet::new());
-                if let Some(chooser) = &mut self.group_chooser {
-                    let groups = self
-                        .group_pages
-                        .as_ref()
-                        .map_or(&[][..], ChannelGroupPages::groups);
-                    chooser.focus_selected(groups, self.selected.as_ref());
-                }
+                self.focus_selected_in_chooser();
                 Some(GroupVisibilityChange::ShowAll)
             }
         };
         change.map_or(ScreenAction::None, ScreenAction::GroupVisibilityChanged)
+    }
+
+    fn change_group_order(&mut self, order: Option<Vec<String>>) -> ScreenAction {
+        match order {
+            Some(order) if self.set_group_order(order.clone()) => {
+                ScreenAction::GroupOrderChanged(order)
+            }
+            _ => ScreenAction::None,
+        }
+    }
+
+    fn focus_selected_in_chooser(&mut self) {
+        if let Some(chooser) = &mut self.group_chooser {
+            chooser.focus_selected(&self.roster, self.selected.as_ref());
+        }
     }
 
     fn apply_group_exclusions(
@@ -1365,30 +1429,14 @@ impl GuideScreen {
         if exclusions == self.exclusions {
             return false;
         }
-        let lane_group = match self.focus() {
-            ScreenFocus::GroupLane(LaneFocus::Group(index)) => {
-                self.visible_groups.get(index).cloned()
-            }
-            _ => None,
-        };
         let focused = self.board_target();
         let displayed = self.displayed_window();
         self.exclusions = exclusions;
-        if let Some(chooser) = &mut self.group_chooser {
-            chooser.reconcile_show_all(!self.exclusions.is_empty());
-        }
         let selected = group.filter(|group| !self.exclusions.contains(group.as_str()));
         if selected != self.selected {
             self.clear_timeline_return();
         }
         self.selected = selected;
-        self.visible_groups = self
-            .group_roster()
-            .iter()
-            .filter(|group| !self.exclusions.contains(group.name()))
-            .cloned()
-            .collect();
-        self.update_selected_lane();
         self.cached.clear();
         self.reads
             .retain(|read| !matches!(read, GuideRead::Guide(_)));
@@ -1406,14 +1454,7 @@ impl GuideScreen {
             }
             self.pages = Some(pages);
         }
-        if let Some(group) = lane_group {
-            let focus = self
-                .visible_groups
-                .iter()
-                .position(|visible| visible.name() == group.name())
-                .map_or(self.selected_lane(), LaneFocus::Group);
-            self.move_focus(ScreenFocus::GroupLane(focus));
-        }
+        self.rebuild_groups();
         self.reanchor_timeline(displayed);
         self.restore_board_target(focused);
         self.reconcile_timeline_return();

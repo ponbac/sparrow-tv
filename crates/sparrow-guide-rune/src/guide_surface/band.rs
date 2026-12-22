@@ -1,6 +1,7 @@
 use super::*;
 use rune::TextEdit;
 use sparrow_core::GuideProgramme;
+use sparrow_guide_session::catalog::GroupSave;
 use sparrow_installed_catalog::{GuideBackdrop, GuidePreferenceChange};
 use sparrow_tv_guide::{
     group_chooser::{GroupChooserFocus, GroupChooserIntent},
@@ -243,9 +244,9 @@ impl Guide {
     }
 
     pub(crate) fn choose(&mut self, intent: GroupChooserIntent, tx: &mut Tx) {
-        let previous = (self.screen.mode(), self.screen.selected_lane());
+        let previous = guide_view::group_slide::Shown::on(&self.screen);
         let action = self.screen.group_chooser_intent(intent);
-        self.band.slide.change(previous, &self.screen, tx);
+        self.band.slide.change(&previous, &self.screen, tx);
         self.group_action(action, tx);
         self.sync(tx.clock());
         self.sync_board_scroll(tx);
@@ -263,39 +264,59 @@ impl Guide {
                     }
                     GroupVisibilityChange::ShowAll => GuidePreferenceChange::ShowAllGroups,
                 };
-                if let Some((revision, saved)) = self.catalog.save_group_visibility(update) {
-                    self.band.pending_write = Some(revision);
-                    self.deliver(async move {
-                        Some(Message::GroupSaved(revision, saved.await.unwrap_or(false)))
-                    });
-                } else {
-                    self.restore_groups(false, tx.clock());
-                }
+                self.await_group_save(self.catalog.save_group_visibility(update), tx.clock());
+            }
+            ScreenAction::GroupOrderChanged(order) => {
+                // Names of other lengths can move the selected group without changing its index.
+                guide_view::lane::reveal(&self.screen, self.screen.selected_lane(), tx);
+                self.await_group_save(self.catalog.save_group_order(order), tx.clock());
             }
             _ => {}
         }
+        self.reveal_chooser_focus(tx);
+    }
+
+    pub(super) fn reveal_chooser_focus(&self, tx: &mut Tx) {
         if let Some(chooser) = self.screen.group_chooser() {
             if let Some(row) = chooser.focus().row() {
-                tx.scroll_into_view(format!("group-row-{row}"));
+                tx.scroll_into_view(guide_view::groups::row_key(&self.screen, row));
             } else if chooser.focus() == GroupChooserFocus::Filter {
                 tx.scroll_to_y("group-list", 0.);
             }
         }
     }
 
+    fn await_group_save(&mut self, save: Option<GroupSave>, clock: f64) {
+        if let Some((revision, saved)) = save {
+            self.band.pending_write = Some(revision);
+            self.deliver(async move {
+                Some(Message::GroupSaved(revision, saved.await.unwrap_or(false)))
+            });
+        } else if self.band.pending_write.is_none() {
+            self.restore_groups(false, clock);
+        }
+    }
+
+    /// The Guide shows edits before they are saved. Once no write is pending it returns to
+    /// the saved groups, and any difference is an edit that an earlier write lost.
     fn restore_groups(&mut self, saved: bool, clock: f64) -> bool {
         let cleared = self.band.error.is_some();
-        self.band.error = (!saved).then_some(((), clock + 3.));
-        let changed = self
+        let hidden_changed = self
             .catalog
             .group_exclusions()
             .is_some_and(|groups| self.screen.set_group_exclusions(groups));
-        if changed {
+        let order_changed = self
+            .catalog
+            .group_order()
+            .is_some_and(|order| self.screen.set_group_order(order));
+        let failed = !saved || hidden_changed || order_changed;
+        self.band.error = failed.then_some(((), clock + 3.));
+        if hidden_changed {
             self.sync_search(clock);
             self.refresh_playback_subject();
             self.sync(clock);
         }
-        changed || !saved || cleared
+        failed || cleared
     }
 
     pub(super) fn group_saved(&mut self, revision: u64, saved: bool, clock: f64) -> bool {
@@ -307,6 +328,10 @@ impl Guide {
     }
 }
 impl Band {
+    #[cfg(test)]
+    pub(super) fn writes_groups(&self) -> bool {
+        self.pending_write.is_some()
+    }
     pub(super) fn cancel_preview(&mut self) {
         self.read = None;
         self.dwell = None;

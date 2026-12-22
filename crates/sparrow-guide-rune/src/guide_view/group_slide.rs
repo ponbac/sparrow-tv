@@ -1,6 +1,25 @@
 use super::lane;
 use rune::{Beat, Easing, El, Sequence, Tx};
+use sparrow_core::ChannelGroupFilter;
 use sparrow_tv_guide::guide_screen::{GuideMode, GuideScreen, LaneFocus};
+
+/// What the board shows, and where its group sits in the lane.
+#[derive(PartialEq)]
+pub(crate) struct Shown {
+    mode: GuideMode,
+    group: Option<ChannelGroupFilter>,
+    lane: LaneFocus,
+}
+
+impl Shown {
+    pub(crate) fn on(screen: &GuideScreen) -> Self {
+        Self {
+            mode: screen.mode(),
+            group: screen.selected_group().cloned(),
+            lane: screen.selected_lane(),
+        }
+    }
+}
 
 /// Cards and rows arrive from the side the viewer moved towards, top row first.
 #[derive(Default)]
@@ -24,14 +43,13 @@ const LAST_ROW: usize = 5;
 const TRAVEL: f64 = 0.36;
 
 impl Slide {
-    pub(crate) fn change(
-        &mut self,
-        previous: (GuideMode, LaneFocus),
-        screen: &GuideScreen,
-        tx: &mut Tx,
-    ) {
-        let current = (screen.mode(), screen.selected_lane());
-        if previous == current {
+    pub(crate) fn change(&mut self, previous: &Shown, screen: &GuideScreen, tx: &mut Tx) {
+        let current = Shown::on(screen);
+        if (previous.mode, previous.lane) != (current.mode, current.lane) {
+            lane::reveal(screen, current.lane, tx);
+        }
+        // Reordering or hiding groups can shift the lane under an unchanged board.
+        if (previous.mode, &previous.group) == (current.mode, &current.group) {
             // Lists jump to the focus. Only a group change scrolls with its ink.
             tx.instant();
             return;
@@ -40,10 +58,10 @@ impl Slide {
             .last
             .replace(tx.clock())
             .is_some_and(|last| tx.clock() - last < 0.24);
-        let forward = if previous.0 == current.0 {
-            lane::index(current.1) >= lane::index(previous.1)
+        let forward = if previous.mode == current.mode {
+            lane::index(current.lane) >= lane::index(previous.lane)
         } else {
-            current.0 == GuideMode::Timeline
+            current.mode == GuideMode::Timeline
         };
         self.direction = if rapid || tx.key_repeat() {
             0
@@ -57,9 +75,6 @@ impl Slide {
         } else {
             State::Waiting
         };
-        if let Some(i) = lane::index(current.1) {
-            tx.scroll_into_view(format!("lane-{i}"));
-        }
     }
 
     /// Whether the last group change was one unhurried step.
@@ -67,7 +82,7 @@ impl Slide {
         self.direction != 0
     }
 
-    pub(super) fn is_settled(&self) -> bool {
+    pub(crate) fn is_settled(&self) -> bool {
         self.state == State::Settled
     }
 

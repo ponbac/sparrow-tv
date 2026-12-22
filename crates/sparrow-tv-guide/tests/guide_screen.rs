@@ -6,7 +6,7 @@ use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
 use sparrow_core::{CatalogAccess, ChannelQuality, CoreError};
 use sparrow_tv_guide::{
     GuidePageRequest, GuideWindow, PageStatus, PageUpdate, VariantPreferences,
-    group_chooser::{GroupChooserFocus, GroupChooserIntent, GroupRosterCounts},
+    group_chooser::{GroupChooserFocus, GroupChooserIntent, GroupRosterCounts, Step},
     guide_screen::{
         BoardMetrics, GroupVisibilityChange, GuideMode, GuideRead, GuideScreen, LaneFocus,
         ScreenAction, ScreenFocus, ScreenKey, ScreenNotice, ToolbarFocus,
@@ -1295,7 +1295,9 @@ async fn chooser_hiding_a_selected_group_rejects_its_pending_read_and_show_all_r
         screen.group_chooser().unwrap().focus(),
         GroupChooserFocus::Pick(1)
     );
-    arrow(&mut screen, Direction::Right);
+    for _ in 0..3 {
+        arrow(&mut screen, Direction::Right);
+    }
     assert_eq!(
         screen.group_chooser().unwrap().focus(),
         GroupChooserFocus::Toggle(1)
@@ -1329,12 +1331,11 @@ async fn chooser_hiding_a_selected_group_rejects_its_pending_read_and_show_all_r
     let stale_all = guide_request(&mut screen);
     assert!(stale_all.query().channels().group().is_none());
 
-    let roster_len = screen.group_roster().len();
-    for row in 2..=roster_len {
-        let name = screen.group_roster()[row - 1].name().to_owned();
+    // Focus stays on Hide as each group leaves for the hidden section.
+    while let Some(group) = screen.groups().first() {
+        let name = group.name().to_owned();
         assert_eq!(
-            screen
-                .group_chooser_intent(GroupChooserIntent::Activate(GroupChooserFocus::Toggle(row))),
+            activate(&mut screen),
             ScreenAction::GroupVisibilityChanged(GroupVisibilityChange::Set { name, hidden: true })
         );
     }
@@ -1355,9 +1356,7 @@ async fn chooser_hiding_a_selected_group_rejects_its_pending_read_and_show_all_r
         PageUpdate::Superseded
     );
 
-    for _ in 0..roster_len {
-        arrow(&mut screen, Direction::Up);
-    }
+    arrow(&mut screen, Direction::Up);
     assert_eq!(
         screen.group_chooser().unwrap().focus(),
         GroupChooserFocus::ShowAll
@@ -1386,6 +1385,157 @@ async fn chooser_hiding_a_selected_group_rejects_its_pending_read_and_show_all_r
     finish_reads(&mut screen, core);
     assert_eq!(screen.families().len(), 40);
     assert_eq!(screen.notice(), None);
+}
+
+#[tokio::test]
+async fn repeated_presses_move_one_group_past_hidden_groups_without_touching_the_board() {
+    let fixture = support::open(grouped(&["A", "B", "C", "D", "E"]), None).await;
+    let mut screen = open_screen(fixture.core(), names(["B", "D"]));
+    let numbers = |screen: &GuideScreen| -> Vec<_> {
+        screen.families().iter().map(|row| row.number()).collect()
+    };
+    let board = numbers(&screen);
+    open_chooser_from_now_board(&mut screen);
+    // The sheet lists A, C, E, then the hidden B and D.
+    press_chooser(&mut screen, GroupChooserFocus::Pick(3));
+    assert_eq!(screen.selected_group().unwrap().as_str(), "E");
+    let selected_board = numbers(&screen);
+    screen.take_reads();
+    arrow(&mut screen, Direction::Up);
+    arrow(&mut screen, Direction::Right);
+    arrow(&mut screen, Direction::Down);
+    activate(&mut screen);
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(focus(&screen), GroupChooserFocus::Move(Step::Up, 3));
+
+    assert_eq!(activate(&mut screen), order(["A", "B", "E", "D", "C"]));
+    assert_eq!(shown(&screen), ["A", "E", "C"]);
+    assert_eq!(focus(&screen), GroupChooserFocus::Move(Step::Up, 2));
+    assert_eq!(activate(&mut screen), order(["E", "B", "A", "D", "C"]));
+    assert_eq!(shown(&screen), ["E", "A", "C"]);
+    assert_eq!(screen.selected_lane(), LaneFocus::Group(0));
+    // One press too many at the front must not send the group anywhere.
+    assert_eq!(activate(&mut screen), ScreenAction::None);
+    assert_eq!(focus(&screen), GroupChooserFocus::Move(Step::Up, 1));
+    assert_eq!(numbers(&screen), selected_board);
+    assert!(screen.take_reads().is_empty());
+
+    // Moving it back restores the catalog's order, and nothing is left to reset.
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(activate(&mut screen), order(["A", "B", "E", "D", "C"]));
+    assert!(screen.group_chooser_can_reset_order());
+    assert_eq!(activate(&mut screen), order([]));
+    assert_eq!(focus(&screen), GroupChooserFocus::Move(Step::Down, 3));
+    assert_eq!(activate(&mut screen), ScreenAction::None);
+    assert!(!screen.group_chooser_can_reset_order());
+
+    // The board of all groups keeps Channel Number order while the groups move.
+    press_chooser(&mut screen, GroupChooserFocus::Pick(0));
+    assert_eq!(numbers(&screen), board);
+    open_chooser_from_now_board(&mut screen);
+    press_chooser(&mut screen, GroupChooserFocus::Move(Step::Down, 1));
+    assert_eq!(shown(&screen), ["C", "A", "E"]);
+    assert_eq!(numbers(&screen), board);
+}
+
+#[tokio::test]
+async fn an_order_survives_catalog_changes_and_can_be_reset() {
+    let changed = grouped(&["New", "A", "B", "D"]);
+    let fixture = support::open(changed, None).await;
+    let mut screen = open_screen(fixture.core(), HashSet::new());
+    // C has left the catalog, and New was not in it when the viewer chose this order.
+    screen.set_group_order(["D", "C", "B", "A"].map(str::to_owned).to_vec());
+    assert_eq!(shown(&screen), ["D", "B", "A", "New"]);
+    open_chooser_from_now_board(&mut screen);
+    assert_eq!(
+        press_chooser(&mut screen, GroupChooserFocus::Move(Step::Up, 3)),
+        order(["D", "C", "A", "B", "New"])
+    );
+
+    let returned = support::open(grouped(&["A", "B", "C", "D"]), None).await;
+    let mut later = open_screen(returned.core(), HashSet::new());
+    later.set_group_order(["D", "C", "A", "B", "New"].map(str::to_owned).to_vec());
+    assert_eq!(shown(&later), ["D", "C", "A", "B"]);
+
+    for direction in [Direction::Up; 3] {
+        arrow(&mut screen, direction);
+    }
+    assert_eq!(focus(&screen), GroupChooserFocus::Filter);
+    arrow(&mut screen, Direction::Up);
+    arrow(&mut screen, Direction::Left);
+    assert_eq!(focus(&screen), GroupChooserFocus::ResetOrder);
+    assert_eq!(activate(&mut screen), order([]));
+    assert_eq!(shown(&screen), ["New", "A", "B", "D"]);
+    assert_eq!(focus(&screen), GroupChooserFocus::Pick(0));
+}
+
+#[tokio::test]
+async fn arrows_are_only_on_shown_groups_of_an_unfiltered_list() {
+    let fixture = support::open(grouped(&["A", "B", "C"]), None).await;
+    let mut screen = open_screen(fixture.core(), names(["B"]));
+    open_chooser_from_now_board(&mut screen);
+    for direction in [Direction::Down, Direction::Right, Direction::Right] {
+        arrow(&mut screen, direction);
+    }
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(focus(&screen), GroupChooserFocus::Move(Step::Down, 2));
+    arrow(&mut screen, Direction::Down);
+    assert_eq!(focus(&screen), GroupChooserFocus::Pick(3));
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(focus(&screen), GroupChooserFocus::Toggle(3));
+
+    screen.group_chooser_intent(GroupChooserIntent::Filter("a".into()));
+    arrow(&mut screen, Direction::Down);
+    arrow(&mut screen, Direction::Down);
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(focus(&screen), GroupChooserFocus::Toggle(1));
+    assert_eq!(
+        press_chooser(&mut screen, GroupChooserFocus::Move(Step::Down, 1)),
+        ScreenAction::None
+    );
+}
+
+#[tokio::test]
+async fn showing_groups_works_down_the_hidden_section() {
+    let fixture = support::open(grouped(&["A", "B", "C", "D"]), None).await;
+    let mut screen = open_screen(fixture.core(), names(["A", "C", "D"]));
+    open_chooser_from_now_board(&mut screen);
+    press_chooser(&mut screen, GroupChooserFocus::Toggle(2));
+    assert_eq!(shown(&screen), ["A", "B"]);
+    assert_eq!(focus(&screen), GroupChooserFocus::Toggle(3));
+    activate(&mut screen);
+    assert_eq!(shown(&screen), ["A", "B", "C"]);
+    activate(&mut screen);
+    assert_eq!(shown(&screen), ["A", "B", "C", "D"]);
+    assert_eq!(focus(&screen), GroupChooserFocus::Toggle(4));
+}
+
+#[tokio::test]
+async fn focus_stays_on_its_group_when_a_later_page_brings_one_that_goes_first() {
+    let all: Vec<_> = (0..120).map(|index| format!("Group {index:03}")).collect();
+    let all: Vec<_> = all.iter().map(String::as_str).collect();
+    let fixture = support::open(grouped(&all), None).await;
+    let core = fixture.core();
+    let mut screen = GuideScreen::new(clock(), local_offset(), HashSet::new());
+    screen.set_group_order(vec!["Group 110".into()]);
+    screen.catalog_status(&core.status());
+    let mut reads = screen.take_reads();
+    let groups = reads
+        .iter()
+        .position(|read| matches!(read, GuideRead::Groups(_)));
+    let Some(GuideRead::Groups(first)) = groups.map(|index| reads.remove(index)) else {
+        panic!("expected a group read");
+    };
+    let result = core.list_groups(first.query().clone());
+    screen.groups_completed(first, result);
+    let lane = |index| ScreenFocus::GroupLane(LaneFocus::Group(index));
+    assert!(screen.set_focus(lane(4)));
+    assert_eq!(shown(&screen)[4], "Group 004");
+
+    finish_reads(&mut screen, core);
+    assert_eq!(shown(&screen)[0], "Group 110");
+    assert_eq!(screen.focus(), lane(5));
+    assert_eq!(shown(&screen)[5], "Group 004");
 }
 
 #[tokio::test]
@@ -1482,6 +1632,39 @@ fn open_chooser_from_now_board(screen: &mut GuideScreen) {
     );
     assert_eq!(activate(screen), ScreenAction::None);
     assert!(screen.group_chooser().is_some());
+}
+
+fn press_chooser(screen: &mut GuideScreen, target: GroupChooserFocus) -> ScreenAction {
+    screen.group_chooser_intent(GroupChooserIntent::Activate(target))
+}
+
+fn focus(screen: &GuideScreen) -> GroupChooserFocus {
+    screen.group_chooser().unwrap().focus()
+}
+
+fn shown(screen: &GuideScreen) -> Vec<&str> {
+    screen.groups().iter().map(|group| group.name()).collect()
+}
+
+fn names<const N: usize>(names: [&str; N]) -> HashSet<String> {
+    names.map(str::to_owned).into()
+}
+
+fn order<const N: usize>(names: [&str; N]) -> ScreenAction {
+    ScreenAction::GroupOrderChanged(names.map(str::to_owned).to_vec())
+}
+
+/// One Channel in each group.
+fn grouped(groups: &[&str]) -> String {
+    let mut m3u = "#EXTM3U\n".to_owned();
+    for (index, group) in groups.iter().enumerate() {
+        writeln!(
+            m3u,
+            "#EXTINF:-1 group-title=\"{group}\",Fixture {index}\nhttps://fixture.invalid/{index}.ts"
+        )
+        .unwrap();
+    }
+    m3u
 }
 
 fn catalog(count: usize) -> String {

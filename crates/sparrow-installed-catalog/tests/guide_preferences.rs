@@ -13,7 +13,7 @@ use serde_json::json;
 use sparrow_core::ChannelQuality;
 use sparrow_installed_catalog::{
     CatalogStartupError, GuideBackdrop, GuidePreferenceChange, GuidePreferenceError,
-    InstalledCatalog,
+    GuidePreferenceWrite, InstalledCatalog,
 };
 use tempfile::tempdir;
 
@@ -293,6 +293,53 @@ async fn failed_save_keeps_the_last_durable_snapshot_and_can_retry() {
         .unwrap();
     assert!(changes.has_changed().unwrap());
     assert!(Arc::ptr_eq(&recovered, &changes.borrow_and_update()));
+}
+
+#[tokio::test]
+async fn group_order_has_its_own_record_and_cannot_cost_the_other_preferences() {
+    let directory = tempdir().unwrap();
+    let catalog = open(directory.path()).await;
+    let set = |names: &[&str]| {
+        GuidePreferenceWrite::SetGroupOrder(names.iter().map(|&name| name.into()).collect())
+    };
+    catalog
+        .update_guide_preferences(vec![visibility("Local", true), prefer(ChannelQuality::Hd)])
+        .await
+        .unwrap();
+    // Released builds reject this record if it gains a field.
+    let guide = catalog.private_root().join("guide-preferences.json");
+    let released = fs::read(&guide).unwrap();
+    catalog
+        .update_guide_preferences(set(&["World", "", "Local"]))
+        .await
+        .unwrap();
+    assert_eq!(fs::read(&guide).unwrap(), released);
+    let rejected = catalog.update_guide_preferences(set(&["bad\nname"])).await;
+    assert_eq!(rejected.err(), Some(GuidePreferenceError::Invalid));
+    let file = catalog.private_root().join("group-order-v1.json");
+    drop(catalog);
+
+    let catalog = open(directory.path()).await;
+    let reopened = catalog.load_guide_preferences().await.unwrap();
+    assert_eq!(reopened.group_order(), ["World", "", "Local"]);
+    drop(catalog);
+
+    for (contents, mode) in [("{\"groups\":", 0o600), ("{\"groups\":[\"World\"]}", 0o644)] {
+        fs::write(&file, contents).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        let catalog = open(directory.path()).await;
+        let preferences = catalog.load_guide_preferences().await.unwrap();
+        assert!(preferences.group_order().is_empty());
+        assert!(preferences.excluded_groups().contains("Local"));
+        assert_eq!(
+            preferences.variant_preferences().get(FAMILY),
+            Some(&ChannelQuality::Hd)
+        );
+        catalog
+            .update_guide_preferences(vec![visibility("World", true)])
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

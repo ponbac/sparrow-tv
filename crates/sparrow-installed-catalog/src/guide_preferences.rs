@@ -24,6 +24,7 @@ use crate::config_store::{
 const PREFERENCES_FILE: &str = "guide-preferences.json";
 const PENDING_FILE: &str = ".guide-preferences.pending";
 const APPEARANCE_FILE: &str = "appearance-v1.json";
+const GROUP_ORDER_FILE: &str = "group-order-v1.json";
 const VERSION: u8 = 1;
 const MAX_GROUP_BYTES: usize = 1024;
 const MAX_FAMILY_UTF16: usize = 4096;
@@ -47,6 +48,7 @@ pub enum GuideBackdrop {
 pub struct GuidePreferences {
     appearance: AppearanceRecord,
     excluded_groups: HashSet<String>,
+    group_order: Vec<String>,
     variant_preferences: HashMap<String, ChannelQuality>,
 }
 
@@ -61,6 +63,11 @@ impl GuidePreferences {
 
     pub fn excluded_groups(&self) -> &HashSet<String> {
         &self.excluded_groups
+    }
+
+    /// Exact group names, first to last. Empty follows the catalog.
+    pub fn group_order(&self) -> &[String] {
+        &self.group_order
     }
 
     /// Keys are the v1 WebView strings produced by JSON.stringify([group, foldedTitle]).
@@ -164,9 +171,11 @@ impl From<ConfigurationStoreError> for GuidePreferenceError {
 }
 
 /// Each operation replaces one private record atomically. Earlier Guide builds
-/// reject unknown fields in their record, so Appearance has its own file.
+/// reject unknown fields in their record, so Appearance and the group order have
+/// their own files.
 pub enum GuidePreferenceWrite {
     Guide(Vec<GuidePreferenceChange>),
+    SetGroupOrder(Vec<String>),
     SetBackdrop(GuideBackdrop),
     SetAmbientLight { enabled: bool },
 }
@@ -231,6 +240,15 @@ impl GuidePreferenceStore {
             Err(ConfigurationStoreError::Corrupt) => AppearanceRecord::default(),
             Err(error) => return Err(error.into()),
         };
+        // An unreadable order must not cost the viewer their hidden groups.
+        recovered.group_order =
+            read_private_file(&root.join(GROUP_ORDER_FILE), MAX_RECORD_BYTES as u64)
+                .ok()
+                .flatten()
+                .and_then(|bytes| serde_json::from_slice::<GroupOrderRecord>(&bytes).ok())
+                .map(|record| record.groups.into_owned())
+                .filter(|order| valid_order(order))
+                .unwrap_or_default();
         if recovered != GuidePreferences::default() {
             self.active.send_replace(Arc::new(recovered));
         }
@@ -254,20 +272,27 @@ impl GuidePreferenceStore {
     ) -> Result<Arc<GuidePreferences>, GuidePreferenceError> {
         let previous = self.load(root)?;
         let mut next = (*previous).clone();
-        let appearance = match changes {
+        let record = match changes {
             GuidePreferenceWrite::Guide(changes) => {
                 for change in changes {
                     next.apply(change)?;
                 }
-                false
+                Record::Guide
+            }
+            GuidePreferenceWrite::SetGroupOrder(order) => {
+                if !valid_order(&order) {
+                    return Err(GuidePreferenceError::Invalid);
+                }
+                next.group_order = order;
+                Record::GroupOrder
             }
             GuidePreferenceWrite::SetBackdrop(value) => {
                 next.appearance.backdrop = value;
-                true
+                Record::Appearance
             }
             GuidePreferenceWrite::SetAmbientLight { enabled } => {
                 next.appearance.ambient_disabled = !enabled;
-                true
+                Record::Appearance
             }
         };
         let (next, synced) = if next == *previous {
@@ -278,15 +303,7 @@ impl GuidePreferenceStore {
             let directory = open_private_directory(root)?;
             (previous, sync_directory(&directory))
         } else {
-            let (filename, bytes) = if appearance {
-                (
-                    APPEARANCE_FILE,
-                    serde_json::to_vec(&next.appearance)
-                        .map_err(|_| GuidePreferenceError::Unavailable)?,
-                )
-            } else {
-                (PREFERENCES_FILE, encode_record(&next, MAX_RECORD_BYTES)?)
-            };
+            let (filename, bytes) = record.encode(&next)?;
             let directory = activate_private_file(root, filename, PENDING_FILE, &bytes)?;
             let synced = sync_directory(&directory);
             let next = Arc::new(next);
@@ -301,15 +318,45 @@ impl GuidePreferenceStore {
     }
 }
 
+/// The private file that holds a preference.
+enum Record {
+    Guide,
+    GroupOrder,
+    Appearance,
+}
+
+impl Record {
+    fn encode(
+        self,
+        preferences: &GuidePreferences,
+    ) -> Result<(&'static str, Vec<u8>), GuidePreferenceError> {
+        Ok(match self {
+            Self::Guide => (
+                PREFERENCES_FILE,
+                encode_record(&PreferenceRecord::from(preferences), MAX_RECORD_BYTES)?,
+            ),
+            Self::GroupOrder => {
+                let groups = Cow::Borrowed(preferences.group_order());
+                let bytes = encode_record(&GroupOrderRecord { groups }, MAX_RECORD_BYTES)?;
+                (GROUP_ORDER_FILE, bytes)
+            }
+            Self::Appearance => (
+                APPEARANCE_FILE,
+                encode_record(&preferences.appearance, MAX_RECORD_BYTES)?,
+            ),
+        })
+    }
+}
+
 fn encode_record(
-    preferences: &GuidePreferences,
+    record: &impl Serialize,
     maximum_bytes: usize,
 ) -> Result<Vec<u8>, GuidePreferenceError> {
     let mut output = RecordBuffer {
         bytes: Vec::new(),
         maximum_bytes,
     };
-    serde_json::to_writer(&mut output, &PreferenceRecord::from(preferences)).map_err(|error| {
+    serde_json::to_writer(&mut output, record).map_err(|error| {
         if error.io_error_kind() == Some(io::ErrorKind::InvalidData) {
             GuidePreferenceError::Invalid
         } else {
@@ -323,6 +370,10 @@ fn valid_group(name: &str) -> bool {
     name.len() <= MAX_GROUP_BYTES && !name.chars().any(char::is_control)
 }
 
+fn valid_order(order: &[String]) -> bool {
+    order.len() <= MAX_RECORD_ITEMS && order.iter().all(|name| valid_group(name))
+}
+
 fn valid_family(family: &str) -> bool {
     family.encode_utf16().count() <= MAX_FAMILY_UTF16
 }
@@ -332,6 +383,11 @@ fn valid_family(family: &str) -> bool {
 struct AppearanceRecord {
     backdrop: GuideBackdrop,
     ambient_disabled: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct GroupOrderRecord<'a> {
+    groups: Cow<'a, [String]>,
 }
 
 // The v1 WebView keys and each value's field names are kept for a future importer.
@@ -390,6 +446,7 @@ impl PreferenceRecord<'_> {
         }
         Some(GuidePreferences {
             appearance: AppearanceRecord::default(),
+            group_order: Vec::new(),
             excluded_groups: self
                 .groups
                 .excluded
@@ -541,6 +598,7 @@ mod tests {
     #[test]
     fn an_encoding_limit_reports_invalid_input() {
         let preferences = GuidePreferences::default();
+        let preferences = PreferenceRecord::from(&preferences);
         let bytes = encode_record(&preferences, MAX_RECORD_BYTES).unwrap();
         assert_eq!(
             encode_record(&preferences, bytes.len() - 1),
