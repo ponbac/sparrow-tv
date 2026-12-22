@@ -1240,10 +1240,15 @@ fn wait_for_search(rt: &mut Runtime<Guide>) {
     use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus};
     rt.frame(SEARCH_DEBOUNCE.as_secs_f64() + 0.01);
     // Rows from before a change stay listed until their replacement arrives.
-    while match rt.state.search.flow.state().status() {
-        SearchStatus::Ready => !rt.state.search.flow.state().is_current(),
-        status => status == SearchStatus::Loading,
-    } {
+    wait_until(rt, |s| match s.search.flow.state().status() {
+        SearchStatus::Ready => s.search.flow.state().is_current(),
+        status => status != SearchStatus::Loading,
+    });
+}
+
+/// Takes in what the workers deliver until `done`.
+fn wait_until(rt: &mut Runtime<Guide>, done: impl Fn(&Guide) -> bool) {
+    while !done(&rt.state) {
         let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
         rt.state.sender.send(msg);
         rt.frame(0.);
@@ -1363,11 +1368,7 @@ fn search_results_scroll_and_load_more_without_moving_the_board() {
         key(&mut rt, Key::Down);
     }
     assert!(offset(&rt) > 1000.);
-    while rt.state.search.flow.state().rows().len() == count {
-        let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
-        rt.state.sender.send(msg);
-        rt.frame(0.);
-    }
+    wait_until(&mut rt, |s| s.search.flow.state().rows().len() > count);
     assert_eq!(
         rt.state.search.flow.focus(),
         search_row(&rt, count - 1),
@@ -1454,26 +1455,70 @@ fn leaving_the_hidden_groups_shows_the_viewers_own_matches_first() {
     assert_eq!(rt.scroll_offset_f64("search-results").unwrap().1, 0.);
 }
 
+/// Selects the last match of a search, which starts later than the others.
+fn select_later_match(rt: &mut Runtime<Guide>) -> SearchFocus {
+    search(rt, "harbour");
+    for _ in 0..41 {
+        key(rt, Key::Down);
+    }
+    rt.settle_all();
+    let selected = search_row(rt, 40);
+    assert_eq!(rt.state.search.flow.focus(), selected);
+    selected
+}
+
+/// The programme is on now, so its title match leads the list.
+fn start_later_match(rt: &mut Runtime<Guide>, selected: SearchFocus) {
+    rt.frame(11. * 60.);
+    wait_until(rt, |s| {
+        SearchFocus::Row(s.search.flow.state().rows()[0].id()) == selected
+    });
+    rt.settle_all();
+    assert_eq!(rt.state.search.flow.focus(), selected);
+}
+
 #[test]
 fn a_selected_match_stays_in_view_when_it_starts_and_moves_up() {
     let (mut rt, _dir) = open();
-    search(&mut rt, "harbour");
-    for _ in 0..41 {
-        key(&mut rt, Key::Down);
-    }
-    rt.settle_all();
-    let selected = search_row(&rt, 40);
-    assert_eq!(rt.state.search.flow.focus(), selected);
-    rt.frame(11. * 60.);
-    wait_for_search(&mut rt);
-    rt.settle_all();
-    assert_eq!(search_row(&rt, 0), selected);
-    assert_eq!(rt.state.search.flow.focus(), selected);
+    let selected = select_later_match(&mut rt);
+    start_later_match(&mut rt, selected);
     let [_, y, _, h] = rt
         .presented(&format!("search-{selected:?}"))
         .expect("the selected match is on screen")
         .0;
     assert!(y >= 0. && y + h <= SIZE.1, "{y} + {h}");
+}
+
+#[test]
+fn a_match_that_moves_does_not_undo_the_viewers_scrolling() {
+    let (mut rt, _dir) = open();
+    let selected = select_later_match(&mut rt);
+    let offset = |rt: &Runtime<Guide>| rt.scroll_offset_f64("search-results").unwrap().1;
+    let (x, y) = rt.find(&format!("search-{selected:?}")).unwrap();
+    rt.wheel_event(rune::WheelEvent::new(0., offset(&rt) as f32 / 2.).at(x, y));
+    rt.frame(0.);
+    rt.settle_all();
+    let scrolled = offset(&rt);
+    let left_at = rt.presented(&format!("search-{selected:?}")).unwrap().0[1];
+    assert!(left_at > SIZE.1, "the selected match is out of view");
+    start_later_match(&mut rt, selected);
+    assert!(offset(&rt) >= scrolled, "{} < {scrolled}", offset(&rt));
+}
+
+#[test]
+fn reaching_the_end_during_a_refresh_still_loads_more() {
+    let (mut rt, _dir) = open();
+    search(&mut rt, "Channel");
+    let state = rt.state.search.flow.state();
+    let (count, end) = (state.rows().len(), state.lines().len());
+    assert!(state.has_more());
+    // A programme ends, and the list reaches its end before the new read is in.
+    rt.update(|s, _| {
+        s.now += TimeDelta::minutes(11);
+        s.sync_search_clock();
+        s.search_seen(end - 10..end);
+    });
+    wait_until(&mut rt, |s| s.search.flow.state().rows().len() > count);
 }
 
 #[test]

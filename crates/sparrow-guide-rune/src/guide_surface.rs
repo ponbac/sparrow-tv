@@ -408,7 +408,8 @@ impl Guide {
         let activation = self.activation;
         let was_fullscreen = self.fullscreen();
         let handoff = self.playback.state.still_handoff.clone();
-        let (search_focus, search_line) = (self.search.flow.focus(), self.search.flow.focus_line());
+        let search_focus = self.search.flow.focus();
+        let search_line = self.search.focus_line_in_view();
         let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
         let lane = guide_view::lane::current(&self.screen);
         let chooser_focus = self.screen.group_chooser().map(GroupChooser::focus);
@@ -437,9 +438,11 @@ impl Guide {
             });
             changed = true;
         }
-        // New results can move the focused match as well as replace it.
+        // New results can move the focused match out of view as well as replace it.
         if search_focus != self.search.flow.focus()
-            || self.layout.focus_visible && search_line != self.search.flow.focus_line()
+            || self.layout.focus_visible
+                && search_line.is_some()
+                && search_line != self.search.flow.focus_line()
         {
             tx.scroll_into_view(guide_view::search_panel::focus_key(
                 self.search.flow.focus(),

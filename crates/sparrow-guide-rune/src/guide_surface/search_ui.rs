@@ -27,6 +27,13 @@ impl Search {
         }
     }
 
+    /// Where the focus sits in the results, unless the viewer scrolled it away.
+    pub(super) fn focus_line_in_view(&self) -> Option<usize> {
+        self.flow
+            .focus_line()
+            .filter(|line| self.visible.contains(line))
+    }
+
     fn schedule(&mut self, timer: Option<SearchDebounce>, clock: f64) {
         if let Some(ticket) = timer {
             self.dwell = Some((ticket, clock + SEARCH_DEBOUNCE.as_secs_f64()));
@@ -226,11 +233,15 @@ impl Guide {
 
     /// The list shows these lines, so load what follows them.
     pub(crate) fn search_seen(&mut self, lines: std::ops::Range<usize>) {
-        if let Some(read) = self.search.flow.seen(lines.end) {
+        self.search.visible = lines;
+        self.load_more_results();
+        self.reconcile_icons();
+    }
+
+    fn load_more_results(&mut self) {
+        if let Some(read) = self.search.flow.seen(self.search.visible.end) {
             self.query_search(read);
         }
-        self.search.visible = lines;
-        self.reconcile_icons();
     }
 
     pub(super) fn sync_search(&mut self, clock: f64) {
@@ -273,6 +284,10 @@ impl Guide {
             self.catalog.reconcile_status();
         }
         self.search_effect(effect, clock);
+        if update == PageUpdate::Applied {
+            // The end can come into view while another read is still running.
+            self.load_more_results();
+        }
         update
     }
 }
