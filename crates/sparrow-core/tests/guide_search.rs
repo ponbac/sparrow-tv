@@ -359,6 +359,25 @@ async fn a_programme_listed_twice_shows_the_one_that_is_still_on() {
 }
 
 #[tokio::test]
+async fn a_match_keeps_its_own_end_beside_a_namesake_that_starts_with_it() {
+    let mut fixture = Fixture::default();
+    fixture.channel(
+        "Mine",
+        "One",
+        &[
+            ("1100", "1215", "Final"),
+            ("1100", "1300", "Final|Live basketball"),
+        ],
+    );
+    let core = fixture.core().await;
+    let query = Query::new(&core, "basketball", &[]);
+    let results = query.run();
+    assert_eq!(labels(&results.rows), ["One: Final"]);
+    let programme = results.rows[0].copies[0].programme.as_ref().unwrap();
+    assert_eq!(programme.ends_at(), query.now + TimeDelta::hours(1));
+}
+
+#[tokio::test]
 async fn the_total_counts_the_rows_each_scope_lists() {
     let mut fixture = Fixture::default();
     for n in 0..7 {

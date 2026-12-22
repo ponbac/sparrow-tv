@@ -1,7 +1,11 @@
 //! Guide search: one ranked list over Channels and Programmes that counts the
 //! viewer's own groups and every hidden group exactly.
 
-use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+    ops::Range,
+};
 
 use chrono::{DateTime, Utc};
 
@@ -23,6 +27,8 @@ const HIDDEN_PREVIEW: usize = 4;
 const ENTRIES_PER_CHECK: usize = 256;
 
 type Instant = (i64, u32);
+/// Copies of one Programme share a start and a title.
+type Identity<'a> = (Instant, &'a str);
 
 /// Where a match was found, best first. A name counts as a title.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -105,7 +111,7 @@ struct Scan<'a, 'term> {
     is_cancelled: &'a dyn Fn() -> bool,
 }
 
-impl Scan<'_, '_> {
+impl<'a> Scan<'a, '_> {
     fn family(
         &mut self,
         family: Range<usize>,
@@ -149,7 +155,7 @@ impl Scan<'_, '_> {
                 copies,
             });
         }
-        for hit in hits {
+        for hit in hits.into_values() {
             let starts_at = self.starts_at(hit.programme);
             let on_now = starts_at <= instant(self.now);
             self.note_change(if on_now { hit.ends_at } else { starts_at });
@@ -171,10 +177,12 @@ impl Scan<'_, '_> {
         Ok(())
     }
 
-    /// The family's matching Programmes that have not ended, each once and in
-    /// start order.
-    fn find_programmes(&mut self, family: Range<usize>) -> Result<Vec<ProgrammeHit>, CoreError> {
-        let mut hits: Vec<ProgrammeHit> = Vec::new();
+    /// The family's matching Programmes that have not ended, each once.
+    fn find_programmes(
+        &mut self,
+        family: Range<usize>,
+    ) -> Result<BTreeMap<Identity<'a>, ProgrammeHit>, CoreError> {
+        let mut hits = BTreeMap::<_, ProgrammeHit>::new();
         let entries = self.flat.schedule_entries();
         let now = instant(self.now);
         for (copy, channel) in family.clone().enumerate() {
@@ -191,7 +199,7 @@ impl Scan<'_, '_> {
                             .map(|entry| entry.matched_prog_index))
             });
             if let Some(twin) = twin {
-                for hit in &mut hits {
+                for hit in hits.values_mut() {
                     if hit.copies & 1 << twin != 0 {
                         hit.copies |= 1 << copy;
                     }
@@ -210,30 +218,21 @@ impl Scan<'_, '_> {
                 let Some((field, category)) = self.programme_rank(programme)? else {
                     continue;
                 };
-                let starts_at = self.starts_at(programme);
-                let start_of = |hit: &ProgrammeHit| self.starts_at(hit.programme);
-                let first = hits.partition_point(|hit| start_of(hit) < starts_at);
-                let after = hits.partition_point(|hit| start_of(hit) <= starts_at);
-                let same =
-                    (first..after).find(|&hit| self.same_programme(hits[hit].programme, programme));
-                if let Some(same) = same {
-                    let hit = &mut hits[same];
-                    hit.copies |= 1 << copy;
-                    (hit.field, hit.category) = (hit.field, hit.category).min((field, category));
-                    hit.ends_at = hit.ends_at.min(ends_at);
-                } else {
-                    hits.insert(
-                        after,
-                        ProgrammeHit {
-                            programme,
-                            entry: index as u32,
-                            field,
-                            category,
-                            copies: 1 << copy,
-                            ends_at,
-                        },
-                    );
-                }
+                hits.entry(self.identity(programme))
+                    .and_modify(|hit| {
+                        hit.copies |= 1 << copy;
+                        (hit.field, hit.category) =
+                            (hit.field, hit.category).min((field, category));
+                        hit.ends_at = hit.ends_at.min(ends_at);
+                    })
+                    .or_insert(ProgrammeHit {
+                        programme,
+                        entry: index as u32,
+                        field,
+                        category,
+                        copies: 1 << copy,
+                        ends_at,
+                    });
             }
         }
         Ok(hits)
@@ -242,21 +241,27 @@ impl Scan<'_, '_> {
     /// Drops the match that the Channel's own row already shows as on now,
     /// whichever of its Quality Variants the viewer prefers. One without guide
     /// data shows what the others do.
-    fn fold_into_channel(&self, hits: &mut Vec<ProgrammeHit>, family: &Range<usize>, named: u8) {
+    fn fold_into_channel(
+        &self,
+        hits: &mut BTreeMap<Identity<'a>, ProgrammeHit>,
+        family: &Range<usize>,
+        named: u8,
+    ) {
         let mut shown = None;
         for channel in copies(family.start, named) {
             let Some(entry) = self.programme_beside(channel) else {
                 continue;
             };
-            let programme = self.flat.schedule_entries()[entry].matched_prog_index.get();
-            let on_now = self.starts_at(programme) <= instant(self.now);
-            if !on_now || shown.is_some_and(|shown| !self.same_programme(shown, programme)) {
+            let programme =
+                self.identity(self.flat.schedule_entries()[entry].matched_prog_index.get());
+            let on_now = programme.0 <= instant(self.now);
+            if !on_now || shown.is_some_and(|shown| shown != programme) {
                 return;
             }
             shown = Some(programme);
         }
         if let Some(shown) = shown {
-            hits.retain(|hit| !self.same_programme(hit.programme, shown));
+            hits.remove(&shown);
         }
     }
 
@@ -321,11 +326,28 @@ impl Scan<'_, '_> {
         })
     }
 
-    fn same_programme(&self, left: u32, right: u32) -> bool {
-        left == right
-            || self.starts_at(left) == self.starts_at(right)
-                && self.flat.matched_programme_title(left as usize)
-                    == self.flat.matched_programme_title(right as usize)
+    fn identity(&self, programme: u32) -> Identity<'a> {
+        let title = self.flat.matched_programme_title(programme as usize);
+        (self.starts_at(programme), title)
+    }
+
+    /// The matching Programme on one of the copies that share a match. Copies
+    /// can end it at different times, and one schedule can list it twice.
+    fn matching_copy(
+        &mut self,
+        channel: usize,
+        matched: Identity,
+    ) -> Result<Option<u32>, CoreError> {
+        for entry in self.remaining_schedule(channel) {
+            let programme = self.flat.schedule_entries()[entry].matched_prog_index.get();
+            if self.identity(programme) == matched
+                && self.ends_at(programme) > instant(self.now)
+                && self.programme_rank(programme)?.is_some()
+            {
+                return Ok(Some(programme));
+            }
+        }
+        Ok(None)
     }
 
     fn starts_at(&self, programme: u32) -> Instant {
@@ -436,7 +458,7 @@ impl ChannelCatalog {
                 if is_cancelled() {
                     return Err(CoreError::Cancelled);
                 }
-                Ok(self.project_guide_search_row(&scan, &key, hidden))
+                self.project_guide_search_row(&mut scan, &key, hidden)
             })
             .collect::<Result<_, _>>()?;
         Ok(GuideSearchResults {
@@ -451,7 +473,12 @@ impl ChannelCatalog {
         })
     }
 
-    fn project_guide_search_row(&self, scan: &Scan, key: &Key, hidden: bool) -> GuideSearchRow {
+    fn project_guide_search_row(
+        &self,
+        scan: &mut Scan,
+        key: &Key,
+        hidden: bool,
+    ) -> Result<GuideSearchRow, CoreError> {
         let family = key.family as usize;
         let channels: Vec<_> = copies(family, key.copies).collect();
         let entries = self.flat.schedule_entries();
@@ -459,33 +486,25 @@ impl ChannelCatalog {
             key.section,
             GuideSearchSection::OnNow | GuideSearchSection::Later
         )
-        .then(|| entries[key.entry as usize].matched_prog_index.get());
+        .then(|| scan.identity(entries[key.entry as usize].matched_prog_index.get()));
         let copies = self
             .project_channels_indices(&channels)
             .iter()
             .zip(&channels)
             .map(|(summary, &channel)| {
                 let programme = match matched {
-                    // Copies can end the same Programme at different times, and
-                    // one schedule can list it twice.
-                    Some(matched) => scan
-                        .remaining_schedule(channel)
-                        .map(|entry| entries[entry].matched_prog_index.get())
-                        .find(|&programme| {
-                            scan.same_programme(programme, matched)
-                                && scan.ends_at(programme) > instant(scan.now)
-                        }),
+                    Some(matched) => scan.matching_copy(channel, matched)?,
                     None => scan
                         .programme_beside(channel)
                         .map(|entry| entries[entry].matched_prog_index.get()),
                 };
-                GuideSearchCopy {
+                Ok(GuideSearchCopy {
                     channel: summary.clone(),
                     programme: programme.map(|index| self.project_guide_programme(index as usize)),
-                }
+                })
             })
-            .collect();
-        GuideSearchRow {
+            .collect::<Result<_, CoreError>>()?;
+        Ok(GuideSearchRow {
             id: if matched.is_some() {
                 GuideSearchRowId::Programme(key.entry)
             } else {
@@ -495,7 +514,7 @@ impl ChannelCatalog {
             group: GuideSearchGroupId(self.flat.channels_hot()[family].group_index.get()),
             hidden,
             copies,
-        }
+        })
     }
 
     fn project_guide_programme(&self, index: usize) -> GuideProgramme {

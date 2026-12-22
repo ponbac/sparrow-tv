@@ -438,7 +438,9 @@ impl Guide {
             changed = true;
         }
         if search_focus != self.search.flow.focus() {
-            tx.scroll_into_view(format!("search-{:?}", self.search.flow.focus()));
+            tx.scroll_into_view(guide_view::search_panel::focus_key(
+                self.search.flow.focus(),
+            ));
             scrolls = true;
         }
         if let Some(focus) = self.source.sheet.as_ref().map(|sheet| sheet.focus)

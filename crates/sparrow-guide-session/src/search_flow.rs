@@ -138,9 +138,11 @@ impl SearchFlow {
         self.focus = SearchFocus::Field;
         self.entering = false;
         self.engaged = false;
-        self.matched = false;
         self.last_result = None;
-        self.state.set_term(&self.term)
+        let timer = self.state.set_term(&self.term);
+        // An edit that means the same search keeps its results and reads nothing.
+        self.matched = self.state.is_current() && self.state.status() == SearchStatus::Ready;
+        timer
     }
 
     pub fn set_generation(

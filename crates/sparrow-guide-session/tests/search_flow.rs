@@ -245,6 +245,16 @@ async fn a_search_is_remembered_once_its_results_were_used() {
     );
     assert_eq!(remembered(viewer.flow.dismiss()), Some("arena".into()));
 
+    // A trailing space means the same search, so nothing is read again.
+    viewer.flow.open(now());
+    viewer.search("court");
+    assert!(viewer.flow.edit("court ".into()).is_none());
+    viewer.arrows(&[Down]);
+    assert_eq!(
+        remembered(viewer.flow.dismiss()).as_deref().map(str::trim),
+        Some("court")
+    );
+
     // Leaving a hidden group and the page at once still counts.
     viewer.flow.open(now());
     viewer.search("court");
