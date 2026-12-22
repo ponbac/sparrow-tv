@@ -153,6 +153,14 @@ async fn back_leaves_a_hidden_group_before_it_closes_the_page() {
     assert!(matches!(viewer.run(effect), SearchEffect::None));
     assert_eq!(viewer.flow.focus(), SearchFocus::Scope(Overview));
     assert_eq!(viewer.flow.state().rows().len(), 1 + 4 + 1);
+
+    // Back before the group has loaded calls off the move into its matches.
+    let events = viewer.flow.state().hidden_groups()[0].id;
+    let effect = viewer.flow.activate(SearchFocus::GroupMore(events));
+    assert!(matches!(effect, SearchEffect::Read(_)));
+    let effect = viewer.flow.back();
+    viewer.run(effect);
+    assert_eq!(viewer.flow.focus(), SearchFocus::Scope(Overview));
     assert!(matches!(
         viewer.flow.back(),
         SearchEffect::Close { tune: None, .. }

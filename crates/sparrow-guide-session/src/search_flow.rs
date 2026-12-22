@@ -282,7 +282,7 @@ impl SearchFlow {
     /// host handles Back from an open IME before passing it here.
     pub fn back(&mut self) -> SearchEffect {
         if self.is_open() && self.state.scope() != GuideSearchScope::Overview {
-            self.focus = SearchFocus::Scope(GuideSearchScope::Overview);
+            self.settle(SearchFocus::Scope(GuideSearchScope::Overview));
             return self.list(GuideSearchScope::Overview);
         }
         self.dismiss()

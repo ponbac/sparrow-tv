@@ -1522,6 +1522,51 @@ fn reaching_the_end_during_a_refresh_still_loads_more() {
 }
 
 #[test]
+fn a_reopened_search_starts_afresh() {
+    let (mut rt, _dir) = open();
+    search(&mut rt, "Channel");
+    let state = rt.state.search.flow.state();
+    let (count, end) = (state.rows().len(), state.lines().len());
+    rt.update(|s, tx| {
+        s.search_seen(end - 10..end);
+        s.dismiss_search(tx);
+    });
+    rt.frame(0.);
+    search(&mut rt, "Channel");
+    let flow = &mut rt.state.search.flow;
+    assert_eq!(flow.state().rows().len(), count);
+    assert!(
+        flow.seen(end).is_some(),
+        "nothing loads more before the viewer scrolls"
+    );
+
+    // An emptied field still remembers the term for undo until the page closes.
+    key(&mut rt, Key::Escape);
+    let command = |rt: &mut Runtime<Guide>, letter| {
+        rt.key(KeyEvent {
+            key: Key::Command(letter),
+            mods: Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::NONE
+            },
+        });
+        rt.frame(0.);
+    };
+    key(&mut rt, Key::Text("/".into()));
+    rt.paste("Harbour");
+    rt.frame(0.);
+    command(&mut rt, 'a');
+    key(&mut rt, Key::Backspace);
+    assert!(rt.state.search.editor.text.is_empty());
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.search.flow.is_open());
+    key(&mut rt, Key::Text("/".into()));
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.search.editor.text, "");
+}
+
+#[test]
 fn clearing_search_cancels_the_pending_query_and_reopens_empty() {
     use sparrow_tv_guide::search::{SEARCH_DEBOUNCE, SearchStatus};
     let (mut rt, _dir) = open();

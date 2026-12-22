@@ -183,6 +183,8 @@ impl Guide {
         tx.instant();
         if !self.search.flow.is_open() {
             self.search.dwell = None;
+            // The old editor could undo back to the last search.
+            self.search.editor = TextEdit::new("");
         }
         if !self.search.flow.is_open() || self.search.flow.focus() != SearchFocus::Field {
             tx.blur();
@@ -279,13 +281,14 @@ impl Guide {
     }
 
     pub(super) fn finish_search(&mut self, completion: SearchCompletion, clock: f64) -> PageUpdate {
+        let same_list = self.search.flow.state().is_current();
         let (update, effect) = self.search.flow.complete(completion);
         if update == PageUpdate::ReconcileGeneration {
             self.catalog.reconcile_status();
         }
         self.search_effect(effect, clock);
-        if update == PageUpdate::Applied {
-            // The end can come into view while another read is still running.
+        if same_list && update == PageUpdate::Applied {
+            // Its end can come into view while another read is still running.
             self.load_more_results();
         }
         update
