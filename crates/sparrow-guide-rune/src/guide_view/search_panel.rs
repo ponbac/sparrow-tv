@@ -446,6 +446,8 @@ fn results(s: &Guide, l: Layout, [x, y, w, h]: [f32; 4]) -> El {
             })
             .scroll_edge_fade(l.px(24.))
             .scroll_margin(l.px(HEADING_HEIGHT))
+            // At the top, new results show from their first line.
+            .scroll_anchor_off_top()
             .child(
                 col()
                     .key("search-lines")

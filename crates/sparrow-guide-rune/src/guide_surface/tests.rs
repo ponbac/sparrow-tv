@@ -73,6 +73,16 @@ pub(super) fn seeded(
             stamp(now + TimeDelta::minutes(10+30*i)),
             stamp(now + TimeDelta::minutes(40+30*i))).unwrap();
     }
+    // Forty live descriptions name the harbour, and one title does later.
+    for i in 101..=141 {
+        let (start, title, description) = match i {
+            141 => (10, "Harbour final", ""),
+            _ => (-10, "Studio talk", "From the harbour"),
+        };
+        write!(epg, r#"<channel id="c{i}"><display-name>Channel {i}</display-name></channel><programme start="{}" stop="{}" channel="c{i}"><title>{title}</title><desc>{description}</desc></programme>"#,
+            stamp(now + TimeDelta::minutes(start)),
+            stamp(now + TimeDelta::minutes(90))).unwrap();
+    }
     epg.push_str("</tv>");
     worker.spawn(serve(listener, move |path| match path {
         "/guide.xml" => ("application/xml", epg.clone().into()),
@@ -1422,6 +1432,48 @@ fn show_in_guide_brings_back_only_the_listed_group() {
             .all(|group| group.name() == "Local 11")
     );
     assert!(state.own_count() > 0);
+}
+
+#[test]
+fn leaving_the_hidden_groups_shows_the_viewers_own_matches_first() {
+    let (mut rt, _dir) = open();
+    let hidden: Vec<_> = (3..=32).map(|n| format!("Local {n:02}")).collect();
+    let hidden: Vec<_> = hidden.iter().map(String::as_str).collect();
+    hide_groups(&mut rt, &hidden);
+    search(&mut rt, "Channel");
+    click(
+        &mut rt,
+        &format!("search-{:?}", SearchFocus::Scope(GuideSearchScope::Hidden)),
+    );
+    wait_for_search(&mut rt);
+    rt.settle_all();
+    key(&mut rt, Key::Escape);
+    wait_for_search(&mut rt);
+    rt.settle_all();
+    assert!(!rt.state.search.flow.state().rows()[0].is_hidden());
+    assert_eq!(rt.scroll_offset_f64("search-results").unwrap().1, 0.);
+}
+
+#[test]
+fn a_selected_match_stays_in_view_when_it_starts_and_moves_up() {
+    let (mut rt, _dir) = open();
+    search(&mut rt, "harbour");
+    for _ in 0..41 {
+        key(&mut rt, Key::Down);
+    }
+    rt.settle_all();
+    let selected = search_row(&rt, 40);
+    assert_eq!(rt.state.search.flow.focus(), selected);
+    rt.frame(11. * 60.);
+    wait_for_search(&mut rt);
+    rt.settle_all();
+    assert_eq!(search_row(&rt, 0), selected);
+    assert_eq!(rt.state.search.flow.focus(), selected);
+    let [_, y, _, h] = rt
+        .presented(&format!("search-{selected:?}"))
+        .expect("the selected match is on screen")
+        .0;
+    assert!(y >= 0. && y + h <= SIZE.1, "{y} + {h}");
 }
 
 #[test]

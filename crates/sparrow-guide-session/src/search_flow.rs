@@ -372,6 +372,12 @@ impl SearchFlow {
         }
     }
 
+    /// Where the focus sits in the result list.
+    pub fn focus_line(&self) -> Option<usize> {
+        let mut lines = self.state.lines().iter();
+        lines.position(|line| self.target(*line) == Some(self.focus))
+    }
+
     /// The first match, or the only thing to do instead.
     fn first_result(&self) -> Option<SearchFocus> {
         self.results()
