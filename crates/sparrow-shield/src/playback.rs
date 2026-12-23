@@ -4,17 +4,18 @@
 
 use std::sync::{Arc, OnceLock};
 
+use sparrow_cast::Caster;
 use sparrow_guide_session::PlaybackHost;
 use sparrow_installed_catalog::InstalledCatalog;
 use sparrow_installed_playback::{
     PlaybackManager,
     android::{AndroidMedia3Reader, AndroidPlaybackViewport},
-    tv::{TvPlaybackCommand, TvPlaybackPhase, TvPlaybackRunner},
+    tv::{Casting, TvPlaybackCommand, TvPlaybackPhase, TvPlaybackRunner},
 };
 use sparrow_source_http::HttpPlaybackAccess;
 use tokio::runtime::Handle;
 
-use crate::android_player::AndroidPlayer;
+use crate::{android_player::AndroidPlayer, cast};
 
 static PLAYBACK: OnceLock<Playback> = OnceLock::new();
 
@@ -22,6 +23,7 @@ pub(super) struct Playback {
     pub(super) runner: TvPlaybackRunner,
     pub(super) player: Arc<AndroidPlayer>,
     pub(super) reader: AndroidMedia3Reader,
+    pub(super) caster: Arc<Caster>,
     runtime: Handle,
     _manager: Arc<PlaybackManager>,
 }
@@ -34,8 +36,15 @@ impl PlaybackHost for ShieldPlayback {
         get().map(|playback| playback.runner.clone())
     }
 
+    fn casting(&self) -> Option<Arc<dyn Casting>> {
+        get().map(|playback| Arc::<Caster>::clone(&playback.caster) as _)
+    }
+
     fn host_active(&self, id: u64, active: bool) {
         if let Some(playback) = get() {
+            if !active {
+                playback.caster.search(false);
+            }
             playback.player.host_active(id, active);
         }
     }
@@ -74,27 +83,32 @@ fn start(catalog: &InstalledCatalog) {
         return;
     };
     let player = Arc::new(AndroidPlayer::default());
+    let caster = cast::caster(&player);
     let manager = Arc::new(PlaybackManager::new(
         core.clone(),
         access,
         catalog.private_root().to_path_buf(),
-        Arc::<AndroidPlayer>::clone(&player),
+        Arc::<Caster>::clone(&caster),
     ));
     let Ok(runner) = TvPlaybackRunner::spawn(
-        core,
+        core.clone(),
         Arc::<PlaybackManager>::clone(&manager),
-        Arc::<AndroidPlayer>::clone(&player),
+        Arc::<Caster>::clone(&caster),
     ) else {
         log::warn!("Shield playback runner was unavailable");
         return;
     };
+    let titles = cast::titles(core);
+    caster.attach(&manager, &runner, Arc::clone(&titles));
     let runtime = Handle::current();
+    runtime.spawn(cast::follow(caster.state(), runner.subscribe(), titles));
     let reader = AndroidMedia3Reader::new(runtime.clone(), Arc::downgrade(&manager));
     PLAYBACK
         .set(Playback {
             runner,
             player,
             reader,
+            caster,
             runtime,
             _manager: manager,
         })

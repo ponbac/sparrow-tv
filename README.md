@@ -29,6 +29,8 @@ Recorded at **1× speed** on a 1080p Android TV emulator with scripted remote an
 
 **Take it with you.** On a phone, watch in portrait with the schedule underneath the picture, rotate for fullscreen or use picture in picture on supported devices. Switch audio tracks or choose a different quality when your source offers them.
 
+**Put it on a friend’s TV.** Tap the cast button on an Android phone and pick a Chromecast, Google TV or other TV with Google Cast on the same Wi-Fi. The phone feeds the TV and becomes its remote, even with the screen off. The TV never sees your playlist or its address. HEVC channels switch to a lower quality when there is one.
+
 <p align="center">
   <img src="docs/images/timeline.webp" width="76%" alt="TV timeline comparing the current and upcoming programmes across seven channels while Wild North plays">
   <img src="docs/images/phone.webp" width="19.25%" alt="Android phone in portrait showing Wild North, playback controls and the next three programmes">
@@ -69,7 +71,7 @@ Moving the highlight leaves the current stream alone. When you change channels r
 
 ## Build and explore
 
-The installed apps share a [Rust catalogue](crates/sparrow-core), [Guide state](crates/sparrow-guide-session) and [Rune Guide](crates/sparrow-guide-rune). Linux uses [libmpv](crates/sparrow-mpv-player). Android uses [Media3](app/android-playback). The repository also contains a [web client](app) and [server](crates/sparrow-server).
+The installed apps share a [Rust catalogue](crates/sparrow-core), [Guide state](crates/sparrow-guide-session) and [Rune Guide](crates/sparrow-guide-rune). Linux uses [libmpv](crates/sparrow-mpv-player). Android uses [Media3](app/android-playback). [Casting](crates/sparrow-cast) uses Google's own receiver app. The repository also contains a [web client](app) and [server](crates/sparrow-server).
 
 For a local demo on Linux, use the [pinned tools](mise.toml), the [Rust toolchain](rust-toolchain.toml) and the [Linux build dependencies](.github/workflows/ci.yml). With Python 3 and FFmpeg installed, run these in separate terminals from the repository root.
 

@@ -3172,6 +3172,7 @@ dependencies = [
  "log",
  "rune",
  "rustls-platform-verifier",
+ "sparrow-cast",
  "sparrow-channel-icons",
  "sparrow-core",
  "sparrow-guide-rune",
