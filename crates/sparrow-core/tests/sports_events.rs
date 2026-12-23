@@ -163,15 +163,18 @@ async fn names_are_read_the_way_services_write_them() {
                 "KINO PLUS SE",
                 "01:30 Toronto Raptors ‧ Houston Rockets NBA Grunnserien KINO 01/01 PLUSSE",
             ),
+            ("Harbour News SE", "02:00 Inter ‧ Lazio HNTV 01/01"),
             ("KINO PLUS SE", "24 Hours of news"),
         ],
         &[],
     )
     .await;
 
-    let [handball, studio, basketball] = &events[..] else {
-        panic!("three events, not {events:?}")
+    let [handball, studio, basketball, football] = &events[..] else {
+        panic!("four events, not {events:?}")
     };
+    assert_eq!(football.title, "Inter ‧ Lazio");
+    assert_eq!(football.competition, Some("Serie A"));
     let [falcons, _] = handball.sides.as_ref().unwrap();
     assert!(falcons.team.is_none(), "these are not the Atlanta Falcons");
 

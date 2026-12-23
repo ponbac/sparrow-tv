@@ -30,7 +30,11 @@ fn clock(time: &str) -> DateTime<FixedOffset> {
 }
 
 async fn home_at(time: &str) -> Home {
-    let fixture = support::open(CATALOG.into(), None).await;
+    home_with(CATALOG, time).await
+}
+
+async fn home_with(catalog: &str, time: &str) -> Home {
+    let fixture = support::open(catalog.into(), None).await;
     let core = fixture.core();
     let generation = core.status().generation().unwrap();
     let mut home = Home::default();
@@ -74,6 +78,20 @@ async fn home_opens_on_the_match_that_most_people_or_this_viewer_would_watch() {
 
     // A followed team that plays soon goes before everything that is on.
     home.set_taste(follow("Barcelona"));
+    assert_eq!(title(&home, home.selected()), "Barcelona ‧ Sevilla");
+}
+
+#[tokio::test]
+async fn a_quiet_morning_shows_the_best_match_of_the_evening() {
+    let catalog = "#EXTM3U
+#EXTINF:-1 group-title=\"Arena SE\",12:00 Highlights Arena SE 19/12
+https://fixture.invalid/1.ts
+#EXTINF:-1 group-title=\"Arena SE\",21:00 Barcelona ‧ Sevilla Arena SE 19/12
+https://fixture.invalid/2.ts
+";
+    let home = home_with(catalog, "10:00").await;
+    let later = ["Highlights", "Barcelona ‧ Sevilla"];
+    assert_eq!(row(&home, HomeRow::Later), later);
     assert_eq!(title(&home, home.selected()), "Barcelona ‧ Sevilla");
 }
 

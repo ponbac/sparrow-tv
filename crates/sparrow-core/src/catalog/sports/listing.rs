@@ -38,6 +38,8 @@ impl Service {
         }
         is_country(word)
             || folded == "play"
+            // Such as the initials of a newspaper.
+            || word.len() > 2 && word.ends_with("TV") && word == word.to_uppercase()
             || (folded.len() >= 3 && self.folded.contains(&folded))
             || self.folded.split(' ').any(|name| {
                 folded == name

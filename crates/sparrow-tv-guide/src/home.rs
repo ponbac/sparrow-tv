@@ -17,7 +17,7 @@ use crate::now_focus::Direction;
 const LIVE_EVENTS: usize = 20;
 const LATER_EVENTS: usize = 12;
 const LOOK_AHEAD: TimeDelta = TimeDelta::hours(18);
-/// An event that starts within this can be the first one Home shows.
+/// An event that starts within this counts in full for the first one Home shows.
 const SOON: TimeDelta = TimeDelta::hours(3);
 const WAYS: usize = 4;
 /// More than any appeal can add up to, so a followed team always comes first.
@@ -331,8 +331,11 @@ impl Home {
         // What is over leaves the rows, and then something else is selected.
         let shown = self.selected.and_then(|item| self.find(item)).is_some();
         if !self.touched || !shown {
-            // What is on now wins, unless a clearly better match is about to start.
-            let soon = self.later.iter().filter(|&&index| ahead(index) <= SOON);
+            // What is on now wins, unless a clearly better match is coming up.
+            let later = self.later.iter().map(|&index| {
+                let soon = ahead(index) <= SOON;
+                (index, scores[index] * if soon { 1. } else { 0.5 })
+            });
             let first = self
                 .live
                 .iter()
@@ -343,7 +346,7 @@ impl Home {
                     let ending = gone.num_seconds() * 4 > whole.num_seconds() * 3;
                     (index, scores[index] * if ending { 0.5 } else { 1.25 })
                 })
-                .chain(soon.map(|&index| (index, scores[index])))
+                .chain(later)
                 .max_by_key(|(index, score)| ((score * 100.) as i64, Reverse(*index)))
                 .map(|(index, _)| HomeItem::Event(index));
             self.selected = first.or_else(|| {
