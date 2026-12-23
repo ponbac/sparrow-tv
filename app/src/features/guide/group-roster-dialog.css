@@ -246,6 +246,8 @@
   font-weight: 600;
 }
 
+/* The active row already has the button's usual color. */
+.group-roster__row[data-active="true"] .group-roster__exclude,
 .group-roster__exclude:hover {
   background: var(--cell-live);
 }

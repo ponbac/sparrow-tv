@@ -69,6 +69,10 @@ export interface ProgrammeGuideProps {
   readonly onPrefetchGroup: (group: string | null) => void;
   readonly excludedGroups: ReadonlySet<string>;
   readonly onSetGroupExcluded: (name: string, exclude: boolean) => void;
+  /** Every Channel Group is hidden, so no row can show. */
+  readonly boardEmpty: boolean;
+  /** Hides every Channel Group; null until all of them are known. */
+  readonly onExcludeAllGroups: (() => void) | null;
   readonly onRestoreExcludedGroups: () => void;
   readonly onPreparePlayback: () => void;
   readonly onTune: (channel: ChannelSummary) => void;
@@ -112,6 +116,8 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
   onPrefetchGroup,
   excludedGroups,
   onSetGroupExcluded,
+  boardEmpty,
+  onExcludeAllGroups,
   onRestoreExcludedGroups,
   onPreparePlayback,
   onTune,
@@ -218,7 +224,6 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
     },
     [canAutoLoad, requestAutoLoad],
   );
-  const boardEmpty = groups.length > 0 && excludedGroups.size === groups.length;
   // What a row is given whichever body shows it.
   const rowProps = (family: GuideFamily) => ({
     family,
@@ -302,6 +307,7 @@ export const ProgrammeGuide = memo(function ProgrammeGuide({
           onSelectGroup={onSelectGroup}
           onPrefetchGroup={onPrefetchGroup}
           onSetExcluded={onSetGroupExcluded}
+          onExcludeAll={onExcludeAllGroups}
           onRestoreAll={onRestoreExcludedGroups}
         />
 

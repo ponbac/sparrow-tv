@@ -45,6 +45,8 @@ export interface ChannelGroupLaneProps {
   readonly onSelectGroup: (group: string | null) => void;
   readonly onPrefetchGroup: (group: string | null) => void;
   readonly onSetExcluded: (name: string, exclude: boolean) => void;
+  /** Null until every Channel Group is known. */
+  readonly onExcludeAll: (() => void) | null;
   readonly onRestoreAll: () => void;
 }
 
@@ -61,6 +63,7 @@ export const ChannelGroupLane = memo(function ChannelGroupLane({
   onSelectGroup,
   onPrefetchGroup,
   onSetExcluded,
+  onExcludeAll,
   onRestoreAll,
 }: ChannelGroupLaneProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -196,6 +199,7 @@ export const ChannelGroupLane = memo(function ChannelGroupLane({
           onSelectGroup={onSelectGroup}
           onPrefetchGroup={onPrefetchGroup}
           onSetExcluded={onSetExcluded}
+          onExcludeAll={onExcludeAll}
           onRestoreAll={onRestoreAll}
         />
       </div>

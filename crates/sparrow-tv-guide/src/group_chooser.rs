@@ -19,6 +19,8 @@ pub enum GroupChooserFocus {
     ResetOrder,
     Filter,
     ShowAll,
+    /// The button on the All row, where the other rows have Hide.
+    HideAll,
     /// A filtered row, with row 0 reserved for All.
     Pick(usize),
     /// An arrow of a shown group's row.
@@ -31,6 +33,7 @@ impl GroupChooserFocus {
     pub fn row(self) -> Option<usize> {
         match self {
             Self::Pick(row) | Self::Move(_, row) | Self::Toggle(row) => Some(row),
+            Self::HideAll => Some(0),
             _ => None,
         }
     }
@@ -57,11 +60,12 @@ pub struct GroupRosterCounts {
     pub hidden: usize,
 }
 
-/// The header buttons on offer. Each is there only while it would change something.
+/// The buttons that act on every group. Each is there only while it would change something.
 #[derive(Clone, Copy)]
-pub(crate) struct Restores {
+pub(crate) struct BulkActions {
     pub show_all: bool,
-    pub order: bool,
+    pub hide_all: bool,
+    pub reset_order: bool,
 }
 
 pub struct GroupChooser {
@@ -96,6 +100,10 @@ impl GroupChooser {
         &self.filter
     }
 
+    pub fn is_filtered(&self) -> bool {
+        !self.filter.trim().is_empty()
+    }
+
     /// Indices into the full roster, shown groups first. The renderer places the All row
     /// before these matches.
     pub fn matches(&self) -> &[usize] {
@@ -114,7 +122,7 @@ impl GroupChooser {
     /// Whether the row has arrows. A filtered list does not show a group's neighbours in
     /// the guide, so a move there would seem to do nothing.
     pub fn has_arrows(&self, row: usize) -> bool {
-        self.filter.trim().is_empty() && (1..=self.shown).contains(&row)
+        !self.is_filtered() && (1..=self.shown).contains(&row)
     }
 
     /// The row this arrow trades places with, if the group is not already at that end.
@@ -152,7 +160,7 @@ impl GroupChooser {
         groups: &[ChannelGroupView],
         exclusions: &HashSet<String>,
         focused: Option<&str>,
-        restores: Restores,
+        bulk: BulkActions,
     ) {
         self.rebuild_matches(groups, exclusions);
         if self.focus.row().is_some_and(|row| row > 0) {
@@ -163,8 +171,9 @@ impl GroupChooser {
                 .map_or(GroupChooserFocus::Pick(0), |index| self.focus.at(index + 1));
         }
         self.focus = match self.focus {
-            GroupChooserFocus::ShowAll if !restores.show_all => GroupChooserFocus::Filter,
-            GroupChooserFocus::ResetOrder if !restores.order => GroupChooserFocus::Filter,
+            GroupChooserFocus::ShowAll if !bulk.show_all => GroupChooserFocus::Filter,
+            GroupChooserFocus::ResetOrder if !bulk.reset_order => GroupChooserFocus::Filter,
+            GroupChooserFocus::HideAll if !bulk.hide_all => GroupChooserFocus::Pick(0),
             GroupChooserFocus::Move(_, row) if !self.has_arrows(row) => {
                 GroupChooserFocus::Toggle(row)
             }
@@ -199,6 +208,11 @@ impl GroupChooser {
         );
     }
 
+    /// After Hide all, starts at the first Show button. Repeated presses work down from it.
+    pub(crate) fn focus_first_toggle(&mut self) {
+        self.focus = GroupChooserFocus::Toggle(1);
+    }
+
     /// After Hide or Show sent the group on `row` to the other section, moves focus to the
     /// next group of the one it left, so repeated presses work through a section.
     pub(crate) fn focus_after_toggle(&mut self, row: usize, hidden: bool) {
@@ -210,10 +224,11 @@ impl GroupChooser {
         self.focus = GroupChooserFocus::Toggle(row);
     }
 
-    pub(crate) fn focus_control(&mut self, target: GroupChooserFocus, restores: Restores) -> bool {
+    pub(crate) fn focus_control(&mut self, target: GroupChooserFocus, bulk: BulkActions) -> bool {
         let available = match target {
-            GroupChooserFocus::ShowAll => restores.show_all,
-            GroupChooserFocus::ResetOrder => restores.order,
+            GroupChooserFocus::ShowAll => bulk.show_all,
+            GroupChooserFocus::HideAll => bulk.hide_all,
+            GroupChooserFocus::ResetOrder => bulk.reset_order,
             GroupChooserFocus::Pick(row) => row <= self.matches.len(),
             GroupChooserFocus::Move(_, row) => self.has_arrows(row),
             GroupChooserFocus::Toggle(row) => self.group_index(row).is_some(),
@@ -225,18 +240,22 @@ impl GroupChooser {
         available
     }
 
-    pub(crate) fn arrow(&mut self, direction: Direction, restores: Restores) {
+    pub(crate) fn arrow(&mut self, direction: Direction, bulk: BulkActions) {
         use GroupChooserFocus::*;
         let last = self.matches.len();
         self.focus = match (self.focus, direction) {
-            (Close, Direction::Left) if restores.order => ResetOrder,
+            (Close, Direction::Left) if bulk.reset_order => ResetOrder,
             (ResetOrder, Direction::Right) => Close,
             (Close | ResetOrder, Direction::Down) => Filter,
             (Filter | ShowAll, Direction::Up) => Close,
+            (ShowAll, Direction::Down) if bulk.hide_all => HideAll,
             (Filter | ShowAll, Direction::Down) => Pick(0),
-            (Filter, Direction::Right) if restores.show_all => ShowAll,
+            (Filter, Direction::Right) if bulk.show_all => ShowAll,
             (ShowAll, Direction::Left) => Filter,
             (Pick(0), Direction::Up) => Filter,
+            (Pick(0), Direction::Right) if bulk.hide_all => HideAll,
+            (HideAll, Direction::Left) => Pick(0),
+            (HideAll, Direction::Down) => Toggle(1),
             (Pick(row), Direction::Up) => Pick(row - 1),
             (Pick(row), Direction::Down) if row < last => Pick(row + 1),
             (Pick(row), Direction::Right) if self.has_arrows(row) => Move(Step::Up, row),
@@ -252,8 +271,9 @@ impl GroupChooser {
             (Move(_, row), Direction::Down) if row < last => Pick(row + 1),
             (Toggle(row), Direction::Left) if self.has_arrows(row) => Move(Step::Down, row),
             (Toggle(row), Direction::Left) => Pick(row),
-            (Toggle(1), Direction::Up) if restores.show_all => ShowAll,
-            (Toggle(1), Direction::Up) => Filter,
+            (Toggle(1), Direction::Up) if bulk.hide_all => HideAll,
+            (HideAll | Toggle(1), Direction::Up) if bulk.show_all => ShowAll,
+            (HideAll | Toggle(1), Direction::Up) => Filter,
             (Toggle(row), Direction::Up) => Toggle(row - 1),
             (Toggle(row), Direction::Down) if row < last => Toggle(row + 1),
             _ => self.focus,

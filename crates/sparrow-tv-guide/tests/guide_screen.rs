@@ -1511,6 +1511,89 @@ async fn showing_groups_works_down_the_hidden_section() {
 }
 
 #[tokio::test]
+async fn hide_all_leaves_an_empty_guide_to_show_a_few_groups_in() {
+    let fixture = support::open(grouped(&["A", "B", "C", "D"]), None).await;
+    let core = fixture.core();
+    let mut screen = open_screen(core, names(["B", "Former group"]));
+    open_chooser_from_now_board(&mut screen);
+    press_chooser(&mut screen, GroupChooserFocus::Pick(2));
+    assert_eq!(screen.selected_group().unwrap().as_str(), "C");
+    assert!(screen.set_focus(ScreenFocus::GroupLane(LaneFocus::ChooseGroups)));
+    activate(&mut screen);
+    assert_eq!(focus(&screen), GroupChooserFocus::Pick(2));
+
+    for (direction, expected) in [
+        (Direction::Up, GroupChooserFocus::Pick(1)),
+        (Direction::Up, GroupChooserFocus::Pick(0)),
+        (Direction::Right, GroupChooserFocus::HideAll),
+        (Direction::Up, GroupChooserFocus::ShowAll),
+        (Direction::Down, GroupChooserFocus::HideAll),
+        (Direction::Down, GroupChooserFocus::Toggle(1)),
+        (Direction::Up, GroupChooserFocus::HideAll),
+        (Direction::Left, GroupChooserFocus::Pick(0)),
+        (Direction::Right, GroupChooserFocus::HideAll),
+    ] {
+        arrow(&mut screen, direction);
+        assert_eq!(focus(&screen), expected);
+    }
+    let hidden = ["A", "C", "D"].map(str::to_owned).to_vec();
+    assert_eq!(
+        activate(&mut screen),
+        ScreenAction::GroupVisibilityChanged(GroupVisibilityChange::Hide(hidden))
+    );
+    assert_eq!(
+        *screen.exclusions(),
+        names(["A", "B", "C", "D", "Former group"])
+    );
+    assert!(screen.selected_group().is_none());
+    assert_eq!(screen.notice(), Some(ScreenNotice::AllGroupsHidden));
+    assert!(screen.take_reads().is_empty());
+    assert_eq!(
+        press_chooser(&mut screen, GroupChooserFocus::HideAll),
+        ScreenAction::None
+    );
+
+    assert_eq!(focus(&screen), GroupChooserFocus::Toggle(1));
+    activate(&mut screen);
+    assert_eq!(shown(&screen), ["A"]);
+    finish_reads(&mut screen, core);
+    assert!(screen.families().iter().all(|family| family.group() == "A"));
+    assert!(!screen.families().is_empty());
+}
+
+#[tokio::test]
+async fn hide_all_waits_for_the_whole_roster_to_be_loaded_and_listed() {
+    let all: Vec<_> = (0..120).map(|index| format!("Group {index:03}")).collect();
+    let all: Vec<_> = all.iter().map(String::as_str).collect();
+    let fixture = support::open(grouped(&all), None).await;
+    let core = fixture.core();
+    let mut screen = GuideScreen::new(clock(), local_offset(), HashSet::new());
+    screen.catalog_status(&core.status());
+    let first = screen.take_reads().into_iter().find_map(|read| match read {
+        GuideRead::Groups(request) => Some(request),
+        _ => None,
+    });
+    let first = first.expect("a group read");
+    let result = core.list_groups(first.query().clone());
+    screen.groups_completed(first, result);
+    assert!(screen.set_focus(ScreenFocus::GroupLane(LaneFocus::ChooseGroups)));
+    activate(&mut screen);
+    assert_eq!(shown(&screen).len(), 100);
+    assert!(!screen.group_chooser_can_hide_all());
+
+    finish_reads(&mut screen, core);
+    assert!(screen.group_chooser_can_hide_all());
+    screen.group_chooser_intent(GroupChooserIntent::Filter("Group 00".into()));
+    assert!(!screen.group_chooser_can_hide_all());
+    screen.group_chooser_intent(GroupChooserIntent::Filter(" ".into()));
+    arrow(&mut screen, Direction::Down);
+    arrow(&mut screen, Direction::Right);
+    assert_eq!(focus(&screen), GroupChooserFocus::HideAll);
+    screen.set_group_exclusions(all.iter().map(|&name| name.to_owned()).collect());
+    assert_eq!(focus(&screen), GroupChooserFocus::Pick(0));
+}
+
+#[tokio::test]
 async fn focus_stays_on_its_group_when_a_later_page_brings_one_that_goes_first() {
     let all: Vec<_> = (0..120).map(|index| format!("Group {index:03}")).collect();
     let all: Vec<_> = all.iter().map(String::as_str).collect();

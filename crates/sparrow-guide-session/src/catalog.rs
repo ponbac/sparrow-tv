@@ -767,8 +767,9 @@ impl Catalog {
         Some(result)
     }
 
-    pub fn save_group_visibility(&self, change: GuidePreferenceChange) -> Option<GroupSave> {
-        self.save_groups(vec![change].into())
+    /// Saves every change in one write.
+    pub fn save_group_visibility(&self, changes: Vec<GuidePreferenceChange>) -> Option<GroupSave> {
+        self.save_groups(changes.into())
     }
 
     pub fn save_group_order(&self, order: Vec<String>) -> Option<GroupSave> {

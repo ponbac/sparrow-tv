@@ -61,6 +61,8 @@ interface GuideCatalogInput {
 /** One coherent guide read, with endpoint continuation details kept private. */
 export interface GuideCatalogRead {
   readonly groups: readonly ChannelGroup[];
+  /** False while pages of Channel Groups are still to come. */
+  readonly groupsComplete: boolean;
   readonly rows: readonly GuideWindowChannel[];
   readonly loading: boolean;
   readonly replacing: boolean;
@@ -246,6 +248,10 @@ export function useGuideCatalog({
 
   return {
     groups,
+    groupsComplete:
+      groupsQuery.data !== undefined &&
+      !hasNextGroupPage &&
+      !groupsQuery.isPlaceholderData,
     rows,
     loading:
       guideQuery.isPending ||

@@ -9,6 +9,8 @@ import {
 export interface BoardGroupExclusions {
   readonly excluded: ReadonlySet<string>;
   readonly setExcluded: (name: string, exclude: boolean) => void;
+  /** Hides these groups in one change and keeps every earlier exclusion. */
+  readonly excludeGroups: (names: readonly string[]) => void;
   readonly restoreAll: () => void;
 }
 
@@ -40,6 +42,14 @@ export function useBoardGroupExclusions(): BoardGroupExclusions {
     });
   }, []);
 
+  const excludeGroups = useCallback((names: readonly string[]) => {
+    setExcludedState((current) => {
+      const next = new Set([...current, ...names]);
+      persist(next);
+      return next;
+    });
+  }, []);
+
   const restoreAll = useCallback(() => {
     setExcludedState((current) => {
       if (current.size === 0) {
@@ -51,5 +61,5 @@ export function useBoardGroupExclusions(): BoardGroupExclusions {
     });
   }, []);
 
-  return { excluded, setExcluded, restoreAll };
+  return { excluded, setExcluded, excludeGroups, restoreAll };
 }

@@ -732,6 +732,76 @@ describe("CatalogBrowser shell", () => {
     );
   });
 
+  it("hides every Channel Group at once without reading the rest of the guide", async () => {
+    localStorage.setItem(
+      BOARD_GROUP_EXCLUSIONS_STORAGE_KEY,
+      JSON.stringify({ excluded: ["Former group"] }),
+    );
+    const client = new FakeSparrowClient({
+      groups: async () =>
+        success({
+          ...GROUPS_PAGE,
+          items: [...GROUPS_PAGE.items, { name: "Auxiliary", channelCount: 39 }],
+        }),
+      guide: async (input) =>
+        success(
+          guidePage(input, {
+            rows: [guideRow(WORLD_NEWS, input, "Live Bulletin")],
+            next: "guide-next",
+          }),
+        ),
+    });
+    const user = userEvent.setup();
+    renderHostedBrowser(client);
+    await screen.findByRole("button", { name: "Tune World News" });
+    const lane = screen.getByRole("radiogroup", { name: "Channel groups" });
+    await user.click(within(lane).getByRole("radio", { name: /News/ }));
+
+    await user.click(screen.getByRole("button", { name: "Choose groups" }));
+    const search = await screen.findByRole("searchbox", {
+      name: "Search channel groups",
+    });
+    await user.type(search, "cine");
+    expect(screen.queryByRole("button", { name: "Hide all" })).not.toBeInTheDocument();
+    await user.clear(search);
+    const tally = () => document.querySelector(".group-roster__tally")?.textContent;
+    expect(tally()).toBe("3 shown");
+    await user.click(screen.getByRole("button", { name: "Hide all" }));
+
+    expect(tally()).toBe("0 shown, 3 hidden");
+    expect(screen.queryByRole("button", { name: "Hide all" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show News" })).toHaveFocus();
+    expect(
+      JSON.parse(localStorage.getItem(BOARD_GROUP_EXCLUSIONS_STORAGE_KEY) ?? "null"),
+    ).toEqual({ excluded: ["Former group", "News", "Cinema", "Auxiliary"] });
+    await user.click(screen.getByRole("button", { name: "Close channel groups" }));
+    expect(screen.getByText("Every group is hidden")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "More channels" })).not.toBeInTheDocument();
+    expect(client.guideInputs.filter((input) => input.cursor !== undefined)).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Choose groups" }));
+    await user.click(await screen.findByRole("button", { name: "Show News" }));
+    await user.click(screen.getByRole("button", { name: "Close channel groups" }));
+    expect(screen.getByRole("button", { name: "Tune World News" })).toBeVisible();
+    expect(within(lane).getByRole("radio", { name: "All" })).toBeChecked();
+  });
+
+  it("offers Hide all only once every page of Channel Groups has loaded", async () => {
+    const client = new FakeSparrowClient({
+      groups: async (input) =>
+        input.cursor === undefined
+          ? success(CONTINUING_GROUPS_PAGE)
+          : failure({ _tag: "service-unavailable" }),
+    });
+    const user = userEvent.setup();
+    renderHostedBrowser(client);
+    await waitFor(() => expect(client.groupInputs).toHaveLength(2));
+
+    await user.click(screen.getByRole("button", { name: "Choose groups" }));
+    expect(await screen.findByRole("button", { name: "Hide Group 1" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Hide all" })).not.toBeInTheDocument();
+  });
+
   it("keeps playback mounted when the clock opens the next guide window", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-01T20:29:45.000Z"));
