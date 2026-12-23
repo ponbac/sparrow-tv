@@ -653,7 +653,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldPlayback_nativePlayb
         // Media3 EOF for a live Channel is an unexpected interruption.
         2 | 3 => TvPresentationEvent::StreamInterrupted,
         4 => TvPresentationEvent::PlayerUnavailable,
-        5 => TvPresentationEvent::AudioFocusLost,
+        5 => TvPresentationEvent::PausedElsewhere,
         _ => return,
     };
     playback.send_critical(TvPlaybackCommand::PresentationEvent {

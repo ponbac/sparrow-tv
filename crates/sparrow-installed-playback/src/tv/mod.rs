@@ -7,8 +7,11 @@
 //! thread. The tests here control time and fake the host, so a change to the
 //! Android host also needs a check with a real Media3 stream.
 
+mod cast;
 mod owner;
 mod transport;
+
+pub use cast::{CAST_HOST, CastDevice, CastLink, CastProblem, CastState, CastVolume, Casting};
 
 use std::{future::Future, io::Read, pin::Pin, sync::Arc};
 
@@ -137,7 +140,10 @@ pub enum TvPresentationEvent {
     Ended,
     StreamInterrupted,
     PlayerUnavailable,
-    AudioFocusLost,
+    /// The player can't decode this Channel. A lower Quality Variant may work.
+    UnsupportedMedia,
+    /// Another app took the audio, or someone paused with the TV's own remote.
+    PausedElsewhere,
 }
 
 /// Lets the UI correlate Audio Track changes to the on-screen stream generation.

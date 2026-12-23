@@ -7,6 +7,7 @@ from collections import deque
 
 
 INSTALLED = (
+    "sparrow-cast",
     "sparrow-desktop",
     "sparrow-desktop-host",
     "sparrow-guide-rune",
@@ -77,6 +78,7 @@ def violations(workspace):
 
     for path in dependency_paths(workspace, "sparrow-guide-rune", NORMAL_AND_BUILD):
         if path[-1] in {
+            "sparrow-cast",
             "sparrow-desktop",
             "sparrow-desktop-host",
             "sparrow-shield",
