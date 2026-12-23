@@ -100,7 +100,13 @@ pub(super) fn seeded(
 }
 
 fn open() -> (Runtime<Guide>, tempfile::TempDir) {
-    let (mut guide, directory) = seeded(None);
+    open_with(None)
+}
+
+fn open_with(
+    host: Option<Arc<dyn sparrow_guide_session::PlaybackHost>>,
+) -> (Runtime<Guide>, tempfile::TempDir) {
+    let (mut guide, directory) = seeded(host);
     let now = guide
         .now
         .with_second(0)
@@ -288,7 +294,8 @@ fn held_enter_does_not_repeat_a_tune_but_held_arrows_move() {
 mod player {
     use super::*;
     use sparrow_installed_playback::tv::{
-        TvPauseCause, TvPlaybackFailure, TvPlaybackPhase as Phase, TvPlaybackSnapshot, TvTuneTarget,
+        CastDevice, CastLink, CastState, CastVolume, Casting, TvPauseCause, TvPlaybackFailure,
+        TvPlaybackPhase as Phase, TvPlaybackSnapshot, TvTuneTarget,
     };
 
     fn snapshot(rt: &Runtime<Guide>, full: bool) -> TvPlaybackSnapshot {
@@ -393,6 +400,131 @@ mod player {
         rt.settle_all();
         assert!(rt.find("board").is_some());
         assert_eq!(rt.state.playback.state.selected, state.selected);
+    }
+
+    #[derive(Default)]
+    struct Room {
+        state: tokio::sync::watch::Sender<CastState>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Room {
+        fn ask(&self, what: impl Into<String>) {
+            self.asked.lock().unwrap().push(what.into());
+        }
+
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut self.asked.lock().unwrap())
+        }
+    }
+
+    impl Casting for Room {
+        fn state(&self) -> tokio::sync::watch::Receiver<CastState> {
+            self.state.subscribe()
+        }
+        fn search(&self, active: bool) {
+            self.ask(format!("search {active}"));
+        }
+        fn connect(&self, device: &str) {
+            self.ask(format!("connect {device}"));
+        }
+        fn disconnect(&self) {
+            self.ask("disconnect");
+        }
+        fn set_volume(&self, level: f64) {
+            self.ask(format!("volume {level:.2}"));
+        }
+    }
+
+    struct Host(Arc<Room>);
+
+    impl sparrow_guide_session::PlaybackHost for Host {
+        fn start(
+            &self,
+            _: &sparrow_installed_catalog::InstalledCatalog,
+        ) -> Option<sparrow_installed_playback::tv::TvPlaybackRunner> {
+            None
+        }
+        fn casting(&self) -> Option<Arc<dyn Casting>> {
+            Some(Arc::<Room>::clone(&self.0))
+        }
+    }
+
+    #[test]
+    fn a_phone_picks_a_tv_and_shows_that_it_plays_there() {
+        let room = Arc::new(Room::default());
+        let (mut rt, _dir) = open_with(Some(Arc::new(Host(Arc::clone(&room)))));
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (412., 915.));
+        rt.state.observe_cast(0.);
+        let state = snapshot(&rt, false);
+        rt.state.show_watch();
+        publish(&mut rt, &state);
+        let publish_cast = |rt: &mut Runtime<Guide>, state: CastState| {
+            room.state.send_replace(state.clone());
+            for _ in 0..5000 {
+                if rt.state.playback.cast.state == state {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                rt.frame(0.);
+            }
+            assert!(rt.state.playback.cast.state == state, "no cast update");
+            rt.frame(0.);
+        };
+
+        click(&mut rt, "watch-cast");
+        rt.frame(0.);
+        assert_eq!(room.asked(), ["search true"]);
+        // A TV that turns up under a finger wasn't what it pressed.
+        let (x, y) = rt.find("cast-none").unwrap();
+        rt.pointer_down(x, y);
+        let device = |name: &str| CastDevice {
+            id: name.into(),
+            name: name.into(),
+        };
+        let mut cast = CastState {
+            searching: true,
+            devices: vec![device("Living room")],
+            ..CastState::default()
+        };
+        publish_cast(&mut rt, cast.clone());
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        assert!(room.asked().is_empty());
+        let (x, y) = rt.find("cast-to-Living room").unwrap();
+        rt.pointer_down(x, y);
+        cast.devices.insert(0, device("Bedroom"));
+        publish_cast(&mut rt, cast.clone());
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        assert_eq!(room.asked(), ["connect Living room", "search false"]);
+
+        cast.link = CastLink::Connecting(device("Living room"));
+        publish_cast(&mut rt, cast.clone());
+        assert!(rt.find("cast-card").is_none(), "the phone still plays");
+        cast.link = CastLink::Connected(device("Living room"));
+        cast.volume = Some(CastVolume {
+            level: 0.4,
+            fixed: false,
+        });
+        publish_cast(&mut rt, cast);
+        assert!(rt.find("cast-card").is_some());
+        assert!(rt.state.set_volume_step(0.05));
+        assert_eq!(room.asked(), ["volume 0.45"]);
+
+        click(&mut rt, "watch-cast");
+        click(&mut rt, "cast-stop");
+        assert!(room.asked().contains(&"disconnect".to_owned()));
+    }
+
+    #[test]
+    fn a_television_does_not_offer_to_cast() {
+        let room = Arc::new(Room::default());
+        let (mut rt, _dir) = open_with(Some(Arc::new(Host(room))));
+        rt.state.form = FormFactor::Television;
+        rt.state.observe_cast(0.);
+        assert!(!rt.state.playback.cast.available());
     }
 
     #[test]

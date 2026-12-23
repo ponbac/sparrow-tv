@@ -28,6 +28,7 @@ use std::{
     time::Duration,
 };
 mod band;
+pub(crate) mod cast_ui;
 pub(crate) mod host;
 mod input;
 pub(crate) mod playback_ui;
@@ -143,6 +144,7 @@ pub(crate) enum Message {
     Tune(Tune),
     Host(host::Event),
     Playback(u64, Box<sparrow_installed_playback::tv::TvPlaybackSnapshot>),
+    Cast(u64, Box<sparrow_installed_playback::tv::CastState>),
     Subject(Box<playback_ui::SubjectResult>),
     Zap(playback_ui::Zap),
 }
@@ -476,6 +478,7 @@ impl Guide {
         if self.activation.is_none() {
             return changed;
         }
+        self.sync_cast_search();
         if self.activation != activation {
             self.viewports(tx.scale());
         }
@@ -544,6 +547,7 @@ impl Guide {
                     self.group_dwell = None;
                     self.band.cancel_preview();
                     self.icons.hide();
+                    self.playback.cast.window_changed();
                 }
                 if phase == Phase::StartupFailed {
                     self.screen.catalog_open_failed();
@@ -578,6 +582,7 @@ impl Guide {
                 }
                 if resumed {
                     self.observe_playback();
+                    self.observe_cast(clock);
                 }
                 PageUpdate::Applied
             }
@@ -616,6 +621,9 @@ impl Guide {
             Message::Playback(activation, snapshot) => {
                 return self.activation == Some(activation)
                     && self.playback_update(*snapshot, clock);
+            }
+            Message::Cast(activation, state) => {
+                return self.activation == Some(activation) && self.cast_update(*state, clock);
             }
             Message::Subject(result) => return self.apply_subject(*result, clock),
             Message::Zap(zap) => {

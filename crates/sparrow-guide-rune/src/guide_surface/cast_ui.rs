@@ -1,0 +1,179 @@
+//! Picks a TV on the network, and tracks what plays there.
+
+use super::{
+    AbortOnDrop, Deadline, Guide, Message, due,
+    playback_ui::{PlaybackUi, PlayerMenu},
+};
+use rune::Tx;
+use sparrow_installed_playback::tv::{CastDevice, CastLink, CastProblem, CastState, Casting};
+use std::{borrow::Cow, sync::Arc};
+
+/// Long enough to look down from the TV and read it.
+const PROBLEM_SECONDS: f64 = 30.;
+
+#[derive(Default)]
+pub(crate) struct CastUi {
+    casting: Option<Arc<dyn Casting>>,
+    updates: Option<AbortOnDrop>,
+    pub(super) state: CastState,
+    problem: Deadline<CastProblem>,
+    /// What this window asked for.
+    searching: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CastChoice<'a> {
+    Stop(&'a CastDevice),
+    Play(&'a CastDevice),
+}
+
+impl CastUi {
+    pub fn available(&self) -> bool {
+        self.casting.is_some()
+    }
+
+    pub fn device(&self) -> Option<&CastDevice> {
+        self.state.link.device()
+    }
+
+    /// Whether the picture is on the TV instead of here.
+    pub fn holds_playback(&self) -> bool {
+        self.state.link.holds_playback()
+    }
+
+    pub fn volume(&self) -> Option<f32> {
+        self.state
+            .volume
+            .filter(|_| self.holds_playback())
+            .map(|volume| volume.level as f32)
+    }
+
+    pub fn choices(&self) -> Vec<CastChoice<'_>> {
+        let current = self.device();
+        current
+            .map(CastChoice::Stop)
+            .into_iter()
+            .chain(
+                self.state
+                    .devices
+                    .iter()
+                    .filter(|device| current.is_none_or(|current| current.id != device.id))
+                    .map(CastChoice::Play),
+            )
+            .collect()
+    }
+
+    pub fn feedback(&self) -> Option<Cow<'static, str>> {
+        if let Some((problem, _)) = self.problem {
+            return Some(Cow::Borrowed(match problem {
+                CastProblem::Unreachable => "The TV didn’t answer.",
+                CastProblem::Isolated => "The TV can’t reach this phone. Avoid guest Wi-Fi.",
+                CastProblem::Lost => "Lost the connection to the TV.",
+                CastProblem::TakenOver => "Casting was stopped on the TV.",
+                CastProblem::SearchFailed => "Couldn’t look for TVs on this network.",
+            }));
+        }
+        match &self.state.link {
+            CastLink::Connecting(tv) => Some(format!("Connecting to {}…", tv.name).into()),
+            CastLink::Reconnecting(tv) => Some(format!("Reconnecting to {}…", tv.name).into()),
+            CastLink::Off | CastLink::Connected(_) => None,
+        }
+    }
+
+    pub(super) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        due(&mut self.problem, clock, tx).is_some()
+    }
+
+    /// The host stops the search when this window goes away.
+    pub(super) fn window_changed(&mut self) {
+        self.searching = false;
+        self.updates = None;
+    }
+}
+
+impl PlaybackUi {
+    /// The volume of whatever makes the sound.
+    pub fn volume(&self) -> f32 {
+        self.cast.volume().unwrap_or(self.state.controls.volume)
+    }
+}
+
+impl Guide {
+    pub(super) fn observe_cast(&mut self, clock: f64) {
+        if self.form != sparrow_guide_session::FormFactor::Handheld {
+            return;
+        }
+        let (Some(rt), Some(activation), Some(casting)) = (
+            self.catalog.runtime(),
+            self.activation,
+            self.catalog.playback().and_then(|host| host.casting()),
+        ) else {
+            return;
+        };
+        let mut updates = casting.state();
+        let state = updates.borrow_and_update().clone();
+        let sender = self.sender.clone();
+        let task = rt.spawn(async move {
+            while updates.changed().await.is_ok() {
+                let state = updates.borrow_and_update().clone();
+                sender.send(Message::Cast(activation, Box::new(state)));
+            }
+        });
+        if self.playback.cast.available() {
+            self.cast_update(state, clock);
+        } else {
+            // A new window needn't hear about a problem from before it opened.
+            self.playback.cast.state = state;
+        }
+        self.playback.cast.updates = Some(AbortOnDrop(task.abort_handle()));
+        self.playback.cast.casting = Some(casting);
+    }
+
+    pub(super) fn cast_update(&mut self, state: CastState, clock: f64) -> bool {
+        let cast = &mut self.playback.cast;
+        if cast.state == state {
+            return false;
+        }
+        if cast.state.problem != state.problem {
+            cast.problem = state
+                .problem
+                .map(|problem| (problem, clock + PROBLEM_SECONDS));
+        }
+        cast.state = state;
+        true
+    }
+
+    /// Looks for TVs while the picker is open.
+    pub(super) fn sync_cast_search(&mut self) {
+        let wanted = matches!(self.playback.menu, Some(PlayerMenu::Cast(_)));
+        let cast = &mut self.playback.cast;
+        if cast.searching != wanted
+            && let Some(casting) = &cast.casting
+        {
+            casting.search(wanted);
+            cast.searching = wanted;
+        }
+    }
+
+    /// Casts to this TV, or stops casting.
+    pub(crate) fn pick_cast(&mut self, device: Option<&str>, tx: &Tx) {
+        if let Some(casting) = &self.playback.cast.casting {
+            match device {
+                Some(device) => casting.connect(device),
+                None => casting.disconnect(),
+            }
+        }
+        self.playback.menu = None;
+        self.playback.arm(tx.clock());
+    }
+
+    /// Returns whether the TV took it.
+    pub(super) fn set_cast_volume(&self, volume: f32) -> bool {
+        let cast = &self.playback.cast;
+        cast.volume().is_some()
+            && cast.casting.as_ref().is_some_and(|casting| {
+                casting.set_volume(volume.into());
+                true
+            })
+    }
+}

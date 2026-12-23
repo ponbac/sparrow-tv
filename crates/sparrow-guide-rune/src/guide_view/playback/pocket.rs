@@ -135,7 +135,13 @@ fn portrait(s: &Guide, station: &Station, [x, y, w, h]: [f32; 4]) -> El {
                     )
                     .truncate(),
                 )
-                .child(meter(s, station, w, false)),
+                .child(match p.feedback() {
+                    Some(feedback) => l
+                        .text(feedback, SAIRA, 19., 26., 500.)
+                        .truncate()
+                        .color(l.secondary(DIM)),
+                    None => meter(s, station, w, false),
+                }),
         )
 }
 
@@ -245,39 +251,45 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
         }
         head = head.child(chips);
     }
-    let meta = if stage == Stage::Playing {
-        p.station()
-            .and_then(|sub| sub.family.variants().first())
-            .map_or("", |ch| ch.group())
-    } else {
-        p.feedback().unwrap_or(stage.label())
-    };
-    let mut line = row().center_y().gap(l.px(10.)).child(
-        l.text(meta, SAIRA, 21., 28., 500.)
-            .max_w(l.px(if stage == Stage::Playing { w * 0.5 } else { w }))
+    let feedback = p.feedback();
+    let line = if let Some(feedback) = &feedback {
+        l.text(&**feedback, SAIRA, 21., 28., 500.)
             .truncate()
             .color(if stage == Stage::Failed {
                 stage.color()
             } else {
-                dim
-            }),
-    );
-    if stage != Stage::Failed
-        && let Some(next) = p.station().and_then(|sub| sub.next(s.now.to_utc()))
-    {
-        line = line.child(
-            l.text(
-                format!("Next {} {}", clock_time(next.starts_at()), next.title()),
-                SAIRA,
-                21.,
-                28.,
-                400.,
-            )
-            .shrink()
-            .truncate()
-            .color(dim),
+                l.guide_text()
+            })
+    } else {
+        let meta = if stage == Stage::Playing {
+            p.station()
+                .and_then(|sub| sub.family.variants().first())
+                .map_or("", |ch| ch.group())
+        } else {
+            stage.label()
+        };
+        let mut line = row().center_y().gap(l.px(10.)).child(
+            l.text(meta, SAIRA, 21., 28., 500.)
+                .max_w(l.px(w * 0.5))
+                .truncate()
+                .color(dim),
         );
-    }
+        if let Some(next) = p.station().and_then(|sub| sub.next(s.now.to_utc())) {
+            line = line.child(
+                l.text(
+                    format!("Next {} {}", clock_time(next.starts_at()), next.title()),
+                    SAIRA,
+                    21.,
+                    28.,
+                    400.,
+                )
+                .shrink()
+                .truncate()
+                .color(dim),
+            );
+        }
+        line
+    };
     l.rect(x, y + 14., w, 156.).child(
         col()
             .w_full()
@@ -351,13 +363,12 @@ fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
     if actions.contains(&Control::AudioTrack) {
         bar = bar.child(button(Control::AudioTrack, "Audio", &AUDIO));
     }
-    let feedback = p
-        .feedback()
-        .filter(|_| p.stage() == Stage::Playing)
-        .or_else(|| p.selected_audio_track().map(|t| t.display_name()))
+    let status = p
+        .selected_audio_track()
+        .map(|t| t.display_name())
         .unwrap_or_default();
     bar = bar.child(
-        l.text(feedback, SAIRA, 19., 24., 400.)
+        l.text(status, SAIRA, 19., 24., 400.)
             .grow(1.)
             .min_w(0.)
             .truncate()
@@ -414,6 +425,7 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
                     })
                     .child(l.icon(&icons::SEARCH, 26., l.guide_text())),
             )
+            .children(p.cast.available().then(|| cast::button(l, p)))
             .child(l.text(
                 s.now.format("%H:%M").to_string(),
                 SAIRA_CLOCK,

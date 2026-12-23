@@ -148,6 +148,7 @@ impl Guide {
             && height >= 320.
             && self.playback.stage() == Stage::Playing
             && !self.fullscreen()
+            && !self.playback.cast.holds_playback()
         {
             Some(Command::Fullscreen)
         } else if self.pocket.turned && self.portrait(profile) {
