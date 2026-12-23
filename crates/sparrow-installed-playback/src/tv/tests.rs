@@ -452,13 +452,120 @@ async fn a_visibility_pause_reopens_the_pinned_session_but_user_pause_survives_h
     );
     assert_eq!(second.host, 2);
     owner
-        .presentation_event(&second, TvPresentationEvent::AudioFocusLost, Instant::now())
+        .presentation_event(
+            &second,
+            TvPresentationEvent::PausedElsewhere,
+            Instant::now(),
+        )
         .await;
     assert_eq!(owner.snapshot.phase, Phase::Paused(TvPauseCause::User));
     owner.host_stopped(2, false, false).await.unwrap();
     visible(&mut owner, 3).await;
     assert_eq!(owner.snapshot.phase, Phase::Paused(TvPauseCause::User));
     assert!(!owner.drive().await);
+}
+
+#[tokio::test]
+async fn a_cast_tv_keeps_the_channel_while_windows_come_and_go() {
+    let (fixture, mut owner) = setup();
+    visible(&mut owner, 1).await;
+    let local = tune(&mut owner, target(1)).await;
+
+    visible(&mut owner, CAST_HOST).await;
+    let cast = present(&mut owner).await;
+    assert_eq!(cast.host, CAST_HOST);
+    assert_eq!(cast.identity.session_id(), local.identity.session_id());
+
+    let calls = fixture.calls().len();
+    owner.host_stopped(1, false, false).await.unwrap();
+    visible(&mut owner, 2).await;
+    owner.host_stopped(2, true, true).await.unwrap();
+    visible(&mut owner, 3).await;
+    assert_eq!(fixture.calls().len(), calls);
+    assert_eq!(owner.snapshot.phase, Phase::Playing);
+
+    // Nobody expects sound from the phone when casting ends.
+    owner.host_stopped(CAST_HOST, false, false).await.unwrap();
+    assert_eq!(owner.snapshot.phase, Phase::Paused(TvPauseCause::User));
+    owner.command(Command::Resume).await;
+    assert_eq!(present(&mut owner).await.host, 3);
+
+    // Not even halfway through a Channel change.
+    visible(&mut owner, CAST_HOST).await;
+    present(&mut owner).await;
+    owner
+        .command(Command::Tune {
+            target: target(2),
+            repeat: false,
+        })
+        .await;
+    assert_eq!(owner.snapshot.phase, Phase::Stopping);
+    owner.host_stopped(CAST_HOST, false, false).await.unwrap();
+    assert!(!owner.drive().await);
+    assert_eq!(owner.snapshot.phase, Phase::Paused(TvPauseCause::User));
+}
+
+#[tokio::test]
+async fn a_tv_that_goes_away_during_a_failed_cleanup_is_gone() {
+    let (fixture, mut owner) = setup();
+    visible(&mut owner, 1).await;
+    visible(&mut owner, CAST_HOST).await;
+    tune(&mut owner, target(1)).await;
+    owner
+        .command(Command::Tune {
+            target: target(2),
+            repeat: false,
+        })
+        .await;
+    fixture.0.lock().unwrap().fail_release = true;
+    owner.host_stopped(CAST_HOST, false, false).await.ok();
+    assert_eq!(owner.visible_host(), Some(1));
+    assert_eq!(
+        owner.snapshot.phase,
+        Phase::Failed {
+            failure: Failure::CleanupUnconfirmed,
+            can_restart: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_unsupported_channel_plays_its_lower_variant_and_then_fails() {
+    let (_, mut owner) = setup();
+    visible(&mut owner, 1).await;
+    let target = TvTuneTarget {
+        variants: fhd_hd_sd().variants[1..].into(),
+        ..fhd_hd_sd()
+    };
+    tune(&mut owner, target).await;
+    // What this device plays can still be too much for the TV.
+    visible(&mut owner, CAST_HOST).await;
+    let first = present(&mut owner).await;
+    owner
+        .presentation_event(
+            &first,
+            TvPresentationEvent::UnsupportedMedia,
+            Instant::now(),
+        )
+        .await;
+    let lowered = present(&mut owner).await;
+    assert!(owner.snapshot.quality_fallback);
+    owner
+        .presentation_event(
+            &lowered,
+            TvPresentationEvent::UnsupportedMedia,
+            Instant::now(),
+        )
+        .await;
+    assert_eq!(
+        owner.snapshot.phase,
+        Phase::Failed {
+            failure: Failure::UnsupportedMedia,
+            can_restart: true
+        }
+    );
+    owner.command(Command::Resume).await;
+    present(&mut owner).await;
 }
 
 #[tokio::test]

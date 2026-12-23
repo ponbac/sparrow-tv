@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/sparrow-bounded-blocking",
+  "crates/sparrow-cast",
   "crates/sparrow-channel-icons",
   "crates/sparrow-client-contract",
   "crates/sparrow-core",

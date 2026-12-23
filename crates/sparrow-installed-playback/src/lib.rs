@@ -8,6 +8,7 @@
 
 pub mod android;
 mod audio_preferences;
+pub mod mpegts;
 mod playback;
 mod screen_wake;
 mod selected_transport_stream;

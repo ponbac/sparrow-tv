@@ -16,7 +16,7 @@ use crate::{
 };
 
 use super::{
-    TvHostId, TvPauseCause, TvPlaybackCommand as Command, TvPlaybackFailure as Failure,
+    CAST_HOST, TvHostId, TvPauseCause, TvPlaybackCommand as Command, TvPlaybackFailure as Failure,
     TvPlaybackPhase as Phase, TvPlaybackSnapshot as Snapshot, TvPresentation, TvPresentationEvent,
     TvPresentationKey, TvPresentationStop, TvRecoveryFrame, TvStillHandoff, TvTransportToken,
     TvTuneTarget,
@@ -32,6 +32,10 @@ const ZAP_DELAY: Duration = Duration::from_millis(350);
 const STATUS_INTERVAL: Duration = Duration::from_millis(250);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// A TV needs several seconds of the Channel before it starts, and reports its
+/// progress in steps.
+const CAST_START_TIMEOUT: Duration = Duration::from_secs(40);
+const CAST_STALL_TIMEOUT: Duration = Duration::from_secs(20);
 const EARLY_STALL: Duration = Duration::from_secs(20);
 const FIRST_STILL_DELAY: Duration = Duration::from_millis(825);
 const STILL_INTERVAL: Duration = Duration::from_secs(2);
@@ -295,11 +299,14 @@ impl Owner {
                 }
             }
             Command::Pause => self.pause(TvPauseCause::User).await,
-            Command::Resume => {
-                if matches!(self.snapshot.phase, Phase::Paused(_)) {
-                    self.ready_to_resume();
-                }
-            }
+            Command::Resume => match self.snapshot.phase {
+                Phase::Paused(_) => self.ready_to_resume(),
+                // A lock screen or a remote only knows how to play.
+                Phase::Failed {
+                    can_restart: true, ..
+                } => self.restart().await,
+                _ => {}
+            },
             Command::Restart => self.restart().await,
             command @ (Command::Stop | Command::StopConfirmed(_)) => {
                 self.cancel_zap();
@@ -404,7 +411,7 @@ impl Owner {
         }
         let Some(viewport) = self.current_viewport() else {
             if self.visible_host().is_some() && self.start_by.is_none() {
-                self.start_by = Some(Instant::now() + START_TIMEOUT);
+                self.start_by = Some(Instant::now() + self.start_timeout());
             }
             return false;
         };
@@ -542,7 +549,7 @@ impl Owner {
             self.snapshot.phase = Phase::Starting;
         }
         let now = Instant::now();
-        self.start_by = Some(now + START_TIMEOUT);
+        self.start_by = Some(now + self.start_timeout());
         self.status_at = Some(now + STATUS_INTERVAL);
     }
 
@@ -639,6 +646,21 @@ impl Owner {
         self.snapshot.phase = Phase::Paused(cause);
     }
 
+    /// A Channel that starts to sound here when the TV stops would surprise
+    /// everyone.
+    async fn pause_after_casting(&mut self) {
+        if self.snapshot.phase == Phase::Stopping && self.snapshot.selected.is_some() {
+            // On its way to another Channel.
+            if self.stop_session().await.is_err() {
+                self.cleanup_unconfirmed();
+            } else {
+                self.snapshot.phase = Phase::Paused(TvPauseCause::User);
+            }
+        } else {
+            self.pause(TvPauseCause::User).await;
+        }
+    }
+
     async fn restart(&mut self) {
         if self.snapshot.selected.is_none()
             || self.cleanup_is_blocked()
@@ -694,7 +716,19 @@ impl Owner {
     }
 
     fn visible_host(&self) -> Option<TvHostId> {
-        self.started_hosts.last().copied()
+        self.started_hosts
+            .iter()
+            .find(|host| **host == CAST_HOST)
+            .or(self.started_hosts.last())
+            .copied()
+    }
+
+    fn start_timeout(&self) -> Duration {
+        if self.visible_host() == Some(CAST_HOST) {
+            CAST_START_TIMEOUT
+        } else {
+            START_TIMEOUT
+        }
     }
 
     async fn host_started(&mut self, host: TvHostId) -> Result<(), Failure> {
@@ -703,6 +737,10 @@ impl Owner {
         }
         let previous = self.visible_host();
         self.started_hosts.push(host);
+        if previous.is_some() && self.visible_host() == previous {
+            // A window opened while the picture is on the TV being cast to.
+            return Ok(());
+        }
         self.last_host = Some(host);
         if previous.is_none() {
             if self
@@ -736,6 +774,9 @@ impl Owner {
         let previous = self.visible_host();
         let owns_session =
             previous == Some(host) || (previous.is_none() && self.last_host == Some(host));
+        if host == CAST_HOST && previous == Some(host) {
+            self.pause_after_casting().await;
+        }
         self.started_hosts.retain(|id| *id != host);
         if destroyed {
             self.pending_viewports.slots.lock().unwrap().remove(&host);
@@ -843,7 +884,11 @@ impl Owner {
                 self.fail(Setback::terminal(Failure::PlayerUnavailable), now)
                     .await
             }
-            TvPresentationEvent::AudioFocusLost => self.pause(TvPauseCause::User).await,
+            TvPresentationEvent::UnsupportedMedia => {
+                let setback = Setback::terminal(Failure::UnsupportedMedia).try_lower(true);
+                self.fail(setback, now).await;
+            }
+            TvPresentationEvent::PausedElsewhere => self.pause(TvPauseCause::User).await,
         }
     }
 
@@ -902,7 +947,11 @@ impl Owner {
             .session
             .as_ref()
             .filter(|session| {
-                try_lower && session.opens == 1 && self.snapshot.pending_zap.is_none()
+                // A Channel that played elsewhere can still be too much for the
+                // player it moved to. Other failures blame the quality only
+                // when it never worked.
+                let suspect = session.opens == 1 || failure == Failure::UnsupportedMedia;
+                try_lower && suspect && self.snapshot.pending_zap.is_none()
             })
             .and_then(|session| session.target.lowered());
         if let Some(target) = lowered {
@@ -1084,7 +1133,7 @@ impl Owner {
             AndroidPlaybackPhase::Failed | AndroidPlaybackPhase::Stopped => {}
             AndroidPlaybackPhase::Paused => {
                 if self.start_by.is_some() {
-                    self.start_by = Some(now + START_TIMEOUT);
+                    self.start_by = Some(now + self.start_timeout());
                 }
                 if let Some(session) = &mut self.session
                     && session.last_frame.is_some()
@@ -1138,8 +1187,12 @@ impl Owner {
 
     fn stall_by(&self) -> Option<Instant> {
         let session = self.session.as_ref()?;
-        session.active_picture()?;
-        Some(session.last_frame? + STALL_TIMEOUT)
+        let timeout = if session.active_picture()?.host == CAST_HOST {
+            CAST_STALL_TIMEOUT
+        } else {
+            STALL_TIMEOUT
+        };
+        Some(session.last_frame? + timeout)
     }
 
     fn stable_by(&self) -> Option<Instant> {

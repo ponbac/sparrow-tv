@@ -31,7 +31,8 @@ use crate::screen_wake::{ScreenWake, ScreenWakeError};
 
 use super::*;
 use crate::android::{AndroidMedia3Reader, AndroidPlaybackIdentity};
-use crate::selected_transport_stream::{AudioCodec, AudioSelectionReason, MissingAudioSelection};
+use crate::mpegts::AudioCodec;
+use crate::selected_transport_stream::{AudioSelectionReason, MissingAudioSelection};
 
 const PRIVATE_PLAYBACK_CANARY: &str =
     "http://subscriber:secret@provider.invalid/live.ts?token=private";
