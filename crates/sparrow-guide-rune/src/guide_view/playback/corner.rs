@@ -1,6 +1,7 @@
 use super::*;
 use rune::{Tx, col};
 use sparrow_installed_playback::tv::TvPlaybackControls;
+use std::sync::Arc;
 const HEIGHT: f32 = 144.;
 const ROW: f32 = 80.;
 pub(super) fn bounds(l: Layout, aspect: f32, dial: bool) -> [f32; 4] {
@@ -158,15 +159,16 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
     } else {
         station.name
     };
-    let detail = p.feedback().unwrap_or(channel);
+    let feedback = p.feedback();
+    let detail = feedback.as_deref().unwrap_or(channel);
     let dim = Color::srgba(DIM);
     let mut secondary = row().center_y().gap(l.px(14.)).child(
         l.text(
             detail,
             SAIRA,
-            if l.compact_pocket() && p.feedback().is_some() {
+            if l.compact_pocket() && feedback.is_some() {
                 18.
-            } else if small || p.feedback().is_some() {
+            } else if small || feedback.is_some() {
                 21.
             } else {
                 26.
@@ -180,7 +182,7 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
         .color(dim),
     );
     let percent = |volume: f32| (100. * volume).round() as u8;
-    let volume = percent(p.state.controls.volume);
+    let volume = percent(p.volume());
     if p.state.controls.muted {
         secondary = secondary.child(l.icon(&MUTED, 26., Color::srgb(ACCENT)));
     } else if !small && volume != percent(TvPlaybackControls::default().volume) {
@@ -189,7 +191,7 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
                 .color(dim),
         );
     }
-    if p.feedback().is_none() {
+    if feedback.is_none() {
         if !small && let Some(left) = &station.remaining {
             secondary = secondary.child(l.text(left, SAIRA, 26., 32., 500.).color(dim));
         }
@@ -208,24 +210,40 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
         )
         .child(secondary)
 }
-struct Entry<'a> {
-    label: &'a str,
-    icon: Option<&'a Pixels>,
-    detail: Option<&'a str>,
-    slider: bool,
+pub(super) struct Entry<'a> {
+    pub label: &'a str,
+    pub icon: Option<&'a Pixels>,
+    pub detail: Option<&'a str>,
+    pub slider: bool,
+    pub press: Press,
+}
+#[derive(Clone)]
+pub(super) enum Press {
+    /// The entry in this place of the menu.
+    Item,
+    /// Starts to cast to this TV, or stops casting. TVs come and go while a
+    /// finger is down, so a place in the menu doesn't name one.
+    Cast(Option<Arc<str>>),
+    Nothing,
 }
 impl<'a> Entry<'a> {
-    fn choice(label: &'a str) -> Self {
+    pub fn choice(label: &'a str) -> Self {
         Self {
             label,
             icon: None,
             detail: None,
             slider: false,
+            press: Press::Item,
         }
     }
     fn action(c: Control, p: &'a PlaybackUi) -> Self {
         let (label, icon, detail) = match c {
             Control::PictureInPicture => ("Picture in picture", &PIP, None),
+            Control::Cast => (
+                "Cast to a TV",
+                &cast::CAST,
+                p.cast.device().map(|device| &*device.name),
+            ),
             Control::Fullscreen if !p.fullscreen() => ("Fullscreen", &EXPAND, None),
             Control::Fullscreen => ("Back to Guide", &SHRINK, None),
             Control::Mute if p.state.controls.muted => ("Unmute", &MUTED, None),
@@ -250,21 +268,34 @@ impl<'a> Entry<'a> {
             icon: Some(icon),
             detail,
             slider: c == Control::Mute,
+            press: Press::Item,
         }
     }
     fn render(&self, l: Layout, index: usize, focus: bool, volume: f32) -> El {
         let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
         let mut item = row()
-            .key(format!("player-item-{index}"))
-            .role("button")
             .label(self.label)
             .center_y()
             .h(l.px(ROW))
             .px(l.px(16.))
             .gap(l.px(14.))
-            .radius(l.px(12.))
-            .pressable()
-            .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(index, true, tx));
+            .radius(l.px(12.));
+        item = match self.press.clone() {
+            Press::Item => item
+                .key(format!("player-item-{index}"))
+                .role("button")
+                .pressable()
+                .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(index, true, tx)),
+            Press::Cast(device) => item
+                .key(match &device {
+                    Some(id) => format!("cast-to-{id}"),
+                    None => "cast-stop".into(),
+                })
+                .role("button")
+                .pressable()
+                .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_cast(device.as_deref(), tx)),
+            Press::Nothing => item.key("cast-none").on_backdrop_press(|_: &mut Guide| {}),
+        };
         item = if focus {
             item.fill(Color::srgb(ACCENT))
         } else {
@@ -339,6 +370,7 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
                 )
             })
             .collect(),
+        PlayerMenu::Cast(_) => cast::entries(p),
     };
     let focused = p.menu_index(menu);
     let [_, top, _, height] = l.m.safe;
@@ -403,7 +435,7 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
     }
     let mut list = if strip { row() } else { col() }.grow(1.).h_full();
     for (i, entry) in entries.iter().enumerate().take(end).skip(start) {
-        let item = entry.render(l, i, i == focused, p.state.controls.volume);
+        let item = entry.render(l, i, i == focused, p.volume());
         list = list.child(if strip { item.grow(1.) } else { item.w_full() });
     }
     panel = panel.child(list);

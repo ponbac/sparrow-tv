@@ -9,6 +9,16 @@ use rune::{
 };
 use sparrow_guide_session::playback::quality_name;
 use std::sync::LazyLock;
+macro_rules! icon {
+    ($path:literal) => {
+        LazyLock::new(|| icons::mask(concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+            $path,
+            "</svg>"
+        ).as_bytes(),192))
+    };
+}
+mod cast;
 mod corner;
 mod fullscreen;
 pub(super) mod pocket;
@@ -90,7 +100,10 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
             sparrow_installed_playback::tv::TvPlaybackPhase::Starting
                 | sparrow_installed_playback::tv::TvPlaybackPhase::ReplacingAudio
         );
-    if let Some(still) = p
+    let casting = p.cast.holds_playback();
+    if casting {
+        picture = picture.child(cast::card(l, p, w));
+    } else if let Some(still) = p
         .recovery
         .as_ref()
         .filter(|_| p.state.pending_zap.is_none())
@@ -115,6 +128,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
         };
     }
     let field = !retained
+        && !casting
         && matches!(
             p.stage(),
             Stage::Tuning | Stage::Reconnecting | Stage::Stopping
@@ -129,6 +143,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     }
     if grown == 0.
         && !reduced_motion
+        && !casting
         && let Some(lock) = tune::lock(l, p)
     {
         root = root.child(lock);
@@ -239,15 +254,6 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motio
         })
         .child(l.rect(0., 0., w, 5.).fill(stage.color()))
         .child(bar.child(l.icon(&EXPAND, 20., dim)))
-}
-macro_rules! icon {
-    ($path:literal) => {
-        LazyLock::new(|| icons::mask(concat!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
-            $path,
-            "</svg>"
-        ).as_bytes(),192))
-    };
 }
 static MORE: LazyLock<Pixels> = icon!(r#"<path d="M5 12h.2M12 12h.2M19 12h.2" stroke-width="3"/>"#);
 static NEXT_PAGE: LazyLock<Pixels> = icon!(r#"<path d="m9 18 6-6-6-6"/>"#);

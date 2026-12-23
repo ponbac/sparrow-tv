@@ -1,5 +1,9 @@
 use super::DiagnosticCopy;
-use super::{AbortOnDrop, Deadline, Guide, Message, PlayingMarker, due};
+use super::{
+    AbortOnDrop, Deadline, Guide, Message, PlayingMarker,
+    cast_ui::{CastChoice, CastUi},
+    due,
+};
 use chrono::{DateTime, Utc};
 use rune::{Key, KeyEvent, Pixels, Tx};
 use sparrow_core::{
@@ -17,7 +21,7 @@ use sparrow_installed_playback::{
     },
 };
 use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::{borrow::Cow, collections::VecDeque, sync::Arc, time::Instant};
 mod growth;
 mod tuning;
 pub(crate) use growth::Growth;
@@ -31,6 +35,7 @@ const RESUME_GRACE: f64 = 0.5;
 #[derive(Default)]
 pub(crate) struct PlaybackUi {
     pub enter_pip: Option<Box<dyn Fn()>>,
+    pub cast: CastUi,
     pub ambient: crate::guide_view::ambient::Ambient,
     pub state: TvPlaybackSnapshot,
     subject: Option<PlaybackSubject>,
@@ -81,6 +86,7 @@ pub(crate) struct SubjectResult {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Control {
     PictureInPicture,
+    Cast,
     Transport,
     Restart,
     More,
@@ -128,6 +134,7 @@ impl PlaybackSubject {
 pub(crate) enum PlayerMenu {
     Audio(usize),
     Quality(usize),
+    Cast(usize),
     // Rows can appear and disappear as tracks load. Keep focus on the action.
     More(Control),
 }
@@ -137,6 +144,7 @@ impl PlayerMenu {
         match self {
             Self::Audio(_) => Control::AudioTrack,
             Self::Quality(_) => Control::Quality,
+            Self::Cast(_) => Control::Cast,
             Self::More(_) => Control::More,
         }
     }
@@ -258,13 +266,16 @@ impl PlaybackUi {
     pub fn more_actions(&self) -> Vec<Control> {
         let mut actions = vec![Control::Fullscreen];
         if matches!(self.stage(), Stage::Playing | Stage::Paused) {
-            if self.enter_pip.is_some() {
+            if self.enter_pip.is_some() && !self.cast.holds_playback() {
                 actions.push(Control::PictureInPicture);
             }
             actions.push(Control::Mute);
             if self.selected_audio_track().is_some() {
                 actions.push(Control::AudioTrack);
             }
+        }
+        if self.cast.available() && self.stage() != Stage::Stopping {
+            actions.push(Control::Cast);
         }
         // The player is the only place to change quality, so offer it while a
         // stream is failing too, unless the player cannot tune.
@@ -294,12 +305,14 @@ impl PlaybackUi {
         }
         actions
     }
-    pub fn feedback(&self) -> Option<&'static str> {
+    pub fn feedback(&self) -> Option<Cow<'static, str>> {
         match self.state.phase {
             TvPlaybackPhase::Recovering { failure, .. }
-            | TvPlaybackPhase::Failed { failure, .. } => Some(failure_label(failure)),
-            _ if self.state.quality_fallback => Some("Switched to a lower Quality Variant."),
-            _ => None,
+            | TvPlaybackPhase::Failed { failure, .. } => Some(failure_label(failure).into()),
+            _ => self.cast.feedback().or(self
+                .state
+                .quality_fallback
+                .then_some("Switched to a lower Quality Variant.".into())),
         }
     }
     pub fn menu_index(&self, menu: PlayerMenu) -> usize {
@@ -310,6 +323,8 @@ impl PlaybackUi {
                 .position(|a| *a == c)
                 .unwrap_or_default(),
             PlayerMenu::Audio(i) | PlayerMenu::Quality(i) => i,
+            // TVs come and go while the menu is open.
+            PlayerMenu::Cast(i) => i.min(self.cast.choices().len().saturating_sub(1)),
         }
     }
     fn reconcile_menu(&mut self, retire: bool) {
@@ -324,7 +339,7 @@ impl PlaybackUi {
             }
         }
     }
-    fn arm(&mut self, clock: f64) {
+    pub(super) fn arm(&mut self, clock: f64) {
         self.cursor_idle = false;
         self.idle = (self.fullscreen() && self.stage() == Stage::Playing && self.menu.is_none())
             .then_some(((), clock + if self.dial { 2. } else { 4. }));
@@ -339,6 +354,7 @@ impl PlaybackUi {
             | due(&mut self.landing, clock, tx).is_some()
             | due(&mut self.resuming, clock, tx).is_some()
             | due(&mut self.retuning, clock, tx).is_some()
+            | self.cast.poll(clock, tx)
             | if let Some((_, end)) = &self.flight {
                 let release = if self.placed == Some(self.fullscreen()) {
                     *end
@@ -471,11 +487,13 @@ impl Guide {
         self.playback.state.selected.is_some() && self.send_playback(Command::ToggleMute)
     }
     pub(crate) fn set_volume_step(&self, step: f32) -> bool {
-        self.set_volume(self.playback.state.controls.volume + step)
+        self.set_volume(self.playback.volume() + step)
     }
     pub(crate) fn set_volume(&self, volume: f32) -> bool {
-        self.playback.state.selected.is_some()
-            && self.send_playback(Command::SetVolume(volume.clamp(0., 1.)))
+        let volume = volume.clamp(0., 1.);
+        self.set_cast_volume(volume)
+            || self.playback.state.selected.is_some()
+                && self.send_playback(Command::SetVolume(volume))
     }
     /// Agent Control and Stop supersede outstanding Guide tune and zap reads.
     pub fn external_playback_intent(&mut self, command: Command) -> bool {
@@ -887,6 +905,19 @@ impl Guide {
                     self.tune_channel(channel, true);
                 }
             }
+            Some(PlayerMenu::Cast(_)) => {
+                let Some(&choice) = p.cast.choices().get(index) else {
+                    return;
+                };
+                if activate {
+                    let device = match choice {
+                        CastChoice::Stop(_) => None,
+                        CastChoice::Play(device) => Some(Arc::clone(&device.id)),
+                    };
+                    return self.pick_cast(device.as_deref(), tx);
+                }
+                p.menu = Some(PlayerMenu::Cast(index));
+            }
             None => return,
         }
         self.playback.arm(tx.clock());
@@ -900,6 +931,7 @@ impl Guide {
                     enter();
                 }
             }
+            Control::Cast => p.menu = Some(PlayerMenu::Cast(0)),
             Control::Transport => {
                 self.toggle_pause();
             }
