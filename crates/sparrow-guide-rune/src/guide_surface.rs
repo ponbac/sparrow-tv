@@ -9,7 +9,9 @@ use crate::{
 };
 use chrono::{DateTime, FixedOffset, Local, Timelike};
 use rune::{AppSpec, Pixels, Tx, Waker};
-use sparrow_core::{CatalogStatus, ChannelGroupView, CoreError, GuideWindowChannel, Page};
+use sparrow_core::{
+    CatalogStatus, ChannelGroupView, ChannelIcon, CoreError, GuideWindowChannel, Page,
+};
 use sparrow_guide_session::{
     FormFactor,
     catalog::{Catalog, Phase},
@@ -28,6 +30,7 @@ use std::{
     time::Duration,
 };
 mod band;
+mod home_ui;
 pub(crate) mod host;
 mod input;
 pub(crate) mod playback_ui;
@@ -45,6 +48,7 @@ pub struct Guide {
     pub(crate) form: FormFactor,
     host_id: u64,
     pub(crate) search: search_ui::Search,
+    pub(crate) home: home_ui::HomeUi,
     pub(crate) band: band::Band,
     setup_gate: SetupGate,
     pub(crate) count_text: rune::LiveText,
@@ -139,6 +143,9 @@ pub(crate) enum Message {
     Search(sparrow_tv_guide::search::SearchCompletion),
     /// The recent searches changed, or could not be saved.
     SearchesSaved,
+    Home(home_ui::HomeRead),
+    /// What the viewer follows or watches changed, or could not be saved.
+    TasteSaved,
     Source(u64, source_flow::SourceResult),
     Tune(Tune),
     Host(host::Event),
@@ -186,6 +193,7 @@ impl Guide {
         let (send, inbox) = mpsc::channel();
         let mut state = Self {
             search: search_ui::Search::new(),
+            home: Default::default(),
             band: Default::default(),
             setup_gate: Default::default(),
             setup: None,
@@ -302,6 +310,8 @@ impl Guide {
         let deadline = rune::time::now() + Duration::from_secs(30);
         while self.screen.notice() == Some(sparrow_tv_guide::guide_screen::ScreenNotice::Loading)
             || self.screen.group_roster_status() == Some(sparrow_tv_guide::PageStatus::Loading)
+            || self.home.reads()
+            || self.restores_guide_data()
             || self.icons.pending()
             || self.source.draft().busy
         {
@@ -315,6 +325,19 @@ impl Guide {
         self.prepare_description(deadline)
     }
 
+    /// A cold start publishes the Channels before their Programmes.
+    fn restores_guide_data(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| {
+            matches!(
+                status.epg(),
+                Some(sparrow_core::SourceState::Refreshing {
+                    validated_at: None,
+                    ..
+                })
+            )
+        })
+    }
+
     pub(crate) fn resize(&mut self, size: (f32, f32), tx: &mut Tx) {
         let profile = Profile::select(self.form, size, Some(self.layout.profile));
         self.turn(profile, size.1);
@@ -323,6 +346,7 @@ impl Guide {
         layout.focus_visible = self.layout.focus_visible;
         let profile_changed = profile != self.layout.profile;
         self.layout = layout;
+        self.place_home_dock();
         if layout.time_chips() {
             self.screen
                 .leave_timeline(self.now.to_utc(), *self.now.offset());
@@ -354,7 +378,7 @@ impl Guide {
         if self.form != FormFactor::Television {
             return;
         }
-        if self.setup.is_some() || !self.band.presented {
+        if self.setup.is_some() || !self.band.presented || self.home_open() {
             self.board_scroll_synced = None;
             return;
         }
@@ -386,6 +410,7 @@ impl Guide {
                 .filter(|_| self.playback.dock_focus)
                 .map(|target| target.number),
             sparrow_guide_session::WorkflowDiagnostics {
+                home_open: self.home_open(),
                 search_open: self.search.flow.is_open(),
                 own_results: self.search.flow.state().own_count(),
                 hidden_results: self.search.flow.state().hidden_count(),
@@ -493,10 +518,12 @@ impl Guide {
                 self.refresh_playback_subject();
                 self.screen.set_clock(now.to_utc(), *now.offset());
                 self.sync_search_clock();
+                self.home_minute();
                 self.sync(clock);
                 changed = true;
             }
         }
+        self.place_home(tx);
         changed |= self.poll_band(clock, tx);
         self.tick_count(clock, tx);
         changed |= due(&mut self.rollover, clock, tx).is_some();
@@ -544,6 +571,7 @@ impl Guide {
                     self.group_dwell = None;
                     self.band.cancel_preview();
                     self.icons.hide();
+                    self.home.state.reset();
                 }
                 if phase == Phase::StartupFailed {
                     self.screen.catalog_open_failed();
@@ -573,6 +601,7 @@ impl Guide {
                     self.icons.reset();
                     if let Some(generation) = self.screen.generation() {
                         self.hydrate_startup(generation);
+                        self.home_catalog();
                     }
                     self.refresh_playback_subject();
                 }
@@ -603,6 +632,13 @@ impl Guide {
                 self.searches_saved();
                 return self.search.flow.is_open();
             }
+            Message::Home(read) => {
+                if !self.home_read(read) {
+                    return false;
+                }
+                PageUpdate::Applied
+            }
+            Message::TasteSaved => return self.taste_saved(),
             Message::Source(session, result) => {
                 if !self.source_result(session, result) {
                     return false;
@@ -657,10 +693,20 @@ impl Guide {
     }
 
     pub(crate) fn reconcile_icons(&mut self) {
-        let search_icons =
+        let mut icons =
             guide_view::search_panel::visible_icons(&self.search.flow, self.search.visible.clone());
-        self.icons
-            .reconcile(&self.screen, search_icons, &self.catalog, &self.sender);
+        if self.home_open() {
+            icons.extend(guide_view::home::icons(&self.home.state, self.form));
+        } else {
+            let families = &self.screen.families()[self.screen.visible_families(1)];
+            let shown = families.iter().chain(self.screen.preview_family());
+            icons.extend(
+                shown
+                    .filter_map(guide_view::channel_icon::family_icon)
+                    .map(ChannelIcon::as_str),
+            );
+        }
+        self.icons.reconcile(icons, &self.catalog, &self.sender);
     }
 
     /// Run `work` off the UI thread and put its message in the inbox.
@@ -698,6 +744,7 @@ impl Guide {
         if startup.group_exclusions != *self.screen.exclusions() {
             return;
         }
+        self.hydrate_home(generation, std::mem::take(&mut startup.events));
         self.icons.prepopulate(std::mem::take(&mut startup.icons));
         let mut remaining = Vec::new();
         for read in self.screen.take_reads() {

@@ -1,7 +1,4 @@
-use crate::{
-    guide_surface::{Message, Sender},
-    guide_view::channel_icon::family_icon,
-};
+use crate::guide_surface::{Message, Sender};
 use rune::{Pixels, time::now};
 use sparrow_channel_icons::{
     DecodedChannelIcon,
@@ -13,7 +10,6 @@ use sparrow_guide_session::{
     catalog::{Catalog, StartupIcon},
     channel_icons::{self, AbortOnDrop},
 };
-use sparrow_tv_guide::guide_screen::GuideScreen;
 use std::{
     collections::HashMap,
     sync::{
@@ -90,7 +86,11 @@ impl ChannelIcons {
     }
 
     pub fn get(&self, icon: &ChannelIcon) -> Option<&IconImage> {
-        self.cache.get(icon.as_str())
+        self.at(icon.as_str())
+    }
+
+    pub fn at(&self, location: &str) -> Option<&IconImage> {
+        self.cache.get(location)
     }
 
     pub fn pending(&self) -> bool {
@@ -124,22 +124,7 @@ impl ChannelIcons {
         self.cache.note_navigation(now());
     }
 
-    pub fn reconcile(
-        &mut self,
-        screen: &GuideScreen,
-        search: Vec<&ChannelIcon>,
-        catalog: &Catalog,
-        sender: &Sender,
-    ) {
-        let locations = search
-            .into_iter()
-            .chain(
-                screen.families()[screen.visible_families(1)]
-                    .iter()
-                    .filter_map(family_icon),
-            )
-            .chain(screen.preview_family().and_then(family_icon))
-            .map(ChannelIcon::as_str);
+    pub fn reconcile(&mut self, locations: Vec<&str>, catalog: &Catalog, sender: &Sender) {
         for id in self.cache.reconcile(locations, now()) {
             self.requests.remove(&id);
         }

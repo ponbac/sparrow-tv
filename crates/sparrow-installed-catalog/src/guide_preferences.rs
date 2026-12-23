@@ -16,9 +16,12 @@ use serde::{Deserialize, Serialize};
 use sparrow_core::{ChannelQuality, SearchTerm};
 use tokio::sync::{Mutex, watch};
 
-use crate::config_store::{
-    ConfigurationStoreError, activate_private_file, ensure_private_directory,
-    open_private_directory, read_private_file, sync_private_directory,
+use crate::{
+    config_store::{
+        ConfigurationStoreError, activate_private_file, ensure_private_directory,
+        open_private_directory, read_private_file, sync_private_directory,
+    },
+    taste::HomeTaste,
 };
 
 const PREFERENCES_FILE: &str = "guide-preferences.json";
@@ -26,6 +29,8 @@ const PENDING_FILE: &str = ".guide-preferences.pending";
 const APPEARANCE_FILE: &str = "appearance-v1.json";
 const GROUP_ORDER_FILE: &str = "group-order-v1.json";
 const SEARCHES_FILE: &str = "recent-searches-v1.json";
+const HOME_FILE: &str = "home-v1.json";
+const MAX_HOME_BYTES: usize = 256 * 1024;
 const MAX_SEARCHES: usize = 8;
 const MAX_SEARCHES_BYTES: usize = 16 * 1024;
 const VERSION: u8 = 1;
@@ -55,6 +60,7 @@ pub struct GuidePreferences {
     group_order: Vec<String>,
     variant_preferences: HashMap<String, ChannelQuality>,
     recent_searches: Arc<[String]>,
+    home: HomeTaste,
 }
 
 impl GuidePreferences {
@@ -94,6 +100,10 @@ impl GuidePreferences {
     /// What the viewer searched for on this device, newest first.
     pub fn recent_searches(&self) -> &Arc<[String]> {
         &self.recent_searches
+    }
+
+    pub fn home(&self) -> &HomeTaste {
+        &self.home
     }
 
     fn remember_search(&mut self, search: &str) -> Result<(), GuidePreferenceError> {
@@ -196,14 +206,24 @@ impl From<ConfigurationStoreError> for GuidePreferenceError {
 }
 
 /// Each operation replaces one private record atomically. Earlier Guide builds
-/// reject unknown fields in their record, so Appearance, the group order and the
-/// recent searches have their own files.
+/// reject unknown fields in their record, so everything newer has its own file.
 pub enum GuidePreferenceWrite {
     Guide(Vec<GuidePreferenceChange>),
     SetGroupOrder(Vec<String>),
     /// Puts a search first among the recent ones.
     RememberSearch(String),
     ClearSearches,
+    /// Follows a team, or stops following it.
+    FollowTeam {
+        team: String,
+        follow: bool,
+    },
+    /// Adds viewing time to each of the keys. `day` counts from 1970.
+    Watched {
+        keys: Vec<String>,
+        minutes: u32,
+        day: u32,
+    },
     SetBackdrop(GuideBackdrop),
     SetAmbientLight {
         enabled: bool,
@@ -289,6 +309,11 @@ impl GuidePreferenceStore {
             // Skips a damaged entry and keeps the others.
             recovered.remember_search(search).ok();
         }
+        recovered.home = read_private_file(&root.join(HOME_FILE), MAX_HOME_BYTES as u64)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         if recovered != GuidePreferences::default() {
             self.active.send_replace(Arc::new(recovered));
         }
@@ -334,6 +359,14 @@ impl GuidePreferenceStore {
                 next.recent_searches = Arc::default();
                 Record::Searches
             }
+            GuidePreferenceWrite::FollowTeam { team, follow } => {
+                next.home.follow(team, follow);
+                Record::Home
+            }
+            GuidePreferenceWrite::Watched { keys, minutes, day } => {
+                next.home.watched(keys, minutes, day);
+                Record::Home
+            }
             GuidePreferenceWrite::SetBackdrop(value) => {
                 next.appearance.backdrop = value;
                 Record::Appearance
@@ -372,6 +405,7 @@ enum Record {
     GroupOrder,
     Appearance,
     Searches,
+    Home,
 }
 
 impl Record {
@@ -397,6 +431,7 @@ impl Record {
                 SEARCHES_FILE,
                 encode_record(&preferences.recent_searches, MAX_SEARCHES_BYTES)?,
             ),
+            Self::Home => (HOME_FILE, encode_record(&preferences.home, MAX_HOME_BYTES)?),
         })
     }
 }
@@ -513,6 +548,7 @@ impl PreferenceRecord<'_> {
                 .map(|entry| (entry.family.into_owned(), entry.quality))
                 .collect(),
             recent_searches: Arc::default(),
+            home: HomeTaste::default(),
         })
     }
 }
@@ -662,6 +698,35 @@ mod tests {
             let recovered = GuidePreferenceStore::new().load(root.path()).unwrap();
             assert_eq!(recovered.recent_searches()[..], kept);
         }
+    }
+
+    #[test]
+    fn followed_teams_and_habits_survive_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GuidePreferenceStore::new();
+        let save = |write| store.update(root.path(), write).map(drop);
+        let follow = |team: &str, follow| GuidePreferenceWrite::FollowTeam {
+            team: team.into(),
+            follow,
+        };
+        save(follow("Harbour United", true)).unwrap();
+        save(follow("Rovers", true)).unwrap();
+        save(follow("Rovers", false)).unwrap();
+        save(GuidePreferenceWrite::Watched {
+            keys: vec!["channel/1".into()],
+            minutes: 5,
+            day: 1000,
+        })
+        .unwrap();
+
+        let reopened = GuidePreferenceStore::new().load(root.path()).unwrap();
+        let home = reopened.home();
+        assert_eq!(home.teams().collect::<Vec<_>>(), ["Harbour United"]);
+        assert_eq!(home.habits(1000).collect::<Vec<_>>(), [("channel/1", 5.)]);
+
+        std::fs::write(root.path().join(HOME_FILE), "damaged").unwrap();
+        let recovered = GuidePreferenceStore::new().load(root.path()).unwrap();
+        assert_eq!(recovered.home().teams().count(), 0);
     }
 
     #[test]

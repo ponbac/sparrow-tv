@@ -21,6 +21,7 @@ mod flat;
 mod guide_search;
 mod schedule;
 mod search;
+mod sports;
 mod variants;
 
 pub(crate) use flat::cache_key;

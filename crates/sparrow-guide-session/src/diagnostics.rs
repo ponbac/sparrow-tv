@@ -21,6 +21,7 @@ pub struct GuideDiagnostics {
 
 #[derive(Clone, Copy)]
 pub struct WorkflowDiagnostics {
+    pub home_open: bool,
     pub search_open: bool,
     pub own_results: usize,
     pub hidden_results: usize,
@@ -35,6 +36,7 @@ pub struct WorkflowDiagnostics {
 impl Default for WorkflowDiagnostics {
     fn default() -> Self {
         Self {
+            home_open: false,
             search_open: false,
             own_results: 0,
             hidden_results: 0,
@@ -81,6 +83,7 @@ pub(crate) fn guide_diagnostics(
     });
     let (focus, family, group_index, programme_index) = match screen.focus() {
         ScreenFocus::None => ("None", None, None, None),
+        ScreenFocus::Toolbar(ToolbarFocus::Home) => ("Home", None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Search) => ("Search", None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Update) => ("Update", None, None, None),
         ScreenFocus::Toolbar(ToolbarFocus::Sources) => ("Sources", None, None, None),

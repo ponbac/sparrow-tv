@@ -5,6 +5,7 @@
 mod config_store;
 mod guide_preferences;
 mod retry_store;
+mod taste;
 
 use std::{
     fs,
@@ -26,6 +27,7 @@ pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
     GuidePreferences,
 };
+pub use taste::HomeTaste;
 
 use config_store::{SourceConfigurationStore, StoredSourceConfiguration};
 use guide_preferences::GuidePreferenceStore;

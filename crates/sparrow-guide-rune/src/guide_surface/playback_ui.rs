@@ -766,6 +766,7 @@ impl Guide {
         {
             return false;
         }
+        let home = self.home_open();
         let p = &mut self.playback;
         if !p.fullscreen() && p.menu.is_none() {
             if p.dock_focus {
@@ -776,9 +777,15 @@ impl Guide {
                 }
                 return true;
             }
+            let beside_dock = if self.screen.home_toolbar_visible() {
+                ToolbarFocus::Home
+            } else {
+                ToolbarFocus::Search
+            };
             if key == &Key::Left
+                && !home
                 && p.state.selected.is_some()
-                && self.screen.focus() == ScreenFocus::Toolbar(ToolbarFocus::Search)
+                && self.screen.focus() == ScreenFocus::Toolbar(beside_dock)
             {
                 p.dock_focus = true;
                 self.layout.focus_visible = true;

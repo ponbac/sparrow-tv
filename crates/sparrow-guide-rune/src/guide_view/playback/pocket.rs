@@ -533,7 +533,12 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
                     .radius(l.px(42.))
                     .fill(Color::srgb(ACCENT))
                     .pressable()
-                    .on_press(Guide::leave_watch)
+                    .on_press(|s: &mut Guide, tx: &mut Tx| {
+                        s.leave_watch();
+                        if s.home_open() {
+                            s.show_home(false, tx);
+                        }
+                    })
                     .child(
                         l.text("Guide", SAIRA, 22., 28., 650.)
                             .color(Color::srgb(ON_ACCENT)),

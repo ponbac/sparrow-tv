@@ -15,7 +15,7 @@ pub(super) mod pocket;
 mod signal_mark;
 mod tune;
 mod zap;
-const TALLY: u32 = 0xff5d5d;
+pub(super) const TALLY: u32 = 0xff5d5d;
 
 const AMBER: u32 = 0xffb45d;
 /// The docked player's outer corners.
@@ -197,14 +197,13 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motio
     if !field {
         bar = bar.child(signal_mark::caption(l, p, focused, reduced_motion));
     }
+    let mut name = l.text(station.name, SAIRA, 20., 24., 600.);
+    if station.programme.is_some() {
+        name = name.max_w(l.px((w * 0.35).min(216.)));
+    }
     bar = bar
         .child(zap::number(l, p, station.number, 20., 22., ink))
-        .child(
-            l.text(station.name, SAIRA, 20., 24., 600.)
-                .max_w(l.px((w * 0.35).min(216.)))
-                .truncate()
-                .color(ink),
-        );
+        .child(name.shrink().truncate().color(ink));
     if stage != Stage::Playing {
         bar = bar.child(
             row()
@@ -256,7 +255,7 @@ static SHRINK: LazyLock<Pixels> = icon!(r#"<path d="M21 3l-7 7m6 0h-6V4M3 21l7-7
 static PAUSE: LazyLock<Pixels> = icon!(
     r#"<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>"#
 );
-static PLAY: LazyLock<Pixels> = icon!(r#"<path d="m8 5 12 7-12 7z"/>"#);
+pub(super) static PLAY: LazyLock<Pixels> = icon!(r#"<path d="m8 5 12 7-12 7z"/>"#);
 static VOLUME: LazyLock<Pixels> =
     icon!(r#"<path d="M11 5 6 9H3v6h3l5 4V5m4 4a4 4 0 0 1 0 6m2.8-8.8a8 8 0 0 1 0 11.6"/>"#);
 static MUTED: LazyLock<Pixels> = icon!(r#"<path d="M11 5 6 9H3v6h3l5 4V5m5 4 6 6m0-6-6 6"/>"#);

@@ -1,0 +1,520 @@
+//! Sports events for Home. The playlist announces each one with a Channel per
+//! service that shows it. This joins them, and asks the Programme Guide which
+//! competition it is and which ordinary Channels carry it.
+
+mod listing;
+mod teams;
+mod text;
+
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
+
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+
+use crate::domain::{ChannelQuality, SportsEvent, SportsSide, SportsTeam, SportsWay};
+
+use self::{
+    listing::{Listing, Service, Side},
+    text::{fold, mentions, significant},
+};
+use super::{
+    ChannelCatalog, MAX_PAGE_ITEMS,
+    flat::{ABSENT_U32, decode_quality},
+    variants::split,
+};
+
+/// Services start their broadcast of one match at most this far apart.
+const SAME_EVENT: TimeDelta = TimeDelta::minutes(80);
+/// The Programme that shows a match starts at most this long after kick-off.
+const LATE_PROGRAMME: TimeDelta = TimeDelta::minutes(5);
+/// It is still on this long after kick-off. A preview show is not.
+const MATCH_UNDER_WAY: TimeDelta = TimeDelta::minutes(30);
+
+struct Competition {
+    name: &'static str,
+    /// How many more people it draws than its broadcasters show.
+    draw: u32,
+    /// How the Programme Guides of several countries write it, folded.
+    mentions: &'static [&'static str],
+}
+
+const fn competition(
+    name: &'static str,
+    draw: u32,
+    mentions: &'static [&'static str],
+) -> Competition {
+    Competition {
+        name,
+        draw,
+        mentions,
+    }
+}
+
+/// The first of these play with other squads than those in the team table.
+const OTHER_SQUADS: usize = 4;
+
+/// The first one that a Programme mentions counts, so the more specific come first.
+#[rustfmt::skip]
+const COMPETITIONS: [Competition; 24] = [
+    competition("Women’s Super League", 0, &["wsl", "womens super league"]),
+    competition("Damallsvenskan", 0, &["damallsvenskan"]),
+    competition("Women", 0, &["women", "womens", "kvinner", "kvinder", "dam", "damer", "frauen", "feminine", "femenina"]),
+    competition("Youth", 0, &["youth league", "u18", "u19", "u21", "u23"]),
+    competition("Champions League", 8, &["champions league"]),
+    competition("Europa League", 4, &["europa league"]),
+    competition("Conference League", 2, &["conference league"]),
+    competition("Nations League", 4, &["nations league"]),
+    competition("FA Cup", 2, &["fa cup", "fa cupen"]),
+    competition("League Cup", 2, &["carabao", "ligacupen", "efl cup"]),
+    competition("Copa del Rey", 2, &["copa del rey"]),
+    competition("DFB-Pokal", 2, &["dfb pokal"]),
+    competition("Coppa Italia", 2, &["coppa italia"]),
+    competition("2. Bundesliga", 0, &["2 bundesliga", "bundesliga 2", "2 liga"]),
+    competition("Premier League", 6, &["premier league"]),
+    competition("La Liga", 5, &["la liga", "laliga"]),
+    competition("Bundesliga", 5, &["bundesliga"]),
+    competition("Serie A", 5, &["serie a"]),
+    competition("Ligue 1", 2, &["ligue 1"]),
+    competition("Allsvenskan", 4, &["allsvenskan"]),
+    competition("Championship", 0, &["championship"]),
+    competition("NHL", 0, &["nhl"]),
+    competition("NFL", 0, &["nfl"]),
+    competition("NBA", 0, &["nba"]),
+];
+
+/// One event while its listings are joined.
+struct Draft {
+    starts_at: DateTime<Utc>,
+    title: String,
+    key: String,
+    sides: Option<[Side; 2]>,
+    label: Option<String>,
+    /// The Channel Groups that list it.
+    groups: HashSet<u32>,
+    ways: Vec<Way>,
+    /// The guide entries that show it on ordinary Channels.
+    carriers: HashSet<u32>,
+    votes: [u32; COMPETITIONS.len()],
+    /// The guide entry in the language the viewer reads best, by `reads`.
+    description: Option<(u8, u32)>,
+}
+
+struct Way {
+    channel: usize,
+    /// Its service or its own name, with the country if the playlist tells it.
+    label: String,
+    /// How many events the service lists, or zero for an ordinary Channel.
+    listings: u32,
+}
+
+impl Draft {
+    fn new(listing: Listing) -> Self {
+        Self {
+            starts_at: listing.starts_at,
+            title: listing.title,
+            key: listing.key,
+            sides: listing.sides,
+            label: listing.label,
+            groups: HashSet::new(),
+            ways: Vec::new(),
+            carriers: HashSet::new(),
+            votes: [0; COMPETITIONS.len()],
+            description: None,
+        }
+    }
+
+    fn is(&self, listing: &Listing) -> bool {
+        (self.starts_at - listing.starts_at).abs() <= SAME_EVENT
+            && match (&self.sides, &listing.sides) {
+                (Some([a, b]), Some([c, d])) => a.is(c) && b.is(d) || a.is(d) && b.is(c),
+                (None, None) => self.key == listing.key,
+                _ => false,
+            }
+    }
+
+    /// Two known teams that play in one league, or else the best guess for each side.
+    fn teams(&self) -> [Option<&'static SportsTeam>; 2] {
+        let Some([home, away]) = &self.sides else {
+            return [None, None];
+        };
+        let mut shared = home.teams.iter().flat_map(|&a| {
+            away.teams
+                .iter()
+                .filter(move |b| !a.league.is_empty() && a.league == b.league)
+                .map(move |&b| (a, b))
+        });
+        // City names are shared between American leagues.
+        let said = |league: &str| {
+            let league = fold(league);
+            self.label.as_deref() == Some(&league)
+                || COMPETITIONS
+                    .iter()
+                    .zip(self.votes)
+                    .any(|(competition, votes)| votes > 0 && fold(competition.name) == league)
+        };
+        let pair = shared
+            .clone()
+            .find(|(a, _)| said(a.league))
+            .or_else(|| shared.next());
+        match pair {
+            Some((a, b)) => [Some(a), Some(b)],
+            // American teams only play in their own league, but European clubs share
+            // their names: this Falcons plays handball.
+            None => [home, away].map(|side| side.teams.iter().copied().find(is_football)),
+        }
+    }
+}
+
+/// The words of every spelling of both sides, numbered, to look for in the guide.
+struct Spellings {
+    words: HashMap<String, usize>,
+    /// By event and side: any one of the spellings, with all of its words.
+    sides: Vec<Option<[Vec<Vec<usize>>; 2]>>,
+}
+
+impl Spellings {
+    fn of(drafts: &[Draft]) -> Self {
+        let mut words = HashMap::new();
+        let mut number = |word: &str| {
+            let next = words.len();
+            *words.entry(word.to_owned()).or_insert(next)
+        };
+        let mut spell = |side: &Side, other: &Side| -> Vec<Vec<usize>> {
+            if side.teams.is_empty() {
+                // A guide shortens an unknown name in its own way. "Women" on both
+                // sides tells nothing.
+                return side
+                    .words
+                    .iter()
+                    .filter(|word| word.len() >= 4 && !other.words.contains(word))
+                    .map(|word| vec![number(word)])
+                    .collect();
+            }
+            // "New York" alone can be any of its teams, or the news.
+            let names = side.teams.iter().flat_map(|team| {
+                let by_city = matches!(team.league, "NHL" | "NFL" | "NBA");
+                let mut names = team.names.clone();
+                names.retain(|name| !by_city || teams::named(name).len() == 1);
+                names
+            });
+            names
+                .map(|name| {
+                    significant(&fold(name))
+                        .into_iter()
+                        .map(&mut number)
+                        .collect()
+                })
+                .collect()
+        };
+        let sides = drafts
+            .iter()
+            .map(|draft| {
+                draft
+                    .sides
+                    .as_ref()
+                    .map(|[a, b]| [spell(a, b), spell(b, a)])
+            })
+            .collect();
+        Self { words, sides }
+    }
+
+    /// The numbers of the known words in a Programme's text.
+    fn read(&self, text: &str, found: &mut Vec<usize>) {
+        for word in text.split(|character: char| !character.is_alphanumeric()) {
+            let number = if word.is_ascii() {
+                self.words.get(word)
+            } else {
+                self.words.get(&fold(word))
+            };
+            found.extend(number);
+        }
+    }
+
+    fn matches(&self, event: usize, found: &[usize]) -> bool {
+        self.sides[event].as_ref().is_some_and(|sides| {
+            sides.iter().all(|spellings| {
+                spellings
+                    .iter()
+                    .any(|words| words.iter().all(|word| found.contains(word)))
+            })
+        })
+    }
+}
+
+impl ChannelCatalog {
+    /// Every event the playlist lists, by start. `now` tells which year and time
+    /// zone the listings mean. The result stays valid for this generation.
+    pub(crate) fn sports_events<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Vec<SportsEvent> {
+        let mut drafts = self.join_listings(now);
+        drafts.sort_by_key(|draft| draft.starts_at);
+        // The playlist puts the viewer's own country first.
+        let first = drafts.iter().flat_map(|draft| &draft.groups).min();
+        let home = first.and_then(|&group| listing::country(self.flat.group_name(group as usize)));
+        self.join_guide(&mut drafts, home);
+
+        let day = |draft: &Draft| {
+            let start = draft.starts_at.with_timezone(&now.timezone());
+            start.date_naive()
+        };
+        let mut played = HashMap::<_, u32>::new();
+        for draft in &drafts {
+            let day = day(draft);
+            for team in draft.teams().into_iter().flatten().filter(is_football) {
+                *played.entry((team.name(), day)).or_default() += 1;
+            }
+        }
+        drafts
+            .into_iter()
+            .map(|draft| {
+                let day = day(&draft);
+                let twice = draft
+                    .teams()
+                    .into_iter()
+                    .flatten()
+                    .any(|team| played.get(&(team.name(), day)) > Some(&1));
+                self.finish(draft, twice, home)
+            })
+            .collect()
+    }
+
+    fn join_listings<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Vec<Draft> {
+        let mut drafts: Vec<Draft> = Vec::new();
+        for (group_index, group) in self.flat.groups().iter().enumerate() {
+            let channels = group.channel_start.get() as usize..group.channel_end.get() as usize;
+            let service = Service::new(self.flat.group_name(group_index));
+            let listings: Vec<_> = channels
+                .filter_map(|channel| {
+                    let name = self.flat.channel_name(channel);
+                    Some((channel, listing::parse(name, &service, now)?))
+                })
+                .collect();
+            let count = listings.len() as u32;
+            for (channel, listing) in listings {
+                let way = Way {
+                    channel,
+                    label: listing.service.clone(),
+                    listings: count,
+                };
+                let index = drafts
+                    .iter()
+                    .position(|draft| draft.is(&listing))
+                    .unwrap_or(drafts.len());
+                if index == drafts.len() {
+                    drafts.push(Draft::new(listing));
+                } else {
+                    let draft = &mut drafts[index];
+                    draft.starts_at = draft.starts_at.max(listing.starts_at);
+                    draft.label = draft.label.take().or(listing.label);
+                }
+                drafts[index].groups.insert(group_index as u32);
+                drafts[index].ways.push(way);
+            }
+        }
+        drafts
+    }
+
+    /// `drafts` are sorted by start.
+    fn join_guide(&self, drafts: &mut [Draft], home: Option<&str>) {
+        let spellings = Spellings::of(drafts);
+        let documents = self.flat.programme_search_spans();
+        let arena = self.flat.programme_search_arena();
+        let mut found = Vec::new();
+        let mut shown = HashMap::<u32, Vec<usize>>::new();
+        // The others only advertise the channel or the league.
+        let mut descriptions = HashSet::new();
+        for (index, programme) in self.flat.matched_programmes_hot().iter().enumerate() {
+            let at = |seconds| DateTime::from_timestamp(seconds, 0).unwrap_or_default();
+            let starts_at = at(programme.starts_at_secs.get());
+            let ends_at = at(programme.ends_at_secs.get());
+            let first = drafts.partition_point(|d| d.starts_at < starts_at - LATE_PROGRAMME);
+            let last = drafts.partition_point(|d| {
+                d.starts_at <= starts_at + SAME_EVENT && d.starts_at + MATCH_UNDER_WAY <= ends_at
+            });
+            if first >= last {
+                continue;
+            }
+            let document = &documents[index];
+            let text = |offset: u32, length: u32| {
+                let start = offset as usize;
+                std::str::from_utf8(&arena[start..start + length as usize]).unwrap_or_default()
+            };
+            found.clear();
+            spellings.read(
+                text(document.primary_off.get(), document.primary_len.get()),
+                &mut found,
+            );
+            if document.secondary_off.get() != ABSENT_U32 {
+                spellings.read(
+                    text(document.secondary_off.get(), document.secondary_len.get()),
+                    &mut found,
+                );
+            }
+            if found.len() < 2 {
+                continue;
+            }
+            let described = document.secondary_off.get() != ABSENT_U32 && {
+                let mut found = Vec::new();
+                let (offset, length) = (document.secondary_off.get(), document.secondary_len.get());
+                spellings.read(text(offset, length), &mut found);
+                (first..last).any(|event| spellings.matches(event, &found))
+            };
+            if described {
+                descriptions.insert(index as u32);
+            }
+            for event in (first..last).filter(|&event| spellings.matches(event, &found)) {
+                shown.entry(index as u32).or_default().push(event);
+                let title = fold(self.flat.matched_programme_title(index));
+                let description = self.flat.matched_programme_description(index);
+                let description = fold(description.unwrap_or_default());
+                let vote = COMPETITIONS.iter().position(|competition| {
+                    let mut needles = competition.mentions.iter();
+                    needles.any(|needle| mentions(&title, needle) || mentions(&description, needle))
+                });
+                if let Some(vote) = vote {
+                    drafts[event].votes[vote] += 1;
+                }
+            }
+        }
+
+        for entry in self.flat.schedule_entries() {
+            let programme = entry.matched_prog_index.get();
+            let Some(events) = shown.get(&programme) else {
+                continue;
+            };
+            let channel = entry.channel_index.get() as usize;
+            for &event in events {
+                let draft = &mut drafts[event];
+                draft.carriers.insert(programme);
+                let family = self.flat.channel_family_range(channel);
+                if !draft.ways.iter().any(|way| family.contains(&way.channel)) {
+                    // The sharpest picture that every device can play.
+                    let quality = |&channel: &usize| {
+                        self.quality(channel)
+                            .filter(|quality| *quality != ChannelQuality::Uhd)
+                    };
+                    let channel = family.max_by_key(quality).unwrap_or(channel);
+                    let name = self.flat.channel_name(channel);
+                    draft.ways.push(Way {
+                        channel,
+                        label: split(name).map_or_else(|| name.to_owned(), |(_, base)| base),
+                        listings: 0,
+                    });
+                }
+                if descriptions.contains(&programme)
+                    && let Some(rank) = reads(home, self.flat.channel_name(channel))
+                    && draft.description.is_none_or(|(best, _)| rank < best)
+                {
+                    draft.description = Some((rank, programme));
+                }
+            }
+        }
+    }
+
+    fn quality(&self, channel: usize) -> Option<ChannelQuality> {
+        decode_quality(self.flat.channels_hot()[channel].quality).flatten()
+    }
+
+    fn is_uhd(&self, channel: usize) -> bool {
+        self.quality(channel) == Some(ChannelQuality::Uhd)
+    }
+
+    /// `twice` says that a team of this event has another one that day, so a
+    /// second squad plays one of them.
+    fn finish(&self, mut draft: Draft, twice: bool, home: Option<&str>) -> SportsEvent {
+        let teams = draft.teams();
+        let shared = match teams {
+            [Some(a), Some(b)] if a.league == b.league => Some(a.league),
+            _ => None,
+        };
+        let known = teams.iter().flatten().count();
+        let voted = (0..COMPETITIONS.len())
+            .rev()
+            .max_by_key(|&index| draft.votes[index])
+            // Handball and hockey have a Bundesliga too, and clubs with the same names.
+            .filter(|&index| draft.votes[index] > 0 && known > 0)
+            .filter(|&index| known == 2 || !teams::is_league(COMPETITIONS[index].name));
+        let competition = match voted {
+            Some(index) => Some(COMPETITIONS[index].name),
+            None => shared.filter(|league| !league.is_empty() && !twice),
+        };
+        let draw = COMPETITIONS
+            .iter()
+            .find(|known| Some(known.name) == competition)
+            .map_or(0, |competition| competition.draw);
+        let minutes = match teams[0].map(|team| team.league) {
+            Some("NHL" | "SHL" | "NBA") => 160,
+            Some("NFL") => 200,
+            Some(_) => 115,
+            None => 120,
+        };
+        let listed = draft.groups.len() as u32;
+        let carried = draft.carriers.len() as u32;
+        draft.ways.sort_by_key(|way| {
+            let foreign = reads(home, &way.label).unwrap_or(u8::MAX);
+            (way.listings == 0, foreign, Reverse(way.listings))
+        });
+        let mut labels = HashSet::new();
+        draft
+            .ways
+            .retain(|way| labels.insert((way.label.clone(), self.is_uhd(way.channel))));
+        draft.ways.truncate(MAX_PAGE_ITEMS);
+        let channels: Vec<_> = draft.ways.iter().map(|way| way.channel).collect();
+        let ways = self
+            .project_channels_indices(&channels)
+            .iter()
+            .zip(draft.ways)
+            .map(|(channel, way)| SportsWay {
+                channel: channel.clone(),
+                label: way.label,
+                uhd: self.is_uhd(way.channel),
+                dedicated: way.listings > 0,
+            })
+            .collect();
+        SportsEvent {
+            starts_at: draft.starts_at,
+            ends_at: draft.starts_at + TimeDelta::minutes(minutes),
+            sides: draft.sides.map(|[home, away]| {
+                [(home, teams[0]), (away, teams[1])].map(|(side, team)| SportsSide {
+                    name: side.name,
+                    team,
+                })
+            }),
+            title: draft.title,
+            competition,
+            other_squad: voted.map_or(twice, |index| index < OTHER_SQUADS),
+            description: draft.description.and_then(|(_, programme)| {
+                let text = self.flat.matched_programme_description(programme as usize);
+                text.map(str::to_owned)
+            }),
+            ways,
+            appeal: 2 * listed + carried + draw,
+        }
+    }
+}
+
+/// How well a viewer from `home` follows what has this name, best first.
+fn reads(home: Option<&str>, name: &str) -> Option<u8> {
+    const SCANDINAVIA: &[&str] = &["SE", "NO", "DK"];
+    const ENGLISH: &[&str] = &["UK", "US", "USA", "IE", "CA", "AU"];
+    let Some(home) = home else {
+        return Some(0);
+    };
+    let has = |countries: &[&str]| {
+        let mut words = name.split(|character: char| !character.is_alphanumeric());
+        words.any(|word| countries.contains(&word))
+    };
+    if has(&[home]) {
+        Some(0)
+    } else if SCANDINAVIA.contains(&home) && has(SCANDINAVIA) {
+        Some(1)
+    } else {
+        has(ENGLISH).then_some(2)
+    }
+}
+
+/// A football team plays once a day at most. American games run past midnight.
+fn is_football(team: &&'static SportsTeam) -> bool {
+    !matches!(team.league, "NHL" | "NFL" | "NBA" | "SHL")
+}

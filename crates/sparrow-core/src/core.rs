@@ -1,5 +1,6 @@
 use arc_swap::ArcSwap;
 use bytes::BytesMut;
+use chrono::{DateTime, TimeZone};
 use futures_util::{FutureExt, StreamExt};
 use std::{
     collections::HashSet,
@@ -24,7 +25,7 @@ use crate::{
         RefreshTrigger, ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest,
         SearchResults, SearchTerm, SnapshotOperation, SnapshotRecoveryDiagnostic,
         SnapshotRecoveryReason, SourceAccessError, SourceConfiguration, SourceConfigurationInput,
-        SourceKind, SourceState,
+        SourceKind, SourceState, SportsEvent,
     },
     m3u,
     ports::{
@@ -531,6 +532,16 @@ impl CatalogAccess {
         self.query_generation(request.generation, |catalog| {
             catalog.guide_search(request, &is_cancelled)
         })?
+    }
+
+    /// Every sports event that the playlist lists, by start. `now` tells which
+    /// year and time zone the listings mean.
+    pub fn sports_events<Tz: TimeZone>(
+        &self,
+        generation: CatalogGeneration,
+        now: &DateTime<Tz>,
+    ) -> Result<Vec<SportsEvent>, CoreError> {
+        self.query_generation(generation, |catalog| catalog.sports_events(now))
     }
 
     /// Searches only Channels without ranking Programme documents.
