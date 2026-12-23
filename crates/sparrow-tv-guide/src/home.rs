@@ -249,6 +249,10 @@ impl Home {
             Some(HomeItem::Event(index)) => Some(identity(&self.events[index])),
             _ => None,
         };
+        let focused = match self.focus {
+            Some(HomeFocus::Action(index)) if self.touched => self.actions().into_iter().nth(index),
+            _ => None,
+        };
         self.generation = Some(generation);
         self.events = events;
         if let Some(selected) = selected {
@@ -256,6 +260,11 @@ impl Home {
             self.selected = same.map(HomeItem::Event);
         }
         self.arrange();
+        // Another service can come before the one that has the focus.
+        let same = self.actions().into_iter().position(|a| Some(a) == focused);
+        if let Some(index) = same {
+            self.focus = Some(HomeFocus::Action(index));
+        }
     }
 
     pub fn set_channels(&mut self, channels: Vec<HomeChannel>) {
@@ -319,7 +328,9 @@ impl Home {
         self.later
             .sort_by_key(|&index| self.events[index].starts_at);
 
-        if !self.touched || self.selected.is_none() {
+        // What is over leaves the rows, and then something else is selected.
+        let shown = self.selected.and_then(|item| self.find(item)).is_some();
+        if !self.touched || !shown {
             // What is on now wins, unless a clearly better match is about to start.
             let soon = self.later.iter().filter(|&&index| ahead(index) <= SOON);
             let first = self

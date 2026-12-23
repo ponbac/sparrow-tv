@@ -411,6 +411,22 @@ mod player {
     }
 
     #[test]
+    fn the_guide_button_of_a_phone_leaves_home_too() {
+        let (mut rt, _dir) = television_with(&[match_on_now()]);
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (412., 915.));
+        let state = snapshot(&rt, false);
+        rt.state.show_watch();
+        publish(&mut rt, &state);
+        rt.settle_all();
+        assert!(rt.state.home_open());
+        click(&mut rt, "watch-guide");
+        rt.settle_all();
+        assert!(!rt.state.home_open());
+        assert!(rt.find("board").is_some());
+    }
+
+    #[test]
     fn phone_search_and_keyboard_follow_the_safe_area_without_a_resize() {
         let (mut rt, _dir) = phone();
         let state = snapshot(&rt, false);
@@ -2412,7 +2428,11 @@ fn television_with(extra: &[String]) -> (Runtime<Guide>, tempfile::TempDir) {
 
 /// A Channel that a service made for a match, which started twenty minutes ago.
 fn match_on_now() -> String {
-    let started = Local::now() - TimeDelta::minutes(20);
+    match_since(TimeDelta::minutes(20))
+}
+
+fn match_since(gone: TimeDelta) -> String {
+    let started = Local::now() - gone;
     format!(
         "{} Harbour Town ‧ Barcelona Arena SE {}",
         started.format("%H:%M"),
@@ -2563,6 +2583,31 @@ fn a_cached_launch_with_a_match_on_draws_home_in_the_first_frame() {
     assert!(rt.find("opening").is_none());
     assert!(rt.find("home-Live-0").is_some());
     assert!(rt.find("card-0").is_none(), "the Guide never flashes by");
+}
+
+#[test]
+fn a_cached_launch_after_the_last_match_waits_for_the_watched_channels() {
+    let (mut guide, directory) = seeded_with(None, &[match_since(TimeDelta::days(1))]);
+    guide.prepare_snapshot().unwrap();
+    let watched = guide.screen.families()[0].variants()[0].channel().id();
+    let habits = guide.home.state.habits(watched);
+    let saved = guide.catalog.watched(habits, 30).unwrap();
+    assert!(saved.blocking_recv().unwrap());
+    flush_catalog_cache(&guide.catalog, &directory);
+    drop(guide);
+
+    let guide = Guide::for_host(
+        cold_launch(&directory),
+        None,
+        SIZE,
+        HOST,
+        FormFactor::Television,
+    );
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.frame(0.);
+    assert!(rt.find("card-0").is_none(), "the Guide never flashes by");
+    wait_until(&mut rt, Guide::home_open);
+    assert!(rt.find("home-Channels-0").is_some());
 }
 
 #[test]

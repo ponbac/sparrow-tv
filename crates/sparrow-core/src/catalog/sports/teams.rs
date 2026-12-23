@@ -6,7 +6,8 @@ use crate::domain::SportsTeam;
 
 use super::text::{fold, significant};
 
-const CRESTS: &str = "https://a.espncdn.com/i/teamlogos/";
+/// Some of the originals are 4096 pixels wide.
+const CRESTS: &str = "https://a.espncdn.com/combiner/i?w=256&h=256&img=/i/teamlogos/";
 
 struct Table {
     teams: Vec<SportsTeam>,

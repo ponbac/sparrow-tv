@@ -197,14 +197,13 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motio
     if !field {
         bar = bar.child(signal_mark::caption(l, p, focused, reduced_motion));
     }
+    let mut name = l.text(station.name, SAIRA, 20., 24., 600.);
+    if station.programme.is_some() {
+        name = name.max_w(l.px((w * 0.35).min(216.)));
+    }
     bar = bar
         .child(zap::number(l, p, station.number, 20., 22., ink))
-        .child(
-            l.text(station.name, SAIRA, 20., 24., 600.)
-                .max_w(l.px((w * 0.35).min(216.)))
-                .truncate()
-                .color(ink),
-        );
+        .child(name.shrink().truncate().color(ink));
     if stage != Stage::Playing {
         bar = bar.child(
             row()

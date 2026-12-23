@@ -1,6 +1,6 @@
 use arc_swap::ArcSwap;
 use bytes::BytesMut;
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, TimeZone};
 use futures_util::{FutureExt, StreamExt};
 use std::{
     collections::HashSet,
@@ -536,10 +536,10 @@ impl CatalogAccess {
 
     /// Every sports event that the playlist lists, by start. `now` tells which
     /// year and time zone the listings mean.
-    pub fn sports_events(
+    pub fn sports_events<Tz: TimeZone>(
         &self,
         generation: CatalogGeneration,
-        now: DateTime<FixedOffset>,
+        now: &DateTime<Tz>,
     ) -> Result<Vec<SportsEvent>, CoreError> {
         self.query_generation(generation, |catalog| catalog.sports_events(now))
     }

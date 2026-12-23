@@ -7,7 +7,7 @@ const GENERIC: [&str; 13] = [
     "fc", "if", "bk", "hc", "sc", "afc", "cf", "ff", "ik", "hk", "ac", "hf", "sk",
 ];
 
-/// Lowercase ASCII words, one space apart.
+/// Lowercase words without accents, one space apart.
 pub(super) fn fold(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
     for character in text.nfkd() {
@@ -19,8 +19,8 @@ pub(super) fn fold(text: &str) -> String {
             'ł' | 'Ł' => folded.push('l'),
             _ if character.is_ascii_alphanumeric() => folded.push(character.to_ascii_lowercase()),
             // What decomposition splits off a letter.
-            _ if character.is_alphanumeric()
-                || unicode_normalization::char::is_combining_mark(character) => {}
+            _ if unicode_normalization::char::is_combining_mark(character) => {}
+            _ if character.is_alphanumeric() => folded.extend(character.to_lowercase()),
             _ if folded.ends_with(' ') => {}
             _ => folded.push(' '),
         }

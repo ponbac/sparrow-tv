@@ -1,6 +1,7 @@
 mod support;
 
 use chrono::DateTime;
+use chrono_tz::Europe::Stockholm;
 use sparrow_core::{SourceConfigurationInput, SparrowCore, SportsEvent};
 use support::{MemorySnapshotStore, ScriptedSource, adapters};
 
@@ -40,7 +41,8 @@ async fn events(
     .await
     .unwrap();
     let generation = core.status().generation().unwrap();
-    core.sports_events(generation, DateTime::parse_from_rfc3339(now).unwrap())
+    let now = DateTime::parse_from_rfc3339(now).unwrap();
+    core.sports_events(generation, &now.with_timezone(&Stockholm))
         .unwrap()
 }
 
@@ -184,5 +186,104 @@ async fn names_are_read_the_way_services_write_them() {
     assert_eq!(
         basketball.starts_at.to_rfc3339(),
         "2027-01-01T00:30:00+00:00"
+    );
+}
+
+#[tokio::test]
+async fn matches_that_only_share_a_word_stay_apart() {
+    let listed = [
+        "20:00 Arsenal Women ‧ Chelsea Women",
+        "20:00 Liverpool Women ‧ Everton Women",
+        "20:00 NBA: Boston ‧ Toronto",
+        "20:00 NHL: Boston ‧ Toronto",
+        "20:00 Арсенал ‧ Челси",
+        "20:00 Зенит ‧ Спартак",
+    ];
+    let names = listed.map(|name| format!("{name} Arena SE 19/12"));
+    let mut channels = names
+        .each_ref()
+        .map(|name| ("Arena SE", name.as_str()))
+        .to_vec();
+    channels.push((
+        "Kampen NO",
+        "20:00 Arsenal Women FC - Chelsea Women Kampen NO 19/12",
+    ));
+    channels.push(("Sport", "Extra SE"));
+    channels.push(("Sport", "City SE"));
+    let events = events(
+        SATURDAY,
+        &channels,
+        &[
+            (
+                "Extra SE",
+                "202612192000",
+                "NBA: Boston Celtics - Toronto Raptors",
+                "",
+            ),
+            ("City SE", "202612192000", "Women at work", "Portraits."),
+        ],
+    )
+    .await;
+
+    let mut found: Vec<_> = events
+        .iter()
+        .map(|event| (event.title.as_str(), event.competition, event.ways.len()))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("Arsenal Women ‧ Chelsea Women", None, 2),
+            ("Boston ‧ Toronto", Some("NBA"), 2),
+            ("Boston ‧ Toronto", Some("NHL"), 1),
+            ("Liverpool Women ‧ Everton Women", None, 1),
+            ("Арсенал ‧ Челси", None, 1),
+            ("Зенит ‧ Спартак", None, 1),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_city_alone_does_not_make_a_programme_the_match() {
+    let events = events(
+        SATURDAY,
+        &[
+            (
+                "Arena SE",
+                "20:00 New York Rangers ‧ New York Islanders Arena SE 19/12",
+            ),
+            ("Sport", "City SE"),
+            ("Sport", "Extra SE HD"),
+        ],
+        &[
+            (
+                "City SE",
+                "202612192000",
+                "New York News",
+                "The day in New York.",
+            ),
+            (
+                "Extra SE HD",
+                "202612192000",
+                "NHL: New York Rangers - New York Islanders",
+                "",
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(labels(&events[0]), ["Arena SE", "Extra SE"]);
+}
+
+#[tokio::test]
+async fn a_match_after_the_clocks_change_keeps_its_own_time() {
+    let events = events(
+        "2026-03-28T22:00:00+01:00",
+        &[("Arena SE", "12:00 Arsenal ‧ Chelsea Arena SE 29/03")],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        events[0].starts_at.to_rfc3339(),
+        "2026-03-29T10:00:00+00:00"
     );
 }

@@ -1318,9 +1318,8 @@ impl State {
 /// Reads beside the rest of the first screen, because it goes over the whole catalog.
 async fn read_startup_events(catalog: Arc<InstalledCatalog>) -> Vec<SportsEvent> {
     let read = tokio::task::spawn_blocking(move || {
-        let now = Local::now().fixed_offset();
         let generation = catalog.status().generation()?;
-        catalog.core().sports_events(generation, now).ok()
+        catalog.core().sports_events(generation, &Local::now()).ok()
     });
     read.await.ok().flatten().unwrap_or_default()
 }

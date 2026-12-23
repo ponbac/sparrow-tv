@@ -6,15 +6,16 @@ use super::{
     playback::{PLAY, TALLY},
     *,
 };
+use chrono::TimeDelta;
 use rune::{Color, ScrollSpec, SurfaceFit, Tx, col, el, row};
-use sparrow_core::{ChannelIcon, SportsEvent, SportsSide, SportsTeam};
+use sparrow_core::{ChannelIcon, SportsEvent, SportsSide};
 use sparrow_guide_session::{FormFactor, playback::channel_title};
 use sparrow_tv_guide::{
     home::{Home, HomeAction, HomeChannel, HomeFocus, HomeItem, HomeRow, HomeTab},
     time::{minutes_left, timeline_day_label},
 };
 
-const CARD: [f32; 2] = [296., 150.];
+const CARD: [f32; 2] = [308., 154.];
 const CARD_GAP: f32 = 16.;
 const CARD_RADIUS: f32 = 12.;
 const HEADING: f32 = 32.;
@@ -44,8 +45,9 @@ fn canvas(l: Layout) -> Layout {
     page
 }
 
+/// It leaves room for two whole rows on a television.
 fn hero_height(l: Layout) -> f32 {
-    (l.height * 0.54).clamp(400., 620.)
+    (l.height * 0.54).clamp(400., 520.)
 }
 
 /// Where the picture plays while Home is open. Phones keep it above the page.
@@ -226,34 +228,39 @@ fn wide_hero(s: &Guide, l: Layout, docked: bool) -> El {
     .child(words)
     .child(
         l.rect(GUTTER, height - 82., l.width - 2. * GUTTER, CHIP_HEIGHT)
-            .gap(l.px(12.))
+            .gap(l.px(20.))
             .children(actions(s, l)),
     )
 }
 
 fn tall_hero(s: &Guide, l: Layout, docked: bool) -> El {
     let width = l.width - 2. * POCKET_GUTTER;
-    let mut hero = col()
+    let mut above = col()
         .w_full()
         .px(l.px(POCKET_GUTTER))
+        .pb(l.px(6.))
+        .gap(l.px(14.))
+        .child(tabs(s, l));
+    if !docked {
+        let art = (width * 0.27).min(170.);
+        above = above
+            .children(crests(s, l, art).map(|crests| crests.w_full().h(l.px(art)).my(l.px(10.))));
+    }
+    col()
+        .w_full()
         .pt(l.px(12.))
         .pb(l.px(26.))
         .gap(l.px(14.))
         .child(backdrop(s, l, 0.5))
-        .child(tabs(s, l));
-    if !docked {
-        let art = (width * 0.27).min(170.);
-        hero = hero
-            .children(crests(s, l, art).map(|crests| crests.w_full().h(l.px(art)).my(l.px(10.))));
-    }
-    hero.children(words(s, l, width, 150., true)).child(
-        row()
-            .w_full()
-            .flex_wrap()
-            .pt(l.px(6.))
-            .gap(l.px(12.))
-            .children(actions(s, l)),
-    )
+        .child(above.children(words(s, l, width, 150., true)))
+        .children(actions(s, l).into_iter().map(|actions| strip(l, actions)))
+}
+
+/// A row that scrolls sideways from edge to edge.
+fn strip(l: Layout, items: El) -> El {
+    let gutter = l.px(gutter(l));
+    let strip = el().w_full().scroll_x().scroll_margin(gutter);
+    strip.child(items.px(gutter))
 }
 
 /// The colours of the selected item, fading into the page below.
@@ -313,9 +320,11 @@ fn crests(s: &Guide, l: Layout, size: f32) -> Option<El> {
     match s.home.state.selected()? {
         HomeItem::Event(index) => {
             let sides = s.home.state.events()[index].sides.as_ref()?;
-            sides.iter().any(|side| side.team.is_some()).then(|| {
-                pair.children(sides.iter().map(|side| {
-                    crest(s, l, side, size).drop_shadow(
+            let art = sides.each_ref().map(|side| crest(s, l, side, size));
+            art.iter().any(Option::is_some).then(|| {
+                pair.children(art.into_iter().map(|crest| {
+                    let none = || el().size(l.px(size), l.px(size));
+                    crest.unwrap_or_else(none).drop_shadow(
                         0.,
                         l.px(size / 30.),
                         l.px(size / 14.),
@@ -337,36 +346,34 @@ fn crests(s: &Guide, l: Layout, size: f32) -> Option<El> {
     }
 }
 
-/// The crest of a team, or its initials when it has none.
-fn crest(s: &Guide, l: Layout, side: &SportsSide, size: f32) -> El {
+/// The crest of a team that has one. It is empty until the image is there.
+fn crest(s: &Guide, l: Layout, side: &SportsSide, size: f32) -> Option<El> {
+    let image = s.icons.at(side.team?.crest()?);
     let art = el().size(l.px(size), l.px(size));
-    let crest = side.team.and_then(SportsTeam::crest);
-    if let Some(image) = crest.and_then(|crest| s.icons.at(crest)) {
-        return art.pixels_fit(&image.pixels, SurfaceFit::Fit);
-    }
-    if crest.is_some() {
-        return art;
-    }
-    let words = side.name.split_whitespace().take(2);
-    let initials: String = words.filter_map(|word| word.chars().next()).collect();
-    art.radius(l.px(size / 2.))
-        .fill(Color::WHITE.alpha(0.14))
-        .center()
-        .child(l.text(
-            initials.to_uppercase(),
-            SAIRA_TITLE,
-            size * 0.42,
-            size * 0.5,
-            700.,
-        ))
+    Some(match image {
+        Some(image) => art.pixels_fit(&image.pixels, SurfaceFit::Fit),
+        None => art,
+    })
+}
+
+/// A name in the place of a crest, one word on each line.
+fn nameplate(l: Layout, name: &str) -> El {
+    const WIDTH: f32 = 128.;
+    let words: Vec<_> = name.split_whitespace().take(3).collect();
+    let longest = words.iter().max_by_key(|word| word.chars().count());
+    let size = title_size(longest.copied().unwrap_or_default(), WIDTH).min(32.);
+    col()
+        .w(l.px(WIDTH))
+        .items_center()
+        .children(words.into_iter().map(|word| title_line(l, word, size)))
 }
 
 /// What the selected item is: when, what, and more about it.
 fn words(s: &Guide, l: Layout, width: f32, lines: f32, described: bool) -> Vec<El> {
     let home = &s.home.state;
     let dim = Color::srgba(DIM);
-    let note = |text: String| l.text(text, SAIRA, 23., 30., 500.).color(dim);
-    let strong = |text: &str| l.text(text, SAIRA, 23., 30., 650.);
+    let note = |text: String| l.text(text, SAIRA, 25., 30., 500.).color(dim);
+    let strong = |text: &str| l.text(text, SAIRA, 25., 30., 650.);
     let mut above = row().center_y().h(l.px(30.)).gap(l.px(14.));
     let (names, description) = match home.selected() {
         None => return Vec::new(),
@@ -404,7 +411,8 @@ fn words(s: &Guide, l: Layout, width: f32, lines: f32, described: bool) -> Vec<E
         names => {
             // Both names get the size that fits the longer one.
             let longest = names.iter().max_by_key(|name| name.chars().count());
-            let size = title_size(longest.map_or("", String::as_str), width, lines / 2.);
+            let widest = title_size(longest.map_or("", String::as_str), width);
+            let size = widest.min(lines / 2. / 0.94).clamp(44., 112.);
             col().children(
                 names
                     .iter()
@@ -414,8 +422,8 @@ fn words(s: &Guide, l: Layout, width: f32, lines: f32, described: bool) -> Vec<E
     });
     if let Some(description) = description.filter(|_| described) {
         words.push(
-            l.text(description, SAIRA, 21., 30., 400.)
-                .w(l.px(width.min(820.)))
+            l.text(description, SAIRA, 23., 31., 400.)
+                .w(l.px(width.min(880.)))
                 .max_lines(2)
                 .color(dim),
         );
@@ -423,9 +431,9 @@ fn words(s: &Guide, l: Layout, width: f32, lines: f32, described: bool) -> Vec<E
     words
 }
 
-fn title_size(text: &str, width: f32, line: f32) -> f32 {
-    let letters = text.chars().count().max(1) as f32;
-    (width / letters / 0.46).min(line / 0.94).clamp(44., 112.)
+/// The largest size that fits the text in this width.
+fn title_size(text: &str, width: f32) -> f32 {
+    width / text.chars().count().max(1) as f32 / 0.46
 }
 
 fn title_line(l: Layout, text: &str, size: f32) -> El {
@@ -437,7 +445,8 @@ fn title(l: Layout, text: &str, width: f32, height: f32, lines: usize) -> El {
         .chars()
         .take(text.chars().count().div_ceil(2) + 4)
         .collect();
-    let size = title_size(&half, width, height / lines as f32).min(92.);
+    let line = height / lines as f32 / 0.94;
+    let size = title_size(&half, width).min(line).clamp(44., 92.);
     title_line(l, text, size).w(l.px(width)).max_lines(lines)
 }
 
@@ -455,12 +464,13 @@ fn when(s: &Guide, event: &SportsEvent) -> String {
     format!("{} · in {}", start(s, event), duration(minutes))
 }
 
-/// "21:00" today, or "Tomorrow 01:05".
+/// "21:00" today and "01:05" tonight, but "Tomorrow 12:00".
 fn start(s: &Guide, event: &SportsEvent) -> String {
     let time = clock_time(event.starts_at);
     let start = event.starts_at.with_timezone(&Local).fixed_offset();
     match timeline_day_label(start, s.now) {
         "Today" => time,
+        _ if start - s.now < TimeDelta::hours(6) => time,
         day => format!("{day} {time}"),
     }
 }
@@ -479,6 +489,7 @@ fn left(s: &Guide, channel: &HomeChannel) -> Option<String> {
     Some(format!("{} left", duration(minutes)))
 }
 
+/// The services in one row, and the teams to follow in another.
 fn actions(s: &Guide, l: Layout) -> Vec<El> {
     let focus = shown_focus(s);
     let playing = s.playback.shown().map(|target| &target.channel);
@@ -505,10 +516,10 @@ fn actions(s: &Guide, l: Layout) -> Vec<El> {
         chip = if bright {
             chip.fill(Color::srgb(ACCENT))
         } else if matches!(action, HomeAction::Follow { .. }) {
-            chip.border(l.px(2.), Color::srgb(TEXT).alpha(0.3))
+            chip.border(l.px(1.5), Color::srgb(TEXT).alpha(0.18))
                 .control_hover()
         } else {
-            chip.fill(Color::srgb(INK).alpha(0.6)).control_hover()
+            chip.fill(Color::srgb(TEXT).alpha(0.16)).control_hover()
         };
         match action {
             HomeAction::Watch {
@@ -545,12 +556,15 @@ fn actions(s: &Guide, l: Layout) -> Vec<El> {
             }
         }
     };
-    s.home
-        .state
-        .actions()
-        .into_iter()
-        .enumerate()
-        .map(chip)
+    let actions = s.home.state.actions().into_iter().enumerate();
+    let (ways, teams): (Vec<_>, Vec<_>) =
+        actions.partition(|(_, action)| matches!(action, HomeAction::Watch { .. }));
+    let filled = [ways, teams].into_iter().filter(|row| !row.is_empty());
+    filled
+        .map(|actions| {
+            let chips = actions.into_iter().map(chip);
+            row().gap(l.px(12.)).children(chips)
+        })
         .collect()
 }
 
@@ -565,7 +579,6 @@ fn card_row(s: &Guide, l: Layout, row: HomeRow) -> El {
         HomeRow::Later => "Coming up",
         HomeRow::Channels => "Your channels",
     };
-    let gutter = gutter(l);
     let cards = (0..home.len(row)).map(|index| card(s, l, row, index));
     col()
         .key(row_key(row))
@@ -575,18 +588,11 @@ fn card_row(s: &Guide, l: Layout, row: HomeRow) -> El {
         .gap(l.px(10.))
         .child(
             el().h(l.px(HEADING))
-                .px(l.px(gutter))
+                .px(l.px(gutter(l)))
                 .center_y()
                 .child(l.text(name, SAIRA, 23., 30., 650.)),
         )
-        .child(
-            el().w_full().scroll_x().scroll_margin(l.px(gutter)).child(
-                rune::row()
-                    .px(l.px(gutter))
-                    .gap(l.px(CARD_GAP))
-                    .children(cards),
-            ),
-        )
+        .child(strip(l, rune::row().gap(l.px(CARD_GAP)).children(cards)))
 }
 
 fn card(s: &Guide, l: Layout, row: HomeRow, index: usize) -> El {
@@ -618,18 +624,19 @@ fn card(s: &Guide, l: Layout, row: HomeRow, index: usize) -> El {
             (channel_art(s, l, art, channel), title, below)
         }
     };
-    let ring = if shown_focus(s) == Some(target) {
-        Some((4.5, Color::srgb(ACCENT)))
-    } else {
-        // The one shown large, while the focus is elsewhere.
-        (home.selected() == Some(item)).then(|| (2.5, Color::srgb(TEXT).alpha(0.8)))
+    let ring = |inset: f32, line: f32, colour: Color| {
+        l.rect(inset, inset, width - 2. * inset, height - 2. * inset)
+            .radius(l.px(CARD_RADIUS - inset))
+            .border(l.px(line), colour)
     };
-    if let Some((line, colour)) = ring {
-        art = art.child(
-            l.rect(0., 0., width, height)
-                .radius(l.px(CARD_RADIUS))
-                .border(l.px(line), colour),
-        );
+    if shown_focus(s) == Some(target) {
+        // The dark line keeps the bright one apart from every kit.
+        art = art
+            .child(ring(5., 3., Color::srgb(INK)))
+            .child(ring(0., 5., Color::srgb(ACCENT)));
+    } else if !s.layout.focus_visible && home.selected() == Some(item) {
+        // Under a pointer, the one shown large.
+        art = art.child(ring(0., 2.5, Color::srgb(TEXT).alpha(0.8)));
     }
     col()
         .key(card_key(row, index))
@@ -638,79 +645,73 @@ fn card(s: &Guide, l: Layout, row: HomeRow, index: usize) -> El {
         .on_press(move |s: &mut Guide, tx: &mut Tx| s.press_home(target, tx))
         .child(art)
         .child(
-            l.text(name, SAIRA_TITLE, 22., 28., 700.)
+            l.text(name, SAIRA_TITLE, 23., 29., 700.)
                 .mt(l.px(9.))
                 .w_full()
                 .truncate(),
         )
         .child(
-            l.text(below, SAIRA, 18., 24., 400.)
+            l.text(below, SAIRA, 20., 26., 450.)
                 .w_full()
                 .truncate()
-                .color(Color::srgba(MUTE)),
+                .color(Color::srgba(DIM)),
         )
 }
 
 fn event_art(s: &Guide, l: Layout, art: El, event: &SportsEvent) -> El {
     let live = s.home.state.is_live(event);
     let mut art = split(art, event_colours(event), 0.5);
-    let known = |sides: &&[SportsSide; 2]| sides.iter().any(|side| side.team.is_some());
-    art = match event.sides.as_ref().filter(known) {
+    art = match &event.sides {
         Some(sides) => art.child(
             l.rect(0., 14., CARD[0], CARD[1] - 14.)
                 .center_y()
                 .justify_around()
-                .px(l.px(20.))
-                .children(sides.iter().map(|side| crest(s, l, side, 92.))),
+                .px(l.px(12.))
+                .children(sides.iter().map(|side| {
+                    crest(s, l, side, 96.).unwrap_or_else(|| nameplate(l, &side.name))
+                })),
         ),
-        None => {
-            let title = match &event.sides {
-                Some([a, b]) => format!("{}\n{}", a.name, b.name),
-                None => event.title.clone(),
-            };
-            art.child(
-                l.rect(16., 44., CARD[0] - 32., CARD[1] - 54.)
-                    .items_end()
-                    .child(
-                        l.text(title, SAIRA_PREVIEW, 32., 32., 700.)
-                            .w_full()
-                            .max_lines(3),
-                    ),
-            )
-        }
+        None => art.child(
+            l.rect(16., 44., CARD[0] - 32., CARD[1] - 54.)
+                .items_end()
+                .child(
+                    l.text(event.title.clone(), SAIRA_PREVIEW, 32., 32., 700.)
+                        .w_full()
+                        .max_lines(3),
+                ),
+        ),
     };
-    let badge = |text: String, fill: Color, ink: Color| {
-        l.text(text, SAIRA, 17., 26., 700.)
+    let badge = || {
+        row()
+            .h(l.px(28.))
             .px(l.px(9.))
+            .gap(l.px(7.))
+            .center_y()
             .radius(l.px(7.))
-            .fill(fill)
-            .color(ink)
+            .fill(Color::srgb(INK).alpha(0.75))
     };
-    let plain = Color::srgb(INK).alpha(0.75);
+    let label = |text: String| l.text(text, SAIRA, 18., 26., 700.).color(Color::srgb(TEXT));
     let minutes = (s.now.to_utc() - event.starts_at).num_minutes();
     let status = if live {
-        badge(since(minutes), Color::srgb(TALLY), Color::srgb(0x1a0508))
+        let dot = el().size(l.px(10.), l.px(10.)).radius(l.px(5.));
+        let dot = dot.fill(Color::srgb(TALLY));
+        badge().child(dot).child(label(since(minutes)))
     } else {
-        badge(start(s, event), plain, Color::srgb(TEXT))
+        badge().child(label(start(s, event)))
     };
-    let star = s.home.state.follows(event).then(|| {
-        el().size(l.px(30.), l.px(26.))
-            .radius(l.px(7.))
-            .fill(plain)
-            .center()
-            .child(l.icon(&icons::STAR_FILLED, 16., Color::srgb(STAR)))
-    });
     let uhd = event.ways.iter().any(|way| way.uhd);
+    let followed = s.home.state.follows(event);
+    let about = (uhd || followed).then(|| {
+        let star = || l.icon(&icons::STAR_FILLED, 18., Color::srgb(STAR));
+        badge()
+            .children(uhd.then(|| label("4K".into())))
+            .children(followed.then(star))
+    });
     art.child(
-        l.rect(10., 10., CARD[0] - 20., 26.)
+        l.rect(10., 10., CARD[0] - 20., 28.)
             .justify_between()
             .child(status)
-            .child(
-                row()
-                    .gap(l.px(6.))
-                    .children(uhd.then(|| badge("4K".into(), plain, Color::srgb(TEXT))))
-                    .children(star),
-            ),
+            .children(about),
     )
 }
 
@@ -761,16 +762,19 @@ fn event_colours(event: &SportsEvent) -> [Color; 2] {
     [first, second].map(Lch::colour)
 }
 
-/// The colours of a side, the livelier one first.
+/// The colours of a side, the one that suits its crest best first.
 fn shirts(side: &SportsSide) -> [Lch; 2] {
     let Some(team) = side.team else {
         let hue = hash(&side.name);
         return [Lch(0.38, 0.07, hue); 2];
     };
     let mut shirts = team.colours().map(Lch::of);
-    if shirts[0].1 < 0.06 && shirts[1].1 > shirts[0].1 {
-        shirts.swap(0, 1);
-    }
+    shirts.sort_by_key(|shirt| match shirt {
+        // Yellow teams have yellow crests, which are lost on it.
+        shirt if shirt.is_yellow() => 2,
+        Lch(_, chroma, _) if *chroma < 0.06 => 1,
+        _ => 0,
+    });
     shirts.map(Lch::shade)
 }
 
@@ -832,14 +836,18 @@ impl Lch {
         Color::srgb_u8(r, g, b)
     }
 
+    fn is_yellow(self) -> bool {
+        self.1 >= 0.04 && (55. ..115.).contains(&self.2)
+    }
+
     /// Dark yellow looks like mud, so the warm hues stay lighter than the others.
     fn shade(self) -> Self {
         let Self(lightness, chroma, hue) = self;
         if chroma < 0.04 {
             // White and black kits turn to slate. Their own hue looks like dirt.
-            return Self(lightness.clamp(0.26, 0.42), 0.03, 285.);
+            return Self(lightness.clamp(0.3, 0.42), 0.03, 285.);
         }
-        if (55. ..115.).contains(&hue) {
+        if self.is_yellow() {
             // Amber. A greener yellow turns to olive.
             return Self(lightness.clamp(0.55, 0.66), chroma.min(0.17), hue.min(82.));
         }
