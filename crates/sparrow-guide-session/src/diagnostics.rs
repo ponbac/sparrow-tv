@@ -74,6 +74,7 @@ pub(crate) fn guide_diagnostics(
         GroupChooserFocus::ResetOrder => ("GroupResetOrder", None),
         GroupChooserFocus::Filter => ("GroupFilter", None),
         GroupChooserFocus::ShowAll => ("GroupShowAll", None),
+        GroupChooserFocus::HideAll => ("GroupHideAll", None),
         GroupChooserFocus::Pick(row) => ("GroupPick", Some(row)),
         GroupChooserFocus::Move(Step::Up, row) => ("GroupMoveUp", Some(row)),
         GroupChooserFocus::Move(Step::Down, row) => ("GroupMoveDown", Some(row)),

@@ -1328,14 +1328,14 @@ fn search(rt: &mut Runtime<Guide>, term: &str) {
 }
 
 fn hide_groups(rt: &mut Runtime<Guide>, groups: &[&str]) {
-    for group in groups {
-        let change = sparrow_installed_catalog::GuidePreferenceChange::SetGroupVisibility {
-            name: (*group).into(),
+    let changes = groups.iter().map(|&group| {
+        sparrow_installed_catalog::GuidePreferenceChange::SetGroupVisibility {
+            name: group.into(),
             hidden: true,
-        };
-        let (_, saved) = rt.state.catalog.save_group_visibility(change).unwrap();
-        assert!(saved.blocking_recv().unwrap());
-    }
+        }
+    });
+    let saved = rt.state.catalog.save_group_visibility(changes.collect());
+    assert!(saved.unwrap().1.blocking_recv().unwrap());
     rt.state
         .screen
         .set_group_exclusions(groups.iter().map(|&group| group.into()).collect());
@@ -1692,6 +1692,28 @@ fn chooser_filters_hides_and_restores_groups() {
     assert!(rt.state.screen.group_chooser().is_none());
     click(&mut rt, "choose-groups");
     assert!(rt.state.screen.group_chooser().unwrap().filter().is_empty());
+}
+
+#[test]
+fn hiding_every_group_and_showing_one_outlives_the_guide() {
+    let (mut rt, _dir) = open();
+    let catalog = Arc::clone(&rt.state.catalog);
+    click(&mut rt, "choose-groups");
+    click(&mut rt, "chooser-HideAll");
+    assert!(rt.state.screen.groups().is_empty());
+    assert!(rt.find("chooser-HideAll").is_none());
+    click(&mut rt, "group-filter");
+    rt.paste("local 05");
+    rt.frame(0.);
+    click(&mut rt, &group_key("toggle", "Local 05"));
+    assert!(rt.find("chooser-HideAll").is_none());
+    finish_group_writes(&mut rt);
+    drop(rt);
+
+    let mut guide = Guide::for_host(catalog, None, SIZE, HOST, FormFactor::Desktop);
+    guide.prepare_snapshot().unwrap();
+    let shown: Vec<_> = guide.screen.groups().iter().map(|g| g.name()).collect();
+    assert_eq!(shown, ["Local 05"]);
 }
 
 /// Delivers messages until the last group write has been answered.

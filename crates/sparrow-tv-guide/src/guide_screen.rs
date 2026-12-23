@@ -17,7 +17,7 @@ use crate::{
     BoardView, ChannelGroupPages, GroupPageRequest, GuideFamily, GuidePageRequest, GuidePages,
     GuideWindow, PageStatus, PageUpdate, VariantPreferences,
     group_chooser::{
-        GroupChooser, GroupChooserFocus, GroupChooserIntent, GroupRosterCounts, Restores,
+        BulkActions, GroupChooser, GroupChooserFocus, GroupChooserIntent, GroupRosterCounts,
     },
     group_order,
     now_focus::{Direction, NowFocus, NowMove, NowNavigation},
@@ -88,6 +88,8 @@ pub enum GroupVisibilityChange {
         name: String,
         hidden: bool,
     },
+    /// Hides these groups and keeps every earlier exclusion.
+    Hide(Vec<String>),
     /// Clears every exclusion, including groups absent from the current catalog.
     ShowAll,
 }
@@ -449,10 +451,21 @@ impl GuideScreen {
         !self.group_order.is_empty()
     }
 
-    fn chooser_restores(&self) -> Restores {
-        Restores {
+    /// Hide all needs the whole roster loaded and listed, so it cannot miss a group that is
+    /// still to come or hide one the filter keeps out of sight.
+    pub fn group_chooser_can_hide_all(&self) -> bool {
+        self.group_roster_status() == Some(PageStatus::Complete)
+            && self
+                .group_chooser()
+                .is_some_and(|chooser| !chooser.is_filtered())
+            && !self.visible_groups.is_empty()
+    }
+
+    fn bulk_actions(&self) -> BulkActions {
+        BulkActions {
             show_all: self.group_chooser_can_show_all(),
-            order: self.group_chooser_can_reset_order(),
+            hide_all: self.group_chooser_can_hide_all(),
+            reset_order: self.group_chooser_can_reset_order(),
         }
     }
 
@@ -846,9 +859,9 @@ impl GuideScreen {
             return match key {
                 ScreenKey::Activate => self.activate_group_chooser(focus),
                 ScreenKey::Arrow(direction) => {
-                    let restores = self.chooser_restores();
+                    let bulk = self.bulk_actions();
                     if let Some(chooser) = &mut self.group_chooser {
-                        chooser.arrow(direction, restores);
+                        chooser.arrow(direction, bulk);
                         if chooser.focus() != focus {
                             self.focus_epoch = self.focus_epoch.wrapping_add(1);
                         }
@@ -1306,11 +1319,11 @@ impl GuideScreen {
             .cloned()
             .collect();
         self.update_selected_lane();
-        let restores = self.chooser_restores();
+        let bulk = self.bulk_actions();
         if let Some(chooser) = &mut self.group_chooser {
             let focus = chooser.focus();
             let chosen = chosen.as_ref().map(ChannelGroupView::name);
-            chooser.update(&self.roster, &self.exclusions, chosen, restores);
+            chooser.update(&self.roster, &self.exclusions, chosen, bulk);
             if chooser.focus() != focus {
                 self.focus_epoch = self.focus_epoch.wrapping_add(1);
             }
@@ -1338,11 +1351,11 @@ impl GuideScreen {
     }
 
     fn activate_group_chooser(&mut self, target: GroupChooserFocus) -> ScreenAction {
-        let restores = self.chooser_restores();
+        let bulk = self.bulk_actions();
         if !self
             .group_chooser
             .as_mut()
-            .is_some_and(|chooser| chooser.focus_control(target, restores))
+            .is_some_and(|chooser| chooser.focus_control(target, bulk))
         {
             return ScreenAction::None;
         }
@@ -1409,6 +1422,17 @@ impl GuideScreen {
                     chooser.focus_after_toggle(row, hidden);
                 }
                 Some(GroupVisibilityChange::Set { name, hidden })
+            }
+            GroupChooserFocus::HideAll => {
+                let shown = self.visible_groups.iter();
+                let names: Vec<_> = shown.map(|group| group.name().to_owned()).collect();
+                let mut exclusions = self.exclusions.clone();
+                exclusions.extend(names.iter().cloned());
+                self.set_group_exclusions(exclusions);
+                if let Some(chooser) = &mut self.group_chooser {
+                    chooser.focus_first_toggle();
+                }
+                Some(GroupVisibilityChange::Hide(names))
             }
             GroupChooserFocus::ShowAll => {
                 self.set_group_exclusions(HashSet::new());

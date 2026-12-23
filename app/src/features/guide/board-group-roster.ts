@@ -108,6 +108,14 @@ export function visibleChannelGroups(
   return groups.filter((group) => !excluded.has(group.name));
 }
 
+/** True when the board has Channel Groups and every one of them is hidden. */
+export function everyGroupHidden(
+  groups: readonly ChannelGroup[],
+  excluded: ReadonlySet<string>,
+): boolean {
+  return groups.length > 0 && groups.every((group) => excluded.has(group.name));
+}
+
 /**
  * Guide rows that remain after Channel Group exclusions. A selected group is
  * already narrowed by the catalog read, so only the unfiltered All window is

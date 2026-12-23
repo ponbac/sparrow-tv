@@ -21,6 +21,7 @@ import {
 } from "../../client/contracts";
 import { BoardSearch } from "../guide/board-search";
 import {
+  everyGroupHidden,
   resolvedActiveGroup,
   shouldAdvancePastExcludedPage,
   visibleGuideRows,
@@ -218,7 +219,23 @@ export function CatalogBrowser({ client, playbackEngine }: CatalogBrowserProps) 
       : guideCatalog.error === null
         ? synchronization.retryStatus
         : guideCatalog.retry;
-  const groups = guideCatalog.groups;
+  const { groups, groupsComplete } = guideCatalog;
+  const boardEmpty =
+    groupsComplete && everyGroupHidden(groups, groupExclusions.excluded);
+  // An empty board has no rows to find on the pages that are left.
+  const hasMore = guideCatalog.hasMore && !boardEmpty;
+  const { excludeGroups } = groupExclusions;
+  const excludeAllGroups = useMemo(
+    () =>
+      groupsComplete
+        ? () => {
+            // Showing the selected group again must not narrow the board to it.
+            setActiveGroup(null);
+            excludeGroups(groups.map((group) => group.name));
+          }
+        : null,
+    [excludeGroups, groups, groupsComplete],
+  );
   // The guide folds these into rows; a stable array keeps its rows memoised.
   const rows = useMemo(
     () =>
@@ -333,7 +350,7 @@ export function CatalogBrowser({ client, playbackEngine }: CatalogBrowserProps) 
         excludedCount: groupExclusions.excluded.size,
         receivedCount: guideCatalog.rows.length,
         visibleCount: rows.length,
-        hasMore: guideCatalog.hasMore,
+        hasMore,
         loading:
           guideCatalog.loading ||
           guideCatalog.loadingMore ||
@@ -346,7 +363,7 @@ export function CatalogBrowser({ client, playbackEngine }: CatalogBrowserProps) 
   }, [
     boardGroup,
     groupExclusions.excluded.size,
-    guideCatalog.hasMore,
+    hasMore,
     guideCatalog.loading,
     guideCatalog.loadingMore,
     guideCatalog.replacing,
@@ -584,12 +601,14 @@ export function CatalogBrowser({ client, playbackEngine }: CatalogBrowserProps) 
           loading={synchronization.statusPending || guideCatalog.loading}
           replacing={guideCatalog.replacing}
           error={guideError}
-          hasMore={guideCatalog.hasMore}
+          hasMore={hasMore}
           loadingMore={guideCatalog.loadingMore}
           onSelectGroup={setActiveGroup}
           onPrefetchGroup={guideCatalog.prefetchGroup}
           excludedGroups={groupExclusions.excluded}
           onSetGroupExcluded={groupExclusions.setExcluded}
+          boardEmpty={boardEmpty}
+          onExcludeAllGroups={excludeAllGroups}
           onRestoreExcludedGroups={groupExclusions.restoreAll}
           onPreparePlayback={loadHostedPlayer}
           onTune={tune}

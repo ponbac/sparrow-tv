@@ -225,10 +225,11 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let picked = focus == target;
         let label = group.map_or("All channels", |g| group_name(g.name()));
         let arrows = chooser.has_arrows(row);
+        let hide_all = group.is_none() && screen.group_chooser_can_hide_all();
         let controls = match (group, arrows) {
-            (None, _) => 0.,
-            (Some(_), false) => 108.,
-            (Some(_), true) => 204.,
+            (None, _) if !hide_all => 0.,
+            (_, false) => 108.,
+            (_, true) => 204.,
         };
         let mut pick = button(l.rect(0., 0., width - controls, 60.), target, picked, CELL)
             .key(group.map_or_else(|| "group-all-pick".into(), |g| key("pick", g.name())))
@@ -273,6 +274,16 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                 }
             }
         }
+        if hide_all {
+            tile = tile.child(
+                pill(
+                    l.rect(width - 100., 8., 92., 44.),
+                    Focus::HideAll,
+                    "Hide all",
+                )
+                .key("chooser-HideAll"),
+            );
+        }
         tile = tile.child(pick);
         if selected && !picked {
             tile = tile.child(l.rect(0., 0., 4., 60.).fill(Color::srgb(ACCENT)));
@@ -295,9 +306,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
             Some("Loading channel groups…")
         }
         Some(PageStatus::Failed) => Some("Couldn’t load channel groups."),
-        _ if rows == 1 && !chooser.filter().trim().is_empty() => {
-            Some("No group matches that search.")
-        }
+        _ if rows == 1 && chooser.is_filtered() => Some("No group matches that search."),
         _ => None,
     };
     if let Some(message) = status {

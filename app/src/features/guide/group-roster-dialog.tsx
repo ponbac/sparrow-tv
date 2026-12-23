@@ -3,7 +3,7 @@ import { ListFilter, Search, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { ChannelGroup } from "../../client/contracts";
 import { revealInScrollContainer } from "../stage/stage-dom";
-import { groupDisplayName } from "./board-group-roster";
+import { groupDisplayName, visibleChannelGroups } from "./board-group-roster";
 import "./group-roster-dialog.css";
 
 /** Inputs for the Channel Group list where groups are picked or hidden. */
@@ -14,6 +14,8 @@ export interface GroupRosterDialogProps {
   readonly onSelectGroup: (group: string | null) => void;
   readonly onPrefetchGroup: (group: string | null) => void;
   readonly onSetExcluded: (name: string, exclude: boolean) => void;
+  /** Null until every Channel Group is known. */
+  readonly onExcludeAll: (() => void) | null;
   readonly onRestoreAll: () => void;
 }
 
@@ -28,6 +30,7 @@ export function GroupRosterDialog({
   onSelectGroup,
   onPrefetchGroup,
   onSetExcluded,
+  onExcludeAll,
   onRestoreAll,
 }: GroupRosterDialogProps) {
   const [query, setQuery] = useState("");
@@ -37,8 +40,14 @@ export function GroupRosterDialog({
     () => groups.filter((group) => groupMatches(group, query)),
     [groups, query],
   );
-  const excludedCount = excluded.size;
-  const visibleCount = Math.max(0, groups.length - excludedCount);
+  const visibleCount = visibleChannelGroups(groups, excluded).length;
+  const hiddenCount = groups.length - visibleCount;
+  const moveFocus = (target: HTMLElement | null | undefined) => {
+    if (target != null) {
+      target.focus({ preventScroll: true });
+      revealInScrollContainer(listRef.current, target);
+    }
+  };
 
   return (
     <Dialog.Root
@@ -89,26 +98,23 @@ export function GroupRosterDialog({
             </label>
             <p className="group-roster__tally">
               <b>{visibleCount}</b> shown
-              {excludedCount > 0 ? (
+              {hiddenCount > 0 ? (
                 <>
-                  , <b>{excludedCount}</b> hidden
+                  , <b>{hiddenCount}</b> hidden
                 </>
               ) : null}
             </p>
-            {excludedCount > 0 ? (
+            {excluded.size > 0 ? (
               <button
                 className="group-roster__restore"
                 type="button"
                 onClick={() => {
-                  const fallback =
+                  moveFocus(
                     popupRef.current?.querySelector<HTMLElement>(
                       '.group-roster__row[data-active="true"] .group-roster__pick',
                     ) ??
-                    popupRef.current?.querySelector<HTMLElement>(".group-roster__pick");
-                  if (fallback != null) {
-                    fallback.focus({ preventScroll: true });
-                    revealInScrollContainer(listRef.current, fallback);
-                  }
+                      popupRef.current?.querySelector<HTMLElement>(".group-roster__pick"),
+                  );
                   onRestoreAll();
                 }}
               >
@@ -122,6 +128,23 @@ export function GroupRosterDialog({
               active={activeGroup === null}
               onSelect={() => onSelectGroup(null)}
               onPrefetch={() => onPrefetchGroup(null)}
+              // A filtered list would keep some of the groups it hides out of sight.
+              onExcludeAll={
+                onExcludeAll === null ||
+                visibleCount === 0 ||
+                query.trim().length > 0
+                  ? null
+                  : () => {
+                      // This button goes away. Every group's row has the attribute,
+                      // and the first one's button is about to become Show.
+                      moveFocus(
+                        listRef.current?.querySelector<HTMLElement>(
+                          "[data-excluded] .group-roster__exclude",
+                        ),
+                      );
+                      onExcludeAll();
+                    }
+              }
             />
             {matches.map((group) => {
               const excludedFromBoard = excluded.has(group.name);
@@ -158,10 +181,12 @@ function RosterAllRow({
   active,
   onSelect,
   onPrefetch,
+  onExcludeAll,
 }: {
   readonly active: boolean;
   readonly onSelect: () => void;
   readonly onPrefetch: () => void;
+  readonly onExcludeAll: (() => void) | null;
 }) {
   return (
     <div className="group-roster__row" data-active={active} role="listitem">
@@ -175,6 +200,15 @@ function RosterAllRow({
       >
         <strong>All channels</strong>
       </Dialog.Close>
+      {onExcludeAll === null ? null : (
+        <button
+          className="group-roster__exclude"
+          type="button"
+          onClick={onExcludeAll}
+        >
+          Hide all
+        </button>
+      )}
     </div>
   );
 }

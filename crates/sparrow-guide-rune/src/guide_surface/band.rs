@@ -258,13 +258,15 @@ impl Guide {
             ScreenAction::GroupVisibilityChanged(change) => {
                 self.sync_search(tx.clock());
                 self.refresh_playback_subject();
-                let update = match change {
-                    GroupVisibilityChange::Set { name, hidden } => {
-                        GuidePreferenceChange::SetGroupVisibility { name, hidden }
+                let set = |name, hidden| GuidePreferenceChange::SetGroupVisibility { name, hidden };
+                let changes = match change {
+                    GroupVisibilityChange::Set { name, hidden } => vec![set(name, hidden)],
+                    GroupVisibilityChange::Hide(names) => {
+                        names.into_iter().map(|name| set(name, true)).collect()
                     }
-                    GroupVisibilityChange::ShowAll => GuidePreferenceChange::ShowAllGroups,
+                    GroupVisibilityChange::ShowAll => vec![GuidePreferenceChange::ShowAllGroups],
                 };
-                self.await_group_save(self.catalog.save_group_visibility(update), tx.clock());
+                self.await_group_save(self.catalog.save_group_visibility(changes), tx.clock());
             }
             ScreenAction::GroupOrderChanged(order) => {
                 // Names of other lengths can move the selected group without changing its index.
