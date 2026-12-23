@@ -23,6 +23,8 @@ const CHIP_HEIGHT: f32 = 56.;
 /// The cards of one row that a television shows at once, and one more.
 const VISIBLE_CARDS: usize = 7;
 const STAR: u32 = 0xffd76a;
+/// A card has room for a name of this many words in the place of a crest.
+const NAME_LINES: usize = 3;
 
 pub(crate) fn card_key(row: HomeRow, index: usize) -> String {
     format!("home-{row:?}-{index}")
@@ -359,7 +361,7 @@ fn crest(s: &Guide, l: Layout, side: &SportsSide, size: f32) -> Option<El> {
 /// A name in the place of a crest, one word on each line.
 fn nameplate(l: Layout, name: &str) -> El {
     const WIDTH: f32 = 128.;
-    let words: Vec<_> = name.split_whitespace().take(3).collect();
+    let words: Vec<_> = name.split(' ').take(NAME_LINES).collect();
     let longest = words.iter().max_by_key(|word| word.chars().count());
     let size = title_size(longest.copied().unwrap_or_default(), WIDTH).min(32.);
     col()
@@ -661,7 +663,11 @@ fn card(s: &Guide, l: Layout, row: HomeRow, index: usize) -> El {
 fn event_art(s: &Guide, l: Layout, art: El, event: &SportsEvent) -> El {
     let live = s.home.state.is_live(event);
     let mut art = split(art, event_colours(event), 0.5);
-    art = match &event.sides {
+    // A longer name is no team, and it reads better as a title.
+    let fits =
+        |side: &SportsSide| side.team.is_some() || side.name.split(' ').count() <= NAME_LINES;
+    let sides = event.sides.as_ref().filter(|sides| sides.iter().all(fits));
+    art = match sides {
         Some(sides) => art.child(
             l.rect(0., 14., CARD[0], CARD[1] - 14.)
                 .center_y()
