@@ -478,7 +478,7 @@ impl Guide {
         if self.activation.is_none() {
             return changed;
         }
-        self.sync_cast_search();
+        self.sync_cast_search(clock, tx);
         if self.activation != activation {
             self.viewports(tx.scale());
         }

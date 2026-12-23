@@ -1,7 +1,6 @@
 use super::*;
 use rune::{Tx, col};
 use sparrow_installed_playback::tv::TvPlaybackControls;
-use std::sync::Arc;
 const HEIGHT: f32 = 144.;
 const ROW: f32 = 80.;
 pub(super) fn bounds(l: Layout, aspect: f32, dial: bool) -> [f32; 4] {
@@ -215,16 +214,6 @@ pub(super) struct Entry<'a> {
     pub icon: Option<&'a Pixels>,
     pub detail: Option<&'a str>,
     pub slider: bool,
-    pub press: Press,
-}
-#[derive(Clone)]
-pub(super) enum Press {
-    /// The entry in this place of the menu.
-    Item,
-    /// Starts to cast to this TV, or stops casting. TVs come and go while a
-    /// finger is down, so a place in the menu doesn't name one.
-    Cast(Option<Arc<str>>),
-    Nothing,
 }
 impl<'a> Entry<'a> {
     pub fn choice(label: &'a str) -> Self {
@@ -233,7 +222,6 @@ impl<'a> Entry<'a> {
             icon: None,
             detail: None,
             slider: false,
-            press: Press::Item,
         }
     }
     fn action(c: Control, p: &'a PlaybackUi) -> Self {
@@ -268,34 +256,21 @@ impl<'a> Entry<'a> {
             icon: Some(icon),
             detail,
             slider: c == Control::Mute,
-            press: Press::Item,
         }
     }
     fn render(&self, l: Layout, index: usize, focus: bool, volume: f32) -> El {
         let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
         let mut item = row()
+            .key(format!("player-item-{index}"))
+            .role("button")
             .label(self.label)
+            .pressable()
+            .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(index, true, tx))
             .center_y()
             .h(l.px(ROW))
             .px(l.px(16.))
             .gap(l.px(14.))
             .radius(l.px(12.));
-        item = match self.press.clone() {
-            Press::Item => item
-                .key(format!("player-item-{index}"))
-                .role("button")
-                .pressable()
-                .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(index, true, tx)),
-            Press::Cast(device) => item
-                .key(match &device {
-                    Some(id) => format!("cast-to-{id}"),
-                    None => "cast-stop".into(),
-                })
-                .role("button")
-                .pressable()
-                .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_cast(device.as_deref(), tx)),
-            Press::Nothing => item.key("cast-none").on_backdrop_press(|_: &mut Guide| {}),
-        };
         item = if focus {
             item.fill(Color::srgb(ACCENT))
         } else {
@@ -370,7 +345,7 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
                 )
             })
             .collect(),
-        PlayerMenu::Cast(_) => cast::entries(p),
+        PlayerMenu::Cast(focus) => return cast::sheet(l, p, focus),
     };
     let focused = p.menu_index(menu);
     let [_, top, _, height] = l.m.safe;
