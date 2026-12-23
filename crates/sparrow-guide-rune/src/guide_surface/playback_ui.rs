@@ -1,7 +1,7 @@
 use super::DiagnosticCopy;
 use super::{
     AbortOnDrop, Deadline, Guide, Message, PlayingMarker,
-    cast_ui::{CastChoice, CastUi},
+    cast_ui::{CastChoice, CastUi, NoTvs},
     due,
 };
 use chrono::{DateTime, Utc};
@@ -907,6 +907,9 @@ impl Guide {
             }
             Some(PlayerMenu::Cast(_)) => {
                 let Some(&choice) = p.cast.choices().get(index) else {
+                    if activate && p.cast.no_tvs() != NoTvs::Looking {
+                        self.search_again();
+                    }
                     return;
                 };
                 if activate {

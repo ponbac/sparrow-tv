@@ -1,6 +1,6 @@
 use super::*;
-use crate::guide_surface::cast_ui::CastChoice;
-use rune::{Tx, col};
+use crate::guide_surface::cast_ui::{CastChoice, NoTvs};
+use rune::{ScrollSpec, Tx, col};
 use std::sync::Arc;
 
 pub(super) static CAST: LazyLock<Pixels> = icon!(
@@ -55,7 +55,10 @@ pub(super) fn button(l: Layout, p: &PlaybackUi) -> El {
         })
         .center()
         .pressable()
-        .on_press(|s: &mut Guide, tx: &mut Tx| s.activate_player(Control::Cast, tx))
+        .on_press(|s: &mut Guide, tx: &mut Tx| {
+            s.layout.focus_visible = false;
+            s.activate_player(Control::Cast, tx);
+        })
         .child(l.icon(
             &CAST,
             28.,
@@ -67,28 +70,190 @@ pub(super) fn button(l: Layout, p: &PlaybackUi) -> El {
         ))
 }
 
-pub(super) fn entries(p: &PlaybackUi) -> Vec<corner::Entry<'_>> {
+const PAD: f32 = 28.;
+const HEAD: f32 = 104.;
+const ROW: f32 = 88.;
+const GAP: f32 = 8.;
+
+/// Lists the TVs at the bottom of the screen, near the thumb.
+pub(super) fn sheet(l: Layout, p: &PlaybackUi, focus: usize) -> El {
+    let [left, top, safe, height] = l.m.safe;
     let choices = p.cast.choices();
+    let count = choices.len() as f32;
+    let body = if choices.is_empty() {
+        MESSAGE
+    } else {
+        count * ROW + (count - 1.) * GAP
+    };
+    let foot = l.height - top - height + PAD;
+    let w = safe.min(720.);
+    let h = (HEAD + body + foot).min(l.height - top - 24.);
+    let inner = w - 2. * PAD;
+    let mut list = col()
+        .absolute(l.px(PAD), l.px(HEAD))
+        .size(l.px(inner), l.px(h - HEAD))
+        .key("cast-list");
     if choices.is_empty() {
-        return vec![corner::Entry {
-            press: corner::Press::Nothing,
-            ..corner::Entry::choice("Looking for TVs on this Wi-Fi…")
-        }];
+        list = list.child(no_tvs(l, p.cast.no_tvs(), inner));
+    } else {
+        list = list
+            .gap(l.px(GAP))
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .clip_soft(0.);
+        let focus = p.menu_index(PlayerMenu::Cast(focus));
+        for (index, choice) in choices.into_iter().enumerate() {
+            list = list.child(tv(l, choice, l.focus_visible && index == focus));
+        }
+        list = list.child(el().size(l.px(1.), l.px(foot - GAP)));
     }
-    choices
-        .into_iter()
-        .map(|choice| match choice {
-            CastChoice::Stop(device) => corner::Entry {
-                detail: Some(&device.name),
-                icon: Some(&STOP),
-                press: corner::Press::Cast(None),
-                ..corner::Entry::choice("Stop casting")
-            },
-            CastChoice::Play(device) => corner::Entry {
-                icon: Some(&CAST),
-                press: corner::Press::Cast(Some(Arc::clone(&device.id))),
-                ..corner::Entry::choice(&device.name)
-            },
-        })
-        .collect()
+    let round = 28.;
+    let sheet = l
+        // Its lower corners are below the screen.
+        .rect(left + (safe - w) / 2., l.height - h, w, h + round)
+        .key("cast-sheet")
+        .fill(Color::srgb(PANEL))
+        .clip_rounded(l.px(round))
+        .on_backdrop_press(|_: &mut Guide| {})
+        .child(
+            l.rect(PAD, 24., inner - 72., 56.).center_y().child(
+                l.text("Cast to a TV", SAIRA_TITLE, 36., 44., 700.)
+                    .truncate(),
+            ),
+        )
+        .child(
+            l.rect(w - PAD - 60., 22., 60., 60.)
+                .key("cast-close")
+                .role("button")
+                .label("Close")
+                .radius(l.px(30.))
+                .center()
+                .fill(Color::srgb(PLATE))
+                .control_hover()
+                .pressable()
+                .on_press(close)
+                .child(l.icon(&icons::CLOSE, 26., Color::srgb(TEXT))),
+        )
+        .child(list);
+    l.rect(0., 0., l.width, l.height)
+        .key("player-dismiss")
+        .instant_changes()
+        .fill(Color::srgba(SCRIM << 8 | 0xb3))
+        .on_backdrop_press(close)
+        .child(sheet)
+}
+
+fn close(s: &mut Guide, tx: &mut Tx) {
+    s.playback.menu = None;
+    s.playback.reveal(tx.clock());
+}
+
+fn tv(l: Layout, choice: CastChoice<'_>, focus: bool) -> El {
+    // TVs come and go while a finger is down, so a place in the list doesn't
+    // name one.
+    let (key, label, detail, icon, device) = match choice {
+        CastChoice::Stop(device) => (
+            "cast-stop".into(),
+            "Stop casting",
+            Some(&*device.name),
+            &STOP,
+            None,
+        ),
+        CastChoice::Play(device) => (
+            format!("cast-to-{}", device.id),
+            &*device.name,
+            None,
+            &CAST,
+            Some(Arc::clone(&device.id)),
+        ),
+    };
+    let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
+    let mut row = row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .w_full()
+        .h(l.px(ROW))
+        .px(l.px(22.))
+        .gap(l.px(18.))
+        .center_y()
+        .radius(l.px(16.))
+        .pressable()
+        .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_cast(device.as_deref(), tx))
+        .child(l.icon(icon, 32., ink))
+        .child(
+            l.text(label, SAIRA, 28., 34., 600.)
+                .grow(1.)
+                .min_w(0.)
+                .truncate()
+                .color(ink),
+        );
+    row = if focus {
+        row.fill(Color::srgb(ACCENT))
+    } else {
+        row.fill(Color::srgb(CELL_ELAPSED)).control_hover()
+    };
+    if let Some(detail) = detail {
+        row = row.child(
+            l.text(detail, SAIRA, 24., 34., 500.)
+                .max_w(l.px(280.))
+                .truncate()
+                .color(ink),
+        );
+    }
+    row
+}
+
+const MESSAGE: f32 = 214.;
+
+fn no_tvs(l: Layout, reason: NoTvs, w: f32) -> El {
+    let (title, hint) = match reason {
+        NoTvs::Looking => ("Looking for TVs…", "This takes a few seconds."),
+        NoTvs::NoneFound => (
+            "No TVs found",
+            "Is the TV on, and on the same Wi-Fi as this phone? Guest Wi-Fi often keeps them apart.",
+        ),
+        NoTvs::Failed => ("Couldn’t look for TVs", "Is this phone connected to Wi-Fi?"),
+    };
+    let mut head = row()
+        .center_y()
+        .gap(l.px(16.))
+        .child(l.text(title, SAIRA, 28., 36., 600.));
+    if reason == NoTvs::Looking {
+        head = head.child(
+            l.icon(&CAST, 30., Color::srgb(ACCENT))
+                .key("cast-looking")
+                .looping(LoopSpec::opacity(1.1, 0., 1., 0.3)),
+        );
+    }
+    let mut message = col()
+        .key("cast-none")
+        .w_full()
+        .gap(l.px(10.))
+        .child(head)
+        .child(
+            l.text(hint, SAIRA, 23., 32., 400.)
+                .w(l.px(w))
+                .wrap()
+                .color(Color::srgba(DIM)),
+        );
+    if reason != NoTvs::Looking {
+        message = message.child(el().h(l.px(6.))).child(
+            el().key("cast-search-again")
+                .role("button")
+                .h(l.px(72.))
+                .px(l.px(28.))
+                .center()
+                .radius(l.px(36.))
+                .fill(Color::srgb(ACCENT))
+                .pressable()
+                .on_press(|s: &mut Guide| s.search_again())
+                .child(
+                    l.text("Search again", SAIRA, 25., 32., 650.)
+                        .color(Color::srgb(ON_ACCENT)),
+                ),
+        );
+    }
+    message
 }

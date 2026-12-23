@@ -519,6 +519,35 @@ mod player {
     }
 
     #[test]
+    fn a_search_that_finds_nothing_says_so_and_can_be_repeated_or_closed() {
+        let room = Arc::new(Room::default());
+        let (mut rt, _dir) = open_with(Some(Arc::new(Host(Arc::clone(&room)))));
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (412., 915.));
+        rt.state.observe_cast(0.);
+        let state = snapshot(&rt, false);
+        rt.state.show_watch();
+        publish(&mut rt, &state);
+
+        click(&mut rt, "watch-cast");
+        rt.frame(3.);
+        assert!(rt.find("cast-none").is_some());
+        assert!(rt.find("cast-search-again").is_none(), "it is too soon");
+        rt.frame(4.);
+        rt.frame(0.);
+        click(&mut rt, "cast-search-again");
+        rt.frame(0.);
+        rt.frame(0.);
+        assert_eq!(room.asked(), ["search true", "search false", "search true"]);
+        assert!(rt.find("cast-search-again").is_none(), "it looks again");
+
+        click(&mut rt, "cast-close");
+        rt.frame(0.);
+        assert!(rt.find("cast-sheet").is_none());
+        assert_eq!(room.asked(), ["search false"]);
+    }
+
+    #[test]
     fn a_television_does_not_offer_to_cast() {
         let room = Arc::new(Room::default());
         let (mut rt, _dir) = open_with(Some(Arc::new(Host(room))));

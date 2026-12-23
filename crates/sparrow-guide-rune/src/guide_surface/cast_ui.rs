@@ -10,6 +10,8 @@ use std::{borrow::Cow, sync::Arc};
 
 /// Long enough to look down from the TV and read it.
 const PROBLEM_SECONDS: f64 = 30.;
+/// TVs answer within a second or two. After this there probably isn't one.
+const SEARCH_SECONDS: f64 = 6.;
 
 #[derive(Default)]
 pub(crate) struct CastUi {
@@ -17,8 +19,26 @@ pub(crate) struct CastUi {
     updates: Option<AbortOnDrop>,
     pub(super) state: CastState,
     problem: Deadline<CastProblem>,
-    /// What this window asked for.
-    searching: bool,
+    search: Search,
+}
+
+/// The search this window asked for.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Search {
+    #[default]
+    Off,
+    /// Until this time, having found nothing says nothing.
+    Fresh(f64),
+    /// Still looking, since a TV may be starting up.
+    Overdue,
+}
+
+/// Why the picker lists no TVs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoTvs {
+    Looking,
+    NoneFound,
+    Failed,
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +83,17 @@ impl CastUi {
             .collect()
     }
 
+    /// What to say while there is no TV to choose.
+    pub fn no_tvs(&self) -> NoTvs {
+        if self.state.problem == Some(CastProblem::SearchFailed) {
+            NoTvs::Failed
+        } else if self.search == Search::Overdue {
+            NoTvs::NoneFound
+        } else {
+            NoTvs::Looking
+        }
+    }
+
     pub fn feedback(&self) -> Option<Cow<'static, str>> {
         if let Some((problem, _)) = self.problem {
             return Some(Cow::Borrowed(match problem {
@@ -81,12 +112,23 @@ impl CastUi {
     }
 
     pub(super) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        due(&mut self.problem, clock, tx).is_some()
+        let overdue = match self.search {
+            Search::Fresh(until) if clock >= until => {
+                self.search = Search::Overdue;
+                true
+            }
+            Search::Fresh(until) => {
+                tx.wake_at(until);
+                false
+            }
+            Search::Off | Search::Overdue => false,
+        };
+        due(&mut self.problem, clock, tx).is_some() | overdue
     }
 
     /// The host stops the search when this window goes away.
     pub(super) fn window_changed(&mut self) {
-        self.searching = false;
+        self.search = Search::Off;
         self.updates = None;
     }
 }
@@ -144,14 +186,30 @@ impl Guide {
     }
 
     /// Looks for TVs while the picker is open.
-    pub(super) fn sync_cast_search(&mut self) {
+    pub(super) fn sync_cast_search(&mut self, clock: f64, tx: &mut Tx) {
         let wanted = matches!(self.playback.menu, Some(PlayerMenu::Cast(_)));
         let cast = &mut self.playback.cast;
-        if cast.searching != wanted
+        if (cast.search != Search::Off) != wanted
             && let Some(casting) = &cast.casting
         {
             casting.search(wanted);
-            cast.searching = wanted;
+            cast.search = if wanted {
+                let until = clock + SEARCH_SECONDS;
+                tx.wake_at(until);
+                Search::Fresh(until)
+            } else {
+                Search::Off
+            };
+        }
+    }
+
+    /// Asks every TV again at once. A running search asks ever less often.
+    pub(crate) fn search_again(&mut self) {
+        let cast = &mut self.playback.cast;
+        if let Some(casting) = &cast.casting {
+            casting.search(false);
+            // The picker is open, so this starts a new search.
+            cast.search = Search::Off;
         }
     }
 
