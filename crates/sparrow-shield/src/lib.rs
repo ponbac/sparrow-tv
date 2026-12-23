@@ -7,6 +7,7 @@
 
 mod activity;
 mod android_player;
+mod cast;
 mod pipeline_cache_mirror;
 mod playback;
 mod updater;
@@ -134,7 +135,9 @@ fn init_logging() {
     );
     // Panic payloads can include transport context. Only log the Rust location.
     std::panic::set_hook(Box::new(|panic| {
-        if sparrow_channel_icons::is_contained_icon_decode_panic() {
+        if sparrow_channel_icons::is_contained_icon_decode_panic()
+            || sparrow_cast::is_contained_panic()
+        {
             return;
         }
         if let Some(location) = panic.location() {

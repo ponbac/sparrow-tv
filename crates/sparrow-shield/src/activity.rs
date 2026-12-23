@@ -13,9 +13,12 @@ use jni::{
     objects::{Global, JClass, JObject, JString, JValue},
 };
 
+use crate::cast::CastStatus;
+
 static JVM: OnceLock<JavaVM> = OnceLock::new();
 static APP_CONTEXT: OnceLock<Global<JObject<'static>>> = OnceLock::new();
 static APP_UPDATER_CLASS: OnceLock<Global<JClass<'static>>> = OnceLock::new();
+static CAST_SERVICE_CLASS: OnceLock<Global<JClass<'static>>> = OnceLock::new();
 type ActivityRef = Arc<Global<JObject<'static>>>;
 static ACTIVITIES: LazyLock<Mutex<HashMap<u64, ActivityRef>>> = LazyLock::new(Mutex::default);
 
@@ -133,6 +136,65 @@ pub(super) fn register_app_context(env: &mut Env<'_>, app_context: &JObject<'_>)
     {
         APP_UPDATER_CLASS.set(global).ok();
     }
+    if CAST_SERVICE_CLASS.get().is_none()
+        && let Ok(cls) = env.find_class(jni_str!("xyz/ponbac/sparrow/shield/CastService"))
+        && let Ok(global) = env.new_global_ref(cls)
+    {
+        CAST_SERVICE_CLASS.set(global).ok();
+    }
+}
+
+fn call_cast_service(
+    action: impl FnOnce(&mut Env<'_>, &JClass<'_>, &JObject<'_>) -> jni::errors::Result<()>,
+) {
+    let (Some(vm), Some(context), Some(class)) =
+        (JVM.get(), APP_CONTEXT.get(), CAST_SERVICE_CLASS.get())
+    else {
+        return;
+    };
+    vm.attach_current_thread(|env| {
+        let result = action(env, class.as_ref(), context.as_obj());
+        if result.is_err() && env.exception_check() {
+            env.exception_clear();
+        }
+        result
+    })
+    .ok();
+}
+
+/// Shows what the TV plays outside the app. Without a device, casting is over.
+pub(super) fn show_cast(status: &CastStatus) {
+    call_cast_service(|env, class, context| {
+        let device = JString::from_str(env, status.device.as_deref().unwrap_or_default())?;
+        let channel = JString::from_str(env, &status.channel)?;
+        env.call_static_method(
+            class,
+            jni_str!("update"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZZDZ)V"),
+            &[
+                JValue::Object(context),
+                JValue::Object(device.as_ref()),
+                JValue::Object(channel.as_ref()),
+                JValue::Bool(status.connecting),
+                JValue::Bool(status.paused),
+                JValue::Double(status.volume),
+                JValue::Bool(status.fixed_volume),
+            ],
+        )?;
+        Ok(())
+    });
+}
+
+pub(super) fn listen_for_tvs(active: bool) {
+    call_cast_service(|env, class, context| {
+        env.call_static_method(
+            class,
+            jni_str!("search"),
+            jni_sig!("(Landroid/content/Context;Z)V"),
+            &[JValue::Object(context), JValue::Bool(active)],
+        )?;
+        Ok(())
+    });
 }
 
 pub(super) fn can_request_package_installs(id: u64) -> bool {
