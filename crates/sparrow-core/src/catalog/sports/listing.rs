@@ -1,6 +1,6 @@
 //! Reads one Channel name such as "20:55 Barcelona ‧ Real Sociedad Arena SE 19/12".
 
-use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeDelta, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
 
 use crate::domain::SportsTeam;
 
@@ -95,19 +95,25 @@ impl Side {
         if !self.teams.is_empty() && !other.teams.is_empty() {
             return self.teams.iter().any(|team| other.teams.contains(team));
         }
-        self.words.iter().any(|a| {
-            other.words.iter().any(|b| {
-                a == b
-                    || a.len() >= 4 && b.starts_with(a.as_str())
-                    || b.len() >= 4 && a.starts_with(b.as_str())
-            })
-        })
+        let alike = |a: &String, b: &String| {
+            a == b
+                || a.len() >= 4 && b.starts_with(a.as_str())
+                || b.len() >= 4 && a.starts_with(b.as_str())
+        };
+        // One can leave words out, but "Arsenal Women" are not "Everton Women".
+        let within = |a: &Self, b: &Self| {
+            let mut words = a.words.iter();
+            words.all(|word| b.words.iter().any(|other| alike(word, other)))
+        };
+        within(self, other) || within(other, self)
     }
 }
 
 pub(super) struct Listing {
     pub starts_at: DateTime<Utc>,
     pub title: String,
+    /// The folded title.
+    pub key: String,
     pub sides: Option<[Side; 2]>,
     /// What stood before the match, folded, such as "nhl".
     pub label: Option<String>,
@@ -115,7 +121,11 @@ pub(super) struct Listing {
 }
 
 /// `now` picks the year, which no listing states, and the time zone of the clock.
-pub(super) fn parse(name: &str, service: &Service, now: DateTime<FixedOffset>) -> Option<Listing> {
+pub(super) fn parse<Tz: TimeZone>(
+    name: &str,
+    service: &Service,
+    now: &DateTime<Tz>,
+) -> Option<Listing> {
     let mut words = name.split_whitespace();
     let (hour, minute) = pair(words.next()?, ':')?;
     let words: Vec<_> = words.collect();
@@ -134,10 +144,11 @@ pub(super) fn parse(name: &str, service: &Service, now: DateTime<FixedOffset>) -
         .filter_map(|years| {
             NaiveDate::from_ymd_opt(now.year() + years, month, day)?
                 .and_hms_opt(hour, minute, 0)?
-                .and_local_timezone(*now.offset())
-                .single()
+                .and_local_timezone(now.timezone())
+                .earliest()
         })
-        .min_by_key(|at| (*at - now).abs())?;
+        .map(|at| at.to_utc())
+        .min_by_key(|at| (*at - now.to_utc()).abs())?;
 
     let mut title = shown.join(" ");
     if let Some(rest) = title.strip_prefix("4K:") {
@@ -164,11 +175,21 @@ pub(super) fn parse(name: &str, service: &Service, now: DateTime<FixedOffset>) -
         title.truncate(title.len() - (away.name.len() - shorter.name.len()));
         *away = shorter;
     }
+    if let (Some(label), Some(sides)) = (&label, &mut sides) {
+        // "NHL" tells which of the teams from Boston this is.
+        for side in sides {
+            let in_league = |team: &&SportsTeam| fold(team.league) == *label;
+            if side.teams.iter().copied().any(|team| in_league(&team)) {
+                side.teams.retain(|team| in_league(team));
+            }
+        }
+    }
     if let Some(first) = title.chars().next().filter(|first| first.is_lowercase()) {
         title.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
     }
     Some(Listing {
-        starts_at: kick_off(starts_at).to_utc(),
+        starts_at: kick_off(starts_at),
+        key: fold(&title),
         title,
         sides,
         label,
@@ -210,7 +231,7 @@ fn without_league(side: &Side) -> Option<Side> {
 }
 
 /// Services list when their broadcast starts, a few minutes before the match.
-fn kick_off(listed: DateTime<FixedOffset>) -> DateTime<FixedOffset> {
+fn kick_off(listed: DateTime<Utc>) -> DateTime<Utc> {
     let minute = i64::from(listed.minute());
     let to_half_hour = (30 - minute % 30) % 30;
     let to_quarter = (15 - minute % 15) % 15;

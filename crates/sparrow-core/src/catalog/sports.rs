@@ -11,7 +11,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 
 use crate::domain::{ChannelQuality, SportsEvent, SportsSide, SportsTeam, SportsWay};
 
@@ -22,6 +22,7 @@ use self::{
 use super::{
     ChannelCatalog, MAX_PAGE_ITEMS,
     flat::{ABSENT_U32, decode_quality},
+    variants::split,
 };
 
 /// Services start their broadcast of one match at most this far apart.
@@ -87,6 +88,7 @@ const COMPETITIONS: [Competition; 24] = [
 struct Draft {
     starts_at: DateTime<Utc>,
     title: String,
+    key: String,
     sides: Option<[Side; 2]>,
     label: Option<String>,
     /// The Channel Groups that list it.
@@ -112,6 +114,7 @@ impl Draft {
         Self {
             starts_at: listing.starts_at,
             title: listing.title,
+            key: listing.key,
             sides: listing.sides,
             label: listing.label,
             groups: HashSet::new(),
@@ -126,7 +129,7 @@ impl Draft {
         (self.starts_at - listing.starts_at).abs() <= SAME_EVENT
             && match (&self.sides, &listing.sides) {
                 (Some([a, b]), Some([c, d])) => a.is(c) && b.is(d) || a.is(d) && b.is(c),
-                (None, None) => fold(&self.title) == fold(&listing.title),
+                (None, None) => self.key == listing.key,
                 _ => false,
             }
     }
@@ -178,17 +181,24 @@ impl Spellings {
             let next = words.len();
             *words.entry(word.to_owned()).or_insert(next)
         };
-        let mut spell = |side: &Side| -> Vec<Vec<usize>> {
+        let mut spell = |side: &Side, other: &Side| -> Vec<Vec<usize>> {
             if side.teams.is_empty() {
-                // A guide shortens an unknown name in its own way.
+                // A guide shortens an unknown name in its own way. "Women" on both
+                // sides tells nothing.
                 return side
                     .words
                     .iter()
-                    .filter(|word| word.len() >= 4)
+                    .filter(|word| word.len() >= 4 && !other.words.contains(word))
                     .map(|word| vec![number(word)])
                     .collect();
             }
-            let names = side.teams.iter().flat_map(|team| &team.names);
+            // "New York" alone can be any of its teams, or the news.
+            let names = side.teams.iter().flat_map(|team| {
+                let by_city = matches!(team.league, "NHL" | "NFL" | "NBA");
+                let mut names = team.names.clone();
+                names.retain(|name| !by_city || teams::named(name).len() == 1);
+                names
+            });
             names
                 .map(|name| {
                     significant(&fold(name))
@@ -200,7 +210,12 @@ impl Spellings {
         };
         let sides = drafts
             .iter()
-            .map(|draft| draft.sides.as_ref().map(|[a, b]| [spell(a), spell(b)]))
+            .map(|draft| {
+                draft
+                    .sides
+                    .as_ref()
+                    .map(|[a, b]| [spell(a, b), spell(b, a)])
+            })
             .collect();
         Self { words, sides }
     }
@@ -231,7 +246,7 @@ impl Spellings {
 impl ChannelCatalog {
     /// Every event the playlist lists, by start. `now` tells which year and time
     /// zone the listings mean. The result stays valid for this generation.
-    pub(crate) fn sports_events(&self, now: DateTime<FixedOffset>) -> Vec<SportsEvent> {
+    pub(crate) fn sports_events<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Vec<SportsEvent> {
         let mut drafts = self.join_listings(now);
         drafts.sort_by_key(|draft| draft.starts_at);
         // The playlist puts the viewer's own country first.
@@ -239,9 +254,13 @@ impl ChannelCatalog {
         let home = first.and_then(|&group| listing::country(self.flat.group_name(group as usize)));
         self.join_guide(&mut drafts, home);
 
+        let day = |draft: &Draft| {
+            let start = draft.starts_at.with_timezone(&now.timezone());
+            start.date_naive()
+        };
         let mut played = HashMap::<_, u32>::new();
         for draft in &drafts {
-            let day = draft.starts_at.with_timezone(now.offset()).date_naive();
+            let day = day(draft);
             for team in draft.teams().into_iter().flatten().filter(is_football) {
                 *played.entry((team.name(), day)).or_default() += 1;
             }
@@ -249,7 +268,7 @@ impl ChannelCatalog {
         drafts
             .into_iter()
             .map(|draft| {
-                let day = draft.starts_at.with_timezone(now.offset()).date_naive();
+                let day = day(&draft);
                 let twice = draft
                     .teams()
                     .into_iter()
@@ -260,7 +279,7 @@ impl ChannelCatalog {
             .collect()
     }
 
-    fn join_listings(&self, now: DateTime<FixedOffset>) -> Vec<Draft> {
+    fn join_listings<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Vec<Draft> {
         let mut drafts: Vec<Draft> = Vec::new();
         for (group_index, group) in self.flat.groups().iter().enumerate() {
             let channels = group.channel_start.get() as usize..group.channel_end.get() as usize;
@@ -379,7 +398,7 @@ impl ChannelCatalog {
                     let name = self.flat.channel_name(channel);
                     draft.ways.push(Way {
                         channel,
-                        label: name.to_owned(),
+                        label: split(name).map_or_else(|| name.to_owned(), |(_, base)| base),
                         listings: 0,
                     });
                 }

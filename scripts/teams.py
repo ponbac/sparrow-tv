@@ -137,6 +137,7 @@ PLAIN_CRESTS = {
     "F.C. København",
     "Houston Rockets",
     "Mainz",
+    "Malmö FF",
     "Queens Park Rangers",
     "Randers FC",
     "Schalke 04",

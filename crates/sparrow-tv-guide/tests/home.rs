@@ -35,7 +35,7 @@ async fn home_at(time: &str) -> Home {
     let generation = core.status().generation().unwrap();
     let mut home = Home::default();
     home.set_clock(clock(time).to_utc());
-    let events = core.sports_events(generation, clock(time)).unwrap();
+    let events = core.sports_events(generation, &clock(time)).unwrap();
     home.set_events(generation, events);
     home
 }
@@ -150,8 +150,32 @@ async fn a_match_that_starts_keeps_the_focus_and_one_that_ends_goes_away() {
     assert_eq!(home.selected(), focused);
     assert!(!row(&home, HomeRow::Live).contains(&"Dortmund ‧ Leverkusen"));
 
+    // Nothing on Home leads to a match that is over.
+    home.set_focus(HomeFocus::Action(0));
+    home.set_clock(clock("23:30").to_utc());
+    assert_eq!(title(&home, home.selected()), "Inter ‧ Roma");
+
     home.set_clock(clock("21:00").to_utc() + TimeDelta::days(1));
     assert!(!home.is_available());
+}
+
+#[tokio::test]
+async fn a_new_catalog_leaves_the_focus_on_the_same_action() {
+    let mut home = home_at("20:30").await;
+    let action = |home: &Home| match home.focus() {
+        HomeFocus::Action(index) => home.actions().swap_remove(index),
+        other => panic!("an action, not {other:?}"),
+    };
+    home.set_focus(HomeFocus::Action(2));
+    let focused = action(&home);
+    assert!(matches!(focused, HomeAction::Follow { .. }));
+
+    let mut events = home.events().to_vec();
+    for event in &mut events {
+        event.ways.truncate(1);
+    }
+    home.set_events(home.generation().unwrap(), events);
+    assert_eq!(action(&home), focused);
 }
 
 #[tokio::test]

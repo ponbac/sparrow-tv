@@ -57,10 +57,13 @@ impl Guide {
         let Some(generation) = self.screen.generation() else {
             return;
         };
-        let (now, new) = (self.now, self.home.state.generation() != Some(generation));
+        let now = self.now;
+        // The offset of a listing is that of its own day.
+        let local = now.with_timezone(&Local);
+        let new = self.home.state.generation() != Some(generation);
         let channels = self.home.state.taste().channels(CHANNELS);
         let read = self.catalog.read(move |core| {
-            let events = new.then(|| core.sports_events(generation, now).unwrap_or_default());
+            let events = new.then(|| core.sports_events(generation, &local).unwrap_or_default());
             let channels = channels.into_iter().filter_map(|id| {
                 home_channel(core, generation, &ChannelId::parse(id).ok()?, now.to_utc())
             });
@@ -93,19 +96,18 @@ impl Guide {
         true
     }
 
-    /// Decides on the first frame whether the app starts on Home. Only watched
-    /// Channels without any event need another read first.
+    /// Decides on the first frame whether the app starts on Home. With watched
+    /// Channels but no event to show, that needs another read first.
     pub(super) fn hydrate_home(&mut self, generation: CatalogGeneration, events: Vec<SportsEvent>) {
-        let taste = self.catalog.taste();
-        if events.is_empty() && !taste.channels(1).is_empty() {
-            return;
-        }
-        let home = &mut self.home.state;
-        home.set_taste(taste);
+        let mut home = Home::default();
+        home.set_taste(self.catalog.taste());
         home.set_hidden_groups(self.screen.exclusions());
         home.set_clock(self.now.to_utc());
         home.set_events(generation, events);
-        self.home.closed |= !self.home.state.is_available();
+        if home.is_available() || home.taste().channels(1).is_empty() {
+            self.home.closed |= !home.is_available();
+            self.home.state = home;
+        }
     }
 
     pub(super) fn home_catalog(&mut self) {
