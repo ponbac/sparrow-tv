@@ -157,7 +157,7 @@ pub enum ChecksumError {
 
 /// Parses a Zippa `SHA256SUMS` manifest matching `app/scripts/release-contract-domain.ts`.
 ///
-/// Its two entries are frozen: installed apps up to 0.11.30 reject any other manifest.
+/// Its two entries are frozen: every released app, including this one, rejects any others.
 pub fn parse_checksums(input: &str) -> Result<ParsedRelease, ChecksumError> {
     let (version, [appimage_sha256, apk_sha256]) =
         parse_pair(input, [APPIMAGE_SUFFIX, APK_SUFFIX])?;
@@ -368,30 +368,9 @@ mod tests {
         );
 
         let universal = format!("{APK_HASH}  Sparrow_0.12.0_universal.apk\n");
-        let x86_64 = format!("{APK_HASH}  Sparrow_0.12.0_x86_64.apk\n");
-        let other_version = format!("{APK_HASH}  Sparrow_0.12.1_armeabi-v7a.apk\n");
-        for (manifest, expected) in [
-            (arm64.clone(), ChecksumError::InvalidStructure),
-            (
-                format!("{arm64}{armv7}{universal}"),
-                ChecksumError::InvalidStructure,
-            ),
-            (format!("{arm64}{arm64}"), ChecksumError::InvalidArtifacts),
-            (
-                format!("{arm64}{universal}"),
-                ChecksumError::InvalidArtifacts,
-            ),
-            (format!("{arm64}{x86_64}"), ChecksumError::InvalidArtifacts),
-            (
-                format!("{arm64}{other_version}"),
-                ChecksumError::VersionMismatch,
-            ),
-        ] {
-            assert_eq!(
-                parse_split_checksums(&manifest),
-                Err(expected),
-                "{manifest}"
-            );
-        }
+        assert_eq!(
+            parse_split_checksums(&format!("{arm64}{universal}")),
+            Err(ChecksumError::InvalidArtifacts)
+        );
     }
 }

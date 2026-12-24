@@ -18,9 +18,7 @@ the exact candidate before publication.
 
 The native jobs build one library per [supported ABI](../../release/toolchain.json).
 The signing job packages them into a universal APK and one APK per ARM ABI.
-`SHA256SUMS` lists only the AppImage and the universal APK, because installed
-apps up to 0.11.30 reject anything else. `SHA256SUMS.android` lists the other two.
-The signing job needs the [Rust toolchain](../../rust-toolchain.toml)
+It needs the [Rust toolchain](../../rust-toolchain.toml)
 even with prebuilt libraries. Run `./gradlew :app:stageGuideAssets` from
 `app/src-shield/android` before restoring the key to check locked Cargo resolution
 and the packaged licences. See the [Android build notes](../../app/src-shield/android/README.md).
