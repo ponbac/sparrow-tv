@@ -1,6 +1,6 @@
 # Personal release acceptance
 
-Use the downloaded AppImage and APK to check the release on Arch/Wayland/Hyprland
+Use the downloaded AppImage and universal APK to check the release on Arch/Wayland/Hyprland
 and a physical Realme GT8 Pro. To review before publication, arrange a reviewer
 in GitHub's `release-publish` environment before pushing the tag. A tagged run can
 publish automatically if GitHub has no review gate.

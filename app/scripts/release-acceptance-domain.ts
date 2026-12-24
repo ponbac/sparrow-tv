@@ -408,7 +408,10 @@ export function projectAcceptanceCandidate(
     commit: manifest.commit,
     workflowRunId: manifest.workflowRunId,
     workflowRunAttempt: manifest.workflowRunAttempt,
-    artifacts: manifest.artifacts,
+    artifacts: {
+      appImage: manifest.artifacts.appImage,
+      apk: manifest.artifacts.apk,
+    },
     android: {
       applicationId: manifest.android.applicationId,
       versionCode: manifest.android.versionCode,

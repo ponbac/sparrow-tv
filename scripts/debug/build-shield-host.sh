@@ -47,6 +47,7 @@ if [[ "$mode" == release ]]; then
     read -r -a abis <<< "$supported_abis"
     unset SPARROW_SHIELD_ABI
     gradle_task=:app:assembleRelease
+    gradle+=(-PsparrowAbiSplits=true)
     # Check the production signing guard before compiling Rust for every ABI.
     "${gradle[@]}" "$gradle_task" --dry-run
 fi

@@ -76,6 +76,10 @@ const MANIFEST: CandidateManifest = {
   artifacts: {
     appImage: { name: "Sparrow_0.11.5_x86_64.AppImage", sha256: "7".repeat(64) },
     apk: { name: "Sparrow_0.11.5_universal.apk", sha256: "8".repeat(64) },
+    splitApks: {
+      "arm64-v8a": { name: "Sparrow_0.11.5_arm64-v8a.apk", sha256: "a".repeat(64) },
+      "armeabi-v7a": { name: "Sparrow_0.11.5_armeabi-v7a.apk", sha256: "b".repeat(64) },
+    },
   },
   android: {
     applicationId: "xyz.ponbac.sparrow",
@@ -564,7 +568,7 @@ function acceptanceCandidate() {
     commit: MANIFEST.commit,
     workflowRunId: MANIFEST.workflowRunId,
     workflowRunAttempt: MANIFEST.workflowRunAttempt,
-    artifacts: MANIFEST.artifacts,
+    artifacts: { appImage: MANIFEST.artifacts.appImage, apk: MANIFEST.artifacts.apk },
     android: {
       applicationId: MANIFEST.android.applicationId,
       versionCode: MANIFEST.android.versionCode,

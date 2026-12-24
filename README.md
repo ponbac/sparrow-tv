@@ -44,7 +44,7 @@ Download the [latest release](https://github.com/ponbac/sparrow-tv/releases/late
 
 | Device | What to install |
 | --- | --- |
-| Android TV, NVIDIA Shield or Android phone | Install the universal APK on Android 8.0 or later. |
+| Android TV, NVIDIA Shield or Android phone | Install the universal APK on Android 8.0 or later. It works on every supported device. To save space, choose the `arm64-v8a` APK for a recent phone or a 64-bit Shield, or `armeabi-v7a` for a 32-bit Shield. Updates pick the right one for you. |
 | Linux on x86-64 | Download the AppImage, make it executable in the file’s properties and open it. |
 
 1. Paste your provider’s **M3U** address and choose **Next**.

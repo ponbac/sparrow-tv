@@ -28,6 +28,8 @@ jobs:
       publishable: ${{ steps.preflight.outputs.publishable || steps.rehearsal-preflight.outputs.publishable }}
       appimage-name: ${{ steps.preflight.outputs.appimage_name || steps.rehearsal-preflight.outputs.appimage_name }}
       apk-name: ${{ steps.preflight.outputs.apk_name || steps.rehearsal-preflight.outputs.apk_name }}
+      arm64-v8a-apk-name: ${{ steps.preflight.outputs.arm64_v8a_apk_name || steps.rehearsal-preflight.outputs.arm64_v8a_apk_name }}
+      armeabi-v7a-apk-name: ${{ steps.preflight.outputs.armeabi_v7a_apk_name || steps.rehearsal-preflight.outputs.armeabi_v7a_apk_name }}
     steps:
       - name: Check out exact revision and tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -362,7 +364,7 @@ jobs:
         working-directory: app/src-shield/android
         run: ./gradlew --no-daemon --max-workers=2 :app:stageGuideAssets
 
-      - name: Restore protected key and build one signed universal APK
+      - name: Restore protected key and build the signed APKs
         env:
           ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
           SPARROW_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
@@ -386,21 +388,28 @@ jobs:
             > "$SPARROW_ANDROID_KEYSTORE_PATH"
           just build-android-release
 
-      - name: Stage and verify signed universal APK
+      - name: Stage and verify signed APKs
         env:
           RELEASE_KIND: apk
           RELEASE_VERSION: ${{ needs.check.outputs.version }}
           RELEASE_INPUT: ${{ github.workspace }}/app/src-shield/android/app/build/outputs/apk/release
           RELEASE_OUTPUT: ${{ runner.temp }}/apk
-          RELEASE_ARTIFACT: ${{ runner.temp }}/apk/${{ needs.check.outputs.apk-name }}
+          UNIVERSAL_APK: ${{ runner.temp }}/apk/${{ needs.check.outputs.apk-name }}
+          ARM64_V8A_APK: ${{ runner.temp }}/apk/${{ needs.check.outputs.arm64-v8a-apk-name }}
+          ARMEABI_V7A_APK: ${{ runner.temp }}/apk/${{ needs.check.outputs.armeabi-v7a-apk-name }}
         run: |
           just release-stage
-          just release-verify-apk
+          RELEASE_ARTIFACT="$UNIVERSAL_APK" just release-verify-apk
+          RELEASE_ARTIFACT="$ARM64_V8A_APK" just release-verify-apk
+          RELEASE_ARTIFACT="$ARMEABI_V7A_APK" just release-verify-apk
 
       - name: Attest APK build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/apk/${{ needs.check.outputs.apk-name }}
+          subject-path: |
+            ${{ runner.temp }}/apk/${{ needs.check.outputs.apk-name }}
+            ${{ runner.temp }}/apk/${{ needs.check.outputs.arm64-v8a-apk-name }}
+            ${{ runner.temp }}/apk/${{ needs.check.outputs.armeabi-v7a-apk-name }}
 
       - name: Upload exact APK bytes
         id: upload
@@ -410,6 +419,10 @@ jobs:
           path: |
             ${{ runner.temp }}/apk/${{ needs.check.outputs.apk-name }}
             ${{ runner.temp }}/apk/${{ needs.check.outputs.apk-name }}.sha256
+            ${{ runner.temp }}/apk/${{ needs.check.outputs.arm64-v8a-apk-name }}
+            ${{ runner.temp }}/apk/${{ needs.check.outputs.arm64-v8a-apk-name }}.sha256
+            ${{ runner.temp }}/apk/${{ needs.check.outputs.armeabi-v7a-apk-name }}
+            ${{ runner.temp }}/apk/${{ needs.check.outputs.armeabi-v7a-apk-name }}.sha256
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
@@ -489,10 +502,14 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.check.outputs.version }}
           RELEASE_APPIMAGE_ARTIFACT: ${{ runner.temp }}/candidate/${{ needs.check.outputs.appimage-name }}
-          RELEASE_APK_ARTIFACT: ${{ runner.temp }}/candidate/${{ needs.check.outputs.apk-name }}
+          UNIVERSAL_APK: ${{ runner.temp }}/candidate/${{ needs.check.outputs.apk-name }}
+          ARM64_V8A_APK: ${{ runner.temp }}/candidate/${{ needs.check.outputs.arm64-v8a-apk-name }}
+          ARMEABI_V7A_APK: ${{ runner.temp }}/candidate/${{ needs.check.outputs.armeabi-v7a-apk-name }}
         run: |
           RELEASE_ARTIFACT="$RELEASE_APPIMAGE_ARTIFACT" just release-verify-appimage
-          RELEASE_ARTIFACT="$RELEASE_APK_ARTIFACT" just release-verify-apk
+          RELEASE_ARTIFACT="$UNIVERSAL_APK" just release-verify-apk
+          RELEASE_ARTIFACT="$ARM64_V8A_APK" just release-verify-apk
+          RELEASE_ARTIFACT="$ARMEABI_V7A_APK" just release-verify-apk
 
       - name: Assemble exact-byte acceptance bundle
         id: assemble

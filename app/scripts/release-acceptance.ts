@@ -26,9 +26,11 @@ import {
   type VerifiedReleaseAcceptance,
 } from "./release-acceptance-domain.ts";
 import {
+  candidateEntryNames,
   formatWorkflowRunArtifactsEndpoint,
   parseCandidateManifest,
   parseProductVersion,
+  releaseApks,
   type CandidateManifest,
   type ProductVersion,
 } from "./release-contract-domain.ts";
@@ -604,7 +606,7 @@ async function loadVerifiedCandidate(
     if (!seed.success)
       throw new AcceptanceFailure("the candidate manifest is invalid");
     const version = parseVersion(seed.data.version);
-    const expectedNames = candidateEntryNames(version).sort();
+    const expectedNames = [...candidateEntryNames(version)].sort();
     const actualNames = [...discoveredNames].sort();
     if (
       actualNames.length !== expectedNames.length ||
@@ -658,13 +660,15 @@ async function loadVerifiedCandidate(
       "--artifact",
       join(snapshot.directory, manifest.value.artifacts.appImage.name),
     ]);
-    runReleaseContract([
-      "verify-apk",
-      "--version",
-      version.text,
-      "--artifact",
-      join(snapshot.directory, manifest.value.artifacts.apk.name),
-    ]);
+    for (const apk of releaseApks(version)) {
+      runReleaseContract([
+        "verify-apk",
+        "--version",
+        version.text,
+        "--artifact",
+        join(snapshot.directory, apk.name),
+      ]);
+    }
     return {
       directory: snapshot.boundDirectory,
       sourceDirectory: snapshot.sourceDirectory,
@@ -676,18 +680,6 @@ async function loadVerifiedCandidate(
     await snapshot.close();
     throw error;
   }
-}
-
-function candidateEntryNames(version: ProductVersion): string[] {
-  return [
-    "CANDIDATE-ACCEPTANCE.md",
-    "SHA256SUMS",
-    "candidate-manifest.json",
-    version.appImageName,
-    `${version.appImageName}.sha256`,
-    version.apkName,
-    `${version.apkName}.sha256`,
-  ];
 }
 
 async function verifyRemoteCandidateArtifact(
