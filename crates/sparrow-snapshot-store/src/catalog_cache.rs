@@ -30,7 +30,7 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// `[32..64]` BLAKE3 payload digest.
 const HEADER_BYTES: usize = 64;
 /// Store-owned atomic sidecar (`catalog-cache-v1.stamp`): `[0..32]` core cache
-/// key, `[32..64]` BLAKE3 payload digest, `[64..96]` verified raw payload stat
+/// key, `[32..64]` BLAKE3 payload digest, `[64..96]` verified stored payload stat
 /// stamp, `[96..112]` pre-verification raw filesystem timestamp `(secs, nanos)`
 /// LE, `[112..144]` verified `catalog-cache-v1` file stat stamp, `[144..160]`
 /// pre-verification cache filesystem timestamp `(secs, nanos)` LE.
@@ -132,10 +132,10 @@ impl CatalogCache {
         let cache_freshness = file_freshness_key(&metadata);
         let stamp = read_stamp_file(&self.root);
 
-        // Fast path for raw snapshots: when `catalog-cache-v1.stamp` matches
+        // Fast path for stored payloads: when `catalog-cache-v1.stamp` matches
         // `(key, payload_digest, live_payload_stamp)` AND every participating
-        // raw payload's `mtime` and `ctime` strictly preceded the pre-hashing
-        // filesystem boundary stored in the sidecar, skip raw hashing.
+        // stored payload's `mtime` and `ctime` strictly preceded the pre-hashing
+        // filesystem boundary stored in the sidecar, skip content hashing.
         let (raw_fast_ok, cache_fast_ok) = match stamp.as_ref() {
             Some(stamp_bytes) => {
                 let raw_verified_before = (
@@ -159,7 +159,7 @@ impl CatalogCache {
             None => (false, false),
         };
 
-        // O(1) verified-inode fast path: both the raw snapshots AND the
+        // O(1) verified-inode fast path: both the stored payloads AND the
         // immutable `catalog-cache-v1` inode itself are unchanged since prior
         // full verification. Map once and validate header/section bounds only.
         if allow_header_only && cache_fast_ok {
@@ -230,7 +230,7 @@ impl CatalogCache {
         let serving = map_readonly_file(&file, total_len)?;
         drop(file);
 
-        // Refresh the atomic sidecar whenever raw verification ran OR when the
+        // Refresh the atomic sidecar whenever content verification ran OR when the
         // cache inode itself was not yet stamped with a verified boundary.
         if refreshed_raw.is_some() || !cache_fast_ok {
             let raw_stamp = refreshed_raw.or_else(|| {

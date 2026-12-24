@@ -80,7 +80,8 @@ public final class ShieldActivity extends Activity {
                 getDataDir().getAbsolutePath(),
                 getCacheDir().getAbsolutePath(),
                 versionName,
-                releaseBuild);
+                releaseBuild,
+                isTelevision);
 
         nativeRegisterHost(hostId, isTelevision, supportsPictureInPicture());
         guide = new RuneView(this, "sparrow_shield");
@@ -324,7 +325,8 @@ public final class ShieldActivity extends Activity {
             String dataDir,
             String cacheDir,
             String versionName,
-            boolean releaseBuild);
+            boolean releaseBuild,
+            boolean television);
     private native void nativeRegisterHost(long id, boolean television, boolean supportsPip);
     private native void nativeUpdateActivityResumed(long id, boolean canInstall);
     private native void nativeUpdateActivityPaused(long id);

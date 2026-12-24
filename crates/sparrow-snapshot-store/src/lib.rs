@@ -144,8 +144,8 @@ impl SnapshotStore for AtomicFileSnapshotStore {
         bytes: &[u8],
         is_cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> Option<CatalogCacheMapping> {
-        // Reject oversized or already-cancelled writes BEFORE hashing raw
-        // snapshot payloads on disk.
+        // Reject oversized or already-cancelled writes BEFORE hashing
+        // the content of the stored payloads.
         if !catalog_cache::CatalogCache::accepts_payload_len(bytes.len()) || is_cancelled() {
             return None;
         }
@@ -557,7 +557,7 @@ mod tests {
         #[cfg(unix)]
         let cache_inode = fs::metadata(&cache_path).expect("cache exists").ino();
 
-        // Warm open before restore performs zero raw payload checksum reads.
+        // Warm open before restore performs zero content checksum reads.
         store.disk.reset_verify_payload_reads();
         let warm = SparrowCore::bootstrap_installed(
             Some(config()),
@@ -577,7 +577,7 @@ mod tests {
         // preserving private 0o600 mode so scan does not bump ctime).
         let payload_path = directory.path().join("m3u/slot-a.payload");
         let restored_tmp = directory.path().join("m3u/restore-copy.tmp");
-        fs::write(&restored_tmp, PAYLOAD).expect("restored copy writes");
+        fs::copy(&payload_path, &restored_tmp).expect("restored copy writes");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -587,7 +587,7 @@ mod tests {
         fs::rename(&restored_tmp, &payload_path).expect("restored copy replaces payload");
         wait_for_fs_tick_after(directory.path(), &[&payload_path]);
 
-        // Restart 1 after restore: verifies the raw payload once, keeps the
+        // Restart 1 after restore: verifies the stored payload once, keeps the
         // mapped cache inode immutable, and persists the refreshed stamp sidecar.
         store.disk.reset_verify_payload_reads();
         let restart_1 = SparrowCore::bootstrap_installed(
@@ -609,7 +609,7 @@ mod tests {
         );
         drop(restart_1);
 
-        // Restart 2 after restore: fast path hits with ZERO raw checksum reads.
+        // Restart 2 after restore: fast path hits with ZERO content checksum reads.
         store.disk.reset_verify_payload_reads();
         let restart_2 = SparrowCore::bootstrap_installed(
             Some(config()),

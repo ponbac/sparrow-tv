@@ -16,11 +16,11 @@ use crate::{
     raster::{MAX_OUTPUT_EDGE, check_dimensions},
 };
 
-const MAX_BYTES: u64 = 256 << 20;
 const MAX_AGE: Duration = Duration::from_secs(30 * 86400);
 
 pub struct DiskCache {
     directory: PathBuf,
+    max_bytes: u64,
     writes: AtomicUsize,
 }
 
@@ -30,9 +30,10 @@ pub struct CachedIcon {
 }
 
 impl DiskCache {
-    pub fn new(cache_dir: &Path) -> Self {
+    pub fn new(cache_dir: &Path, max_bytes: u64) -> Self {
         Self {
             directory: cache_dir.join("channel-icons-v1"),
+            max_bytes,
             writes: AtomicUsize::new(0),
         }
     }
@@ -67,7 +68,8 @@ impl DiskCache {
         }
     }
 
-    /// Returns true when the caller should schedule a cache sweep.
+    /// Returns true when the caller should schedule a cache sweep. The owner of
+    /// the cache runs the first sweep at startup.
     pub fn store(&self, location: &str, icon: &DecodedChannelIcon) -> io::Result<bool> {
         fs::create_dir_all(&self.directory)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.directory)?;
@@ -79,17 +81,11 @@ impl DiskCache {
         gzip.write_all(icon.bgra.as_raw())?;
         gzip.finish()?;
         tmp.persist(self.path(location))?;
-        Ok(self
-            .writes
-            .fetch_add(1, Ordering::Relaxed)
-            .is_multiple_of(32))
+        let writes = self.writes.fetch_add(1, Ordering::Relaxed) + 1;
+        Ok(writes.is_multiple_of(32))
     }
 
     pub fn trim(&self) -> io::Result<()> {
-        self.trim_to(MAX_BYTES)
-    }
-
-    fn trim_to(&self, budget: u64) -> io::Result<()> {
         let mut entries = Vec::new();
         let mut size = 0;
         for entry in fs::read_dir(&self.directory)?.flatten() {
@@ -108,11 +104,13 @@ impl DiskCache {
         }
         entries.sort_unstable();
         for (_, path, len) in entries {
-            if size <= budget {
+            if size <= self.max_bytes {
                 break;
             }
-            if fs::remove_file(path).is_ok() {
-                size -= len;
+            match fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {}
+                // A missing file was freed by an overlapping sweep.
+                _ => size -= len,
             }
         }
         Ok(())
@@ -166,8 +164,10 @@ mod tests {
     #[test]
     fn persisted_frames_keep_pixels_geometry_and_refresh_age_across_reads() {
         let root = tempfile::tempdir().unwrap();
-        DiskCache::new(root.path()).store("a", &icon()).unwrap();
-        let disk = DiskCache::new(root.path());
+        DiskCache::new(root.path(), u64::MAX)
+            .store("a", &icon())
+            .unwrap();
+        let disk = DiskCache::new(root.path(), u64::MAX);
         let hit = disk.load("a").unwrap();
         assert!(!hit.stale);
         assert_eq!(hit.icon.into_bgra(), icon().into_bgra());
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn corrupt_frame_is_removed_and_can_be_replaced() {
         let root = tempfile::tempdir().unwrap();
-        let disk = DiskCache::new(root.path());
+        let disk = DiskCache::new(root.path(), u64::MAX);
         disk.store("a", &icon()).unwrap();
         let path = disk.path("a");
         let mut bytes = fs::read(&path).unwrap();
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn trimming_preserves_the_last_fetched_frame() {
         let root = tempfile::tempdir().unwrap();
-        let disk = DiskCache::new(root.path());
+        let disk = DiskCache::new(root.path(), u64::MAX);
         for location in ["b", "c"] {
             disk.store(location, &icon()).unwrap();
             File::open(disk.path(location))
@@ -210,8 +210,8 @@ mod tests {
         }
         disk.store("a", &icon()).unwrap();
         assert!(disk.load("b").is_some());
-        disk.trim_to(fs::metadata(disk.path("a")).unwrap().len())
-            .unwrap();
+        let budget = fs::metadata(disk.path("a")).unwrap().len();
+        DiskCache::new(root.path(), budget).trim().unwrap();
         assert!(disk.load("a").is_some());
         assert!(disk.load("b").is_none());
         assert!(disk.load("c").is_none());

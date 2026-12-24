@@ -2013,7 +2013,7 @@ async fn same_key_byte_identical_restore_keeps_cache_inode_and_refreshes_stamp_s
     let epg_payload = directory.path().join("epg/slot-a.payload");
     wait_for_fs_tick_after(directory.path(), &[&payload_path, &epg_payload]);
 
-    // Offline restart 1: verifies raw payload, serves mapped cache with zero
+    // Offline restart 1: verifies stored payload, serves mapped cache with zero
     // raw candidate opens, preserves catalog-cache-v1 inode, and refreshes
     // catalog-cache-v1.stamp atomically.
     store.candidate_opens.store(0, Ordering::SeqCst);
