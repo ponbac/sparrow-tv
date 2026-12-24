@@ -32,6 +32,9 @@ use crate::{
 const FIRST_TRANSIENT_TOKEN: u64 = 1_024;
 const IO_BUFFER_BYTES: usize = 256 * 1024;
 const ZSTD_LEVEL: i32 = 3;
+/// The window [`ZSTD_LEVEL`] writes. A damaged frame header must not make a
+/// 32-bit device allocate more.
+const ZSTD_WINDOW_LOG_MAX: u32 = 21;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DiskError {
@@ -270,9 +273,9 @@ impl DiskStore {
     ) -> Result<Box<dyn BufRead + Send>, DiskError> {
         self.require_stage(token, source, |phase| matches!(phase, StagePhase::Staged))?;
         self.finish_stage_writer(token)?;
-        let file = open_private_regular(&self.layout.stage(source.kind, token))?;
-        let stored_bytes = file.metadata().map_err(map_io)?.len();
-        payload_reader(file, PayloadFormat::Zstd { stored_bytes })
+        zstd_reader(open_private_regular(
+            &self.layout.stage(source.kind, token),
+        )?)
     }
 
     pub(crate) fn prepare(&self, token: u64, metadata: &DiskMetadata) -> Result<(), DiskError> {
@@ -288,7 +291,6 @@ impl DiskStore {
         if is_cancelled() {
             return Err(DiskError::Cancelled);
         }
-        self.finish_stage_writer(token)?;
         {
             let mut registry = self.registry();
             let record = registry.get_mut(&token).ok_or(DiskError::Corrupt)?;
@@ -346,6 +348,7 @@ impl DiskStore {
         metadata: &DiskMetadata,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Slot, DiskError> {
+        self.finish_stage_writer(token)?;
         let kind = metadata.source.kind;
         let stage_path = self.layout.stage(kind, token);
         let stage = open_private_regular(&stage_path)?;
@@ -518,12 +521,6 @@ impl DiskStore {
     }
 
     pub(crate) fn discard(&self, token: u64, source: DiskSource) -> Result<(), DiskError> {
-        // Dropping an unfinished encoder writes nothing to the stage file we are
-        // about to unlink.
-        self.stage_writers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&token);
         let has_record = {
             let mut registry = self.registry();
             match registry.get_mut(&token) {
@@ -554,6 +551,12 @@ impl DiskStore {
                 None => false,
             }
         };
+        // Dropping an unfinished encoder writes nothing to the stage file we are
+        // about to unlink.
+        self.stage_writers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&token);
 
         if has_record {
             self.finish_discard(token, source)
@@ -827,7 +830,7 @@ impl DiskStore {
     }
 
     /// Computes a stable stat stamp over ONLY the participating snapshot
-    /// candidates' raw payload files, plus the newest payload freshness timestamp
+    /// candidates' stored payload files, plus the newest payload freshness timestamp
     /// (`max(mtime, ctime)` on Unix) among them (used to verify strict
     /// precedence against the pre-verification boundary stored in the sidecar).
     pub(crate) fn candidates_payload_stamp(
@@ -1379,19 +1382,25 @@ fn read_manifest(path: &Path) -> Result<StoredManifest, DiskError> {
     decode_manifest(&bytes).map_err(map_manifest)
 }
 
-/// Decodes payload content. Every read of a stage or slot goes through here.
+/// Reads the content of a slot's payload file.
 fn payload_reader<'a>(
     file: impl Read + Send + 'a,
     format: PayloadFormat,
 ) -> Result<Box<dyn BufRead + Send + 'a>, DiskError> {
+    match format {
+        PayloadFormat::Raw => Ok(Box::new(BufReader::with_capacity(IO_BUFFER_BYTES, file))),
+        PayloadFormat::Zstd { .. } => zstd_reader(file),
+    }
+}
+
+/// Every stage and every compressed slot is decoded here.
+fn zstd_reader<'a>(file: impl Read + Send + 'a) -> Result<Box<dyn BufRead + Send + 'a>, DiskError> {
     let stored = BufReader::with_capacity(IO_BUFFER_BYTES, file);
-    Ok(match format {
-        PayloadFormat::Raw => Box::new(stored),
-        PayloadFormat::Zstd { .. } => {
-            let decoded = Decoder::with_buffer(stored).map_err(map_io)?;
-            Box::new(BufReader::with_capacity(IO_BUFFER_BYTES, decoded))
-        }
-    })
+    let mut decoder = Decoder::with_buffer(stored).map_err(map_io)?;
+    decoder
+        .window_log_max(ZSTD_WINDOW_LOG_MAX)
+        .map_err(map_io)?;
+    Ok(Box::new(BufReader::with_capacity(IO_BUFFER_BYTES, decoder)))
 }
 
 /// Checks that a payload decodes to the content its manifest describes.
@@ -1641,6 +1650,14 @@ mod tests {
                 return Err(io::Error::from(kind));
             }
             Ok(())
+        }
+    }
+
+    struct FailingDisk;
+
+    impl Read for FailingDisk {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(5))
         }
     }
 
@@ -2707,6 +2724,33 @@ mod tests {
     }
 
     #[test]
+    fn another_source_cannot_discard_or_prepare_a_stage() {
+        let directory = TempDir::new().expect("temporary directory");
+        let store = DiskStore::open(directory.path()).expect("store opens");
+        let owner = source(DiskKind::M3u, 56);
+        let other = source(DiskKind::M3u, 57);
+        let token = store.begin_stage(owner, None).expect("stage begins");
+        store
+            .append(token, owner, b"first ")
+            .expect("chunk appends");
+
+        assert_eq!(store.discard(token, other), Err(DiskError::Corrupt));
+        store
+            .append(token, owner, b"second ")
+            .expect("chunk appends");
+        assert_eq!(
+            store.prepare(token, &metadata(other, b"first second ", instant(1))),
+            Err(DiskError::Corrupt)
+        );
+        store.append(token, owner, b"third").expect("chunk appends");
+
+        let metadata = metadata(owner, b"first second third", instant(1));
+        store.prepare(token, &metadata).expect("stage prepares");
+        let active = store.activate(token, &metadata).expect("stage activates");
+        assert_eq!(read_candidate(&store, &active), b"first second third");
+    }
+
+    #[test]
     fn a_raw_slot_from_an_older_version_stays_raw_until_a_refresh_replaces_it() {
         let directory = TempDir::new().expect("temporary directory");
         let store = DiskStore::open(directory.path()).expect("store opens");
@@ -2774,22 +2818,30 @@ mod tests {
     #[test]
     fn damaged_compressed_content_is_corrupt_and_does_not_block_the_next_refresh() {
         let content = b"active content";
-        let frame = zstd::encode_all(content.as_slice(), ZSTD_LEVEL).expect("frame encodes");
-        let damage: [(&str, Vec<u8>); 4] = [
-            ("not a frame", content.to_vec()),
-            ("truncated", frame[..frame.len() - 4].to_vec()),
-            ("trailing garbage", [frame.as_slice(), b"garbage"].concat()),
-            (
-                "more content than the manifest declares",
-                [frame.as_slice(), frame.as_slice()].concat(),
-            ),
+        let damage: [(&str, fn(&[u8]) -> Vec<u8>); 5] = [
+            ("a window of 128 MiB", |frame| {
+                // The window descriptor follows the magic number and the frame
+                // header descriptor. Its top five bits hold the window log minus 10.
+                assert_eq!(frame[5], (21 - 10) << 3);
+                let mut frame = frame.to_vec();
+                frame[5] = (27 - 10) << 3;
+                frame
+            }),
+            ("not a frame", |frame| vec![0; frame.len()]),
+            ("truncated", |frame| frame[..frame.len() - 4].to_vec()),
+            ("trailing garbage", |frame| [frame, b"garbage"].concat()),
+            ("more content than the manifest declares", |frame| {
+                [frame, frame].concat()
+            }),
         ];
-        for (case, payload) in damage {
+        for (case, damaged) in damage {
             let directory = TempDir::new().expect("temporary directory");
             let store = DiskStore::open(directory.path()).expect("store opens");
             let source = source(DiskKind::M3u, 53);
             activate_payload(&store, source, b"fallback", instant(1));
             let active = activate_payload(&store, source, content, instant(2));
+            let payload_path = store.layout().payload(source.kind, active.slot);
+            let payload = damaged(&fs::read(&payload_path).expect("payload reads"));
             // Keep the stored length consistent so that only decoding can tell.
             let manifest = StoredManifest {
                 metadata: active.metadata.clone(),
@@ -2797,8 +2849,7 @@ mod tests {
                     stored_bytes: payload.len() as u64,
                 },
             };
-            fs::write(store.layout().payload(source.kind, active.slot), payload)
-                .expect("damaged payload writes");
+            fs::write(payload_path, payload).expect("damaged payload writes");
             fs::write(
                 store.layout().manifest(source.kind, active.slot),
                 encode_manifest(&manifest).expect("manifest encodes"),
@@ -2834,20 +2885,18 @@ mod tests {
             metadata: metadata(source(DiskKind::M3u, 54), b"short", instant(1)),
             format: PayloadFormat::Raw,
         };
+        // Reading past the first buffer fails with another error.
+        let content = io::repeat(0)
+            .take(IO_BUFFER_BYTES as u64)
+            .chain(FailingDisk);
         assert_eq!(
-            verify_content(io::repeat(0), &manifest, &|| false),
+            verify_content(content, &manifest, &|| false),
             Err(DiskError::Corrupt)
         );
     }
 
     #[test]
-    fn a_failing_disk_read_is_not_reported_as_corruption() {
-        struct FailingDisk;
-        impl Read for FailingDisk {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::from_raw_os_error(5))
-            }
-        }
+    fn a_failing_disk_or_exhausted_memory_is_not_reported_as_corruption() {
         for format in [PayloadFormat::Raw, PayloadFormat::Zstd { stored_bytes: 9 }] {
             let manifest = StoredManifest {
                 metadata: metadata(source(DiskKind::M3u, 55), b"content", instant(1)),
@@ -2858,6 +2907,10 @@ mod tests {
                 Err(DiskError::Unavailable)
             );
         }
+        assert_eq!(
+            map_decode(io::ErrorKind::OutOfMemory.into()),
+            DiskError::Unavailable
+        );
     }
 
     /// Changes the content without changing the payload's length.
