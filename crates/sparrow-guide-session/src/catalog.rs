@@ -24,7 +24,9 @@ use sparrow_installed_catalog::{
 };
 use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
 
-use crate::{GuideDiagnostics, PlaybackHost, WorkflowDiagnostics};
+use crate::{
+    FormFactor, GuideDiagnostics, PlaybackHost, WorkflowDiagnostics, channel_icons::disk_budget,
+};
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
 use sparrow_tv_guide::preview::{PreviewProgramme, select_programme};
@@ -378,14 +380,17 @@ impl Catalog {
             .as_ref()
     }
 
-    pub fn start(&self, data_dir: PathBuf) {
+    pub fn start(&self, data_dir: PathBuf, form_factor: FormFactor) {
         let Some(worker) = self.ensure_worker() else {
             self.state.startup_failed();
             return;
         };
-        self.state
-            .icon_cache
-            .get_or_init(|| Arc::new(DiskCache::new(&data_dir.join("cache"))));
+        self.state.icon_cache.get_or_init(|| {
+            Arc::new(DiskCache::new(
+                &data_dir.join("cache"),
+                disk_budget(form_factor),
+            ))
+        });
         if !self.foreground_attached.swap(true, Ordering::AcqRel) {
             if self.state.catalog.get().is_none() {
                 self.state
@@ -1077,6 +1082,11 @@ impl State {
             }
         }
         self.publish_status(status, false);
+        // Only new icons trigger later sweeps, so a cache left over budget would
+        // otherwise stay that way while every visible icon is a hit.
+        if let Some(icons) = self.icon_cache.get().cloned() {
+            tokio::task::spawn_blocking(move || icons.trim());
+        }
 
         loop {
             tokio::select! {
@@ -1410,6 +1420,52 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{Catalog, Phase, ScheduleIntent};
+    use crate::FormFactor;
+
+    #[test]
+    fn startup_shrinks_an_oversized_icon_cache_to_the_device_budget() {
+        const MIB: u64 = 1 << 20;
+        // Oldest first.
+        let sizes = [100, 100, 100, 10, 10].map(|size| size * MIB);
+        for (form_factor, kept) in [
+            (FormFactor::Television, &sizes[3..]),
+            (FormFactor::Handheld, &sizes[1..]),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let icons = dir.path().join("cache/channel-icons-v1");
+            std::fs::create_dir_all(&icons).unwrap();
+            for (age, size) in sizes.iter().rev().enumerate() {
+                let icon = std::fs::File::create(icons.join(format!("{age}"))).unwrap();
+                icon.set_len(*size).unwrap();
+                let hours = Duration::from_secs(3600 * age as u64);
+                icon.set_modified(std::time::SystemTime::now() - hours)
+                    .unwrap();
+            }
+            let remaining = || {
+                let mut files = std::fs::read_dir(&icons)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .collect::<Vec<_>>();
+                files.sort();
+                files
+            };
+            let expected = (0..kept.len())
+                .map(|age| icons.join(format!("{age}")))
+                .collect::<Vec<_>>();
+
+            let catalog = Catalog::new(None);
+            catalog.start(dir.path().to_path_buf(), form_factor);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while remaining() != expected {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{form_factor:?} kept {:?}",
+                    remaining()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
 
     #[test]
     fn headless_open_does_not_activate_foreground_automation_until_foreground_start() {
@@ -1429,8 +1485,8 @@ mod tests {
         ));
 
         // Now foreground Activity attaches and runs foreground attachment once.
-        catalog.start(dir.path().to_path_buf());
-        catalog.start(dir.path().to_path_buf());
+        catalog.start(dir.path().to_path_buf(), FormFactor::Desktop);
+        catalog.start(dir.path().to_path_buf(), FormFactor::Desktop);
         catalog.set_active(1, true);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !catalog.diagnostics().0.active {
@@ -1485,7 +1541,7 @@ mod tests {
         // Cancel wins FIRST while headless open is stalled, then foreground attaches!
         cancel.cancel();
         std::thread::sleep(Duration::from_millis(20));
-        catalog.start(dir.path().to_path_buf());
+        catalog.start(dir.path().to_path_buf(), FormFactor::Desktop);
         // Queue a real foreground command immediately.
         catalog.set_active(42, true);
 
@@ -1554,7 +1610,7 @@ mod tests {
         catalog.set_schedule_changed_listener(Arc::new(move || {
             notified_hook.fetch_add(1, Ordering::SeqCst);
         }));
-        catalog.start(dir.path().to_path_buf());
+        catalog.start(dir.path().to_path_buf(), FormFactor::Desktop);
 
         // Wait until the initially unconfigured catalog is open.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

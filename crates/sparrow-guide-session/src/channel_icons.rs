@@ -28,6 +28,13 @@ pub fn limits(form_factor: FormFactor) -> CacheLimits {
         },
     }
 }
+/// Icon frames kept on disk. Televisions have little storage.
+pub fn disk_budget(form_factor: FormFactor) -> u64 {
+    match form_factor {
+        FormFactor::Desktop | FormFactor::Handheld => 256 << 20,
+        FormFactor::Television => 32 << 20,
+    }
+}
 pub struct AbortOnDrop(pub AbortHandle);
 
 impl Drop for AbortOnDrop {

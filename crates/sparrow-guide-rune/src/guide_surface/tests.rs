@@ -39,7 +39,7 @@ pub(super) fn seeded(
 ) -> (Guide, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let catalog = Arc::new(Catalog::new(host));
-    catalog.start(directory.path().to_owned());
+    catalog.start(directory.path().to_owned(), FormFactor::Television);
     let worker = catalog.runtime().unwrap();
     let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -2145,7 +2145,7 @@ fn wheel_over_group_controls_does_not_scroll_the_board() {
 fn fresh() -> (Runtime<Guide>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let catalog = Arc::new(Catalog::new(None));
-    catalog.start(directory.path().to_owned());
+    catalog.start(directory.path().to_owned(), FormFactor::Television);
     catalog.set_active(HOST, true);
     let mut guide = Guide::new(catalog, Pixels::new(), SIZE);
     guide.prepare_snapshot().unwrap();
@@ -2635,7 +2635,7 @@ fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
     // 1. Seed a catalog + cache channel 1's icon on disk + enable ChannelTint.
     {
         let catalog = Arc::new(Catalog::new(None));
-        catalog.start(directory.path().to_owned());
+        catalog.start(directory.path().to_owned(), FormFactor::Television);
         let worker = catalog.runtime().unwrap();
         let listener = worker.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -2721,7 +2721,7 @@ fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
 
     // 2. Cold launch on the same directory with ZERO network server running.
     let cold = Arc::new(Catalog::new(None));
-    cold.start(directory.path().to_owned());
+    cold.start(directory.path().to_owned(), FormFactor::Television);
     cold.set_active(HOST, true);
     let mut updates = cold.subscribe();
     cold.runtime().unwrap().block_on(async {

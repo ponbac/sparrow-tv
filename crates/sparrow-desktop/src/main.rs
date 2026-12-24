@@ -4,7 +4,7 @@ compile_error!("the hot feature is for `just dev-desktop`; build releases withou
 
 use sparrow_desktop_host::{DesktopPlayback, DesktopScreenWake, agent_control, updater};
 use sparrow_guide_rune::{Guide, HOST, HostEvent, UpdateCommand};
-use sparrow_guide_session::catalog::Catalog;
+use sparrow_guide_session::{FormFactor, catalog::Catalog};
 use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
 use tokio::sync::mpsc;
 mod playback;
@@ -62,7 +62,7 @@ fn run() -> Result<(), &'static str> {
     let picture = rune::Pixels::new();
     let ambient = sparrow_guide_rune::guide_view::ambient::Ambient::default();
     let catalog = Arc::new(Catalog::new(Some(Arc::<DesktopPlayback>::clone(&playback))));
-    catalog.start(root);
+    catalog.start(root, FormFactor::Desktop);
     if fixture.is_some() {
         let ready = catalog.seed_fixture(
             "http://127.0.0.1:18108/catalog.m3u".into(),

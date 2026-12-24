@@ -1,3 +1,4 @@
+use sparrow_guide_session::FormFactor;
 use tokio::{io::AsyncBufReadExt, net::TcpListener};
 
 use super::*;
@@ -47,7 +48,7 @@ fn socket_contract_with_a_catalog_and_playback_runner() {
         sparrow_installed_playback::noop_screen_wake(),
     ));
     let catalog = Arc::new(Catalog::new(Some(playback.clone())));
-    catalog.start(root.path().join("data"));
+    catalog.start(root.path().join("data"), FormFactor::Desktop);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

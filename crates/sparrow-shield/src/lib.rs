@@ -119,6 +119,14 @@ static CATALOG: LazyLock<Arc<Catalog>> =
 static BACKGROUND_RUNS: LazyLock<Mutex<HashMap<u64, BackgroundRefreshCancel>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+fn form_factor(television: jboolean) -> FormFactor {
+    if television {
+        FormFactor::Television
+    } else {
+        FormFactor::Handheld
+    }
+}
+
 fn init_logging() {
     android_logger::init_once(
         android_logger::Config::default()
@@ -189,6 +197,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart
     cache_dir: JString<'local>,
     version_name: JString<'local>,
     release_build: jboolean,
+    television: jboolean,
 ) {
     let start_info = env
         .with_env_no_catch(|env| -> Result<_, Error> {
@@ -221,7 +230,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeStart
         .resolve::<LogErrorAndDefault>();
     CATALOG.set_schedule_changed_listener(Arc::new(activity::reconcile_background_schedule));
     if let Some((data_root, cache_root, version)) = start_info {
-        CATALOG.start(data_root);
+        CATALOG.start(data_root, form_factor(television));
         if let Some(rt) = CATALOG.runtime() {
             let mirror_root = cache_root.clone();
             rt.spawn_blocking(move || {
@@ -353,12 +362,7 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeRegis
 ) {
     env.with_env_no_catch(|env| {
         activity::register(env, id as u64, &owner)?;
-        let form = if television {
-            FormFactor::Television
-        } else {
-            FormFactor::Handheld
-        };
-        NEXT_HOST.set(Some((id as u64, form, supports_pip)));
+        NEXT_HOST.set(Some((id as u64, form_factor(television), supports_pip)));
         Ok::<_, Error>(())
     })
     .resolve::<LogErrorAndDefault>();
