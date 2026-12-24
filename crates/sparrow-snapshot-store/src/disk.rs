@@ -2817,8 +2817,9 @@ mod tests {
 
     #[test]
     fn damaged_compressed_content_is_corrupt_and_does_not_block_the_next_refresh() {
+        type Damage = fn(&[u8]) -> Vec<u8>;
         let content = b"active content";
-        let damage: [(&str, fn(&[u8]) -> Vec<u8>); 5] = [
+        let damage: [(&str, Damage); 5] = [
             ("a window of 128 MiB", |frame| {
                 // The window descriptor follows the magic number and the frame
                 // header descriptor. Its top five bits hold the window log minus 10.
