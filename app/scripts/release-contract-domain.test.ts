@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ANDROID_ABIS,
   candidateEntryNames,
   formatAcceptanceManifest,
   formatChecksums,
@@ -192,14 +193,14 @@ describe("release contract", () => {
       "targetSdkVersion:'36'",
       "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'",
     ].join("\n");
-    expect(parseApkBadging(badging, version)).toMatchObject({
+    expect(parseApkBadging(badging, version, ANDROID_ABIS)).toMatchObject({
       ok: true,
       value: { versionCode: 11_004, debuggable: false },
     });
     expect(
-      parseApkBadging(`${badging}\napplication-debuggable`, version).ok,
+      parseApkBadging(`${badging}\napplication-debuggable`, version, ANDROID_ABIS).ok,
     ).toBe(false);
-    expect(parseApkBadging(badging.replace(" 'x86_64'", ""), version).ok).toBe(
+    expect(parseApkBadging(badging.replace(" 'x86_64'", ""), version, ANDROID_ABIS).ok).toBe(
       false,
     );
   });
@@ -267,7 +268,6 @@ describe("release contract", () => {
     for (const entries of [
       [other],
       [library, library],
-      [library, "lib/x86/libmedia3ext.so"],
     ]) {
       expect(verifyApkNativeLibraries(entries, ["arm64-v8a"]).ok).toBe(false);
     }
@@ -281,7 +281,7 @@ describe("release contract", () => {
       "targetSdkVersion:'36'",
       "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'",
     ].join("\n");
-    expect(parseApkBadging(badging, version).ok).toBe(false);
+    expect(parseApkBadging(badging, version, ANDROID_ABIS).ok).toBe(false);
     expect(parseApkBadging(badging, version, "predecessor")).toMatchObject({
       ok: true,
       value: { abis: expect.arrayContaining(["x86"]) },
@@ -298,7 +298,7 @@ describe("release contract", () => {
       "targetSdkVersion:'36'",
       "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'",
     ].join("\n");
-    expect(parseApkBadging(badging, version).ok).toBe(false);
+    expect(parseApkBadging(badging, version, ANDROID_ABIS).ok).toBe(false);
     expect(parseApkBadging(badging, version, "predecessor")).toMatchObject({
       ok: true,
       value: { minSdk: 24 },

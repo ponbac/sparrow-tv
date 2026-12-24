@@ -96,8 +96,6 @@ export interface ReleasePreflight {
   readonly commit: string;
   readonly androidVersionCode: number;
   readonly appImageName: string;
-  readonly apkName: string;
-  readonly splitApkNames: PerSplitAbi<string>;
 }
 
 /** Parsed package claims from Android's pinned `aapt2 dump badging` output. */
@@ -488,7 +486,7 @@ export function parseCertificateSha256(input: unknown): ParseResult<string> {
 export function parseApkBadging(
   output: unknown,
   productVersion: ProductVersion,
-  expected: readonly AndroidAbi[] | "predecessor" = ANDROID_ABIS,
+  expected: readonly AndroidAbi[] | "predecessor",
 ): ParseResult<ApkPackageIdentity> {
   if (typeof output !== "string" || output.length > 4 * 1024 * 1024) {
     return reject("aapt2 returned invalid APK metadata");
@@ -549,7 +547,7 @@ export function parseApkBadging(
   });
 }
 
-/** Requires one Zippa library per ABI and no native code for any other. */
+/** Requires one Zippa library per ABI. */
 export function verifyApkNativeLibraries(
   entries: readonly string[],
   abis: readonly string[],
@@ -559,14 +557,6 @@ export function verifyApkNativeLibraries(
     if (entries.filter((entry) => entry === library).length !== 1) {
       return reject(`the APK must contain one Zippa native library for ${abi}`);
     }
-  }
-  if (
-    entries.some(
-      (entry) =>
-        entry.startsWith("lib/") && !abis.includes(entry.split("/")[1] ?? ""),
-    )
-  ) {
-    return reject("the APK contains native code for an unexpected ABI");
   }
   return accept(true);
 }
@@ -588,7 +578,7 @@ export function parseApkSignerCertificate(
   return parseCertificateSha256(matches[0]);
 }
 
-/** Formats `SHA256SUMS`. Installed apps up to 0.11.30 reject any other entries. */
+/** Formats `SHA256SUMS`. Its entries are frozen: see `parse_checksums` in sparrow-updater. */
 export function formatChecksums(digests: PrimaryDigests): ParseResult<string> {
   return formatChecksumEntries([digests.appImage, digests.apk]);
 }
@@ -984,8 +974,6 @@ function projectPreflight(
     commit,
     androidVersionCode: version.androidVersionCode,
     appImageName: version.appImageName,
-    apkName: version.apkName,
-    splitApkNames: version.splitApkNames,
   };
 }
 

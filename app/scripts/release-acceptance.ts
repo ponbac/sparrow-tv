@@ -30,7 +30,6 @@ import {
   formatWorkflowRunArtifactsEndpoint,
   parseCandidateManifest,
   parseProductVersion,
-  releaseApks,
   type CandidateManifest,
   type ProductVersion,
 } from "./release-contract-domain.ts";
@@ -660,15 +659,13 @@ async function loadVerifiedCandidate(
       "--artifact",
       join(snapshot.directory, manifest.value.artifacts.appImage.name),
     ]);
-    for (const apk of releaseApks(version)) {
-      runReleaseContract([
-        "verify-apk",
-        "--version",
-        version.text,
-        "--artifact",
-        join(snapshot.directory, apk.name),
-      ]);
-    }
+    runReleaseContract([
+      "verify-apks",
+      "--version",
+      version.text,
+      "--directory",
+      snapshot.directory,
+    ]);
     return {
       directory: snapshot.boundDirectory,
       sourceDirectory: snapshot.sourceDirectory,

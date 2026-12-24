@@ -172,11 +172,11 @@ async function main(): Promise<void> {
     case "smoke-appimage":
       await smokeAppImage(arguments_.values);
       return;
-    case "verify-apk":
-      await verifyApk(arguments_.values, "candidate");
+    case "verify-apks":
+      await verifyApks(arguments_.values);
       return;
     case "verify-predecessor-apk":
-      await verifyApk(arguments_.values, "predecessor");
+      await verifyPredecessorApk(arguments_.values);
       return;
     case "verify-signing-identity":
       await readSigningDigest();
@@ -238,9 +238,6 @@ async function preflight(values: ReadonlyMap<string, string>): Promise<void> {
     tag: result.value.tag,
     publishable: String(result.value.publishable),
     appimage_name: result.value.appImageName,
-    apk_name: result.value.apkName,
-    arm64_v8a_apk_name: result.value.splitApkNames["arm64-v8a"],
-    armeabi_v7a_apk_name: result.value.splitApkNames["armeabi-v7a"],
   });
 }
 
@@ -756,14 +753,17 @@ async function stageCandidate(
     kind === "appimage"
       ? [{ name: version.appImageName, buildOutput: version.appImageName }]
       : releaseApks(version);
-  await mkdir(output, { recursive: true });
-  for (const { name, buildOutput } of expected) {
+  const candidates = expected.map(({ name, buildOutput }) => {
     const source = builds.find((path) => basename(path) === buildOutput);
     if (source === undefined || builds.length !== expected.length) {
       throw new ContractFailure(
         `the ${kind} build must produce exactly ${expected.map((candidate) => candidate.buildOutput).join(", ")}`,
       );
     }
+    return { name, source };
+  });
+  await mkdir(output, { recursive: true });
+  for (const { name, source } of candidates) {
     const destination = join(output, name);
     await copyFile(source, destination);
     if (kind === "appimage") await chmod(destination, 0o755);
@@ -951,33 +951,44 @@ async function smokeAppImage(
   }
 }
 
-async function verifyApk(
+async function verifyApks(values: ReadonlyMap<string, string>): Promise<void> {
+  const version = parseVersion(required(values, "--version"));
+  const directory = resolve(required(values, "--directory"));
+  const apks = releaseApks(version);
+  const snapshot = await snapshotReleaseFiles(
+    directory,
+    apks.flatMap(({ name }) => [name, `${name}.sha256`]),
+    { exact: false },
+  );
+  try {
+    for (const { name, abis } of apks) {
+      await verifyApkFile(join(snapshot.boundDirectory, name), version, abis);
+    }
+  } finally {
+    await snapshot.close();
+  }
+}
+
+async function verifyPredecessorApk(
   values: ReadonlyMap<string, string>,
-  role: "candidate" | "predecessor",
 ): Promise<void> {
   const version = parseVersion(required(values, "--version"));
   const artifact = resolve(required(values, "--artifact"));
-  const apk = releaseApks(version).find(
-    ({ name }) => name === basename(artifact),
-  );
-  if (
-    apk === undefined ||
-    (role === "predecessor" && apk.name !== version.apkName)
-  ) {
+  if (basename(artifact) !== version.apkName) {
     throw new ContractFailure(
       "the APK filename does not match the product version",
     );
   }
   const snapshot = await snapshotReleaseFiles(
     dirname(artifact),
-    [basename(artifact), `${basename(artifact)}.sha256`],
+    [version.apkName, `${version.apkName}.sha256`],
     { exact: false },
   );
   try {
     await verifyApkFile(
-      join(snapshot.boundDirectory, basename(artifact)),
+      join(snapshot.boundDirectory, version.apkName),
       version,
-      role === "candidate" ? apk.abis : "predecessor",
+      "predecessor",
     );
   } finally {
     await snapshot.close();

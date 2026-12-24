@@ -90,8 +90,8 @@ release-verify-appimage:
 release-smoke-appimage:
     cd app && bun run release:contract smoke-appimage --version "${RELEASE_VERSION:?RELEASE_VERSION is required}" --artifact "${RELEASE_ARTIFACT:?RELEASE_ARTIFACT is required}"
 
-release-verify-apk:
-    cd app && bun run release:contract verify-apk --version "${RELEASE_VERSION:?RELEASE_VERSION is required}" --artifact "${RELEASE_ARTIFACT:?RELEASE_ARTIFACT is required}"
+release-verify-apks:
+    cd app && bun run release:contract verify-apks --version "${RELEASE_VERSION:?RELEASE_VERSION is required}" --directory "${RELEASE_DIRECTORY:?RELEASE_DIRECTORY is required}"
 
 release-verify-android-toolchain:
     cd app && bun run release:contract verify-android-toolchain
