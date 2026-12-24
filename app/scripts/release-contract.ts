@@ -31,9 +31,12 @@ import {
   ANDROID_ABIS,
   ANDROID_APPLICATION_ID,
   ANDROID_MIN_SDK,
+  ANDROID_SPLIT_ABIS,
   ANDROID_TARGET_SDK,
+  candidateEntryNames,
   formatAcceptanceManifest,
   formatChecksums,
+  formatSplitChecksums,
   formatWorkflowRunArtifactsEndpoint,
   parseApkBadging,
   parseApkSignerCertificate,
@@ -43,7 +46,10 @@ import {
   parseCertificateSha256,
   parseChecksums,
   parseProductVersion,
+  releaseApks,
+  releaseBinaryNames,
   verifyActionPins,
+  verifyApkNativeLibraries,
   verifyAppImageBundleIcon,
   verifyEnvironmentProtection,
   verifyGradleDependencyLocking,
@@ -52,7 +58,9 @@ import {
   verifyReleasePreflight,
   verifyReleaseWorkflowPreflightBoundary,
   type AppImageReleaseContract,
+  type CandidateDigests,
   type ProductVersion,
+  type ReleaseApk,
 } from "./release-contract-domain.ts";
 
 const REPOSITORY_ROOT = resolve(
@@ -164,11 +172,11 @@ async function main(): Promise<void> {
     case "smoke-appimage":
       await smokeAppImage(arguments_.values);
       return;
-    case "verify-apk":
-      await verifyApk(arguments_.values, "candidate");
+    case "verify-apks":
+      await verifyApks(arguments_.values);
       return;
     case "verify-predecessor-apk":
-      await verifyApk(arguments_.values, "predecessor");
+      await verifyPredecessorApk(arguments_.values);
       return;
     case "verify-signing-identity":
       await readSigningDigest();
@@ -230,7 +238,6 @@ async function preflight(values: ReadonlyMap<string, string>): Promise<void> {
     tag: result.value.tag,
     publishable: String(result.value.publishable),
     appimage_name: result.value.appImageName,
-    apk_name: result.value.apkName,
   });
 }
 
@@ -740,39 +747,32 @@ async function stageCandidate(
       "AAB output is forbidden by the release contract",
     );
   }
-  const matches = files.filter((path) =>
-    kind === "appimage" ? path.endsWith(".AppImage") : path.endsWith(".apk"),
-  );
-  if (matches.length !== 1) {
-    throw new ContractFailure(
-      `the ${kind} build must produce exactly one candidate`,
-    );
-  }
-  const source = matches[0];
-  if (source === undefined)
-    throw new ContractFailure("candidate output disappeared");
-  const sourceName = basename(source).toLowerCase();
-  if (kind === "appimage" && !sourceName.includes(version.text.toLowerCase())) {
-    throw new ContractFailure(
-      "the build output filename does not contain the product version",
-    );
-  }
-  if (kind === "apk" && sourceName !== "app-release.apk") {
-    throw new ContractFailure("the Android build output is not the signed release APK");
-  }
+  const extension = kind === "appimage" ? ".AppImage" : ".apk";
+  const builds = files.filter((path) => path.endsWith(extension));
+  const expected =
+    kind === "appimage"
+      ? [{ name: version.appImageName, buildOutput: version.appImageName }]
+      : releaseApks(version);
+  const candidates = expected.map(({ name, buildOutput }) => {
+    const source = builds.find((path) => basename(path) === buildOutput);
+    if (source === undefined || builds.length !== expected.length) {
+      throw new ContractFailure(
+        `the ${kind} build must produce exactly ${expected.map((candidate) => candidate.buildOutput).join(", ")}`,
+      );
+    }
+    return { name, source };
+  });
   await mkdir(output, { recursive: true });
-  const destination = join(
-    output,
-    kind === "appimage" ? version.appImageName : version.apkName,
-  );
-  await copyFile(source, destination);
-  if (kind === "appimage") await chmod(destination, 0o755);
-  const digest = await sha256(destination);
-  await writeFile(
-    `${destination}.sha256`,
-    `${digest}  ${basename(destination)}\n`,
-    "utf8",
-  );
+  for (const { name, source } of candidates) {
+    const destination = join(output, name);
+    await copyFile(source, destination);
+    if (kind === "appimage") await chmod(destination, 0o755);
+    await writeFile(
+      `${destination}.sha256`,
+      `${await sha256(destination)}  ${name}\n`,
+      "utf8",
+    );
+  }
 }
 
 async function verifyAppImage(
@@ -951,9 +951,26 @@ async function smokeAppImage(
   }
 }
 
-async function verifyApk(
+async function verifyApks(values: ReadonlyMap<string, string>): Promise<void> {
+  const version = parseVersion(required(values, "--version"));
+  const directory = resolve(required(values, "--directory"));
+  const apks = releaseApks(version);
+  const snapshot = await snapshotReleaseFiles(
+    directory,
+    apks.flatMap(({ name }) => [name, `${name}.sha256`]),
+    { exact: false },
+  );
+  try {
+    for (const { name, abis } of apks) {
+      await verifyApkFile(join(snapshot.boundDirectory, name), version, abis);
+    }
+  } finally {
+    await snapshot.close();
+  }
+}
+
+async function verifyPredecessorApk(
   values: ReadonlyMap<string, string>,
-  role: "candidate" | "predecessor",
 ): Promise<void> {
   const version = parseVersion(required(values, "--version"));
   const artifact = resolve(required(values, "--artifact"));
@@ -964,14 +981,14 @@ async function verifyApk(
   }
   const snapshot = await snapshotReleaseFiles(
     dirname(artifact),
-    [basename(artifact), `${basename(artifact)}.sha256`],
+    [version.apkName, `${version.apkName}.sha256`],
     { exact: false },
   );
   try {
     await verifyApkFile(
-      join(snapshot.boundDirectory, basename(artifact)),
+      join(snapshot.boundDirectory, version.apkName),
       version,
-      role,
+      "predecessor",
     );
   } finally {
     await snapshot.close();
@@ -981,7 +998,7 @@ async function verifyApk(
 async function verifyApkFile(
   artifact: string,
   version: ProductVersion,
-  role: "candidate" | "predecessor" = "candidate",
+  expected: ReleaseApk["abis"] | "predecessor",
 ): Promise<void> {
   await verifySidecar(artifact);
   const digest = await readSigningDigest();
@@ -991,23 +1008,19 @@ async function verifyApkFile(
     ["dump", "badging", artifact],
     "inspect APK package",
   );
-  const identity = parseApkBadging(badging.stdout, version, role);
+  const identity = parseApkBadging(badging.stdout, version, expected);
   if (!identity.ok) throw new ContractFailure(identity.reason);
-  if (role === "candidate" || identity.value.minSdk === ANDROID_MIN_SDK) {
+  if (expected !== "predecessor" || identity.value.minSdk === ANDROID_MIN_SDK) {
     const entries = run(
       "unzip",
       ["-Z1", artifact],
       "list APK native libraries",
     ).stdout.split("\n");
-    if (role === "candidate" && !entries.includes("assets/licenses/LICENSE-Rune.txt")) {
+    if (expected !== "predecessor" && !entries.includes("assets/licenses/LICENSE-Rune.txt")) {
       throw new ContractFailure("the APK must include the Rune licence");
     }
-    for (const abi of identity.value.abis) {
-      const library = `lib/${abi}/libsparrow_shield.so`;
-      if (entries.filter((entry) => entry === library).length !== 1) {
-        throw new ContractFailure(`the APK must contain one Zippa native library for ${abi}`);
-      }
-    }
+    const libraries = verifyApkNativeLibraries(entries, identity.value.abis);
+    if (!libraries.ok) throw new ContractFailure(libraries.reason);
   }
   const signature = run(
     tools.apksigner,
@@ -1086,17 +1099,17 @@ async function assembleCandidate(
     required(values, "--run-attempt"),
   );
   const certificateSha256 = await readSigningDigest();
-  const appImage = join(directory, version.appImageName);
-  const apk = join(directory, version.apkName);
-  await verifySidecar(appImage);
-  await verifySidecar(apk);
-  const digests = {
-    appImage: { name: version.appImageName, sha256: await sha256(appImage) },
-    apk: { name: version.apkName, sha256: await sha256(apk) },
-  };
+  const digests = await readCandidateDigests(directory, version);
   const checksums = formatChecksums(digests);
   if (!checksums.ok) throw new ContractFailure(checksums.reason);
   await writeFile(join(directory, "SHA256SUMS"), checksums.value, "utf8");
+  const splitChecksums = formatSplitChecksums(digests.splitApks);
+  if (!splitChecksums.ok) throw new ContractFailure(splitChecksums.reason);
+  await writeFile(
+    join(directory, "SHA256SUMS.android"),
+    splitChecksums.value,
+    "utf8",
+  );
   const rawManifest = {
     schemaVersion: 1,
     version: version.text,
@@ -1154,16 +1167,23 @@ async function verifyCandidate(
   }
 }
 
-function candidateEntryNames(version: ProductVersion): readonly string[] {
-  return [
-    "CANDIDATE-ACCEPTANCE.md",
-    "SHA256SUMS",
-    "candidate-manifest.json",
-    version.appImageName,
-    `${version.appImageName}.sha256`,
-    version.apkName,
-    `${version.apkName}.sha256`,
-  ];
+async function readCandidateDigests(
+  directory: string,
+  version: ProductVersion,
+): Promise<CandidateDigests> {
+  const digest = async (name: string) => {
+    const path = join(directory, name);
+    await verifySidecar(path);
+    return { name, sha256: await sha256(path) };
+  };
+  return {
+    appImage: await digest(version.appImageName),
+    apk: await digest(version.apkName),
+    splitApks: {
+      "arm64-v8a": await digest(version.splitApkNames["arm64-v8a"]),
+      "armeabi-v7a": await digest(version.splitApkNames["armeabi-v7a"]),
+    },
+  };
 }
 
 function snapshotCandidate(
@@ -1194,29 +1214,24 @@ async function verifyCandidateDirectory(
     workflowRunId,
     workflowRunAttempt,
   } = expected;
-  const appImage = join(directory, version.appImageName);
-  const apk = join(directory, version.apkName);
-  await verifySidecar(appImage);
-  await verifySidecar(apk);
-  const checksums = parseChecksums(
-    (await readReleaseRegularFile(join(directory, "SHA256SUMS"))).toString(
-      "utf8",
-    ),
-    version,
-  );
+  const digests = await readCandidateDigests(directory, version);
+  const readText = async (name: string): Promise<string> =>
+    (await readReleaseRegularFile(join(directory, name))).toString("utf8");
+  const checksums = parseChecksums(await readText("SHA256SUMS"), version);
   if (!checksums.ok) throw new ContractFailure(checksums.reason);
   if (
-    checksums.value.appImage.sha256 !== (await sha256(appImage)) ||
-    checksums.value.apk.sha256 !== (await sha256(apk))
+    checksums.value.appImage.sha256 !== digests.appImage.sha256 ||
+    checksums.value.apk.sha256 !== digests.apk.sha256
   ) {
     throw new ContractFailure("candidate bytes do not match SHA256SUMS");
   }
+  const splitChecksums = formatSplitChecksums(digests.splitApks);
+  if (!splitChecksums.ok) throw new ContractFailure(splitChecksums.reason);
+  if ((await readText("SHA256SUMS.android")) !== splitChecksums.value) {
+    throw new ContractFailure("candidate bytes do not match SHA256SUMS.android");
+  }
   const manifest = parseCandidateManifest(
-    parseJsonText(
-      (
-        await readReleaseRegularFile(join(directory, "candidate-manifest.json"))
-      ).toString("utf8"),
-    ),
+    parseJsonText(await readText("candidate-manifest.json")),
     version,
     tag,
     commit,
@@ -1232,11 +1247,15 @@ async function verifyCandidateDirectory(
     );
   }
   if (
-    manifest.value.artifacts.appImage.sha256 !==
-      checksums.value.appImage.sha256 ||
-    manifest.value.artifacts.apk.sha256 !== checksums.value.apk.sha256
+    manifest.value.artifacts.appImage.sha256 !== digests.appImage.sha256 ||
+    manifest.value.artifacts.apk.sha256 !== digests.apk.sha256 ||
+    ANDROID_SPLIT_ABIS.some(
+      (abi) =>
+        manifest.value.artifacts.splitApks[abi].sha256 !==
+        digests.splitApks[abi].sha256,
+    )
   ) {
-    throw new ContractFailure("the candidate manifest and SHA256SUMS disagree");
+    throw new ContractFailure("the candidate manifest and checksums disagree");
   }
   if (
     manifest.value.android.certificateSha256 !== (await readSigningDigest())
@@ -1245,9 +1264,7 @@ async function verifyCandidateDirectory(
       "the candidate manifest has the wrong Android signing identity",
     );
   }
-  const acceptance = (
-    await readReleaseRegularFile(join(directory, "CANDIDATE-ACCEPTANCE.md"))
-  ).toString("utf8");
+  const acceptance = await readText("CANDIDATE-ACCEPTANCE.md");
   if (acceptance !== formatAcceptanceManifest(manifest.value)) {
     throw new ContractFailure(
       "the candidate acceptance instructions do not match the manifest",
@@ -1263,13 +1280,12 @@ async function verifyAttestations(
   const repository = parseRepository(required(values, "--repository"));
   const commit = parseCommit(required(values, "--commit"));
   const tag = parseReleaseTag(required(values, "--tag"), version);
-  const snapshot = await snapshotReleaseFiles(
-    requestedDirectory,
-    [version.appImageName, version.apkName],
-    { exact: false },
-  );
+  const names = releaseBinaryNames(version);
+  const snapshot = await snapshotReleaseFiles(requestedDirectory, names, {
+    exact: false,
+  });
   try {
-    for (const name of [version.appImageName, version.apkName]) {
+    for (const name of names) {
       run(
         "gh",
         [
@@ -1370,9 +1386,9 @@ async function publish(values: ReadonlyMap<string, string>): Promise<void> {
         "release",
         "create",
         tag,
-        join(directory, version.appImageName),
-        join(directory, version.apkName),
+        ...releaseBinaryNames(version).map((name) => join(directory, name)),
         join(directory, "SHA256SUMS"),
+        join(directory, "SHA256SUMS.android"),
         "--repo",
         repository,
         "--verify-tag",

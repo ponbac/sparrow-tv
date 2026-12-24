@@ -49,6 +49,9 @@ val androidToolchain = toolchain["android"] as Map<*, *>
 val releaseAbis = (androidToolchain["abis"] as List<*>).map { it as String }
 val debugAbi = providers.environmentVariable("SPARROW_SHIELD_ABI").getOrElse("arm64-v8a")
 require(debugAbi in releaseAbis) { "Unsupported Shield development ABI: $debugAbi" }
+// Release builds package one APK per ARM ABI beside the universal APK. AGP rejects
+// ndk.abiFilters on every build type while ABI splits are on, so debug builds leave them off.
+val abiSplits = providers.gradleProperty("sparrowAbiSplits").orNull == "true"
 
 val nativeLibraries = providers.environmentVariable("SPARROW_SHIELD_JNI_LIBS")
 val releaseSigningValues = mapOf(
@@ -105,14 +108,21 @@ android {
             manifestPlaceholders["appLabel"] = "Zippa Shield (Dev)"
             manifestPlaceholders["fixtureCommandsEnabled"] =
                 providers.environmentVariable("SPARROW_SHIELD_FIXTURE").orNull == "1"
-            ndk { abiFilters += debugAbi }
+            if (!abiSplits) ndk { abiFilters += debugAbi }
         }
         release {
             isMinifyEnabled = false // Rust JNI calls Java methods by name.
             signingConfig = signingConfigs.findByName("release")
-            ndk { abiFilters += releaseAbis }
         }
     }
+    splits.abi {
+        isEnable = abiSplits
+        reset()
+        include("arm64-v8a", "armeabi-v7a")
+        isUniversalApk = true
+    }
+    // nextlib-media3ext ships x86, which the universal APK does not support.
+    packaging.jniLibs.excludes += "lib/x86/**"
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -162,7 +172,12 @@ gradle.taskGraph.whenReady {
         ":app:assembleRelease", ":app:packageRelease", ":app:bundleRelease",
         ":app:signReleaseBundle", ":app:validateSigningRelease",
     )
+    val debugOutputTasks = setOf(":app:assembleDebug", ":app:packageDebug", ":app:bundleDebug")
+    if (allTasks.any { it.path in debugOutputTasks }) {
+        check(!abiSplits) { "Android debug builds package one ABI: remove -PsparrowAbiSplits" }
+    }
     if (allTasks.any { it.path in releaseOutputTasks }) {
+        check(abiSplits) { "Android release builds require -PsparrowAbiSplits=true" }
         check(hasCompleteReleaseSigning) { "Android release signing configuration is required" }
         check(file(checkNotNull(releaseSigningValues["storeFile"])).isFile) {
             "Android release keystore must be a file"

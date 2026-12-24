@@ -7,10 +7,11 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 const MAX_VERSION_COMPONENT: u16 = 999;
-const APPIMAGE_PREFIX: &str = "Sparrow_";
+const ASSET_PREFIX: &str = "Sparrow_";
 const APPIMAGE_SUFFIX: &str = "_x86_64.AppImage";
-const APK_PREFIX: &str = "Sparrow_";
 const APK_SUFFIX: &str = "_universal.apk";
+const ARM64_V8A_APK_SUFFIX: &str = "_arm64-v8a.apk";
+const ARMEABI_V7A_APK_SUFFIX: &str = "_armeabi-v7a.apk";
 
 /// Stable Zippa product version matching `app/package.json` and the release contract.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -52,10 +53,17 @@ impl ProductVersion {
     }
 
     pub fn asset_name(self, kind: ReleaseAssetKind) -> String {
-        match kind {
-            ReleaseAssetKind::LinuxAppImage => format!("{APPIMAGE_PREFIX}{self}{APPIMAGE_SUFFIX}"),
-            ReleaseAssetKind::AndroidApk => format!("{APK_PREFIX}{self}{APK_SUFFIX}"),
-        }
+        let suffix = match kind {
+            ReleaseAssetKind::LinuxAppImage => APPIMAGE_SUFFIX,
+            ReleaseAssetKind::AndroidApk(AndroidApk::Universal) => APK_SUFFIX,
+            ReleaseAssetKind::AndroidApk(AndroidApk::Split(SplitAbi::Arm64V8a)) => {
+                ARM64_V8A_APK_SUFFIX
+            }
+            ReleaseAssetKind::AndroidApk(AndroidApk::Split(SplitAbi::ArmeabiV7a)) => {
+                ARMEABI_V7A_APK_SUFFIX
+            }
+        };
+        format!("{ASSET_PREFIX}{self}{suffix}")
     }
 }
 
@@ -92,23 +100,45 @@ pub enum VersionError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReleaseAssetKind {
     LinuxAppImage,
-    AndroidApk,
+    AndroidApk(AndroidApk),
 }
 
+/// The APKs of one release share an application ID, version code, and signing key,
+/// so any of them installs over any other.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AndroidApk {
+    Universal,
+    Split(SplitAbi),
+}
+
+/// An ABI with its own APK. Others, such as x86_64 emulators, use the universal APK.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SplitAbi {
+    Arm64V8a,
+    ArmeabiV7a,
+}
+
+/// The digests in `SHA256SUMS`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedRelease {
     pub version: ProductVersion,
-    pub appimage_name: String,
     pub appimage_sha256: [u8; 32],
-    pub apk_name: String,
     pub apk_sha256: [u8; 32],
 }
 
-impl ParsedRelease {
-    pub fn asset(&self, kind: ReleaseAssetKind) -> (&str, [u8; 32]) {
-        match kind {
-            ReleaseAssetKind::LinuxAppImage => (&self.appimage_name, self.appimage_sha256),
-            ReleaseAssetKind::AndroidApk => (&self.apk_name, self.apk_sha256),
+/// The digests in `SHA256SUMS.android`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedSplits {
+    pub version: ProductVersion,
+    pub arm64_v8a_sha256: [u8; 32],
+    pub armeabi_v7a_sha256: [u8; 32],
+}
+
+impl ParsedSplits {
+    pub fn sha256(&self, abi: SplitAbi) -> [u8; 32] {
+        match abi {
+            SplitAbi::Arm64V8a => self.arm64_v8a_sha256,
+            SplitAbi::ArmeabiV7a => self.armeabi_v7a_sha256,
         }
     }
 }
@@ -127,9 +157,34 @@ pub enum ChecksumError {
 
 /// Parses a Zippa `SHA256SUMS` manifest matching `app/scripts/release-contract-domain.ts`.
 ///
-/// Requires a trailing `\n`, strictly two entries (`AppImage` and `APK`) in either order,
-/// 64-character lowercase hexadecimal SHA-256 digests, and identical SemVer versions.
+/// Its two entries are frozen: every released app, including this one, rejects any others.
 pub fn parse_checksums(input: &str) -> Result<ParsedRelease, ChecksumError> {
+    let (version, [appimage_sha256, apk_sha256]) =
+        parse_pair(input, [APPIMAGE_SUFFIX, APK_SUFFIX])?;
+    Ok(ParsedRelease {
+        version,
+        appimage_sha256,
+        apk_sha256,
+    })
+}
+
+/// Parses the `SHA256SUMS.android` manifest, which lists only the per-ABI APKs.
+pub fn parse_split_checksums(input: &str) -> Result<ParsedSplits, ChecksumError> {
+    let (version, [arm64_v8a_sha256, armeabi_v7a_sha256]) =
+        parse_pair(input, [ARM64_V8A_APK_SUFFIX, ARMEABI_V7A_APK_SUFFIX])?;
+    Ok(ParsedSplits {
+        version,
+        arm64_v8a_sha256,
+        armeabi_v7a_sha256,
+    })
+}
+
+/// Requires a trailing `\n`, strictly one entry per suffix in either order,
+/// 64-character lowercase hexadecimal SHA-256 digests, and identical SemVer versions.
+fn parse_pair(
+    input: &str,
+    suffixes: [&str; 2],
+) -> Result<(ProductVersion, [[u8; 32]; 2]), ChecksumError> {
     let Some(body) = input.strip_suffix('\n') else {
         return Err(ChecksumError::InvalidStructure);
     };
@@ -141,9 +196,7 @@ pub fn parse_checksums(input: &str) -> Result<ParsedRelease, ChecksumError> {
         return Err(ChecksumError::InvalidStructure);
     }
 
-    let mut appimage: Option<(ProductVersion, String, [u8; 32])> = None;
-    let mut apk: Option<(ProductVersion, String, [u8; 32])> = None;
-
+    let mut entries: [Option<(ProductVersion, [u8; 32])>; 2] = [None; 2];
     for line in lines {
         let Some((digest_hex, name)) = line.split_once("  ") else {
             return Err(ChecksumError::InvalidEntry);
@@ -152,51 +205,29 @@ pub fn parse_checksums(input: &str) -> Result<ParsedRelease, ChecksumError> {
             return Err(ChecksumError::InvalidEntry);
         }
         let digest = parse_sha256_hex(digest_hex)?;
-
-        if let Some(version_text) = name
-            .strip_prefix(APPIMAGE_PREFIX)
-            .and_then(|rest| rest.strip_suffix(APPIMAGE_SUFFIX))
-        {
-            if appimage.is_some() {
-                return Err(ChecksumError::InvalidArtifacts);
-            }
-            let version =
-                ProductVersion::parse(version_text).map_err(|_| ChecksumError::InvalidEntry)?;
-            appimage = Some((version, name.to_owned(), digest));
-        } else if let Some(version_text) = name
-            .strip_prefix(APK_PREFIX)
-            .and_then(|rest| rest.strip_suffix(APK_SUFFIX))
-        {
-            if apk.is_some() {
-                return Err(ChecksumError::InvalidArtifacts);
-            }
-            let version =
-                ProductVersion::parse(version_text).map_err(|_| ChecksumError::InvalidEntry)?;
-            apk = Some((version, name.to_owned(), digest));
-        } else {
+        let (entry, version_text) = entries
+            .iter_mut()
+            .zip(suffixes)
+            .find_map(|(entry, suffix)| {
+                let version = name.strip_prefix(ASSET_PREFIX)?.strip_suffix(suffix)?;
+                Some((entry, version))
+            })
+            .ok_or(ChecksumError::InvalidArtifacts)?;
+        if entry.is_some() {
             return Err(ChecksumError::InvalidArtifacts);
         }
+        let version =
+            ProductVersion::parse(version_text).map_err(|_| ChecksumError::InvalidEntry)?;
+        *entry = Some((version, digest));
     }
 
-    let (
-        Some((appimage_ver, appimage_name, appimage_sha256)),
-        Some((apk_ver, apk_name, apk_sha256)),
-    ) = (appimage, apk)
-    else {
+    let [Some((version, first)), Some((other_version, second))] = entries else {
         return Err(ChecksumError::InvalidArtifacts);
     };
-
-    if appimage_ver != apk_ver {
+    if version != other_version {
         return Err(ChecksumError::VersionMismatch);
     }
-
-    Ok(ParsedRelease {
-        version: appimage_ver,
-        appimage_name,
-        appimage_sha256,
-        apk_name,
-        apk_sha256,
-    })
+    Ok((version, [first, second]))
 }
 
 /// Computes the SHA-256 digest of `reader` using a fixed-size stack buffer.
@@ -320,6 +351,26 @@ mod tests {
                 "{APP_HASH}  Sparrow_0.12.0_x86_64.AppImage\n{APK_HASH}  Sparrow_0.12.0_universal.apk\n{APP_HASH}  extra\n"
             )),
             Err(ChecksumError::InvalidStructure)
+        );
+    }
+
+    #[test]
+    fn split_checksums_name_exactly_the_two_split_apks() {
+        let arm64 = format!("{APP_HASH}  Sparrow_0.12.0_arm64-v8a.apk\n");
+        let armv7 = format!("{APK_HASH}  Sparrow_0.12.0_armeabi-v7a.apk\n");
+        let parsed = parse_split_checksums(&format!("{arm64}{armv7}")).unwrap();
+        assert_eq!(parsed.version, ProductVersion::parse("0.12.0").unwrap());
+        assert_eq!(parsed.sha256(SplitAbi::Arm64V8a), [0xaa; 32]);
+        assert_eq!(parsed.sha256(SplitAbi::ArmeabiV7a), [0xbb; 32]);
+        assert_eq!(
+            parse_split_checksums(&format!("{armv7}{arm64}")),
+            Ok(parsed)
+        );
+
+        let universal = format!("{APK_HASH}  Sparrow_0.12.0_universal.apk\n");
+        assert_eq!(
+            parse_split_checksums(&format!("{arm64}{universal}")),
+            Err(ChecksumError::InvalidArtifacts)
         );
     }
 }

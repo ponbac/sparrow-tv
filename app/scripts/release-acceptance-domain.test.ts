@@ -30,6 +30,16 @@ const MANIFEST: CandidateManifest = {
       sha256: "b".repeat(64),
     },
     apk: { name: "Sparrow_0.11.5_universal.apk", sha256: "c".repeat(64) },
+    splitApks: {
+      "arm64-v8a": {
+        name: "Sparrow_0.11.5_arm64-v8a.apk",
+        sha256: "1".repeat(64),
+      },
+      "armeabi-v7a": {
+        name: "Sparrow_0.11.5_armeabi-v7a.apk",
+        sha256: "2".repeat(64),
+      },
+    },
   },
   android: {
     applicationId: "xyz.ponbac.sparrow",
@@ -43,6 +53,13 @@ const MANIFEST: CandidateManifest = {
 };
 
 describe("personal release acceptance", () => {
+  it("binds evidence to the AppImage and universal APK only", () => {
+    expect(projectAcceptanceCandidate(MANIFEST).artifacts).toEqual({
+      appImage: MANIFEST.artifacts.appImage,
+      apk: MANIFEST.artifacts.apk,
+    });
+  });
+
   it("initializes attempt-bound forms that are unable to pass while pending", () => {
     const templates = createAcceptanceTemplates(MANIFEST);
     expect(templates.session.candidate).toEqual(

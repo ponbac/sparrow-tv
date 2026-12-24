@@ -3,6 +3,7 @@ import { z } from "zod";
 const STABLE_SEMVER =
   /^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
+const SAFE_ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/u;
 const ACTION_PIN = /^\s*(?:-\s*)?uses:\s+([^\s@]+)@([0-9a-f]{40})(?:\s+#.*)?$/u;
 const STRICT_GRADLE_LOCK_MODE = "lockMode.set(LockMode.STRICT)";
 const APP_GRADLE_CLASSPATHS = [
@@ -26,12 +27,15 @@ export const ANDROID_MIN_SDK = 26;
 export const PRE_CUTOVER_ANDROID_MIN_SDK = 24;
 /** The Android API targeted by the release contract. */
 export const ANDROID_TARGET_SDK = 36;
-/** The complete ABI set required in Zippa's one universal APK. */
+/** The complete ABI set required in Zippa's universal APK. */
 export const ANDROID_ABIS = [
   "arm64-v8a",
   "armeabi-v7a",
   "x86_64",
 ] as const;
+type AndroidAbi = (typeof ANDROID_ABIS)[number];
+/** The ABIs that also get their own APK. Others, such as x86_64 emulators, use the universal APK. */
+export const ANDROID_SPLIT_ABIS = ["arm64-v8a", "armeabi-v7a"] as const;
 const PRE_RUNE_ANDROID_ABIS = [...ANDROID_ABIS, "x86"] as const;
 
 /** A boundary result that carries either parsed domain data or a safe reason. */
@@ -49,6 +53,18 @@ export interface ProductVersion {
   readonly androidVersionCode: number;
   readonly appImageName: string;
   readonly apkName: string;
+  readonly splitApkNames: PerSplitAbi<string>;
+}
+
+type PerSplitAbi<Value> = Readonly<
+  Record<(typeof ANDROID_SPLIT_ABIS)[number], Value>
+>;
+
+/** One APK of a release, with the filename Gradle gives it. */
+export interface ReleaseApk {
+  readonly name: string;
+  readonly buildOutput: string;
+  readonly abis: readonly AndroidAbi[];
 }
 
 /** The release preflight modes have deliberately different publication authority. */
@@ -80,7 +96,6 @@ export interface ReleasePreflight {
   readonly commit: string;
   readonly androidVersionCode: number;
   readonly appImageName: string;
-  readonly apkName: string;
 }
 
 /** Parsed package claims from Android's pinned `aapt2 dump badging` output. */
@@ -90,14 +105,24 @@ export interface ApkPackageIdentity {
   readonly versionCode: number;
   readonly minSdk: typeof ANDROID_MIN_SDK | typeof PRE_CUTOVER_ANDROID_MIN_SDK;
   readonly targetSdk: typeof ANDROID_TARGET_SDK;
-  readonly abis: typeof ANDROID_ABIS | typeof PRE_RUNE_ANDROID_ABIS;
+  readonly abis: readonly (typeof PRE_RUNE_ANDROID_ABIS)[number][];
   readonly debuggable: false;
 }
 
-/** The two immutable binary subjects collected before the publication gate. */
-export interface CandidateDigests {
-  readonly appImage: { readonly name: string; readonly sha256: string };
-  readonly apk: { readonly name: string; readonly sha256: string };
+interface ArtifactDigest {
+  readonly name: string;
+  readonly sha256: string;
+}
+
+/** The two binaries listed in `SHA256SUMS`. */
+export interface PrimaryDigests {
+  readonly appImage: ArtifactDigest;
+  readonly apk: ArtifactDigest;
+}
+
+/** Every immutable binary subject collected before the publication gate. */
+export interface CandidateDigests extends PrimaryDigests {
+  readonly splitApks: PerSplitAbi<ArtifactDigest>;
 }
 
 /** Repository-generated metadata that binds candidate bytes to their source run. */
@@ -178,6 +203,10 @@ export interface AppImageReleaseContract {
   }[];
 }
 
+const artifactDigestSchema = z
+  .object({ name: z.string(), sha256: z.string().regex(SHA256) })
+  .strict();
+
 const candidateManifestSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -190,11 +219,13 @@ const candidateManifestSchema = z
     publishable: z.literal(true),
     artifacts: z
       .object({
-        appImage: z
-          .object({ name: z.string(), sha256: z.string().regex(SHA256) })
-          .strict(),
-        apk: z
-          .object({ name: z.string(), sha256: z.string().regex(SHA256) })
+        appImage: artifactDigestSchema,
+        apk: artifactDigestSchema,
+        splitApks: z
+          .object({
+            "arm64-v8a": artifactDigestSchema,
+            "armeabi-v7a": artifactDigestSchema,
+          })
           .strict(),
       })
       .strict(),
@@ -342,7 +373,48 @@ export function parseProductVersion(
     androidVersionCode: major * 1_000_000 + minor * 1_000 + patch,
     appImageName: `Sparrow_${input}_x86_64.AppImage`,
     apkName: `Sparrow_${input}_universal.apk`,
+    splitApkNames: {
+      "arm64-v8a": `Sparrow_${input}_arm64-v8a.apk`,
+      "armeabi-v7a": `Sparrow_${input}_armeabi-v7a.apk`,
+    },
   });
+}
+
+/** Lists the exact APK set of one release, universal first. */
+export function releaseApks(version: ProductVersion): readonly ReleaseApk[] {
+  return [
+    {
+      name: version.apkName,
+      buildOutput: "app-universal-release.apk",
+      abis: ANDROID_ABIS,
+    },
+    ...ANDROID_SPLIT_ABIS.map((abi) => ({
+      name: version.splitApkNames[abi],
+      buildOutput: `app-${abi}-release.apk`,
+      abis: [abi],
+    })),
+  ];
+}
+
+/** Lists the binaries of one release: the AppImage and every APK. */
+export function releaseBinaryNames(version: ProductVersion): readonly string[] {
+  return [
+    version.appImageName,
+    ...releaseApks(version).map((apk) => apk.name),
+  ];
+}
+
+/** Lists the exact files of an assembled candidate bundle. */
+export function candidateEntryNames(
+  version: ProductVersion,
+): readonly string[] {
+  return [
+    "CANDIDATE-ACCEPTANCE.md",
+    "SHA256SUMS",
+    "SHA256SUMS.android",
+    "candidate-manifest.json",
+    ...releaseBinaryNames(version).flatMap((name) => [name, `${name}.sha256`]),
+  ];
 }
 
 /** Proves the stable tag or build-only rehearsal is bound to the package version. */
@@ -407,11 +479,14 @@ export function parseCertificateSha256(input: unknown): ParseResult<string> {
   return accept(normalized);
 }
 
-/** Requires a non-debuggable universal APK, allowing historical API and ABI sets only for continuity. */
+/**
+ * Requires a non-debuggable APK with exactly the expected ABIs. A predecessor is an earlier
+ * release's universal APK, which may have a historical API floor and ABI set.
+ */
 export function parseApkBadging(
   output: unknown,
   productVersion: ProductVersion,
-  role: "candidate" | "predecessor" = "candidate",
+  expected: readonly AndroidAbi[] | "predecessor",
 ): ParseResult<ApkPackageIdentity> {
   if (typeof output !== "string" || output.length > 4 * 1024 * 1024) {
     return reject("aapt2 returned invalid APK metadata");
@@ -440,16 +515,18 @@ export function parseApkBadging(
   );
   const sortedAbis = [...abis].sort();
   const requiredAbis =
-    role === "predecessor" && abis.includes("x86")
-      ? PRE_RUNE_ANDROID_ABIS
-      : ANDROID_ABIS;
+    expected !== "predecessor"
+      ? expected
+      : abis.includes("x86")
+        ? PRE_RUNE_ANDROID_ABIS
+        : ANDROID_ABIS;
   const expectedAbis = [...requiredAbis].sort();
   if (
     applicationId !== ANDROID_APPLICATION_ID ||
     versionName !== productVersion.text ||
     versionCode !== productVersion.androidVersionCode ||
     (minSdk !== ANDROID_MIN_SDK &&
-      !(role === "predecessor" && minSdk === PRE_CUTOVER_ANDROID_MIN_SDK)) ||
+      !(expected === "predecessor" && minSdk === PRE_CUTOVER_ANDROID_MIN_SDK)) ||
     targetSdk !== String(ANDROID_TARGET_SDK) ||
     sortedAbis.length !== expectedAbis.length ||
     !sortedAbis.every((abi, index) => abi === expectedAbis[index]) ||
@@ -470,6 +547,20 @@ export function parseApkBadging(
   });
 }
 
+/** Requires one Zippa library per ABI. */
+export function verifyApkNativeLibraries(
+  entries: readonly string[],
+  abis: readonly string[],
+): ParseResult<true> {
+  for (const abi of abis) {
+    const library = `lib/${abi}/libsparrow_shield.so`;
+    if (entries.filter((entry) => entry === library).length !== 1) {
+      return reject(`the APK must contain one Zippa native library for ${abi}`);
+    }
+  }
+  return accept(true);
+}
+
 /** Parses `apksigner --print-certs` without retaining certificate subject data. */
 export function parseApkSignerCertificate(
   output: unknown,
@@ -487,23 +578,29 @@ export function parseApkSignerCertificate(
   return parseCertificateSha256(matches[0]);
 }
 
-/** Formats the only accepted release checksum manifest, in deterministic order. */
-export function formatChecksums(
-  digests: CandidateDigests,
+/** Formats `SHA256SUMS`. Its entries are frozen: see `parse_checksums` in sparrow-updater. */
+export function formatChecksums(digests: PrimaryDigests): ParseResult<string> {
+  return formatChecksumEntries([digests.appImage, digests.apk]);
+}
+
+/** Formats `SHA256SUMS.android`, which lists only the split APKs. */
+export function formatSplitChecksums(
+  splitApks: CandidateDigests["splitApks"],
 ): ParseResult<string> {
-  const appImageDigest = parseSha256(digests.appImage.sha256);
-  const apkDigest = parseSha256(digests.apk.sha256);
-  if (!appImageDigest.ok || !apkDigest.ok) {
+  return formatChecksumEntries(ANDROID_SPLIT_ABIS.map((abi) => splitApks[abi]));
+}
+
+function formatChecksumEntries(
+  entries: readonly ArtifactDigest[],
+): ParseResult<string> {
+  if (entries.some((entry) => !SHA256.test(entry.sha256))) {
     return reject("candidate checksums must be lowercase SHA-256 values");
   }
-  if (!safeArtifactName(digests.appImage.name, ".AppImage")) {
-    return reject("the AppImage candidate name is unsafe");
-  }
-  if (!safeArtifactName(digests.apk.name, ".apk")) {
-    return reject("the APK candidate name is unsafe");
+  if (entries.some((entry) => !SAFE_ARTIFACT_NAME.test(entry.name))) {
+    return reject("a candidate name is unsafe");
   }
   return accept(
-    `${appImageDigest.value}  ${digests.appImage.name}\n${apkDigest.value}  ${digests.apk.name}\n`,
+    entries.map((entry) => `${entry.sha256}  ${entry.name}\n`).join(""),
   );
 }
 
@@ -511,7 +608,7 @@ export function formatChecksums(
 export function parseChecksums(
   input: unknown,
   version: ProductVersion,
-): ParseResult<CandidateDigests> {
+): ParseResult<PrimaryDigests> {
   if (typeof input !== "string") return reject("SHA256SUMS is not text");
   const lines = input.endsWith("\n") ? input.slice(0, -1).split("\n") : [];
   if (lines.length !== 2) {
@@ -787,6 +884,11 @@ export function parseCandidateManifest(
     manifest.commit !== expectedCommit ||
     manifest.artifacts.appImage.name !== expectedVersion.appImageName ||
     manifest.artifacts.apk.name !== expectedVersion.apkName ||
+    ANDROID_SPLIT_ABIS.some(
+      (abi) =>
+        manifest.artifacts.splitApks[abi].name !==
+        expectedVersion.splitApkNames[abi],
+    ) ||
     manifest.android.versionName !== expectedVersion.text ||
     manifest.android.versionCode !== expectedVersion.androidVersionCode
   ) {
@@ -821,7 +923,13 @@ export function formatAcceptanceManifest(manifest: CandidateManifest): string {
     `Tag: \`${manifest.tag}\`  \nCommit: \`${manifest.commit}\`  \n` +
     `Workflow run: \`${manifest.workflowRunId}\` (attempt ${manifest.workflowRunAttempt})\n\n` +
     `- AppImage: \`${manifest.artifacts.appImage.name}\` — \`${manifest.artifacts.appImage.sha256}\`\n` +
-    `- APK: \`${manifest.artifacts.apk.name}\` — \`${manifest.artifacts.apk.sha256}\`\n\n` +
+    [
+      manifest.artifacts.apk,
+      ...ANDROID_SPLIT_ABIS.map((abi) => manifest.artifacts.splitApks[abi]),
+    ]
+      .map((apk) => `- APK: \`${apk.name}\` — \`${apk.sha256}\`\n`)
+      .join("") +
+    "\n" +
     `Android package: \`${manifest.android.applicationId}\` \`${manifest.android.versionName}\` ` +
     `(version code \`${manifest.android.versionCode}\`)  \n` +
     `Android certificate SHA-256: \`${manifest.android.certificateSha256}\`  \n` +
@@ -866,7 +974,6 @@ function projectPreflight(
     commit,
     androidVersionCode: version.androidVersionCode,
     appImageName: version.appImageName,
-    apkName: version.apkName,
   };
 }
 
@@ -894,19 +1001,6 @@ function quotedAttribute(line: string, name: string): string | undefined {
 
 function quotedScalar(line: string): string | undefined {
   return /:'([^']+)'/u.exec(line)?.[1];
-}
-
-function parseSha256(input: unknown): ParseResult<string> {
-  if (typeof input !== "string" || !SHA256.test(input)) {
-    return reject("the value is not a lowercase SHA-256 digest");
-  }
-  return accept(input);
-}
-
-function safeArtifactName(name: string, suffix: string): boolean {
-  return (
-    /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/u.test(name) && name.endsWith(suffix)
-  );
 }
 
 function parseGradleLockClasspaths(

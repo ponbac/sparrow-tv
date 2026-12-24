@@ -50,6 +50,9 @@ first APK before building the second. For the first build set
 `SPARROW_LOOPBACK_UPDATE_BASE_URL=http://127.0.0.1:18109/releases`.
 Serve the release’s two-entry `SHA256SUMS` at `releases/latest/download/SHA256SUMS`
 and the APK at `releases/download/v<version>/Sparrow_<version>_universal.apk`.
+ARM builds first ask for `SHA256SUMS.android` beside the APK and use the
+universal APK when the server answers 404. To rehearse a split APK, serve that
+file and the APK it lists as well.
 Use `adb reverse tcp:18109 tcp:18109` and install the first APK. Check for an
 update in Sources. Cancel a download, retry, allow installation in Android
 settings, and return to the Guide to confirm. Check the installed version and

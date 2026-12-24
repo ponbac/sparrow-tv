@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  ANDROID_ABIS,
+  candidateEntryNames,
   formatAcceptanceManifest,
   formatChecksums,
+  formatSplitChecksums,
   formatWorkflowRunArtifactsEndpoint,
   parseApkBadging,
   parseApkSignerCertificate,
@@ -10,7 +13,9 @@ import {
   parseCertificateSha256,
   parseChecksums,
   parseProductVersion,
+  releaseApks,
   verifyActionPins,
+  verifyApkNativeLibraries,
   verifyAppImageBundleIcon,
   verifyEnvironmentProtection,
   verifyGradleDependencyLocking,
@@ -24,6 +29,8 @@ const COMMIT = "a".repeat(40);
 const MASTER = COMMIT;
 const APPIMAGE_DIGEST = "b".repeat(64);
 const APK_DIGEST = "c".repeat(64);
+const ARM64_DIGEST = "1".repeat(64);
+const ARMV7_DIGEST = "2".repeat(64);
 const ICON_DIGEST = "d".repeat(64);
 
 const APPIMAGE_TOOL_NAMES = [
@@ -66,6 +73,10 @@ describe("release contract", () => {
         androidVersionCode: 11_004,
         appImageName: "Sparrow_0.11.4_x86_64.AppImage",
         apkName: "Sparrow_0.11.4_universal.apk",
+        splitApkNames: {
+          "arm64-v8a": "Sparrow_0.11.4_arm64-v8a.apk",
+          "armeabi-v7a": "Sparrow_0.11.4_armeabi-v7a.apk",
+        },
       },
     });
     for (const invalid of [
@@ -182,16 +193,84 @@ describe("release contract", () => {
       "targetSdkVersion:'36'",
       "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'",
     ].join("\n");
-    expect(parseApkBadging(badging, version)).toMatchObject({
+    expect(parseApkBadging(badging, version, ANDROID_ABIS)).toMatchObject({
       ok: true,
       value: { versionCode: 11_004, debuggable: false },
     });
     expect(
-      parseApkBadging(`${badging}\napplication-debuggable`, version).ok,
+      parseApkBadging(`${badging}\napplication-debuggable`, version, ANDROID_ABIS).ok,
     ).toBe(false);
-    expect(parseApkBadging(badging.replace(" 'x86_64'", ""), version).ok).toBe(
+    expect(parseApkBadging(badging.replace(" 'x86_64'", ""), version, ANDROID_ABIS).ok).toBe(
       false,
     );
+  });
+
+  it("fixes the APK set and the candidate bundle contents", () => {
+    const version = successfulVersion("0.11.4");
+    expect(releaseApks(version)).toEqual([
+      {
+        name: "Sparrow_0.11.4_universal.apk",
+        buildOutput: "app-universal-release.apk",
+        abis: ["arm64-v8a", "armeabi-v7a", "x86_64"],
+      },
+      {
+        name: "Sparrow_0.11.4_arm64-v8a.apk",
+        buildOutput: "app-arm64-v8a-release.apk",
+        abis: ["arm64-v8a"],
+      },
+      {
+        name: "Sparrow_0.11.4_armeabi-v7a.apk",
+        buildOutput: "app-armeabi-v7a-release.apk",
+        abis: ["armeabi-v7a"],
+      },
+    ]);
+    expect([...candidateEntryNames(version)].sort()).toEqual([
+      "CANDIDATE-ACCEPTANCE.md",
+      "SHA256SUMS",
+      "SHA256SUMS.android",
+      "Sparrow_0.11.4_arm64-v8a.apk",
+      "Sparrow_0.11.4_arm64-v8a.apk.sha256",
+      "Sparrow_0.11.4_armeabi-v7a.apk",
+      "Sparrow_0.11.4_armeabi-v7a.apk.sha256",
+      "Sparrow_0.11.4_universal.apk",
+      "Sparrow_0.11.4_universal.apk.sha256",
+      "Sparrow_0.11.4_x86_64.AppImage",
+      "Sparrow_0.11.4_x86_64.AppImage.sha256",
+      "candidate-manifest.json",
+    ]);
+  });
+
+  it("requires a split APK to hold its own ABI and nothing else", () => {
+    const version = successfulVersion("0.11.4");
+    const badging = [
+      "package: name='xyz.ponbac.sparrow' versionCode='11004' versionName='0.11.4'",
+      "minSdkVersion:'26'",
+      "targetSdkVersion:'36'",
+      "native-code: 'arm64-v8a'",
+    ].join("\n");
+    expect(parseApkBadging(badging, version, ["arm64-v8a"])).toMatchObject({
+      ok: true,
+      value: { abis: ["arm64-v8a"] },
+    });
+    expect(parseApkBadging(badging, version, ["armeabi-v7a"]).ok).toBe(false);
+    expect(
+      parseApkBadging(`${badging} 'armeabi-v7a'`, version, ["arm64-v8a"]).ok,
+    ).toBe(false);
+
+    const library = "lib/arm64-v8a/libsparrow_shield.so";
+    const other = "lib/arm64-v8a/libmedia3ext.so";
+    expect(
+      verifyApkNativeLibraries(
+        ["classes.dex", library, other],
+        ["arm64-v8a"],
+      ).ok,
+    ).toBe(true);
+    for (const entries of [
+      [other],
+      [library, library],
+    ]) {
+      expect(verifyApkNativeLibraries(entries, ["arm64-v8a"]).ok).toBe(false);
+    }
   });
 
   it("accepts the four-ABI GPUI APK only as a continuity predecessor", () => {
@@ -202,7 +281,7 @@ describe("release contract", () => {
       "targetSdkVersion:'36'",
       "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'",
     ].join("\n");
-    expect(parseApkBadging(badging, version).ok).toBe(false);
+    expect(parseApkBadging(badging, version, ANDROID_ABIS).ok).toBe(false);
     expect(parseApkBadging(badging, version, "predecessor")).toMatchObject({
       ok: true,
       value: { abis: expect.arrayContaining(["x86"]) },
@@ -219,7 +298,7 @@ describe("release contract", () => {
       "targetSdkVersion:'36'",
       "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'",
     ].join("\n");
-    expect(parseApkBadging(badging, version).ok).toBe(false);
+    expect(parseApkBadging(badging, version, ANDROID_ABIS).ok).toBe(false);
     expect(parseApkBadging(badging, version, "predecessor")).toMatchObject({
       ok: true,
       value: { minSdk: 24 },
@@ -264,6 +343,16 @@ describe("release contract", () => {
       value: digests,
     });
     expect(parseChecksums(`${formatted.value}extra\n`, version).ok).toBe(false);
+  });
+
+  it("lists only the two split APKs in SHA256SUMS.android", () => {
+    const version = successfulVersion("0.11.4");
+    expect(formatSplitChecksums(splitApkDigests(version))).toEqual({
+      ok: true,
+      value:
+        `${ARM64_DIGEST}  Sparrow_0.11.4_arm64-v8a.apk\n` +
+        `${ARMV7_DIGEST}  Sparrow_0.11.4_armeabi-v7a.apk\n`,
+    });
   });
 
   it("rejects every mutable or local action reference", () => {
@@ -583,6 +672,7 @@ describe("release contract", () => {
       artifacts: {
         appImage: { name: version.appImageName, sha256: APPIMAGE_DIGEST },
         apk: { name: version.apkName, sha256: APK_DIGEST },
+        splitApks: splitApkDigests(version),
       },
       android: {
         applicationId: "xyz.ponbac.sparrow",
@@ -607,10 +697,27 @@ describe("release contract", () => {
         COMMIT,
       ).ok,
     ).toBe(false);
+    const { "arm64-v8a": arm64, "armeabi-v7a": armv7 } = raw.artifacts.splitApks;
+    expect(
+      parseCandidateManifest(
+        {
+          ...raw,
+          artifacts: {
+            ...raw.artifacts,
+            splitApks: { "arm64-v8a": armv7, "armeabi-v7a": arm64 },
+          },
+        },
+        version,
+        version.tag,
+        COMMIT,
+      ).ok,
+    ).toBe(false);
     if (!parsed.ok) return;
     const checklist = formatAcceptanceManifest(parsed.value);
     expect(checklist).toContain(APPIMAGE_DIGEST);
     expect(checklist).toContain(APK_DIGEST);
+    expect(checklist).toContain(ARM64_DIGEST);
+    expect(checklist).toContain(ARMV7_DIGEST);
     expect(checklist).toContain("Android certificate SHA-256");
     expect(checklist).toContain("attempt 2");
     expect(checklist).toContain("release-publish");
@@ -632,6 +739,19 @@ function successfulVersion(input: string) {
   const parsed = parseProductVersion(input);
   if (!parsed.ok) throw new Error(parsed.reason);
   return parsed.value;
+}
+
+function splitApkDigests(version: ReturnType<typeof successfulVersion>) {
+  return {
+    "arm64-v8a": {
+      name: version.splitApkNames["arm64-v8a"],
+      sha256: ARM64_DIGEST,
+    },
+    "armeabi-v7a": {
+      name: version.splitApkNames["armeabi-v7a"],
+      sha256: ARMV7_DIGEST,
+    },
+  };
 }
 
 function successfulAppImageContract() {

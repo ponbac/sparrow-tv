@@ -16,12 +16,17 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 use url::{Host, Url};
 
-use crate::checksums::{ChecksumError, ProductVersion, ReleaseAssetKind, parse_checksums};
+use crate::checksums::{
+    AndroidApk, ChecksumError, ProductVersion, ReleaseAssetKind, SplitAbi, parse_checksums,
+    parse_split_checksums,
+};
 
 // Discovery reads the `latest/download/SHA256SUMS` permalink, a release asset,
 // rather than the Releases REST API: anonymous API calls are rate limited, and
 // the asset needs nothing a release does not already publish.
 const PRODUCTION_RELEASES_BASE: &str = "https://github.com/ponbac/sparrow-tv/releases";
+
+const SPLIT_CHECKSUMS_NAME: &str = "SHA256SUMS.android";
 
 const ALLOWED_GITHUB_HOSTS: [&str; 3] = [
     "github.com",
@@ -68,6 +73,8 @@ pub enum UpdateError {
     Network,
     #[error("update redirect rejected")]
     RedirectRejected,
+    #[error("update file not found")]
+    NotFound,
     #[error("update response rejected")]
     ResponseRejected,
     #[error("update response exceeded byte limit")]
@@ -84,7 +91,9 @@ impl UpdateError {
     pub const fn user_message(self) -> &'static str {
         match self {
             Self::Network => "Couldn’t reach GitHub Releases.",
-            Self::RedirectRejected | Self::ResponseRejected => "Release response was rejected.",
+            Self::RedirectRejected | Self::NotFound | Self::ResponseRejected => {
+                "Release response was rejected."
+            }
             Self::BodyTooLarge => "Update file exceeded size limit.",
             Self::InvalidChecksums(_) => "Release checksums were invalid.",
             Self::ChecksumMismatch => "Downloaded update failed checksum verification.",
@@ -248,30 +257,62 @@ impl UpdateClient {
 
     /// Fetches `SHA256SUMS` for the latest release and returns `Some(release)` when
     /// the published version is strictly newer than `current`.
+    ///
+    /// The returned kind is the universal APK when `kind` asks for a split APK that
+    /// the release does not publish.
     pub async fn check_latest(
         &self,
         current: ProductVersion,
         kind: ReleaseAssetKind,
     ) -> Result<Option<AvailableRelease>, UpdateError> {
-        let url = self.origin.checksums_url()?;
-        let body = tokio::time::timeout(CHECK_TIMEOUT, async {
-            let response = self.send_following_redirects(url, "text/plain").await?;
-            read_small_text(response, MAX_CHECKSUMS_BYTES).await
-        })
-        .await
-        .map_err(|_| UpdateError::Network)??;
-
+        let body = self.fetch_checksums(self.origin.checksums_url()?).await?;
         let parsed = parse_checksums(&body)?;
         if parsed.version <= current {
             return Ok(None);
         }
 
-        let (_, sha256) = parsed.asset(kind);
+        let universal = (
+            ReleaseAssetKind::AndroidApk(AndroidApk::Universal),
+            parsed.apk_sha256,
+        );
+        let (kind, sha256) = match kind {
+            ReleaseAssetKind::LinuxAppImage => (kind, parsed.appimage_sha256),
+            ReleaseAssetKind::AndroidApk(AndroidApk::Universal) => universal,
+            ReleaseAssetKind::AndroidApk(AndroidApk::Split(abi)) => {
+                match self.fetch_split_sha256(parsed.version, abi).await {
+                    Ok(sha256) => (kind, sha256),
+                    Err(UpdateError::NotFound) => universal,
+                    Err(error) => return Err(error),
+                }
+            }
+        };
         Ok(Some(AvailableRelease {
             version: parsed.version,
             kind,
             sha256,
         }))
+    }
+
+    async fn fetch_split_sha256(
+        &self,
+        version: ProductVersion,
+        abi: SplitAbi,
+    ) -> Result<[u8; 32], UpdateError> {
+        let url = self.origin.asset_url(version, SPLIT_CHECKSUMS_NAME)?;
+        let splits = parse_split_checksums(&self.fetch_checksums(url).await?)?;
+        if splits.version != version {
+            return Err(ChecksumError::VersionMismatch.into());
+        }
+        Ok(splits.sha256(abi))
+    }
+
+    async fn fetch_checksums(&self, url: Url) -> Result<String, UpdateError> {
+        tokio::time::timeout(CHECK_TIMEOUT, async {
+            let response = self.send_following_redirects(url, "text/plain").await?;
+            read_small_text(response, MAX_CHECKSUMS_BYTES).await
+        })
+        .await
+        .map_err(|_| UpdateError::Network)?
     }
 
     /// Streams `release` into a temporary file inside `dest_dir`, verifies its SHA-256
@@ -387,6 +428,9 @@ impl UpdateClient {
             if response.status().is_success() {
                 return Ok(response);
             }
+            if response.status() == StatusCode::NOT_FOUND {
+                return Err(UpdateError::NotFound);
+            }
 
             if !matches!(
                 response.status(),
@@ -449,7 +493,7 @@ async fn read_small_text(mut response: Response, limit: usize) -> Result<String,
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use sha2::{Digest, Sha256};
     use tokio::{
@@ -841,5 +885,103 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn arm_devices_get_their_split_apk_or_the_universal_one_when_it_is_not_published() {
+        const LATEST: &str = "/releases/latest/download/SHA256SUMS";
+        const SPLITS: &str = "/releases/download/v0.12.0/SHA256SUMS.android";
+        let arm64 = ReleaseAssetKind::AndroidApk(AndroidApk::Split(SplitAbi::Arm64V8a));
+        let armv7 = ReleaseAssetKind::AndroidApk(AndroidApk::Split(SplitAbi::ArmeabiV7a));
+        let universal = ReleaseAssetKind::AndroidApk(AndroidApk::Universal);
+        let appimage = ReleaseAssetKind::LinuxAppImage;
+        let split_manifest = |version: &str| {
+            let body = format!(
+                "{}  Sparrow_{version}_arm64-v8a.apk\n{}  Sparrow_{version}_armeabi-v7a.apk\n",
+                sha256_hex(b"arm64-v8a"),
+                sha256_hex(b"armeabi-v7a")
+            );
+            http_response("200 OK", "", body.as_bytes())
+        };
+        let published = split_manifest("0.12.0");
+        let missing = http_response("404 Not Found", "", b"");
+
+        for (current, wanted, splits, expected, requests) in [
+            ("0.11.4", arm64, &published, Ok(Some(arm64)), 2),
+            ("0.11.4", armv7, &published, Ok(Some(armv7)), 2),
+            ("0.11.4", arm64, &missing, Ok(Some(universal)), 2),
+            (
+                "0.11.4",
+                arm64,
+                &http_response("500 Internal Server Error", "", b""),
+                Err(UpdateError::ResponseRejected),
+                2,
+            ),
+            (
+                "0.11.4",
+                arm64,
+                &http_response("200 OK", "", b"not checksums\n"),
+                Err(UpdateError::InvalidChecksums(
+                    ChecksumError::InvalidStructure,
+                )),
+                2,
+            ),
+            (
+                "0.11.4",
+                arm64,
+                &split_manifest("0.12.1"),
+                Err(UpdateError::InvalidChecksums(
+                    ChecksumError::VersionMismatch,
+                )),
+                2,
+            ),
+            ("0.12.0", arm64, &published, Ok(None), 1),
+            ("0.11.4", universal, &published, Ok(Some(universal)), 1),
+            ("0.11.4", appimage, &published, Ok(Some(appimage)), 1),
+        ] {
+            let splits = splits.clone();
+            let requested = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&requested);
+            let (base, server) = spawn_http_server(move |path| {
+                log.lock().unwrap().push(path.clone());
+                let body = match path.as_str() {
+                    LATEST => {
+                        let manifest = format!(
+                            "{}  Sparrow_0.12.0_x86_64.AppImage\n{}  Sparrow_0.12.0_universal.apk\n",
+                            sha256_hex(b"x86_64"),
+                            sha256_hex(b"universal")
+                        );
+                        return http_response("200 OK", "", manifest.as_bytes());
+                    }
+                    SPLITS => return splits.clone(),
+                    "/releases/download/v0.12.0/Sparrow_0.12.0_x86_64.AppImage" => "x86_64",
+                    "/releases/download/v0.12.0/Sparrow_0.12.0_universal.apk" => "universal",
+                    "/releases/download/v0.12.0/Sparrow_0.12.0_arm64-v8a.apk" => "arm64-v8a",
+                    "/releases/download/v0.12.0/Sparrow_0.12.0_armeabi-v7a.apk" => "armeabi-v7a",
+                    _ => return http_response("404 Not Found", "", b""),
+                };
+                http_response("200 OK", "", body.as_bytes())
+            })
+            .await;
+
+            let client = UpdateClient::new_loopback(&base).unwrap();
+            let current = ProductVersion::parse(current).unwrap();
+            let release = client.check_latest(current, wanted).await;
+            assert_eq!(*requested.lock().unwrap(), [LATEST, SPLITS][..requests]);
+            assert_eq!(
+                release.clone().map(|release| release.map(|r| r.kind)),
+                expected
+            );
+
+            // The resolved name and digest belong to the same file.
+            if let Ok(Some(release)) = release {
+                let dest = tempfile::tempdir().unwrap();
+                client
+                    .download_verified(&release, dest.path(), |_| {})
+                    .await
+                    .unwrap();
+            }
+            server.abort();
+        }
     }
 }
