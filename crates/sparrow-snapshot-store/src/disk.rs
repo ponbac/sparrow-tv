@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, BufWriter, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -17,20 +17,21 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use chrono::{DateTime, Utc};
 use sparrow_core::SnapshotRecoveryReason;
+use zstd::stream::{read::Decoder, write::Encoder};
 
 #[cfg(unix)]
 use crate::InstanceLock;
 use crate::{
     layout::{DiskKind, Layout, MAX_MANIFEST_BYTES, MAX_POINTER_BYTES, Slot, is_transient_name},
     manifest::{
-        DiskMetadata, DiskPointer, DiskSource, DiskValidators, ManifestError, decode_manifest,
-        decode_pointer, encode_manifest, encode_pointer,
+        DiskMetadata, DiskPointer, DiskSource, DiskValidators, ManifestError, PayloadFormat,
+        StoredManifest, decode_manifest, decode_pointer, encode_manifest, encode_pointer,
     },
 };
 
 const FIRST_TRANSIENT_TOKEN: u64 = 1_024;
-const HASH_BUFFER_BYTES: usize = 256 * 1024;
 const IO_BUFFER_BYTES: usize = 256 * 1024;
+const ZSTD_LEVEL: i32 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DiskError {
@@ -97,7 +98,7 @@ pub(crate) struct DiskStore {
     next_token: AtomicU64,
     pointer_epochs: [AtomicU64; 2],
     registry: Mutex<HashMap<u64, StageRecord>>,
-    stage_writers: Mutex<HashMap<u64, BufWriter<File>>>,
+    stage_writers: Mutex<HashMap<u64, Encoder<'static, File>>>,
     faults: Arc<dyn FaultInjector>,
     #[cfg(test)]
     verify_payload_reads: AtomicUsize,
@@ -209,13 +210,14 @@ impl DiskStore {
                 .faults
                 .check(FileOperation::CreateStage)
                 .map_err(map_io)
-                .and_then(|()| create_private_file(&path));
+                .and_then(|()| create_private_file(&path))
+                .and_then(|file| Encoder::new(file, ZSTD_LEVEL).map_err(map_io));
             match creation {
-                Ok(file) => {
+                Ok(writer) => {
                     self.stage_writers
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(token, BufWriter::with_capacity(IO_BUFFER_BYTES, file));
+                        .insert(token, writer);
                     return Ok(token);
                 }
                 Err(DiskError::Busy) => {
@@ -229,14 +231,15 @@ impl DiskStore {
         }
     }
 
-    fn flush_and_close_stage_writer(&self, token: u64) -> Result<(), DiskError> {
+    /// Writes the end of the zstd frame. The stage accepts no more bytes after this.
+    fn finish_stage_writer(&self, token: u64) -> Result<(), DiskError> {
         let writer = self
             .stage_writers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&token);
-        if let Some(mut writer) = writer {
-            writer.flush().map_err(map_io)?;
+        if let Some(writer) = writer {
+            writer.finish().map_err(map_io)?;
         }
         Ok(())
     }
@@ -251,33 +254,25 @@ impl DiskStore {
         self.faults
             .check(FileOperation::AppendStage)
             .map_err(map_io)?;
-        let mut writers = self
-            .stage_writers
+        self.stage_writers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(writer) = writers.get_mut(&token) {
-            return writer.write_all(bytes).map_err(map_io);
-        }
-        drop(writers);
-        let path = self.layout.stage(source.kind, token);
-        let mut options = OpenOptions::new();
-        options.append(true);
-        #[cfg(unix)]
-        options.custom_flags(0);
-        let mut file = options.open(path).map_err(map_io)?;
-        file.write_all(bytes).map_err(map_io)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&token)
+            .ok_or(DiskError::Corrupt)?
+            .write_all(bytes)
+            .map_err(map_io)
     }
 
     pub(crate) fn open_staged(
         &self,
         token: u64,
         source: DiskSource,
-    ) -> Result<Box<dyn std::io::BufRead + Send>, DiskError> {
+    ) -> Result<Box<dyn BufRead + Send>, DiskError> {
         self.require_stage(token, source, |phase| matches!(phase, StagePhase::Staged))?;
-        self.flush_and_close_stage_writer(token)?;
-        let path = self.layout.stage(source.kind, token);
-        open_private_regular(&path)
-            .map(|file| Box::new(BufReader::with_capacity(IO_BUFFER_BYTES, file)) as _)
+        self.finish_stage_writer(token)?;
+        let file = open_private_regular(&self.layout.stage(source.kind, token))?;
+        let stored_bytes = file.metadata().map_err(map_io)?.len();
+        payload_reader(file, PayloadFormat::Zstd { stored_bytes })
     }
 
     pub(crate) fn prepare(&self, token: u64, metadata: &DiskMetadata) -> Result<(), DiskError> {
@@ -293,7 +288,7 @@ impl DiskStore {
         if is_cancelled() {
             return Err(DiskError::Cancelled);
         }
-        self.flush_and_close_stage_writer(token)?;
+        self.finish_stage_writer(token)?;
         {
             let mut registry = self.registry();
             let record = registry.get_mut(&token).ok_or(DiskError::Corrupt)?;
@@ -353,12 +348,14 @@ impl DiskStore {
     ) -> Result<Slot, DiskError> {
         let kind = metadata.source.kind;
         let stage_path = self.layout.stage(kind, token);
-        validate_payload_cancellable(
-            &stage_path,
-            metadata.decoded_bytes,
-            &metadata.checksum,
-            is_cancelled,
-        )?;
+        let stage = open_private_regular(&stage_path)?;
+        let manifest = StoredManifest {
+            metadata: metadata.clone(),
+            format: PayloadFormat::Zstd {
+                stored_bytes: stage.metadata().map_err(map_io)?.len(),
+            },
+        };
+        verify_content(&stage, &manifest, is_cancelled)?;
         if is_cancelled() {
             return Err(DiskError::Cancelled);
         }
@@ -366,9 +363,7 @@ impl DiskStore {
         self.faults
             .check(FileOperation::SyncPayload)
             .map_err(map_io)?;
-        open_private_regular(&stage_path)?
-            .sync_all()
-            .map_err(map_io)?;
+        stage.sync_all().map_err(map_io)?;
         if is_cancelled() {
             return Err(DiskError::Cancelled);
         }
@@ -378,7 +373,7 @@ impl DiskStore {
             return Err(DiskError::Cancelled);
         }
 
-        let manifest_bytes = encode_manifest(metadata).map_err(map_manifest)?;
+        let manifest_bytes = encode_manifest(&manifest).map_err(map_manifest)?;
         if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES {
             return Err(DiskError::Corrupt);
         }
@@ -523,16 +518,12 @@ impl DiskStore {
     }
 
     pub(crate) fn discard(&self, token: u64, source: DiskSource) -> Result<(), DiskError> {
-        if let Some(writer) = self
-            .stage_writers
+        // Dropping an unfinished encoder writes nothing to the stage file we are
+        // about to unlink.
+        self.stage_writers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&token)
-        {
-            // Drop buffered bytes without flushing them to a stage file we are
-            // about to unlink.
-            drop(writer.into_parts());
-        }
+            .remove(&token);
         let has_record = {
             let mut registry = self.registry();
             match registry.get_mut(&token) {
@@ -657,13 +648,8 @@ impl DiskStore {
         // one pass. Refresh is rare and must not overwrite the last usable
         // fallback, so integrity-check both bounded candidates here.
         for candidate in self.scan(source)?.candidates {
-            let payload = self.layout.payload(source.kind, candidate.slot);
-            match validate_payload(
-                &payload,
-                candidate.metadata.decoded_bytes,
-                &candidate.metadata.checksum,
-            ) {
-                Ok(()) => return Ok(candidate.slot.other()),
+            match self.verify_candidate_content(candidate.slot, &candidate.metadata, &|| false) {
+                Ok(_) => return Ok(candidate.slot.other()),
                 Err(DiskError::Corrupt | DiskError::UnsafeLayout) => {}
                 Err(error) => return Err(error),
             }
@@ -701,13 +687,7 @@ impl DiskStore {
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Slot, DiskError> {
         self.verify_protected_structure(source, protected)?;
-        let payload = self.layout.payload(source.kind, protected.slot);
-        validate_payload_cancellable(
-            &payload,
-            protected.metadata.decoded_bytes,
-            &protected.metadata.checksum,
-            is_cancelled,
-        )?;
+        self.verify_candidate_content(protected.slot, &protected.metadata, is_cancelled)?;
         Ok(protected.slot.other())
     }
 
@@ -862,10 +842,10 @@ impl DiskStore {
         let mut max_freshness: Option<FileTimestamp> = None;
         for candidate in candidates {
             let kind = candidate.metadata.source.kind;
+            let manifest = self.candidate_manifest(candidate)?;
             let payload_path = self.layout.payload(kind, candidate.slot);
             let metadata = fs::symlink_metadata(&payload_path).ok()?;
-            if !metadata.file_type().is_file() || metadata.len() != candidate.metadata.decoded_bytes
-            {
+            if !metadata.file_type().is_file() || metadata.len() != manifest.stored_bytes() {
                 return None;
             }
             hash_candidate_stat(&mut hasher, candidate, &metadata);
@@ -876,7 +856,18 @@ impl DiskStore {
         Some((*hasher.finalize().as_bytes(), max_freshness))
     }
 
-    /// Re-verifies every participating candidate's raw payload checksum on disk
+    /// Reads the slot's manifest if it still describes the candidate's content.
+    /// A revalidation may have changed the other fields since the scan.
+    fn candidate_manifest(&self, candidate: &DiskCandidate) -> Option<StoredManifest> {
+        let expected = &candidate.metadata;
+        let path = self.layout.manifest(expected.source.kind, candidate.slot);
+        read_manifest(&path).ok().filter(|manifest| {
+            manifest.metadata.decoded_bytes == expected.decoded_bytes
+                && manifest.metadata.checksum == expected.checksum
+        })
+    }
+
+    /// Re-verifies every participating candidate's content checksum on disk
     /// between matching pre- and post-read stat samples, sampling a
     /// same-filesystem timestamp BEFORE hashing so future fast-path opens only
     /// reuse the cache when every participating payload's `mtime` and `ctime`
@@ -892,22 +883,20 @@ impl DiskStore {
         let verified_before = sample_fs_timestamp(self.layout.root())?;
         let mut stamp_hasher = blake3::Hasher::new();
         stamp_hasher.update(PAYLOAD_STAMP_DOMAIN);
-        let mut buffer = vec![0_u8; HASH_BUFFER_BYTES];
         for candidate in candidates {
             if is_cancelled() {
                 return None;
             }
+            let manifest = self.candidate_manifest(candidate)?;
             let payload_path = self
                 .layout
                 .payload(candidate.metadata.source.kind, candidate.slot);
             // Open (and normalize private 0o600 mode if externally restored)
             // before taking the pre-read stat snapshot so our own `chmod`
             // never invalidates the pre/post identity comparison.
-            let mut file = open_private_regular(&payload_path).ok()?;
+            let file = open_private_regular(&payload_path).ok()?;
             let path_before = fs::symlink_metadata(&payload_path).ok()?;
-            if !path_before.file_type().is_file()
-                || path_before.len() != candidate.metadata.decoded_bytes
-            {
+            if !path_before.file_type().is_file() || path_before.len() != manifest.stored_bytes() {
                 return None;
             }
             let fd_before = file.metadata().ok()?;
@@ -917,27 +906,7 @@ impl DiskStore {
             }
             #[cfg(test)]
             self.verify_payload_reads.fetch_add(1, Ordering::Relaxed);
-            let mut file_hasher = blake3::Hasher::new();
-            let mut total_read = 0_u64;
-            loop {
-                if is_cancelled() {
-                    return None;
-                }
-                let read = file.read(&mut buffer).ok()?;
-                if read == 0 {
-                    break;
-                }
-                total_read = total_read.checked_add(read as u64)?;
-                if total_read > candidate.metadata.decoded_bytes {
-                    return None;
-                }
-                file_hasher.update(&buffer[..read]);
-            }
-            if total_read != candidate.metadata.decoded_bytes
-                || file_hasher.finalize().as_bytes() != &candidate.metadata.checksum
-            {
-                return None;
-            }
+            verify_content(&file, &manifest, is_cancelled).ok()?;
             let fd_after = file.metadata().ok()?;
             let path_after = fs::symlink_metadata(&payload_path).ok()?;
             if stat_identity(&fd_after) != before_id || stat_identity(&path_after) != before_id {
@@ -964,14 +933,14 @@ impl DiskStore {
     pub(crate) fn open_candidate(
         &self,
         candidate: &DiskCandidate,
-    ) -> Result<Box<dyn std::io::BufRead + Send>, DiskError> {
-        self.verify_candidate(candidate.slot, &candidate.metadata)?;
-        open_private_regular(
+    ) -> Result<Box<dyn BufRead + Send>, DiskError> {
+        let manifest = self.verify_candidate(candidate.slot, &candidate.metadata)?;
+        let file = open_private_regular(
             &self
                 .layout
                 .payload(candidate.metadata.source.kind, candidate.slot),
-        )
-        .map(|file| Box::new(BufReader::with_capacity(IO_BUFFER_BYTES, file)) as _)
+        )?;
+        payload_reader(file, manifest.format)
     }
 
     pub(crate) fn adopt(&self, candidate: &DiskCandidate) -> Result<DiskCandidate, DiskError> {
@@ -1025,24 +994,15 @@ impl DiskStore {
         validated_at: DateTime<Utc>,
         validators: DiskValidators,
     ) -> Result<DiskCandidate, DiskError> {
-        self.verify_candidate(candidate.slot, &candidate.metadata)?;
-        validate_payload(
-            &self
-                .layout
-                .payload(candidate.metadata.source.kind, candidate.slot),
-            candidate.metadata.decoded_bytes,
-            &candidate.metadata.checksum,
-        )?;
-        let metadata = DiskMetadata {
-            validated_at,
-            validators,
-            ..candidate.metadata.clone()
-        };
-        let bytes = encode_manifest(&metadata).map_err(map_manifest)?;
+        let mut manifest =
+            self.verify_candidate_content(candidate.slot, &candidate.metadata, &|| false)?;
+        manifest.metadata.validated_at = validated_at;
+        manifest.metadata.validators = validators;
+        let bytes = encode_manifest(&manifest).map_err(map_manifest)?;
         if bytes.len() as u64 > MAX_MANIFEST_BYTES {
             return Err(DiskError::Corrupt);
         }
-        let kind = metadata.source.kind;
+        let kind = manifest.metadata.source.kind;
         let token = self.next_token();
         let temp = self.layout.revalidate_temp(kind, token);
         let installation = (|| {
@@ -1067,7 +1027,7 @@ impl DiskStore {
         self.best_effort_sync_after_rename(kind, FileOperation::SyncRevalidatedDirectory);
         Ok(DiskCandidate {
             slot: candidate.slot,
-            metadata,
+            metadata: manifest.metadata,
             requires_adoption: candidate.requires_adoption,
             observed_pointer_epoch: candidate.observed_pointer_epoch,
         })
@@ -1104,8 +1064,8 @@ impl DiskStore {
             ));
         }
 
-        let metadata = match read_manifest(&manifest_path) {
-            Ok(metadata) => metadata,
+        let manifest = match read_manifest(&manifest_path) {
+            Ok(manifest) => manifest,
             Err(DiskError::Corrupt | DiskError::UnsafeLayout) => {
                 return Ok(SlotInspection::damaged(
                     had_artifact,
@@ -1114,7 +1074,7 @@ impl DiskStore {
             }
             Err(error) => return Err(error),
         };
-        if metadata.source != source {
+        if manifest.metadata.source != source {
             return Ok(SlotInspection::damaged(
                 had_artifact,
                 SnapshotRecoveryReason::SourceMismatch,
@@ -1122,30 +1082,46 @@ impl DiskStore {
         }
 
         let payload_metadata = fs::metadata(&payload_path).map_err(map_io)?;
-        if payload_metadata.len() != metadata.decoded_bytes {
+        if payload_metadata.len() != manifest.stored_bytes() {
             return Ok(SlotInspection::damaged(
                 had_artifact,
                 SnapshotRecoveryReason::LengthMismatch,
             ));
         }
         Ok(SlotInspection {
-            metadata: Some(metadata),
+            metadata: Some(manifest.metadata),
             diagnostic: None,
             had_artifact,
         })
     }
 
-    fn verify_candidate(&self, slot: Slot, expected: &DiskMetadata) -> Result<(), DiskError> {
+    fn verify_candidate(
+        &self,
+        slot: Slot,
+        expected: &DiskMetadata,
+    ) -> Result<StoredManifest, DiskError> {
         let manifest = read_manifest(&self.layout.manifest(expected.source.kind, slot))?;
-        if &manifest != expected {
+        if &manifest.metadata != expected {
             return Err(DiskError::Corrupt);
         }
         let payload = self.layout.payload(expected.source.kind, slot);
         let metadata = fs::metadata(&payload).map_err(map_io)?;
-        if !metadata.is_file() || metadata.len() != expected.decoded_bytes {
+        if !metadata.is_file() || metadata.len() != manifest.stored_bytes() {
             return Err(DiskError::Corrupt);
         }
-        Ok(())
+        Ok(manifest)
+    }
+
+    fn verify_candidate_content(
+        &self,
+        slot: Slot,
+        expected: &DiskMetadata,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<StoredManifest, DiskError> {
+        let manifest = self.verify_candidate(slot, expected)?;
+        let file = open_private_regular(&self.layout.payload(expected.source.kind, slot))?;
+        verify_content(&file, &manifest, is_cancelled)?;
+        Ok(manifest)
     }
 
     fn read_pointer(&self, kind: DiskKind) -> Result<Option<DiskPointer>, DiskError> {
@@ -1398,56 +1374,54 @@ pub(crate) fn cache_file_stat_stamp(metadata: &fs::Metadata) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-fn read_manifest(path: &Path) -> Result<DiskMetadata, DiskError> {
+fn read_manifest(path: &Path) -> Result<StoredManifest, DiskError> {
     let bytes = read_bounded(path, MAX_MANIFEST_BYTES)?;
     decode_manifest(&bytes).map_err(map_manifest)
 }
 
-fn validate_payload(
-    path: &Path,
-    expected_bytes: u64,
-    expected_checksum: &[u8; 32],
-) -> Result<(), DiskError> {
-    validate_payload_cancellable(path, expected_bytes, expected_checksum, &|| false)
+/// Decodes payload content. Every read of a stage or slot goes through here.
+fn payload_reader<'a>(
+    file: impl Read + Send + 'a,
+    format: PayloadFormat,
+) -> Result<Box<dyn BufRead + Send + 'a>, DiskError> {
+    let stored = BufReader::with_capacity(IO_BUFFER_BYTES, file);
+    Ok(match format {
+        PayloadFormat::Raw => Box::new(stored),
+        PayloadFormat::Zstd { .. } => {
+            let decoded = Decoder::with_buffer(stored).map_err(map_io)?;
+            Box::new(BufReader::with_capacity(IO_BUFFER_BYTES, decoded))
+        }
+    })
 }
 
-fn validate_payload_cancellable(
-    path: &Path,
-    expected_bytes: u64,
-    expected_checksum: &[u8; 32],
+/// Checks that a payload decodes to the content its manifest describes.
+fn verify_content(
+    file: impl Read + Send,
+    manifest: &StoredManifest,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<(), DiskError> {
-    if is_cancelled() {
-        return Err(DiskError::Cancelled);
-    }
-    let metadata = fs::metadata(path).map_err(map_io)?;
-    if !metadata.is_file() || metadata.len() != expected_bytes {
-        return Err(DiskError::Corrupt);
-    }
-    if &checksum_file_cancellable(path, is_cancelled)? != expected_checksum {
-        return Err(DiskError::Corrupt);
-    }
-    Ok(())
-}
-
-fn checksum_file_cancellable(
-    path: &Path,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<[u8; 32], DiskError> {
-    let mut file = open_private_regular(path)?;
+    let expected = &manifest.metadata;
+    let mut reader = payload_reader(file, manifest.format)?;
     let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0_u8; HASH_BUFFER_BYTES];
     loop {
         if is_cancelled() {
             return Err(DiskError::Cancelled);
         }
-        let read = file.read(&mut buffer).map_err(map_io)?;
-        if read == 0 {
+        let chunk = reader.fill_buf().map_err(map_decode)?;
+        if chunk.is_empty() {
             break;
         }
-        hasher.update(&buffer[..read]);
+        hasher.update(chunk);
+        if hasher.count() > expected.decoded_bytes {
+            return Err(DiskError::Corrupt);
+        }
+        let read = chunk.len();
+        reader.consume(read);
     }
-    Ok(*hasher.finalize().as_bytes())
+    if hasher.count() != expected.decoded_bytes || hasher.finalize() != expected.checksum {
+        return Err(DiskError::Corrupt);
+    }
+    Ok(())
 }
 
 fn path_presence(path: &Path) -> Result<bool, DiskError> {
@@ -1595,6 +1569,16 @@ fn remove_file_if_present(path: &Path) -> Result<(), DiskError> {
 fn map_manifest(error: ManifestError) -> DiskError {
     match error {
         ManifestError::Invalid => DiskError::Corrupt,
+    }
+}
+
+/// The decoder reports damaged content without an OS error. A failing disk or
+/// exhausted memory says nothing about the payload.
+fn map_decode(error: io::Error) -> DiskError {
+    if error.raw_os_error().is_some() || error.kind() == io::ErrorKind::OutOfMemory {
+        map_io(error)
+    } else {
+        DiskError::Corrupt
     }
 }
 
@@ -1913,11 +1897,7 @@ mod tests {
         activate_payload(&initial, source, b"fallback", instant(2));
         let corrupt_active = activate_payload(&initial, source, b"active-a", instant(3));
         assert_eq!(corrupt_active.slot, Slot::A);
-        fs::write(
-            initial.layout().payload(source.kind, corrupt_active.slot),
-            b"corrupt!",
-        )
-        .expect("active payload is corrupted without changing its length");
+        corrupt_payload(&initial, &corrupt_active);
         drop(initial);
 
         let faults = PlannedFaults::one(FileOperation::WritePointer, io::ErrorKind::Other);
@@ -2110,11 +2090,7 @@ mod tests {
                     )
                     .expect("manifest changes after reservation");
             } else {
-                fs::write(
-                    store.layout().payload(source.kind, retained.slot),
-                    b"corrupt!",
-                )
-                .expect("protected payload changes after reservation");
+                corrupt_payload(&store, &retained);
             }
 
             let replacement = metadata(source, b"replacement", instant(3));
@@ -2435,11 +2411,7 @@ mod tests {
         let source = source(DiskKind::M3u, 36);
         let store = DiskStore::open(directory.path()).expect("store opens");
         let active = activate_payload(&store, source, b"original", instant(1));
-        fs::write(
-            store.layout().payload(source.kind, active.slot),
-            b"corrupt!",
-        )
-        .expect("payload corrupts without changing length");
+        corrupt_payload(&store, &active);
         let candidate = store
             .scan(source)
             .expect("structural scan succeeds")
@@ -2457,8 +2429,8 @@ mod tests {
         ));
         let manifest = read_manifest(&store.layout().manifest(source.kind, active.slot))
             .expect("original manifest remains readable");
-        assert_eq!(manifest.validated_at, instant(1));
-        assert!(manifest.validators.etag.is_none());
+        assert_eq!(manifest.metadata.validated_at, instant(1));
+        assert!(manifest.metadata.validators.etag.is_none());
     }
 
     #[test]
@@ -2699,6 +2671,203 @@ mod tests {
                 "pause_op={pause_op:?} leaked transients: {remaining_transients:?}"
             );
         }
+    }
+
+    #[test]
+    fn repetitive_content_takes_less_space_on_disk_and_reads_back_unchanged() {
+        let directory = TempDir::new().expect("temporary directory");
+        let store = DiskStore::open(directory.path()).expect("store opens");
+        let source = source(DiskKind::M3u, 50);
+        let playlist = b"#EXTINF:-1,Channel\nhttps://media.invalid/live\n".repeat(100);
+        let active = activate_payload(&store, source, &playlist, instant(1));
+        assert_eq!(read_candidate(&store, &active), playlist);
+        let stored = fs::metadata(store.layout().payload(source.kind, active.slot))
+            .expect("payload metadata reads")
+            .len();
+        assert!(stored < playlist.len() as u64 / 10, "stored {stored} bytes");
+
+        let empty = activate_payload(&store, source, b"", instant(2));
+        assert_eq!(read_candidate(&store, &empty), b"");
+    }
+
+    #[test]
+    fn a_stage_opened_for_reading_rejects_more_bytes_and_still_activates() {
+        let directory = TempDir::new().expect("temporary directory");
+        let store = DiskStore::open(directory.path()).expect("store opens");
+        let source = source(DiskKind::M3u, 51);
+        let token = stage_payload(&store, source, b"complete");
+        assert_eq!(
+            store.append(token, source, b"late"),
+            Err(DiskError::Corrupt)
+        );
+        let metadata = metadata(source, b"complete", instant(1));
+        store.prepare(token, &metadata).expect("stage prepares");
+        let active = store.activate(token, &metadata).expect("stage activates");
+        assert_eq!(read_candidate(&store, &active), b"complete");
+    }
+
+    #[test]
+    fn a_raw_slot_from_an_older_version_stays_raw_until_a_refresh_replaces_it() {
+        let directory = TempDir::new().expect("temporary directory");
+        let store = DiskStore::open(directory.path()).expect("store opens");
+        let source = source(DiskKind::M3u, 52);
+        let payload_path = store.layout().payload(source.kind, Slot::A);
+        let manifest_path = store.layout().manifest(source.kind, Slot::A);
+        let key = blake3::Hash::from_bytes(source.key).to_hex();
+        let checksum = blake3::hash(b"legacy").to_hex();
+        fs::write(&payload_path, b"legacy").expect("raw payload writes");
+        fs::write(
+            &manifest_path,
+            format!(
+                r#"{{"version":1,"source_kind":"m3u","source_key":"{key}","decoded_bytes":6,"checksum":"{checksum}","validated_at":"2026-08-29T01:00:00Z"}}"#
+            ),
+        )
+        .expect("version 1 manifest writes");
+        fs::write(
+            store.layout().pointer(source.kind),
+            format!(r#"{{"version":1,"slot":"a","checksum":"{checksum}"}}"#),
+        )
+        .expect("pointer writes");
+
+        let legacy = store.scan(source).expect("scan succeeds").candidates[0].clone();
+        assert!(!legacy.requires_adoption);
+        assert_eq!(read_candidate(&store, &legacy), b"legacy");
+
+        let revalidated = store
+            .revalidate(&legacy, instant(2), DiskValidators::default())
+            .expect("raw slot revalidates");
+        assert_eq!(fs::read(&payload_path).expect("payload reads"), b"legacy");
+        assert_eq!(read_candidate(&store, &revalidated), b"legacy");
+        // The candidate scanned before the revalidation still has the same content.
+        for candidate in [legacy, revalidated.clone()] {
+            let (stamp, _) = store
+                .candidates_payload_stamp(std::slice::from_ref(&candidate))
+                .expect("raw payload is stamped");
+            let verified = store
+                .verified_candidates_payload_stamp(&[candidate], &|| false)
+                .expect("raw payload verifies");
+            assert_eq!(verified.stamp, stamp);
+        }
+
+        let mut protected = revalidated;
+        for (payload, hour) in [(b"second", 3), (b"third!", 4)] {
+            let token = store
+                .begin_stage(source, Some(&protected))
+                .expect("refresh begins");
+            store.append(token, source, payload).expect("chunk appends");
+            let metadata = metadata(source, payload, instant(hour));
+            store.prepare(token, &metadata).expect("refresh prepares");
+            let refreshed = store.activate(token, &metadata).expect("refresh activates");
+            assert_eq!(refreshed.slot, protected.slot.other());
+            assert_eq!(read_candidate(&store, &protected).len(), 6);
+            protected = refreshed;
+        }
+        assert_eq!(protected.slot, Slot::A);
+        assert_eq!(read_candidate(&store, &protected), b"third!");
+        let stored = fs::read(&payload_path).expect("payload reads");
+        assert_eq!(
+            zstd::decode_all(stored.as_slice()).expect("payload is a zstd frame"),
+            b"third!"
+        );
+    }
+
+    #[test]
+    fn damaged_compressed_content_is_corrupt_and_does_not_block_the_next_refresh() {
+        let content = b"active content";
+        let frame = zstd::encode_all(content.as_slice(), ZSTD_LEVEL).expect("frame encodes");
+        let damage: [(&str, Vec<u8>); 4] = [
+            ("not a frame", content.to_vec()),
+            ("truncated", frame[..frame.len() - 4].to_vec()),
+            ("trailing garbage", [frame.as_slice(), b"garbage"].concat()),
+            (
+                "more content than the manifest declares",
+                [frame.as_slice(), frame.as_slice()].concat(),
+            ),
+        ];
+        for (case, payload) in damage {
+            let directory = TempDir::new().expect("temporary directory");
+            let store = DiskStore::open(directory.path()).expect("store opens");
+            let source = source(DiskKind::M3u, 53);
+            activate_payload(&store, source, b"fallback", instant(1));
+            let active = activate_payload(&store, source, content, instant(2));
+            // Keep the stored length consistent so that only decoding can tell.
+            let manifest = StoredManifest {
+                metadata: active.metadata.clone(),
+                format: PayloadFormat::Zstd {
+                    stored_bytes: payload.len() as u64,
+                },
+            };
+            fs::write(store.layout().payload(source.kind, active.slot), payload)
+                .expect("damaged payload writes");
+            fs::write(
+                store.layout().manifest(source.kind, active.slot),
+                encode_manifest(&manifest).expect("manifest encodes"),
+            )
+            .expect("manifest writes");
+
+            assert_eq!(
+                store
+                    .revalidate(&active, instant(3), DiskValidators::default())
+                    .err(),
+                Some(DiskError::Corrupt),
+                "{case}"
+            );
+            activate_payload(&store, source, b"refreshed", instant(4));
+            let contents = store
+                .scan(source)
+                .expect("scan succeeds")
+                .candidates
+                .iter()
+                .map(|candidate| read_candidate(&store, candidate))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                contents,
+                [b"refreshed".to_vec(), b"fallback".to_vec()],
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn verification_stops_at_the_declared_length() {
+        let manifest = StoredManifest {
+            metadata: metadata(source(DiskKind::M3u, 54), b"short", instant(1)),
+            format: PayloadFormat::Raw,
+        };
+        assert_eq!(
+            verify_content(io::repeat(0), &manifest, &|| false),
+            Err(DiskError::Corrupt)
+        );
+    }
+
+    #[test]
+    fn a_failing_disk_read_is_not_reported_as_corruption() {
+        struct FailingDisk;
+        impl Read for FailingDisk {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(5))
+            }
+        }
+        for format in [PayloadFormat::Raw, PayloadFormat::Zstd { stored_bytes: 9 }] {
+            let manifest = StoredManifest {
+                metadata: metadata(source(DiskKind::M3u, 55), b"content", instant(1)),
+                format,
+            };
+            assert_eq!(
+                verify_content(FailingDisk, &manifest, &|| false),
+                Err(DiskError::Unavailable)
+            );
+        }
+    }
+
+    /// Changes the content without changing the payload's length.
+    fn corrupt_payload(store: &DiskStore, candidate: &DiskCandidate) {
+        let path = store
+            .layout()
+            .payload(candidate.metadata.source.kind, candidate.slot);
+        let mut payload = fs::read(&path).expect("payload reads");
+        *payload.last_mut().expect("payload has bytes") ^= 0xff;
+        fs::write(path, payload).expect("damaged payload writes");
     }
 
     fn activate_payload(

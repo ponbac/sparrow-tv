@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::layout::{DiskKind, MAX_VALIDATOR_BYTES, Slot};
 
-const MANIFEST_VERSION: u16 = 1;
+const RAW_MANIFEST_VERSION: u16 = 1;
+const ZSTD_MANIFEST_VERSION: u16 = 2;
+const ZSTD_ENCODING: &str = "zstd";
 const POINTER_VERSION: u16 = 1;
 const DIGEST_HEX_BYTES: usize = 64;
 
@@ -42,6 +44,32 @@ pub(crate) struct DiskMetadata {
     pub(crate) validators: DiskValidators,
 }
 
+/// How a slot's payload file holds the content that [`DiskMetadata`] describes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PayloadFormat {
+    /// Written before compression was added. Refreshes replace these slots.
+    Raw,
+    Zstd {
+        stored_bytes: u64,
+    },
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct StoredManifest {
+    pub(crate) metadata: DiskMetadata,
+    pub(crate) format: PayloadFormat,
+}
+
+impl StoredManifest {
+    /// Exact length of the payload file on disk.
+    pub(crate) fn stored_bytes(&self) -> u64 {
+        match self.format {
+            PayloadFormat::Raw => self.metadata.decoded_bytes,
+            PayloadFormat::Zstd { stored_bytes } => stored_bytes,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ManifestError {
     Invalid,
@@ -54,6 +82,10 @@ struct ManifestDocument {
     source_kind: String,
     source_key: String,
     decoded_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encoding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stored_bytes: Option<u64>,
     checksum: String,
     validated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,14 +108,25 @@ pub(crate) struct DiskPointer {
     pub(crate) checksum: [u8; 32],
 }
 
-pub(crate) fn encode_manifest(metadata: &DiskMetadata) -> Result<Vec<u8>, ManifestError> {
+pub(crate) fn encode_manifest(manifest: &StoredManifest) -> Result<Vec<u8>, ManifestError> {
+    let metadata = &manifest.metadata;
     validate_validator(metadata.validators.etag.as_deref())?;
     validate_validator(metadata.validators.last_modified.as_deref())?;
+    let (version, encoding, stored_bytes) = match manifest.format {
+        PayloadFormat::Raw => (RAW_MANIFEST_VERSION, None, None),
+        PayloadFormat::Zstd { stored_bytes } => (
+            ZSTD_MANIFEST_VERSION,
+            Some(ZSTD_ENCODING.to_owned()),
+            Some(stored_bytes),
+        ),
+    };
     serde_json::to_vec(&ManifestDocument {
-        version: MANIFEST_VERSION,
+        version,
         source_kind: metadata.source.kind.manifest_name().to_owned(),
         source_key: encode_digest(&metadata.source.key),
         decoded_bytes: metadata.decoded_bytes,
+        encoding,
+        stored_bytes,
         checksum: encode_digest(&metadata.checksum),
         validated_at: canonical_timestamp(metadata.validated_at),
         etag: metadata.validators.etag.clone(),
@@ -92,27 +135,38 @@ pub(crate) fn encode_manifest(metadata: &DiskMetadata) -> Result<Vec<u8>, Manife
     .map_err(|_| ManifestError::Invalid)
 }
 
-pub(crate) fn decode_manifest(bytes: &[u8]) -> Result<DiskMetadata, ManifestError> {
+pub(crate) fn decode_manifest(bytes: &[u8]) -> Result<StoredManifest, ManifestError> {
     let document: ManifestDocument =
         serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid)?;
-    if document.version != MANIFEST_VERSION {
-        return Err(ManifestError::Invalid);
-    }
+    let format = match (
+        document.version,
+        document.encoding.as_deref(),
+        document.stored_bytes,
+    ) {
+        (RAW_MANIFEST_VERSION, None, None) => PayloadFormat::Raw,
+        (ZSTD_MANIFEST_VERSION, Some(ZSTD_ENCODING), Some(stored_bytes @ 1..)) => {
+            PayloadFormat::Zstd { stored_bytes }
+        }
+        _ => return Err(ManifestError::Invalid),
+    };
     let kind =
         DiskKind::parse_manifest_name(&document.source_kind).ok_or(ManifestError::Invalid)?;
     let source_key = decode_digest(&document.source_key)?;
     let checksum = decode_digest(&document.checksum)?;
     let validated_at = parse_canonical_timestamp(&document.validated_at)?;
     let validators = DiskValidators::new(document.etag, document.last_modified)?;
-    Ok(DiskMetadata {
-        source: DiskSource {
-            kind,
-            key: source_key,
+    Ok(StoredManifest {
+        metadata: DiskMetadata {
+            source: DiskSource {
+                kind,
+                key: source_key,
+            },
+            decoded_bytes: document.decoded_bytes,
+            checksum,
+            validated_at,
+            validators,
         },
-        decoded_bytes: document.decoded_bytes,
-        checksum,
-        validated_at,
-        validators,
+        format,
     })
 }
 
@@ -191,18 +245,21 @@ mod tests {
 
     #[test]
     fn manifest_round_trips_only_canonical_private_metadata() {
-        let metadata = fixture_metadata();
-        let encoded = encode_manifest(&metadata).expect("fixture manifest encodes");
-        assert!(decode_manifest(&encoded).expect("encoded manifest decodes") == metadata);
+        for format in [PayloadFormat::Raw, PayloadFormat::Zstd { stored_bytes: 7 }] {
+            let manifest = fixture_manifest(format);
+            let encoded = encode_manifest(&manifest).expect("fixture manifest encodes");
+            assert!(decode_manifest(&encoded).expect("encoded manifest decodes") == manifest);
 
-        let text = std::str::from_utf8(&encoded).expect("JSON is UTF-8");
-        assert!(text.contains("2026-08-29T12:34:56.123456789Z"));
-        assert!(!text.contains("+00:00"));
+            let text = std::str::from_utf8(&encoded).expect("JSON is UTF-8");
+            assert!(text.contains("2026-08-29T12:34:56.123456789Z"));
+            assert!(!text.contains("+00:00"));
+        }
     }
 
     #[test]
     fn strict_documents_reject_unknown_duplicate_and_noncanonical_fields() {
-        let canonical = encode_manifest(&fixture_metadata()).expect("fixture manifest encodes");
+        let canonical = encode_manifest(&fixture_manifest(PayloadFormat::Raw))
+            .expect("fixture manifest encodes");
         let canonical = String::from_utf8(canonical).expect("JSON is UTF-8");
 
         for malformed in [
@@ -238,6 +295,42 @@ mod tests {
     }
 
     #[test]
+    fn only_a_version_2_manifest_describes_a_compressed_payload() {
+        let canonical = encode_manifest(&fixture_manifest(PayloadFormat::Zstd { stored_bytes: 7 }))
+            .expect("fixture manifest encodes");
+        let canonical = String::from_utf8(canonical).expect("JSON is UTF-8");
+        let empty = canonical.replacen("\"decoded_bytes\":42", "\"decoded_bytes\":0", 1);
+        assert!(decode_manifest(empty.as_bytes()).is_ok());
+
+        let (version, encoding, stored) = (
+            "\"version\":2",
+            "\"encoding\":\"zstd\",",
+            "\"stored_bytes\":7,",
+        );
+        for malformed in [
+            canonical.replacen(version, "\"version\":1", 1),
+            canonical
+                .replacen(version, "\"version\":1", 1)
+                .replacen(encoding, "", 1),
+            canonical
+                .replacen(version, "\"version\":1", 1)
+                .replacen(stored, "", 1),
+            canonical.replacen(version, "\"version\":3", 1),
+            canonical.replacen(encoding, "", 1),
+            canonical.replacen(encoding, "\"encoding\":\"gzip\",", 1),
+            canonical.replacen(stored, "", 1),
+            canonical.replacen(stored, "\"stored_bytes\":0,", 1),
+            canonical.replacen(stored, "\"stored_bytes\":7,\"stored_bytes\":7,", 1),
+        ] {
+            assert_ne!(malformed, canonical);
+            assert!(
+                decode_manifest(malformed.as_bytes()).is_err(),
+                "{malformed}"
+            );
+        }
+    }
+
+    #[test]
     fn validators_are_bounded_and_header_safe() {
         assert!(DiskValidators::new(Some("etag".to_owned()), None).is_ok());
         for invalid in [
@@ -249,6 +342,13 @@ mod tests {
                 DiskValidators::new(Some(invalid), None),
                 Err(ManifestError::Invalid)
             ));
+        }
+    }
+
+    fn fixture_manifest(format: PayloadFormat) -> StoredManifest {
+        StoredManifest {
+            metadata: fixture_metadata(),
+            format,
         }
     }
 

@@ -577,7 +577,7 @@ mod tests {
         // preserving private 0o600 mode so scan does not bump ctime).
         let payload_path = directory.path().join("m3u/slot-a.payload");
         let restored_tmp = directory.path().join("m3u/restore-copy.tmp");
-        fs::write(&restored_tmp, PAYLOAD).expect("restored copy writes");
+        fs::copy(&payload_path, &restored_tmp).expect("restored copy writes");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
