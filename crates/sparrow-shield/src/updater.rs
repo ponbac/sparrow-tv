@@ -11,12 +11,22 @@ use std::{
 
 use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
 use sparrow_updater::{
-    AvailableRelease, InstallCallbackAction, InstallCallbackOutcome, InstallSessionTracker,
-    ProductVersion, ReleaseAssetKind, UpdateClient, UpdateError, sha256_reader,
+    AndroidApk, AvailableRelease, InstallCallbackAction, InstallCallbackOutcome,
+    InstallSessionTracker, ProductVersion, ReleaseAssetKind, SplitAbi, UpdateClient, UpdateError,
+    sha256_reader,
 };
 use tokio::task::AbortHandle;
 
 use crate::{CATALOG, activity};
+
+/// Follows the library Android loaded, so an update keeps the ABI the app already runs.
+const WANTED_APK: AndroidApk = if cfg!(target_arch = "aarch64") {
+    AndroidApk::Split(SplitAbi::Arm64V8a)
+} else if cfg!(target_arch = "arm") {
+    AndroidApk::Split(SplitAbi::ArmeabiV7a)
+} else {
+    AndroidApk::Universal
+};
 
 const OUTCOME_PENDING_USER_ACTION: i32 = 0;
 const OUTCOME_SUCCESS: i32 = 1;
@@ -239,7 +249,7 @@ pub(super) fn check_for_update(manual: bool) {
     let inner = Arc::clone(&UPDATER.inner);
     let handle = runtime.spawn(async move {
         let result = client
-            .check_latest(current, ReleaseAssetKind::AndroidApk)
+            .check_latest(current, ReleaseAssetKind::AndroidApk(WANTED_APK))
             .await;
         let snapshot = {
             let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
