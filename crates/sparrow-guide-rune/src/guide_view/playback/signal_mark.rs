@@ -1,7 +1,15 @@
 use super::*;
-use sparrow_guide_session::icons::{SIGNAL_INNER as INNER, SIGNAL_OUTER as OUTER};
+use sparrow_guide_session::icons::{
+    SIGNAL_INNER as INNER, SIGNAL_LOST, SIGNAL_OUTER as OUTER, SIGNAL_SLASH,
+};
 static ARCS: LazyLock<[Pixels; 2]> =
     LazyLock::new(|| [icons::mask(INNER, 192), icons::mask(OUTER, 192)]);
+static LOST: LazyLock<[Pixels; 2]> = LazyLock::new(|| {
+    [
+        icons::mask(SIGNAL_LOST, 192),
+        icons::mask(SIGNAL_SLASH, 192),
+    ]
+});
 pub(super) fn dot(l: Layout, color: Color) -> El {
     el().size(l.px(14.), l.px(14.)).radius(l.px(7.)).fill(color)
 }
@@ -78,4 +86,11 @@ pub(super) fn waves(l: Layout, color: Color, scale: f32, animate: bool) -> El {
         });
     }
     mark
+}
+/// The waves crossed out. It stays still, since a failed player can be left on for hours.
+pub(super) fn lost(l: Layout, scale: f32) -> El {
+    let size = 48. * scale;
+    let [waves, slash] = &*LOST;
+    l.icon(waves, size, Color::srgba(DIM))
+        .child(l.icon(slash, size, Stage::Failed.color()).absolute(0., 0.))
 }

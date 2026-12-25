@@ -584,6 +584,7 @@ impl Owner {
         self.session = None;
         self.snapshot.status = None;
         self.snapshot.audio = None;
+        self.snapshot.first_picture = None;
         Ok(())
     }
 

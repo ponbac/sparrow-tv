@@ -131,7 +131,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
         && !casting
         && matches!(
             p.stage(),
-            Stage::Tuning | Stage::Reconnecting | Stage::Stopping
+            Stage::Tuning | Stage::Reconnecting | Stage::Stopping | Stage::Failed
         );
     // The picture is a hole in the Guide, so the field has to fade from on top of it.
     let mut cover = l.rect(x, y, w, h).key("tuning-cover").animated_changes();
