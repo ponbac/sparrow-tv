@@ -1436,9 +1436,10 @@ fn television_search_follows_the_word_the_keyboard_is_composing() {
     assert!(rows.len() == 1 && rows[0].matches_programme());
 }
 
-/// The Android host commits the word before it passes on the keyboard's search key.
+/// `ShieldActivity` sends the keyboard's search key this way: it commits the word, then Rune
+/// sends Enter. The Java half has no test.
 #[test]
-fn television_search_key_leaves_the_field_for_the_results() {
+fn television_enter_after_a_committed_word_leaves_the_field_for_the_results() {
     let (mut rt, _dir) = television();
     for k in [Key::Up, Key::Up, Key::Enter] {
         key(&mut rt, k);
