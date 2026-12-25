@@ -208,6 +208,39 @@ impl GuideWindowChannel {
     }
 }
 
+/// The Channel Groups a viewer has hidden. Equal sets compare equal and scope a
+/// page cursor alike, whatever order they were collected in.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ExcludedGroups(Arc<[String]>);
+
+impl FromIterator<String> for ExcludedGroups {
+    fn from_iter<I: IntoIterator<Item = String>>(names: I) -> Self {
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort_unstable();
+        names.dedup();
+        Self(names.into())
+    }
+}
+
+impl ExcludedGroups {
+    /// Reports whether this exact source-derived group name is hidden.
+    pub fn contains(&self, group: &str) -> bool {
+        self.0
+            .binary_search_by(|name| name.as_str().cmp(group))
+            .is_ok()
+    }
+
+    /// Reports whether no Channel Group is hidden.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the hidden names in their canonical order.
+    pub(crate) fn names(&self) -> &[String] {
+        &self.0
+    }
+}
+
 /// Selects a bounded page of Channels and their Programmes in one UTC window.
 ///
 /// The page is the first or a continuing one of its Channel selection, or the
@@ -217,6 +250,7 @@ pub struct GuideWindowQuery {
     starts_at: DateTime<Utc>,
     ends_at: DateTime<Utc>,
     channels: ChannelQuery,
+    excluded_groups: ExcludedGroups,
     around: Option<ChannelId>,
 }
 
@@ -255,8 +289,26 @@ impl GuideWindowQuery {
             starts_at,
             ends_at,
             channels,
+            excluded_groups: ExcludedGroups::default(),
             around: None,
         })
+    }
+
+    /// Leaves whole Channel Groups out of the page and its continuations.
+    ///
+    /// Naming one group already chooses what to show, so exclusions then change
+    /// nothing. A page placed around a Channel cannot leave groups out.
+    pub fn excluding(mut self, groups: ExcludedGroups) -> Result<Self, CoreError> {
+        if self.around.is_some() && !groups.is_empty() {
+            return Err(CoreError::InvalidInput {
+                field: InputField::ChannelGroup,
+                reason: InputReason::OutOfRange,
+            });
+        }
+        if self.channels.group().is_none() {
+            self.excluded_groups = groups;
+        }
+        Ok(self)
     }
 
     /// Places the page around one Channel instead of at the start of the
@@ -265,9 +317,9 @@ impl GuideWindowQuery {
     ///
     /// Only a first page across every Channel Group can be placed. Its
     /// continuation is the ordinary all-Channels cursor, so a query that
-    /// already has a group or a cursor is rejected.
+    /// already has a group, excluded groups or a cursor is rejected.
     pub fn around(mut self, channel: ChannelId) -> Result<Self, CoreError> {
-        if self.channels.group().is_some() {
+        if self.channels.group().is_some() || !self.excluded_groups.is_empty() {
             return Err(CoreError::InvalidInput {
                 field: InputField::ChannelGroup,
                 reason: InputReason::OutOfRange,
@@ -296,6 +348,11 @@ impl GuideWindowQuery {
     /// Returns the Channel selection and page request for this window.
     pub const fn channels(&self) -> &ChannelQuery {
         &self.channels
+    }
+
+    /// Returns the Channel Groups this window leaves out.
+    pub const fn excluded_groups(&self) -> &ExcludedGroups {
+        &self.excluded_groups
     }
 
     /// Returns the Channel the page is placed around, when one was chosen.

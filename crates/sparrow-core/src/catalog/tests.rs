@@ -12,9 +12,10 @@ use static_assertions::assert_not_impl_any;
 
 use crate::{
     domain::{
-        CatalogGeneration, ChannelGroupFilter, ChannelId, ChannelQuery, CoreError, GuideProgramme,
-        GuideWindowQuery, PageCursor, PageLimit, PageRequest, ScheduleQuery, SearchRequest,
-        SearchTerm, SourceConfiguration, SourceConfigurationInput,
+        CatalogGeneration, ChannelGroupFilter, ChannelId, ChannelQuery, CoreError, ExcludedGroups,
+        GuideProgramme, GuideWindowQuery, InputField, InputReason, PageCursor, PageLimit,
+        PageRequest, ScheduleQuery, SearchRequest, SearchTerm, SourceConfiguration,
+        SourceConfigurationInput,
     },
     m3u::{ParsedChannel, ParsedPlaylist},
     xmltv::{ParsedGuide, ParsedGuideChannel, ParsedProgramme},
@@ -598,6 +599,105 @@ fn compact_programme_projections_bound_ascii_and_multibyte_utf8_titles() {
     let hit = &search.programmes().items()[0];
     assert_eq!(hit.title(), &split_utf8[..254]);
     assert!(hit.title_truncated());
+}
+
+#[test]
+fn guide_window_pages_over_every_channel_outside_the_excluded_groups() {
+    let catalog = catalog(unique_channels(60, false), generation(1));
+    let read = |excluded: &ExcludedGroups, limit: u16| {
+        let limit = PageLimit::new(limit).unwrap();
+        let mut rows = Vec::new();
+        let mut request = PageRequest::first(limit);
+        loop {
+            let query = window(ChannelQuery::all(request))
+                .excluding(excluded.clone())
+                .unwrap();
+            let page = catalog.guide_window(&query).unwrap();
+            rows.extend_from_slice(page.items());
+            let Some(next) = page.next() else {
+                return rows;
+            };
+            assert_eq!(page.items().len(), usize::from(limit.get()));
+            request = PageRequest::after(next.clone(), limit);
+        }
+    };
+    let every_row = read(&ExcludedGroups::default(), 100);
+    assert_eq!(every_row.len(), 60);
+    let all: Vec<_> = (0..11).map(|group| format!("Group {group:02}")).collect();
+    for hidden in [
+        &["Group 00"][..],
+        &["Group 10"],
+        &["Group 03", "Group 04", "Group 08"],
+        &["No such group", "Group 05"],
+        &all[..10].iter().map(String::as_str).collect::<Vec<_>>(),
+        &all.iter().map(String::as_str).collect::<Vec<_>>(),
+    ] {
+        let expected: Vec<_> = every_row
+            .iter()
+            .filter(|row| !hidden.contains(&row.channel().group()))
+            .cloned()
+            .collect();
+        for limit in [1, 7, 100] {
+            assert_eq!(
+                read(&excluded(hidden), limit),
+                expected,
+                "{hidden:?} {limit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn guide_window_cursor_belongs_to_one_set_of_excluded_groups() {
+    let catalog = catalog(unique_channels(60, false), generation(1));
+    let limit = PageLimit::new(4).unwrap();
+    let hidden = excluded(&["Group 01", "Group 02"]);
+    let first = |query: ChannelQuery, groups: &ExcludedGroups| {
+        let query = window(query).excluding(groups.clone()).unwrap();
+        let page = catalog.guide_window(&query).unwrap();
+        page.next().unwrap().clone()
+    };
+    let resume = |cursor: &PageCursor, groups: &ExcludedGroups| {
+        let query = ChannelQuery::all(PageRequest::after(cursor.clone(), limit));
+        catalog.guide_window(&window(query).excluding(groups.clone()).unwrap())
+    };
+    let cursor = first(ChannelQuery::all(PageRequest::first(limit)), &hidden);
+    let reordered = excluded(&["Group 02", "Group 01", "Group 02"]);
+    assert!(resume(&cursor, &reordered).is_ok());
+    for other in [&[][..], &["Group 01"], &["Group 01Group 02"]] {
+        assert_eq!(
+            resume(&cursor, &excluded(other)).err(),
+            Some(CoreError::InvalidInput {
+                field: InputField::PageCursor,
+                reason: InputReason::CursorQueryMismatch,
+            }),
+            "{other:?}"
+        );
+    }
+
+    // A named group is shown even when it is hidden, and its cursor ignores the set.
+    let group = ChannelGroupFilter::parse("Group 01").unwrap();
+    let query = ChannelQuery::in_group(group, PageRequest::first(limit));
+    assert_eq!(
+        first(query.clone(), &hidden),
+        first(query, &ExcludedGroups::default())
+    );
+}
+
+#[test]
+fn guide_window_around_a_channel_refuses_excluded_groups() {
+    let query = window(ChannelQuery::all(PageRequest::first(
+        PageLimit::new(4).unwrap(),
+    )));
+    let channel = ChannelId::parse(format!("ch1_{}", "0".repeat(64))).unwrap();
+    let hidden = excluded(&["Group 01"]);
+    let refused = Err(CoreError::InvalidInput {
+        field: InputField::ChannelGroup,
+        reason: InputReason::OutOfRange,
+    });
+    let placed = query.clone().around(channel.clone()).unwrap();
+    assert_eq!(placed.excluding(hidden.clone()), refused);
+    assert_eq!(query.excluding(hidden).unwrap().around(channel), refused);
 }
 
 #[test]
@@ -1459,6 +1559,14 @@ fn parsed_programme_for(channel: &str, starts_at: i64, ends_at: i64) -> ParsedPr
 
 fn instant(timestamp: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(timestamp, 0).expect("fixture timestamp is representable")
+}
+
+fn window(channels: ChannelQuery) -> GuideWindowQuery {
+    GuideWindowQuery::new(instant(0), instant(3_600), channels).unwrap()
+}
+
+fn excluded(groups: &[&str]) -> ExcludedGroups {
+    groups.iter().map(|&group| group.to_owned()).collect()
 }
 
 fn configuration() -> SourceConfiguration {

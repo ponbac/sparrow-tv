@@ -1704,6 +1704,83 @@ async fn exclusions_keep_a_surviving_focused_channel_during_page_catch_up() {
     assert_eq!(screen.families()[index].number(), number);
 }
 
+#[tokio::test]
+async fn hiding_and_showing_earlier_groups_reads_only_as_far_as_the_loaded_rows() {
+    let fixture = support::open(blocks(8, 100), None).await;
+    let core = fixture.core();
+    let mut screen = open_screen(core, HashSet::new());
+    while screen.families().len() < 440 {
+        arrow(&mut screen, Direction::Down);
+        finish_reads(&mut screen, core);
+    }
+    let number = focused_number(&screen);
+    assert_eq!(screen.families().len(), 440);
+
+    // Of the 440 loaded rows 140 survive, though 500 are now visible: pages of 40 and 100.
+    assert!(screen.set_group_exclusions(names(["Block 0", "Block 1", "Block 2"])));
+    assert_eq!(screen.families().len(), 140);
+    assert_eq!(catch_up(&mut screen, core, number), 2);
+    assert_eq!(screen.families().len(), 140);
+
+    // Shown again, 300 rows come before the same Channel.
+    assert!(screen.set_group_exclusions(HashSet::new()));
+    assert_eq!(catch_up(&mut screen, core, number), 5);
+    assert_eq!(screen.families().len(), 440);
+}
+
+fn focused_number(screen: &GuideScreen) -> u32 {
+    let ScreenFocus::Board(NowFocus::Channel(index)) = screen.focus() else {
+        panic!("the surviving Channel should retain board focus");
+    };
+    screen.families()[index].number()
+}
+
+/// Completes and counts the Guide reads, with focus on one Channel throughout.
+fn catch_up(screen: &mut GuideScreen, core: &CatalogAccess, number: u32) -> usize {
+    let mut reads = 0;
+    loop {
+        assert_eq!(focused_number(screen), number);
+        let mut pending = screen.take_reads();
+        let Some(read) = pending.pop() else {
+            return reads;
+        };
+        assert!(pending.is_empty());
+        let GuideRead::Guide(request) = read else {
+            panic!("expected a Guide page read");
+        };
+        complete_guide(screen, core, request);
+        reads += 1;
+    }
+}
+
+#[tokio::test]
+async fn an_all_hidden_guide_keeps_loading_until_every_group_is_known() {
+    let fixture = support::open(blocks(120, 1), None).await;
+    let core = fixture.core();
+    let hidden = (0..120).map(|block| format!("Block {block}")).collect();
+    let mut screen = GuideScreen::new(clock(), local_offset(), hidden);
+    screen.catalog_status(&core.status());
+    let mut reads = screen.take_reads();
+    let guide = reads
+        .iter()
+        .position(|read| matches!(read, GuideRead::Guide(_)))
+        .map(|index| reads.remove(index));
+    let Some(GuideRead::Guide(request)) = guide else {
+        panic!("expected a Guide page read");
+    };
+    complete_guide(&mut screen, core, request);
+    assert_eq!(screen.notice(), Some(ScreenNotice::Loading));
+
+    let Some(GuideRead::Groups(request)) = reads.pop() else {
+        panic!("expected a group read");
+    };
+    let result = core.list_groups(request.query().clone());
+    screen.groups_completed(request, result);
+    assert_eq!(screen.notice(), Some(ScreenNotice::Loading));
+    finish_reads(&mut screen, core);
+    assert_eq!(screen.notice(), Some(ScreenNotice::AllGroupsHidden));
+}
+
 fn open_chooser_from_now_board(screen: &mut GuideScreen) {
     arrow(screen, Direction::Up);
     arrow(screen, Direction::Up);
@@ -1746,6 +1823,16 @@ fn grouped(groups: &[&str]) -> String {
             "#EXTINF:-1 group-title=\"{group}\",Fixture {index}\nhttps://fixture.invalid/{index}.ts"
         )
         .unwrap();
+    }
+    m3u
+}
+
+/// Whole groups one after the other, each with the same number of Channels.
+fn blocks(groups: usize, channels: usize) -> String {
+    let mut m3u = "#EXTM3U\n".to_owned();
+    for index in 0..groups * channels {
+        let block = index / channels;
+        writeln!(m3u, "#EXTINF:-1 group-title=\"Block {block}\",Fixture {index}\nhttps://fixture.invalid/{index}.ts").unwrap();
     }
     m3u
 }

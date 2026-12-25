@@ -571,8 +571,9 @@ impl GuideScreen {
         if self.all_groups_hidden() {
             return Some(ScreenNotice::AllGroupsHidden);
         }
-        match self.page_status() {
-            Some(PageStatus::Complete) => Some(ScreenNotice::Empty),
+        // An empty Guide can answer before the groups that say whether it is all hidden.
+        match (self.page_status(), self.group_roster_status()) {
+            (Some(PageStatus::Complete), Some(PageStatus::Complete)) => Some(ScreenNotice::Empty),
             _ => Some(ScreenNotice::Loading),
         }
     }

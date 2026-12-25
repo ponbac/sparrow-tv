@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use sparrow_core::{
     ChannelFamily, ChannelQuality, ChannelSummary, GuideProgramme, GuideWindowChannel,
@@ -126,18 +123,10 @@ impl VariantPreferences {
     }
 }
 
-pub(crate) fn append_families(
-    families: &mut Vec<GuideFamily>,
-    rows: &[GuideWindowChannel],
-    excluded_groups: &HashSet<String>,
-) {
+pub(crate) fn append_families(families: &mut Vec<GuideFamily>, rows: &[GuideWindowChannel]) {
     for row in rows {
-        let channel = row.channel();
-        if excluded_groups.contains(channel.group()) {
-            continue;
-        }
         if let Some(family) = families.last_mut()
-            && family.number() == channel.number()
+            && family.number() == row.channel().number()
         {
             Arc::make_mut(&mut family.variants).push(row.clone());
         } else {

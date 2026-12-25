@@ -161,7 +161,7 @@ async fn drops_obsolete_requests_and_never_shows_another_generation() {
 }
 
 #[tokio::test]
-async fn keeps_all_distinct_from_ungrouped_and_skips_excluded_only_pages() {
+async fn keeps_all_distinct_from_ungrouped_and_opens_past_a_hidden_first_page() {
     let mut playlist = "#EXTM3U\n".to_owned();
     for index in 0..40 {
         writeln!(playlist, "#EXTINF:-1 group-title=\"Hidden\",Hidden Channel {index}\nhttps://fixture.invalid/hidden/{index}.ts").unwrap();
@@ -180,9 +180,6 @@ async fn keeps_all_distinct_from_ungrouped_and_skips_excluded_only_pages() {
     let window = windows()[0];
     let hidden = HashSet::from(["Hidden".to_owned()]);
     let mut pages = GuidePages::new(generation, None, window, hidden);
-    apply_next(&mut pages, core);
-    assert!(pages.families().is_empty());
-    assert!(pages.needs_automatic_page());
     apply_next(&mut pages, core);
     assert_eq!(pages.families()[0].title(), "Ungrouped Channel");
     assert!(!pages.needs_automatic_page());
