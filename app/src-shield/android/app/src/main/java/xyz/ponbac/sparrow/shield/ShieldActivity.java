@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.widget.FrameLayout;
 import dev.rune.RuneView;
 
@@ -84,7 +85,20 @@ public final class ShieldActivity extends Activity {
                 isTelevision);
 
         nativeRegisterHost(hostId, isTelevision, supportsPictureInPicture());
-        guide = new RuneView(this, "sparrow_shield");
+        guide = new RuneView(this, "sparrow_shield") {
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo info) {
+                InputConnection input = super.onCreateInputConnection(info);
+                return input == null ? null : new InputConnectionWrapper(input, false) {
+                    /** Rune drops the keyboard's action key while a word is being composed, so commit the word first. */
+                    @Override
+                    public boolean performEditorAction(int action) {
+                        finishComposingText();
+                        return super.performEditorAction(action);
+                    }
+                };
+            }
+        };
         guide.setZOrderMediaOverlay(true);
         root.addView(guide, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
