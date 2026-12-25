@@ -66,15 +66,8 @@ struct RetainedWindow {
     data: LoadedWindow,
     group_source: Option<LoadedWindow>,
     status: PageStatus,
-    replace_at: CatchUp,
-}
-
-/// How far a new window loads before it replaces the retained rows.
-enum CatchUp {
-    Pages(usize),
-    /// Page depth compares only between windows that skip the same groups. Any
-    /// others meet at the last retained family and its number of variants.
-    Family(u32, usize),
+    /// The family and variant count the new rows must hold first. `None` takes any page.
+    replace_at: Option<(u32, usize)>,
 }
 
 #[derive(Clone)]
@@ -93,14 +86,9 @@ impl LoadedWindow {
         }
     }
 
-    fn has_reached(&self, target: &CatchUp) -> bool {
-        match *target {
-            CatchUp::Pages(count) => self.page_count >= count,
-            CatchUp::Family(number, variants) => self
-                .families
-                .last()
-                .is_some_and(|last| (last.number(), last.variants().len()) >= (number, variants)),
-        }
+    fn depth(&self) -> Option<(u32, usize)> {
+        let last = self.families.last()?;
+        Some((last.number(), last.variants().len()))
     }
 }
 
@@ -154,7 +142,7 @@ impl GuidePages {
                 self.displayed_previous = Some(RetainedWindow {
                     status,
                     group_source: None,
-                    replace_at: CatchUp::Pages(prior.page_count),
+                    replace_at: prior.depth(),
                     data: prior,
                 });
             }
@@ -193,11 +181,11 @@ impl GuidePages {
         if self.group == previous.group
             && self.excluded_groups != previous.excluded_groups
             && let Some(shown) = &mut self.displayed_previous
-            && let Some(last) = shown.data.families.last()
+            && let Some(depth) = shown.data.depth()
         {
             // Keep every surviving row, and so the focused Channel, on screen
             // until the new pages hold it too.
-            shown.replace_at = CatchUp::Family(last.number(), last.variants().len());
+            shown.replace_at = Some(depth);
             shown.status = match previous.displayed_status() {
                 PageStatus::Failed | PageStatus::ReconcileGeneration => PageStatus::Loading,
                 status => status,
@@ -236,7 +224,7 @@ impl GuidePages {
             data,
             group_source: Some(source),
             status,
-            replace_at: CatchUp::Pages(1),
+            replace_at: None,
         })
     }
 
@@ -329,8 +317,7 @@ impl GuidePages {
                 append_families(Arc::make_mut(&mut self.active.families), page.items());
                 self.active.page_count += 1;
                 if self.displayed_previous.as_ref().is_some_and(|prior| {
-                    self.active.has_reached(&prior.replace_at)
-                        || self.status() == PageStatus::Complete
+                    self.active.depth() >= prior.replace_at || self.status() == PageStatus::Complete
                 }) {
                     self.displayed_previous = None;
                 }

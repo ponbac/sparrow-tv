@@ -100,6 +100,29 @@ async fn clock_rollover_replaces_a_loaded_window_only_after_catching_up() {
 }
 
 #[tokio::test]
+async fn clock_rollover_waits_for_every_variant_of_the_last_loaded_family() {
+    let playlist = split_family_m3u();
+    let (until_news_hd, _) = playlist
+        .split_once("#EXTINF:-1 group-title=\"Local\",Weekend")
+        .unwrap();
+    let fixture = support::open(until_news_hd.to_owned(), None).await;
+    let core = fixture.core();
+    let [earlier, later] = windows();
+    let mut pages = GuidePages::new(generation(core), None, earlier, HashSet::new());
+    apply_next(&mut pages, core);
+    apply_next(&mut pages, core);
+    assert_eq!(pages.families()[39].variants().len(), 2);
+
+    // The first new page ends between the two variants.
+    pages.select(generation(core), None, later);
+    apply_next(&mut pages, core);
+    assert_eq!(pages.displayed_window(), earlier);
+    apply_next(&mut pages, core);
+    assert_eq!(pages.displayed_window(), later);
+    assert_eq!(pages.families()[39].variants().len(), 2);
+}
+
+#[tokio::test]
 async fn drops_obsolete_requests_and_never_shows_another_generation() {
     let fixture = support::open(split_family_m3u(), None).await;
     let core = fixture.core();

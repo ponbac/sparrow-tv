@@ -652,16 +652,13 @@ fn guide_window_cursor_belongs_to_one_set_of_excluded_groups() {
     let catalog = catalog(unique_channels(60, false), generation(1));
     let limit = PageLimit::new(4).unwrap();
     let hidden = excluded(&["Group 01", "Group 02"]);
-    let first = |query: ChannelQuery, groups: &ExcludedGroups| {
-        let query = window(query).excluding(groups.clone()).unwrap();
-        let page = catalog.guide_window(&query).unwrap();
-        page.next().unwrap().clone()
-    };
     let resume = |cursor: &PageCursor, groups: &ExcludedGroups| {
         let query = ChannelQuery::all(PageRequest::after(cursor.clone(), limit));
         catalog.guide_window(&window(query).excluding(groups.clone()).unwrap())
     };
-    let cursor = first(ChannelQuery::all(PageRequest::first(limit)), &hidden);
+    let query = window(ChannelQuery::all(PageRequest::first(limit)));
+    let page = catalog.guide_window(&query.excluding(hidden.clone()).unwrap());
+    let cursor = page.unwrap().next().unwrap().clone();
     let reordered = excluded(&["Group 02", "Group 01", "Group 02"]);
     assert!(resume(&cursor, &reordered).is_ok());
     for other in [&[][..], &["Group 01"], &["Group 01Group 02"]] {
@@ -677,11 +674,14 @@ fn guide_window_cursor_belongs_to_one_set_of_excluded_groups() {
 
     // A named group is shown even when it is hidden, and its cursor ignores the set.
     let group = ChannelGroupFilter::parse("Group 01").unwrap();
-    let query = ChannelQuery::in_group(group, PageRequest::first(limit));
-    assert_eq!(
-        first(query.clone(), &hidden),
-        first(query, &ExcludedGroups::default())
-    );
+    let named = window(ChannelQuery::in_group(group, PageRequest::first(limit)));
+    let shown = catalog.guide_window(&named).unwrap();
+    assert!(shown.next().is_some());
+    let hidden = catalog
+        .guide_window(&named.excluding(hidden).unwrap())
+        .unwrap();
+    assert_eq!(hidden.items(), shown.items());
+    assert_eq!(hidden.next(), shown.next());
 }
 
 #[test]
