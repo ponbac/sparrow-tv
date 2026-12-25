@@ -71,6 +71,11 @@ elif [[ "$mode" != check ]]; then
     trap 'rm -rf -- "$SPARROW_SHIELD_JNI_LIBS"' EXIT
 fi
 
+profile=release
+if [[ "$mode" == build && "${SPARROW_SHIELD_OPTIMIZED:-0}" != 1 ]]; then
+    profile=shield-dev
+fi
+
 for abi in "${abis[@]}"; do
     case "$abi" in
         arm64-v8a) target=aarch64-linux-android; clang_target=$target ;;
@@ -89,8 +94,8 @@ for abi in "${abis[@]}"; do
         # Covers the fixture and loopback-update code, which the Linux lint compiles out.
         bash scripts/clippy-rune.sh --locked --package sparrow-shield --target "$target" --all-features
     else
-        cargo build --release "${build_args[@]}"
-        install -D -m 644 "$CARGO_TARGET_DIR/$target/release/libsparrow_shield.so" \
+        cargo build --profile "$profile" "${build_args[@]}"
+        install -D -m 644 "$CARGO_TARGET_DIR/$target/$profile/libsparrow_shield.so" \
             "$SPARROW_SHIELD_JNI_LIBS/$abi/libsparrow_shield.so"
     fi
 done
@@ -99,4 +104,7 @@ if [[ "$mode" == check ]]; then
     "${gradle[@]}" :app:testDebugUnitTest
 elif [[ "$mode" != native-release ]]; then
     "${gradle[@]}" "$gradle_task"
+    if [[ "$mode" == build ]]; then
+        echo "Native code built with the $profile profile"
+    fi
 fi

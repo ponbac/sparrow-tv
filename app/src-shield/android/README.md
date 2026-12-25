@@ -10,6 +10,9 @@ Gradle runs `cargo metadata --locked` at the repository root to locate Rune’s
 Kotlin sources and MIT licence. Even when assembling prebuilt native libraries, allow Cargo to fetch dependencies
 on the first run. The Guide requires Vulkan.
 
+Debug builds optimize native code less than release builds do. Set
+`SPARROW_SHIELD_OPTIMIZED=1` before measuring performance or judging motion.
+
 ## Android TV emulator
 
 Use Python 3 and FFmpeg with libx264 and drawtext for the fixtures. Install
