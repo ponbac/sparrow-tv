@@ -1436,6 +1436,25 @@ fn television_search_follows_the_word_the_keyboard_is_composing() {
     assert!(rows.len() == 1 && rows[0].matches_programme());
 }
 
+/// `ShieldActivity` sends the keyboard's search key this way: it commits the word, then Rune
+/// sends Enter. The Java half has no test.
+#[test]
+fn television_enter_after_a_committed_word_leaves_the_field_for_the_results() {
+    let (mut rt, _dir) = television();
+    for k in [Key::Up, Key::Up, Key::Enter] {
+        key(&mut rt, k);
+    }
+    rt.frame(0.);
+    rt.ime(rune::Ime::Preedit("on air".into(), None, vec![]));
+    rt.finish_composition();
+    key(&mut rt, Key::Enter);
+    rt.frame(0.);
+    assert!(!rt.state.catalog.guide_diagnostics().1.editor_open);
+    assert_eq!(rt.state.search.flow.term(), "on air");
+    wait_for_search(&mut rt);
+    assert!(matches!(rt.state.search.flow.focus(), SearchFocus::Row(_)));
+}
+
 #[test]
 fn search_shortcuts_replace_composed_text_and_escape_restores_the_toolbar() {
     use sparrow_tv_guide::guide_screen::ToolbarFocus;
