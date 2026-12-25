@@ -39,7 +39,11 @@ if (( ${#features[@]} > 0 )); then
 fi
 
 android_project=app/src-shield/android
-gradle=("$android_project/gradlew" -p "$android_project" --no-daemon --max-workers=2)
+gradle=("$android_project/gradlew" -p "$android_project" --max-workers=2)
+# Local builds reuse a daemon. CI runs Gradle once, and signed releases start clean.
+if [[ "$mode" == release || -n "${CI:-}" ]]; then
+    gradle+=(--no-daemon)
+fi
 abis=("${SPARROW_SHIELD_ABI:-arm64-v8a}")
 gradle_task=:app:assembleDebug
 prebuilt_jni="${SPARROW_SHIELD_PREBUILT_JNI_LIBS:-}"
