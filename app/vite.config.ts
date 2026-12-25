@@ -24,6 +24,9 @@ export default defineConfig({
     environment: "node",
     environmentMatchGlobs: [["**/*.test.tsx", "jsdom"]],
     setupFiles: ["./src/test/setup.ts"],
+    // Node 25 and later define a localStorage that is undefined without a file,
+    // and Vitest 2 keeps it instead of jsdom's.
+    poolOptions: { forks: { execArgv: ["--no-experimental-webstorage"] } },
   },
   resolve: {
     alias: {
