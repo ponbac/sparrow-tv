@@ -1074,6 +1074,25 @@ mod player {
         assert!(rt.state.marker.is_none());
     }
     #[test]
+    fn a_failed_player_says_why_and_stays_still() {
+        let (mut rt, _dir) = open();
+        let mut state = snapshot(&rt, false);
+        state.phase = Phase::Starting;
+        publish(&mut rt, &state);
+        rt.frame(5.);
+        assert!(rt.animating());
+        state.phase = Phase::Failed {
+            failure: TvPlaybackFailure::SourceRejected,
+            can_restart: true,
+        };
+        publish(&mut rt, &state);
+        rt.settle_all();
+        rt.frame(5.);
+        let reason = Some("The Playback Source rejected the connection.");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == reason));
+        assert!(!rt.animating());
+    }
+    #[test]
     fn a_failing_stream_still_offers_its_other_qualities() {
         let (mut rt, _dir) = open();
         let mut state = snapshot(&rt, true);

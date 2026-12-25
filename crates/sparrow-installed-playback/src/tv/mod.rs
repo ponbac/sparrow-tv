@@ -297,7 +297,7 @@ impl PartialEq for TvStillHandoff {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TvPlaybackSnapshot {
-    /// First visible frame of the selection, retained across transport rebinds.
+    /// First visible frame of the Playback Session, retained across transport rebinds.
     pub first_picture: Option<std::time::Instant>,
     pub phase: TvPlaybackPhase,
     pub selected: Option<TvTuneTarget>,

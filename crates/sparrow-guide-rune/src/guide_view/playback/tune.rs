@@ -2,7 +2,8 @@ use super::*;
 use sparrow_guide_session::icons::TUNE_RING as RING;
 static ARC: LazyLock<Pixels> = LazyLock::new(|| icons::mask(RING, 192));
 pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
-    let (d, scale, size) = if p.fullscreen() {
+    // Follow the size on screen: the field stays up while the player grows and shrinks.
+    let (d, scale, size) = if h >= 540. {
         (196., 3.2, 28.)
     } else if h < 190. {
         (78., 1.2, 17.)
@@ -43,6 +44,8 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
                 (1., Color::srgb(INK)),
             ],
         );
+    } else if stage == Stage::Failed {
+        field = field.fill(Color::srgb(INK).alpha(0.45));
     }
     let label = if stage == Stage::Reconnecting {
         field = field.child(
@@ -51,30 +54,38 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
                 .looping(LoopSpec::slide(period, [0., -1.], [0., 10.])),
         );
         format!("Reconnecting · attempt {}", p.state.recovery_attempts)
+    } else if stage == Stage::Failed
+        && !p.fullscreen()
+        && !l.compact_pocket()
+        && let Some(reason) = p.feedback()
+    {
+        // Only here is the reason not already beside the picture.
+        reason.into_owned()
     } else {
         stage.label().into()
     };
+    let mut mark = el()
+        .size(l.px(d), l.px(d))
+        .center()
+        .radius(l.px(d / 2.))
+        .border(l.px(2.5), Color::srgba(FAINT));
+    mark = if stage == Stage::Failed {
+        mark.child(signal_mark::lost(l, scale))
+    } else {
+        mark.child(
+            l.icon(&ARC, d, color)
+                .absolute(0., 0.)
+                .looping(LoopSpec::rotation(period / 3.)),
+        )
+        .child(signal_mark::waves(l, color, scale, true))
+    };
     field.child(
-        rune::col()
-            .center()
-            .gap(l.px(16.))
-            .child(
-                el().size(l.px(d), l.px(d))
-                    .center()
-                    .radius(l.px(d / 2.))
-                    .border(l.px(2.5), Color::srgba(FAINT))
-                    .child(
-                        l.icon(&ARC, d, color)
-                            .absolute(0., 0.)
-                            .looping(LoopSpec::rotation(period / 3.)),
-                    )
-                    .child(signal_mark::waves(l, color, scale, true)),
-            )
-            .child(
-                l.text(label, SAIRA, size, size + 6., 500.)
-                    .truncate()
-                    .max_w(l.px(w)),
-            ),
+        rune::col().center().gap(l.px(16.)).child(mark).child(
+            l.text(label, SAIRA, size, size + 6., 500.)
+                .max_lines(2)
+                .align(rune::Align::Center)
+                .max_w(l.px(w - 40.)),
+        ),
     )
 }
 

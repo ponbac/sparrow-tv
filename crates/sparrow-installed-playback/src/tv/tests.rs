@@ -565,6 +565,7 @@ async fn an_unsupported_channel_plays_its_lower_variant_and_then_fails() {
         }
     );
     owner.command(Command::Resume).await;
+    assert_eq!(owner.snapshot.first_picture, None);
     present(&mut owner).await;
 }
 
