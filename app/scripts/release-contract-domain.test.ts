@@ -369,6 +369,17 @@ describe("release contract", () => {
     );
   });
 
+  it("accepts a local workflow only when a job calls it from the same commit", () => {
+    const accepts = (line: string) => verifyActionPins({ "release.yml": line }).ok;
+    expect(accepts("    uses: ./.github/workflows/ci.yml")).toBe(true);
+    for (const line of [
+      "        uses: ./.github/workflows/ci.yml",
+      "    uses: ./.github/workflows/../actions/ci.yml",
+    ]) {
+      expect(accepts(line)).toBe(false);
+    }
+  });
+
   it("keeps untrusted workflow preflight values out of generated shell source", () => {
     const safe = [
       "env:",

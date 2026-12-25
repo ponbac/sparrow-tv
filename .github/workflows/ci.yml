@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  # release.yml runs these jobs as its checks, so a tag reuses the caches master saved.
+  workflow_call:
   pull_request:
   push:
     branches:

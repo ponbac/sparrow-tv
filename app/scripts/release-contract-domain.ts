@@ -5,6 +5,8 @@ const STABLE_SEMVER =
 const SHA256 = /^[0-9a-f]{64}$/u;
 const SAFE_ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/u;
 const ACTION_PIN = /^\s*(?:-\s*)?uses:\s+([^\s@]+)@([0-9a-f]{40})(?:\s+#.*)?$/u;
+// GitHub reads a called workflow from the caller's own commit. Our job keys sit at four spaces, step keys deeper.
+const LOCAL_WORKFLOW_CALL = /^ {4}uses: \.\/\.github\/workflows\/[\w-]+\.yml$/u;
 const STRICT_GRADLE_LOCK_MODE = "lockMode.set(LockMode.STRICT)";
 const APP_GRADLE_CLASSPATHS = [
   "debugCompileClasspath",
@@ -640,6 +642,7 @@ export function verifyActionPins(
   for (const [name, contents] of Object.entries(workflows)) {
     for (const line of contents.split(/\r?\n/u)) {
       if (!/^\s*(?:-\s*)?uses:/u.test(line)) continue;
+      if (LOCAL_WORKFLOW_CALL.test(line)) continue;
       const match = ACTION_PIN.exec(line);
       if (match === null || match[1]?.startsWith("./")) {
         return reject(
