@@ -91,6 +91,12 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 
+# Android debug builds trade thin LTO and some codegen quality for rebuilds in seconds.
+[profile.shield-dev]
+inherits = "release"
+lto = false
+incremental = true
+
 # What `rune dev` builds for live editing.
 [profile.rune-hot]
 inherits = "dev"

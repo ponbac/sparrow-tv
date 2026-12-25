@@ -23,7 +23,8 @@ SPARROW_SHIELD_ABI=x86_64 just build-android-debug
 adb install -r app/src-shield/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-For an arm64 phone, use `just build-android-debug` with the default ABI.
+For an arm64 phone, use `SPARROW_SHIELD_OPTIMIZED=1 just build-android-debug`
+with the default ABI.
 Configure generated M3U and EPG Sources. For a local test feed, run
 [`shield-fixture.py`](../../scripts/debug/shield-fixture.py) and map its port
 with `adb reverse tcp:18108 tcp:18108`. Use a fixture with two Audio Tracks
