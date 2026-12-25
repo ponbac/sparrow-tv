@@ -4,10 +4,7 @@ use std::{
     ffi::{CStr, c_char, c_double, c_int, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::{NonNull, copy_nonoverlapping},
-    sync::{
-        Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Weak,
     thread::Thread,
     time::{Duration, Instant},
 };
@@ -82,7 +79,6 @@ struct Stream {
     runtime: Handle,
     identity: AndroidPlaybackIdentity,
     cancelled: CancellationToken,
-    failed: AtomicBool,
     worker: Thread,
 }
 
@@ -117,11 +113,7 @@ extern "C" fn read(opaque: *mut c_void, output: *mut c_char, requested: u64) -> 
                 unsafe { copy_nonoverlapping(buffer.as_ptr(), output.cast::<u8>(), filled) };
                 filled as i64
             }
-            Some(Err(_)) => {
-                stream.failed.store(true, Ordering::Release);
-                -1
-            }
-            None => -1,
+            Some(Err(_)) | None => -1,
         }
     }))
     .unwrap_or(-1)
@@ -140,8 +132,8 @@ extern "C" fn wake(opaque: *mut c_void) {
 pub(crate) enum Event {
     Pending,
     Other,
-    Ended,
-    Failed,
+    /// The stream broke or ended. Live TV doesn't end.
+    Interrupted,
 }
 
 /// The client API is confined to the presentation command worker.
@@ -162,7 +154,6 @@ impl Engine {
             runtime,
             identity,
             cancelled: CancellationToken::new(),
-            failed: AtomicBool::new(false),
             worker: std::thread::current(),
         });
         let context = std::ptr::from_ref(&*stream).cast_mut().cast();
@@ -209,8 +200,7 @@ impl Engine {
         // SAFETY: The engine owns the event queue and its live handle.
         match unsafe { sparrow_mpv_event(self.handle.as_ptr()) } {
             0 => Event::Pending,
-            2 if !self.stream.failed.load(Ordering::Acquire) => Event::Ended,
-            2 | 3 => Event::Failed,
+            2 => Event::Interrupted,
             _ => Event::Other,
         }
     }

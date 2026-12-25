@@ -386,7 +386,11 @@ async fn retune_releases_the_exact_picture_before_the_latest_target_and_ignores_
         ]
     );
     owner
-        .presentation_event(&first, TvPresentationEvent::Ended, Instant::now())
+        .presentation_event(
+            &first,
+            TvPresentationEvent::PlayerUnavailable,
+            Instant::now(),
+        )
         .await;
     assert_eq!(owner.snapshot.phase, Phase::Starting);
 }
@@ -1087,18 +1091,6 @@ async fn sampled_failure_does_not_override_the_exact_presentation_event() {
         (
             "failed",
             AndroidPlaybackPhase::Failed,
-            TvPresentationEvent::Ended,
-            Some(Failure::Ended),
-        ),
-        (
-            "stopped",
-            AndroidPlaybackPhase::Stopped,
-            TvPresentationEvent::Ended,
-            Some(Failure::Ended),
-        ),
-        (
-            "failed",
-            AndroidPlaybackPhase::Failed,
             TvPresentationEvent::PlayerUnavailable,
             Some(Failure::PlayerUnavailable),
         ),
@@ -1246,6 +1238,154 @@ async fn decoder_deadlines_use_first_frame_progress_and_reset_recovery_after_six
     assert!(owner.snapshot.recovery_frame.is_some());
     owner.select(target(2), false);
     assert!(owner.snapshot.recovery_frame.is_none());
+}
+
+/// Drops the playing stream and returns the wait before the next attempt.
+async fn drop_stream(owner: &mut Owner) -> Duration {
+    let key = owner.current_picture().unwrap().clone();
+    owner
+        .presentation_event(&key, TvPresentationEvent::StreamInterrupted, Instant::now())
+        .await;
+    owner.retry_at.unwrap() - Instant::now()
+}
+
+/// When each attempt comes, in seconds from now, and the failure that ends them
+/// while the provider keeps answering with `error`.
+async fn attempts_until_given_up(
+    fixture: &Fixture,
+    owner: &mut Owner,
+    error: PlaybackAccessError,
+) -> (Vec<u64>, Failure) {
+    let began = Instant::now();
+    let mut attempts = Vec::new();
+    while let Some(at) = owner.retry_at {
+        attempts.push((at - began).as_secs());
+        tokio::time::advance(at.saturating_duration_since(Instant::now())).await;
+        fixture.0.lock().unwrap().fail_open.push_back(error);
+        owner.on_deadline(at).await;
+        open(owner).await;
+    }
+    let Phase::Failed { failure, .. } = owner.snapshot.phase else {
+        panic!("still {:?}", owner.snapshot.phase);
+    };
+    (attempts, failure)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_stream_outlasts_an_outage_and_a_provider_that_still_counts_it() {
+    for (error, attempts, failure) in [
+        (
+            PlaybackAccessError::Unavailable,
+            vec![0, 1, 6, 11, 16, 21, 31],
+            Failure::SourceUnavailable,
+        ),
+        (
+            PlaybackAccessError::Rejected,
+            vec![0, 1, 6, 11],
+            Failure::SourceRejected,
+        ),
+        (
+            PlaybackAccessError::InvalidResponse,
+            vec![0, 1, 6, 11],
+            Failure::InvalidSource,
+        ),
+    ] {
+        let (fixture, mut owner) = setup();
+        visible(&mut owner, 1).await;
+        tune(&mut owner, target(1)).await;
+        drop_stream(&mut owner).await;
+        assert_eq!(
+            attempts_until_given_up(&fixture, &mut owner, error).await,
+            (attempts, failure)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_provider_is_undecided_during_a_reconnect() {
+    for (event, lowered) in [
+        (TvPresentationEvent::PlayerUnavailable, false),
+        (TvPresentationEvent::UnsupportedMedia, true),
+    ] {
+        let (_, mut owner) = setup();
+        visible(&mut owner, 1).await;
+        let key = tune(&mut owner, fhd_hd_sd()).await;
+        let settled = owner.session.as_ref().unwrap().first_frame.unwrap() + EARLY_STALL;
+        owner
+            .presentation_event(&key, TvPresentationEvent::StreamInterrupted, settled)
+            .await;
+        // What played on this device can be too much for the TV.
+        visible(&mut owner, CAST_HOST).await;
+        owner.on_deadline(owner.retry_at.unwrap()).await;
+        open(&mut owner).await;
+        assert!(owner.drive().await);
+        let key = owner.current_picture().unwrap().clone();
+        owner.presentation_event(&key, event, Instant::now()).await;
+        assert_eq!(owner.snapshot.quality_fallback, lowered);
+        assert_eq!(
+            matches!(owner.snapshot.phase, Phase::Failed { .. }),
+            !lowered
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_that_needed_a_second_start_reconnects_like_any_other() {
+    let (fixture, mut owner) = setup();
+    visible(&mut owner, 1).await;
+    owner.select(target(1), false);
+    let refuse = |error| fixture.0.lock().unwrap().fail_open.push_back(error);
+    refuse(PlaybackAccessError::Unavailable);
+    open(&mut owner).await;
+    owner.on_deadline(owner.retry_at.unwrap()).await;
+    present(&mut owner).await;
+    assert_eq!(drop_stream(&mut owner).await, Duration::from_secs(1));
+    refuse(PlaybackAccessError::Rejected);
+    owner.on_deadline(owner.retry_at.unwrap()).await;
+    open(&mut owner).await;
+    assert!(matches!(owner.snapshot.phase, Phase::Recovering { .. }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_after_the_reconnect_succeeded_fails_at_once() {
+    let (fixture, mut owner) = setup();
+    visible(&mut owner, 1).await;
+    tune(&mut owner, target(1)).await;
+    drop_stream(&mut owner).await;
+    owner.on_deadline(owner.retry_at.unwrap()).await;
+    present(&mut owner).await;
+    owner.command(Command::Pause).await;
+    owner.command(Command::Resume).await;
+    fixture
+        .0
+        .lock()
+        .unwrap()
+        .fail_open
+        .push_back(PlaybackAccessError::Rejected);
+    open(&mut owner).await;
+    assert!(matches!(
+        owner.snapshot.phase,
+        Phase::Failed {
+            failure: Failure::SourceRejected,
+            ..
+        }
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_drops_share_one_budget_until_the_picture_is_stable() {
+    let (_, mut owner) = setup();
+    visible(&mut owner, 1).await;
+    tune(&mut owner, target(1)).await;
+    for seconds in [0, 1, 5] {
+        assert_eq!(drop_stream(&mut owner).await, Duration::from_secs(seconds));
+        owner.on_deadline(owner.retry_at.unwrap()).await;
+        present(&mut owner).await;
+    }
+    let first_frame = owner.session.as_ref().unwrap().first_frame.unwrap();
+    owner.session.as_mut().unwrap().last_frame = Some(first_frame + STABLE_TIME);
+    owner.on_deadline(first_frame + STABLE_TIME).await;
+    assert_eq!(drop_stream(&mut owner).await, Duration::ZERO);
 }
 
 #[tokio::test]

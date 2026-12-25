@@ -1,12 +1,15 @@
 package xyz.ponbac.sparrow
 
+import androidx.media3.common.C
 import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -72,6 +75,20 @@ class NativePlaybackProtocolTest {
       listOf("pending", "device-decoder", "bundled-decoder", "undecodable", "absent"),
       NativePlaybackAudio.entries.map { it.wire },
     )
+  }
+
+  @Test
+  fun onlyAnInterruptedReaderIsNotRetried() {
+    val policy = NativePlaybackLoadErrorPolicy()
+    // The event data needs an Android Uri, which JVM tests don't have.
+    val constructor = LoadErrorHandlingPolicy.LoadErrorInfo::class.java.constructors.single()
+    fun retryDelay(error: IOException) = policy.getRetryDelayMsFor(
+      constructor.newInstance(null, null, error, 1) as LoadErrorHandlingPolicy.LoadErrorInfo,
+    )
+
+    assertEquals(C.TIME_UNSET, retryDelay(NativePlaybackReadInterrupted()))
+    assertEquals(C.TIME_UNSET, retryDelay(IOException(NativePlaybackReadInterrupted())))
+    assertEquals(0L, retryDelay(IOException("unrelated")))
   }
 
   @Test

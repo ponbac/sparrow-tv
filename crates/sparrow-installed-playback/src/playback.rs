@@ -241,17 +241,6 @@ pub enum PlaybackManagerError {
     Unavailable,
 }
 
-impl PlaybackManagerError {
-    fn retryable(&self) -> bool {
-        match self {
-            Self::Access(error) => error.retryable(),
-            Self::Read(_) => true,
-            Self::TransportStream(error) => error.retryable(),
-            Self::Core(_) | Self::Cancelled | Self::Unavailable => false,
-        }
-    }
-}
-
 pub(crate) enum NativePlaybackOpen {
     Start(ChannelId),
     Reopen,
@@ -1754,17 +1743,8 @@ impl PlaybackActor {
                         PlaybackManagerError::TransportStream(error)
                     }
                 };
-                if error.retryable() {
-                    self.reply_with_dormant(
-                        reply,
-                        Err(error),
-                        opening.session,
-                        DormantReason::Failed,
-                    )
-                } else {
-                    reply.send(Err(error)).ok();
-                    self.drop_session(opening.session)
-                }
+                // The caller decides whether to reopen or stop the session.
+                self.reply_with_dormant(reply, Err(error), opening.session, DormantReason::Failed)
             }
         }
     }

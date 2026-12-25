@@ -214,11 +214,12 @@ async fn initial_access_failure_retains_the_pinned_session_for_reopen() {
 }
 
 #[tokio::test]
-async fn eof_and_read_failure_become_dormant_and_reopen_with_fresh_handles() {
+async fn eof_read_failure_and_refusal_become_dormant_and_reopen_with_fresh_handles() {
     let fixture = CoreFixture::one(PRIVATE_PLAYBACK_CANARY).await;
     let access = FakeAccess::new([
         OpenPlan::Stream(vec![]),
         OpenPlan::Stream(vec![StreamStep::Error(PlaybackReadError::Interrupted)]),
+        OpenPlan::Error(PlaybackAccessError::Rejected),
         OpenPlan::Stream(vec![StreamStep::Chunk(Bytes::from_static(b"live-edge"))]),
     ]);
     let manager = PlaybackManager::with_access(Arc::clone(&fixture.core), access.clone());
@@ -249,10 +250,14 @@ async fn eof_and_read_failure_become_dormant_and_reopen_with_fresh_handles() {
     ));
     assert_eq!(access.tracker.active(), 0);
 
+    assert!(matches!(
+        manager.reopen(second.session_id().clone()).await,
+        Err(PlaybackManagerError::Access(PlaybackAccessError::Rejected))
+    ));
     let third = manager
         .reopen(second.session_id().clone())
         .await
-        .expect("failed session reopens");
+        .expect("refused session reopens");
     assert_ne!(second.stream_handle(), third.stream_handle());
     assert_eq!(
         read(&manager, &third)

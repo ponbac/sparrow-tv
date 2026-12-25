@@ -445,8 +445,7 @@ impl Worker {
             let event = match binding.engine.event() {
                 Event::Pending => break,
                 Event::Other => continue,
-                Event::Ended => TvPresentationEvent::Ended,
-                Event::Failed => TvPresentationEvent::StreamInterrupted,
+                Event::Interrupted => TvPresentationEvent::StreamInterrupted,
             };
             binding.terminal = true;
             return Some(event);
