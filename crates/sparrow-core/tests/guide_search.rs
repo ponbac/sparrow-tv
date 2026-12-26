@@ -5,7 +5,7 @@ use std::{cell::Cell, collections::HashSet, fmt::Write as _, sync::Arc};
 use chrono::{DateTime, TimeDelta, Utc};
 use sparrow_core::{
     CoreError, GuideSearchRequest, GuideSearchResults, GuideSearchRow, GuideSearchScope,
-    GuideSearchSection, SearchTerm, SourceConfigurationInput, SparrowCore,
+    GuideSearchSection, PageLimit, PageRequest, SearchTerm, SourceConfigurationInput, SparrowCore,
 };
 use support::{MemorySnapshotStore, ScriptedSource, adapters};
 
@@ -455,6 +455,31 @@ async fn a_matching_group_name_lists_its_channels_after_better_matches() {
             "Event 3: -"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_better_description_match_lifts_a_programme_only_in_the_all_time_search() {
+    let mut fixture = Fixture::default();
+    fixture.channel(
+        "Mine",
+        "One",
+        &[
+            ("1100", "1300", "Cup Final"),
+            ("1115", "1300", "Cupholders|Cup"),
+            ("1130", "1300", "World Cup"),
+        ],
+    );
+    let core = fixture.core().await;
+    assert_eq!(
+        labels(&Query::new(&core, "cup", &[]).run().rows),
+        ["One: Cup Final", "One: Cupholders", "One: World Cup"]
+    );
+    let page = PageRequest::first(PageLimit::new(10).unwrap());
+    let found = core
+        .search_programmes(SearchTerm::parse("cup").unwrap(), page)
+        .unwrap();
+    let titles: Vec<_> = found.items().iter().map(|found| found.title()).collect();
+    assert_eq!(titles, ["Cupholders", "Cup Final", "World Cup"]);
 }
 
 #[tokio::test]
