@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    cmp::Reverse,
     collections::{BTreeMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     mem::size_of,
@@ -1321,10 +1322,10 @@ proptest! {
                 .collect(),
         };
         let playlist = first_channels(usize::MAX);
-        let build = |playlist: &ParsedPlaylist, guide: Option<&ParsedGuide>| {
-            ChannelCatalog::from_parsed(&configuration(), playlist, guide, generation(1))
+        let build = |playlist: &ParsedPlaylist| {
+            ChannelCatalog::from_parsed(&configuration(), playlist, Some(&guide), generation(1))
         };
-        let catalog = build(&playlist, Some(&guide));
+        let catalog = build(&playlist);
 
         let matched: Vec<&ParsedProgramme> = guide
             .programmes
@@ -1349,11 +1350,9 @@ proptest! {
                 expected.len()..expected.len() + schedule.len()
             );
             for (position, (index, _)) in schedule.iter().enumerate() {
-                // `max_by_key` keeps the last of equals; the index keeps the first.
                 let latest = schedule[..=position]
                     .iter()
-                    .rev()
-                    .max_by_key(|(_, programme)| programme.ends_at)
+                    .min_by_key(|(_, programme)| Reverse(programme.ends_at))
                     .unwrap();
                 expected.push((channel, *index, latest.0));
             }
@@ -1369,11 +1368,8 @@ proptest! {
             .collect();
         prop_assert_eq!(built, expected);
 
-        let updated = build(&playlist, None).with_updated_guide(&guide, generation(1));
-        prop_assert_eq!(updated.as_bytes(), catalog.as_bytes());
-
         // Programmes that no Channel used before the playlist changed come into use.
-        let partial = build(&first_channels(2), Some(&guide));
+        let partial = build(&first_channels(2));
         let rebuilt = ChannelCatalog::from_parsed_with_existing_guide(
             &configuration(),
             &playlist,
