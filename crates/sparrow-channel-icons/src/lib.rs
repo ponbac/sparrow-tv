@@ -4,6 +4,7 @@
 
 pub mod cache;
 pub mod disk;
+mod lookup;
 mod raster;
 
 use std::time::Duration;
@@ -62,6 +63,7 @@ impl ChannelIconClient {
         Client::builder()
             .tls_backend_preconfigured(tls)
             .connect_timeout(CONNECT_TIMEOUT)
+            .dns_resolver(lookup::SharedLookups::system())
             .referer(false)
             .redirect(Policy::none())
             .no_proxy()
@@ -147,7 +149,8 @@ async fn read_body(mut response: Response) -> Result<EncodedChannelIcon, Channel
         return Err(ChannelIconError::Response);
     }
     // Enforce the limit while streaming, including when the server omits a length.
-    let mut bytes = Vec::new();
+    // Growing by doubling can take almost twice the limit for each request.
+    let mut bytes = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
     while let Some(chunk) = response
         .chunk()
         .await

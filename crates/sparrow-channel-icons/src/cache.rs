@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const REQUEST_LIMIT: usize = 4;
+use url::Url;
+
+/// Requests in flight across all hosts. One host gets at most half of them.
+pub const REQUEST_LIMIT: usize = 12;
 const MAX_LOCATION_BYTES: usize = 4096;
 const NEGATIVE_TTL: Duration = Duration::from_secs(30);
 const NAVIGATION_QUIET: Duration = Duration::from_millis(140);
@@ -72,6 +75,12 @@ impl fmt::Debug for IconKey {
     }
 }
 
+struct Desired {
+    key: IconKey,
+    /// Any scheme or port. Unparsable locations share `None`; they fail without a connection.
+    host: Option<String>,
+}
+
 struct Cached<V> {
     value: V,
     used_at: Instant,
@@ -89,7 +98,7 @@ enum DiskRead {
 /// the tasks.
 pub struct IconCache<V> {
     limits: CacheLimits,
-    desired: Vec<IconKey>,
+    desired: Vec<Desired>,
     disk_reads: HashMap<IconKey, DiskRead>,
     pending: HashMap<IconKey, RequestId>,
     failed: HashMap<IconKey, Instant>,
@@ -127,9 +136,7 @@ impl<V> IconCache<V> {
     /// Returns a wakeup only when navigation is delaying an eligible fetch.
     pub fn deferred_admission(&self, now: Instant) -> Option<Instant> {
         let when = self.quiet_until.filter(|&when| when > now)?;
-        (self.pending.len() < REQUEST_LIMIT
-            && self.desired.iter().any(|key| self.needs_request(key, when)))
-        .then_some(when)
+        self.next_admission(when).map(|_| when)
     }
 
     /// Retires requests while preserving the successful images for a resume.
@@ -156,30 +163,35 @@ impl<V> IconCache<V> {
         locations: impl IntoIterator<Item = &'a str>,
         now: Instant,
     ) -> Vec<RequestId> {
-        let mut desired = Vec::<IconKey>::new();
+        let mut desired = Vec::<Desired>::new();
         for location in locations {
             if desired.len() == self.limits.max_desired {
                 break;
             }
             if location.len() > MAX_LOCATION_BYTES
-                || desired.iter().any(|key| key.0.as_ref() == location)
+                || desired.iter().any(|icon| icon.key.0.as_ref() == location)
             {
                 continue;
             }
-            let key = self
+            let icon = self
                 .desired
                 .iter()
-                .find(|key| key.0.as_ref() == location)
-                .cloned()
-                .unwrap_or_else(|| IconKey(Arc::from(location)));
-            if let Some(entry) = self.ready.get_mut(&key) {
+                .position(|icon| icon.key.0.as_ref() == location)
+                .map(|index| self.desired.swap_remove(index))
+                .unwrap_or_else(|| Desired {
+                    key: IconKey(Arc::from(location)),
+                    host: Url::parse(location)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned)),
+                });
+            if let Some(entry) = self.ready.get_mut(&icon.key) {
                 entry.used_at = now;
             }
-            desired.push(key);
+            desired.push(icon);
         }
         let mut retired = Vec::new();
         self.disk_reads.retain(|key, read| {
-            if desired.contains(key) {
+            if desired.iter().any(|icon| icon.key == *key) {
                 return true;
             }
             if let DiskRead::Pending(id) = read {
@@ -188,7 +200,7 @@ impl<V> IconCache<V> {
             false
         });
         self.pending.retain(|key, request| {
-            if desired.contains(key) {
+            if desired.iter().any(|icon| icon.key == *key) {
                 true
             } else {
                 retired.push(*request);
@@ -208,6 +220,7 @@ impl<V> IconCache<V> {
     pub fn disk_candidates(&self) -> impl Iterator<Item = Arc<str>> + '_ {
         self.desired
             .iter()
+            .map(|icon| &icon.key)
             .filter(|key| {
                 !self.ready.contains_key(*key)
                     && !self.disk_reads.contains_key(*key)
@@ -274,21 +287,33 @@ impl<V> IconCache<V> {
         if self.quiet_until.is_some_and(|when| now < when) {
             return requests;
         }
-        for key in &self.desired {
-            if self.pending.len() >= REQUEST_LIMIT {
-                break;
-            }
-            if !self.needs_request(key, now) {
-                continue;
-            }
+        while let Some(key) = self.next_admission(now).cloned() {
             let id = RequestId::next(&mut self.next_request);
             self.pending.insert(key.clone(), id);
-            requests.push(IconRequest {
-                id,
-                key: key.clone(),
-            });
+            requests.push(IconRequest { id, key });
         }
         requests
+    }
+
+    /// The first eligible icon in viewport order whose host may start another
+    /// request: more slots must be free than that host has requests in flight.
+    /// So the last free slot only goes to a host with nothing in flight, and up
+    /// to three hosts that never answer cannot fill every slot (at most 6 + 3 + 2).
+    fn next_admission(&self, now: Instant) -> Option<&IconKey> {
+        let busy: Vec<_> = self
+            .desired
+            .iter()
+            .filter(|icon| self.pending.contains_key(&icon.key))
+            .map(|icon| &icon.host)
+            .collect();
+        let free = REQUEST_LIMIT - busy.len();
+        self.desired
+            .iter()
+            .find(|icon| {
+                busy.iter().filter(|host| **host == &icon.host).count() < free
+                    && self.needs_request(&icon.key, now)
+            })
+            .map(|icon| &icon.key)
     }
 
     fn needs_request(&self, key: &IconKey, now: Instant) -> bool {
@@ -371,11 +396,7 @@ impl<V> IconCache<V> {
                 .ready
                 .iter()
                 .min_by_key(|(key, entry)| {
-                    let priority = self
-                        .desired
-                        .iter()
-                        .rev()
-                        .position(|desired| desired == *key);
+                    let priority = self.desired.iter().rev().position(|icon| icon.key == **key);
                     (priority, entry.used_at)
                 })
                 .map(|(key, _)| key.clone())
