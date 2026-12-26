@@ -2,30 +2,42 @@ use std::time::{Duration, Instant};
 
 use sparrow_channel_icons::cache::{CacheLimits, IconCache, REQUEST_LIMIT};
 
+/// One host gets half of the request slots.
+const HOST_LIMIT: usize = REQUEST_LIMIT / 2;
+
 #[test]
 fn duplicate_placements_use_one_slot_and_retire_only_forgotten_requests() {
     let now = Instant::now();
     let mut cache = IconCache::<u8>::default();
     let key = "https://fixture.invalid/private-icon";
+    // Another scheme or port is still the same host.
+    let more = [
+        "http://fixture.invalid/b",
+        "https://fixture.invalid:8443/c",
+        "http://fixture.invalid:8080/d",
+        "https://fixture.invalid/e",
+        "https://fixture.invalid/f",
+    ];
+    let last = "https://fixture.invalid/last";
     assert!(
         cache
-            .reconcile([key, key, "b", "c", "d", "e"], now)
+            .reconcile([key, key].into_iter().chain(more).chain([last]), now)
             .is_empty()
     );
     let requests = cache.admit(now);
-    assert_eq!(requests.len(), REQUEST_LIMIT);
+    assert_eq!(requests.len(), HOST_LIMIT);
     assert_eq!(
         requests
             .iter()
             .map(|request| request.location())
             .collect::<Vec<_>>(),
-        [key, "b", "c", "d"]
+        [[key].as_slice(), &more].concat()
     );
     assert!(!format!("{:?}", requests[0]).contains(key));
     assert!(cache.admit(now).is_empty());
 
-    let retired = cache.reconcile([key, "e"], now);
-    assert_eq!(retired.len(), 3);
+    let retired = cache.reconcile([key, last], now);
+    assert_eq!(retired.len(), more.len());
     assert!(
         requests[1..]
             .iter()
@@ -33,10 +45,58 @@ fn duplicate_placements_use_one_slot_and_retire_only_forgotten_requests() {
     );
     let next = cache.admit(now);
     assert_eq!(next.len(), 1);
-    assert_eq!(next[0].location(), "e");
+    assert_eq!(next[0].location(), last);
 
     assert!(cache.complete(requests[0].id(), Some((7, 1)), now));
     assert_eq!(cache.get(key), Some(&7));
+}
+
+#[test]
+fn three_hosts_that_never_answer_leave_a_slot_for_a_working_host() {
+    let now = Instant::now();
+    let mut cache = IconCache::default();
+    let dead: Vec<_> = (0..3 * HOST_LIMIT)
+        .map(|i| format!("https://dead{}.invalid/{i}", i / HOST_LIMIT))
+        .collect();
+    let working = ["x", "y", "z"].map(|name| format!("https://working.invalid/{name}"));
+    // The dead hosts take their slots before any working icon is on screen.
+    cache.reconcile(dead.iter().map(String::as_str), now);
+    cache.admit(now);
+    cache.reconcile(dead.iter().chain(&working).map(String::as_str), now);
+    for location in &working {
+        let requests = cache.admit(now);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].location(), location);
+        assert!(cache.complete(requests[0].id(), Some(((), 1)), now));
+    }
+}
+
+#[test]
+fn icons_on_many_hosts_share_the_request_limit() {
+    let now = Instant::now();
+    let mut cache = IconCache::<()>::default();
+    let icons: Vec<_> = (0..REQUEST_LIMIT + 2)
+        .map(|i| format!("https://host{i}.invalid/icon"))
+        .collect();
+    cache.reconcile(icons.iter().map(String::as_str), now);
+    assert_eq!(cache.admit(now).len(), REQUEST_LIMIT);
+}
+
+#[test]
+fn navigation_wakes_only_for_an_icon_whose_host_has_a_free_slot() {
+    let now = Instant::now();
+    let mut cache = IconCache::<()>::default();
+    let same_host: Vec<_> = (0..=HOST_LIMIT)
+        .map(|i| format!("https://busy.invalid/{i}"))
+        .collect();
+    cache.reconcile(same_host.iter().map(String::as_str), now);
+    assert_eq!(cache.admit(now).len(), HOST_LIMIT);
+    cache.note_navigation(now);
+    assert_eq!(cache.deferred_admission(now), None);
+
+    let icons = same_host.iter().map(String::as_str);
+    cache.reconcile(icons.chain(["https://other.invalid/icon"]), now);
+    assert!(cache.deferred_admission(now).is_some());
 }
 
 #[test]
@@ -189,21 +249,21 @@ fn disk_hydration_evicts_the_oldest_offscreen_image() {
 fn stale_disk_hits_share_the_http_limit_and_disk_reads_do_not() {
     let now = Instant::now();
     let mut cache = IconCache::default();
-    let locations = ["a", "b", "c", "d", "e", "f", "g"];
+    let locations = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
     cache.reconcile(locations, now);
-    for location in &locations[..5] {
+    for location in &locations[..=HOST_LIMIT] {
         let disk = cache.begin_disk_read((*location).into());
         cache.complete_disk_read(disk, Some(((1, 100), true)), now);
         assert_eq!(cache.get(location), Some(&1));
     }
-    let disk = cache.begin_disk_read("f".into());
+    let disk = cache.begin_disk_read("h".into());
     let requests = cache.admit(now);
-    assert_eq!(requests.len(), REQUEST_LIMIT);
+    assert_eq!(requests.len(), HOST_LIMIT);
     assert!(cache.complete_disk_read(disk, Some(((2, 100), false)), now));
-    assert_eq!(cache.get("f"), Some(&2));
+    assert_eq!(cache.get("h"), Some(&2));
     assert!(cache.admit(now).is_empty());
     cache.complete(requests[0].id(), None, now);
-    assert_eq!(cache.admit(now)[0].location(), "e");
+    assert_eq!(cache.admit(now)[0].location(), "g");
 }
 
 #[test]
