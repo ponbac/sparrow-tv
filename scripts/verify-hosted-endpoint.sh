@@ -93,7 +93,23 @@ else
   [[ "$(status "$base_url/api/v1/status")" == 401 ]]
   [[ "$(status --config "$work/wrong.conf" "$base_url/api/v1/status")" == 401 ]]
 
-  auth_curl --silent --fail --max-time 30 --max-filesize 1048576 --dump-header "$work/status.headers" --output "$work/status.json" "$base_url/api/v1/status"
+  # /health answers before the first download ends. The gates below need the
+  # Channels and, when a guide source is configured, a settled guide.
+  catalog_deadline=$((SECONDS + 720))
+  while true; do
+    auth_curl --silent --fail --max-time 30 --max-filesize 1048576 --dump-header "$work/status.headers" --output "$work/status.json" "$base_url/api/v1/status"
+    catalog="$(jq -r '
+      def loading: ._tag == "refreshing" or (._tag == "unavailable" and .failure == null)
+        or (._tag == "deferred" and .validatedAt == null);
+      if .generation == null then
+        (if .configuration.configured and (.m3u | loading) then "loading" else "failed" end)
+      elif .configuration.epgConfigured and (.epg | loading) then "loading"
+      else "ready" end' "$work/status.json")"
+    [[ "$catalog" != ready ]] || break
+    [[ "$catalog" != failed ]] || { echo "the server could not load its channel source" >&2; exit 1; }
+    (( SECONDS < catalog_deadline )) || { echo "the server did not finish its first download" >&2; exit 1; }
+    sleep 2
+  done
   auth_curl --silent --fail --max-time 30 --max-filesize 1048576 --dump-header "$work/groups.headers" --output "$work/groups.json" "$base_url/api/v1/groups?limit=1"
   auth_curl --silent --fail --max-time 30 --max-filesize 4194304 --dump-header "$work/channels.headers" --output "$work/channels.json" "$base_url/api/v1/channels?limit=10"
   auth_curl --silent --fail --max-time 30 --max-filesize 4194304 --dump-header "$work/search.headers" --output "$work/search.json" \

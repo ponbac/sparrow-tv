@@ -167,6 +167,30 @@ async fn manual_refresh_is_authenticated_csrf_gated_and_accepts_no_inputs() {
 }
 
 #[tokio::test]
+async fn the_server_answers_while_the_first_download_runs() {
+    let source = FixtureSource::available(BROWSE_M3U);
+    let _gate = source.gate_next_open();
+    let core = timeout(
+        Duration::from_secs(2),
+        crate::start_core(
+            source_configuration(),
+            adapters(source.clone(), Arc::new(MemorySnapshotStore::default())),
+        ),
+    )
+    .await
+    .expect("starting does not wait for the provider")
+    .expect("the fixture core starts");
+    let app = TestApp::with_core(core);
+    wait_for(|| source.open_count() == 1).await;
+
+    let health = send(&app.router, request(Method::GET, "/health", None)).await;
+    assert_eq!(health.status, StatusCode::OK);
+    let status = get_json(&app.router, "/api/v1/status").await;
+    assert_eq!(status["generation"], Value::Null);
+    assert_eq!(status["m3u"]["_tag"], "refreshing");
+}
+
+#[tokio::test]
 async fn concurrent_manual_requests_share_one_refresh_and_return_typed_completion() {
     let source = FixtureSource::available(BROWSE_M3U);
     let core = configured_core(source.clone(), Arc::new(MemorySnapshotStore::default())).await;

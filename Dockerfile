@@ -30,6 +30,6 @@ COPY --from=app-builder /workspace/app/dist ./app/dist
 USER 65532:65532
 # Publishing is explicit in deployment/rehearsal. Dockerfile frontend 1.18.0
 # serializes EXPOSE history with a process-local pointer, breaking byte reproduction.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=12m --retries=3 \
+HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
   CMD ["/usr/local/bin/sparrow-server", "--healthcheck"]
 ENTRYPOINT ["/usr/local/bin/sparrow-server"]
