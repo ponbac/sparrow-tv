@@ -318,6 +318,75 @@ describe("CatalogBrowser shell", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("says the guide is opening while the server's first download runs, and opens it by itself", async () => {
+    const refreshing = {
+      _tag: "refreshing",
+      validatedAt: null,
+      startedAt: "2026-08-30T10:00:00Z",
+    };
+    const withoutCatalog = (m3u: unknown) =>
+      clientSchemas.status.parse({
+        ...FRESH_STATUS,
+        generation: null,
+        m3u,
+        epg: refreshing,
+      });
+    const unavailable = failure({
+      _tag: "catalog-unavailable",
+      status: withoutCatalog(refreshing),
+    });
+    let published = false;
+    const client = new FakeSparrowClient({
+      status: async () =>
+        success(
+          published
+            ? FRESH_STATUS
+            : withoutCatalog({ _tag: "unavailable", failure: null }),
+        ),
+      groups: async () =>
+        published ? success(GROUPS_PAGE) : unavailable,
+      guide: async (input) =>
+        published ? success(defaultGuidePage(input)) : unavailable,
+    });
+    const report = (m3u: unknown) =>
+      act(async () =>
+        client.emit(
+          clientSchemas.sparrowEvent.parse({
+            _tag: "catalog-status-changed",
+            occurredAt: "2026-08-30T10:00:00Z",
+            status: withoutCatalog(m3u),
+          }),
+        ),
+      );
+    renderHostedBrowser(client);
+
+    expect(await screen.findByText("Opening the guide")).toBeVisible();
+    await report(refreshing);
+    expect(screen.getByText("Opening the guide")).toBeVisible();
+
+    await report({
+      _tag: "failed",
+      validatedAt: null,
+      failure: {
+        _tag: "source-access",
+        source: "m3u",
+        reason: "unavailable",
+        retryAfterSeconds: null,
+      },
+      nextAttemptAt: "2026-08-30T10:01:00Z",
+    });
+    expect(await screen.findByText("The guide is unavailable")).toBeVisible();
+
+    await report(refreshing);
+    expect(screen.getByText("Opening the guide")).toBeVisible();
+
+    published = true;
+    await act(async () => client.emit(catalogPublished(7)));
+    expect(
+      await screen.findByRole("button", { name: "Tune World News" }),
+    ).toBeVisible();
+  });
+
   it("replaces a parallel bootstrap guide from an older generation", async () => {
     const status = deferred<ClientResult<CatalogStatus>>();
     let guideRequest = 0;

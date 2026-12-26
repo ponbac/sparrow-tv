@@ -2615,7 +2615,32 @@ impl CoreRuntime {
                     }
                 }
             }
-
+        }
+        if kind == SourceKind::Epg
+            && flight.is_foreground_owned()
+            && self.view.load().catalog.is_none()
+        {
+            // With no catalog to show, the Channels come first and alone. They
+            // get the whole line, and a provider that serves one download at a
+            // time refuses neither. The trigger is `Startup` because a skip here,
+            // on a backoff saved by an earlier run, would let the guide overtake
+            // the Startup refresh that ignores that backoff.
+            let waiting = SourceState::Deferred {
+                validated_at: self.current_validated_at(kind),
+                deferred_at: self.adapters.clock().now(),
+            };
+            if self
+                .set_source_state(flight.context.epoch, kind, waiting)
+                .is_none()
+            {
+                return RefreshFlightResult::Completed(RefreshOutcome::NotConfigured);
+            }
+            let playlist = flight.context.clone();
+            let _ = self
+                .refresh_source_in(SourceKind::M3u, RefreshTrigger::Startup, playlist)
+                .await;
+        }
+        if !flight.manual.load(Ordering::Acquire) {
             let mut reported_deferred = false;
             let mut previous_state_before_defer = None;
             loop {

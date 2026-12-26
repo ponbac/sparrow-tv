@@ -12,7 +12,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use axum::{Router, middleware, response::Redirect, routing::get};
 use serde::Serialize;
-use sparrow_core::{CoreAdapters, SparrowCore, SystemClock};
+use sparrow_core::{CoreAdapters, SourceConfiguration, SparrowCore, SystemClock};
 use sparrow_source_http::{HttpPlaybackAccess, HttpSourceAccess};
 use thiserror::Error;
 
@@ -59,8 +59,8 @@ fn hosted_router(
         .merge(interfaces)
 }
 
-/// Loads deployment configuration, bootstraps the production adapters, and
-/// serves the hosted composition on `0.0.0.0:33733`.
+/// Loads deployment configuration, composes the production adapters, and
+/// serves on `0.0.0.0:33733` while the first download runs.
 pub async fn run() -> Result<(), StartupError> {
     let HostedConfig {
         authentication,
@@ -71,18 +71,28 @@ pub async fn run() -> Result<(), StartupError> {
     let playback = HttpPlaybackAccess::new().map_err(|_| StartupError::PlaybackAdapter)?;
     let snapshots = Arc::new(MemorySnapshotStore::default());
     let adapters = CoreAdapters::new(source, snapshots, Arc::new(SystemClock));
-    let core = Arc::new(
-        SparrowCore::bootstrap(Some(configuration), adapters)
-            .await
-            .map_err(|_| StartupError::Core)?,
-    );
-    let app = hosted_router(core, playback, authentication, app_root);
+    // Before the Core starts, so that a taken port costs the provider nothing.
     let listener = tokio::net::TcpListener::bind(BIND_ADDRESS)
         .await
         .map_err(|_| StartupError::Bind)?;
+    let core = start_core(configuration, adapters).await?;
+    let app = hosted_router(core, playback, authentication, app_root);
     axum::serve(listener, app)
         .await
         .map_err(|_| StartupError::Serve)
+}
+
+/// Starts the Core without waiting for a provider: the first download runs in
+/// the background, and Channels are published before the guide has arrived.
+async fn start_core(
+    configuration: SourceConfiguration,
+    adapters: CoreAdapters,
+) -> Result<Arc<SparrowCore>, StartupError> {
+    let core = SparrowCore::bootstrap_from_snapshots(Some(configuration), adapters)
+        .await
+        .map_err(|_| StartupError::Core)?;
+    core.activate_automation();
+    Ok(Arc::new(core))
 }
 
 #[derive(Serialize)]
@@ -90,6 +100,8 @@ struct Health {
     status: &'static str,
 }
 
+/// Says that the process serves, not that it has a catalog: `/api/v1/status`
+/// reports that.
 async fn health() -> axum::Json<Health> {
     axum::Json(Health { status: "ok" })
 }

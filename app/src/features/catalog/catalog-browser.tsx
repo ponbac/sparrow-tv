@@ -205,6 +205,10 @@ export function CatalogBrowser({ client, playbackEngine }: CatalogBrowserProps) 
     synchronization.generationHint === undefined
       ? catalogGeneration
       : synchronization.generationHint;
+  const firstDownload =
+    authoritativeGeneration === null &&
+    status !== null &&
+    isAwaitingChannels(status);
   const guideCatalog = useGuideCatalog({
     client,
     group: boardGroup,
@@ -598,7 +602,11 @@ export function CatalogBrowser({ client, playbackEngine }: CatalogBrowserProps) 
           layout={layout}
           mode={effectiveMode}
           time={guideTime}
-          loading={synchronization.statusPending || guideCatalog.loading}
+          loading={
+            synchronization.statusPending ||
+            firstDownload ||
+            guideCatalog.loading
+          }
           replacing={guideCatalog.replacing}
           error={guideError}
           hasMore={hasMore}
@@ -739,6 +747,15 @@ function zapSubject(
     // The schedule, and with it the descriptions, is read once it is tuned.
     reading: "descriptions",
   };
+}
+
+/** True while the server is still fetching its Channels and has not failed to. */
+function isAwaitingChannels({ configuration, m3u }: CatalogStatus): boolean {
+  return (
+    configuration.configured &&
+    (m3u._tag === "refreshing" ||
+      (m3u._tag === "unavailable" && m3u.failure === null))
+  );
 }
 
 function isRetainedCatalog(status: CatalogStatus): boolean {

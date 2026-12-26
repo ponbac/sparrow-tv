@@ -22,6 +22,9 @@ scheduling the change. See [hosted contract](../../deployment/hosted-contract.js
    intact and keep `SPARROW_AUTH_MODE=basic` on rollback. Older images that accept
    `public` can reopen unauthenticated access.
 6. Verify the production endpoint with [the endpoint verifier](../../scripts/verify-hosted-endpoint.sh).
+   `/health` and a healthy container only mean that the process is running: it answers
+   before the first download ends. The verifier waits up to 12 minutes for the channels
+   and, when one is configured, for the guide source to load or fail.
    On failure after mutation, restore the pinned rollback image and verify its liveness.
    Record the observed route with `just hosted-cutover-bind-route` for a verified
    candidate, restored rollback, or retained baseline. If recovery is unverified,

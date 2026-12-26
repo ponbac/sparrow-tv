@@ -929,6 +929,110 @@ async fn snapshot_only_bootstrap_returns_before_a_missing_catalog_fetch_complete
 }
 
 #[tokio::test]
+async fn without_a_catalog_the_guide_download_waits_for_the_playlist_to_end() {
+    for (playlist, loads) in [(INITIAL_M3U, true), (b"not a playlist".as_slice(), false)] {
+        let (source, gate) = gated_first_download(playlist);
+        let core = snapshot_bootstrap(&source, &MemorySnapshotStore::default()).await;
+
+        core.activate_automation();
+
+        assert_guide_follows_playlist(&core, &source, &gate).await;
+        assert_eq!(core.status().generation().is_some(), loads);
+    }
+}
+
+#[tokio::test]
+async fn a_manual_refresh_during_the_first_download_keeps_the_guide_waiting() {
+    let (source, gate) = gated_first_download(INITIAL_M3U);
+    let core = Arc::new(snapshot_bootstrap(&source, &MemorySnapshotStore::default()).await);
+    core.activate_automation();
+    wait_for(|| source.opens(SourceKind::M3u) == 1).await;
+
+    let pressed = Arc::clone(&core);
+    let refresh = tokio::spawn(async move { pressed.refresh(RefreshTrigger::Manual).await });
+
+    assert_guide_follows_playlist(&core, &source, &gate).await;
+    let report = refresh.await.expect("the manual refresh completes");
+    assert!(matches!(report.m3u(), RefreshOutcome::Updated { .. }));
+    assert!(matches!(report.epg(), Some(RefreshOutcome::Updated { .. })));
+}
+
+#[tokio::test]
+async fn resuming_right_after_a_first_start_keeps_the_guide_waiting() {
+    let (source, gate) = gated_first_download(INITIAL_M3U);
+    let core = snapshot_bootstrap(&source, &MemorySnapshotStore::default()).await;
+
+    core.activate_automation();
+    core.report_lifecycle(LifecycleSignal::Resumed);
+
+    assert_guide_follows_playlist(&core, &source, &gate).await;
+}
+
+#[tokio::test]
+async fn first_time_setup_downloads_the_playlist_before_the_guide() {
+    let (source, gate) = gated_first_download(INITIAL_M3U);
+    let clock = ControlledClock::at("2026-08-29T12:00:00Z");
+    let core = Arc::new(unconfigured(&source, &MemorySnapshotStore::default(), &clock).await);
+    core.activate_automation();
+
+    let added = Arc::clone(&core);
+    let setup = tokio::spawn(async move {
+        added
+            .replace_source_configuration(Some(configuration(
+                "https://provider.fixture.invalid/channels.m3u",
+                Some("https://provider.fixture.invalid/guide.xml"),
+            )))
+            .await
+    });
+
+    assert_guide_follows_playlist(&core, &source, &gate).await;
+    setup.await.expect("the setup completes");
+}
+
+#[tokio::test]
+async fn playback_started_while_the_guide_waits_still_defers_it() {
+    let (source, gate) = gated_first_download(INITIAL_M3U);
+    let core = snapshot_bootstrap(&source, &MemorySnapshotStore::default()).await;
+    core.activate_automation();
+    wait_for(|| source.opens(SourceKind::M3u) == 1).await;
+    settle_scheduler().await;
+
+    let lease = core.begin_playback_activity();
+    gate.add_permits(1);
+    wait_for(|| core.status().generation().is_some()).await;
+    settle_scheduler().await;
+    assert_eq!(source.opens(SourceKind::Epg), 0);
+
+    drop(lease);
+    wait_for(|| matches!(core.status().epg(), Some(SourceState::Fresh { .. }))).await;
+}
+
+#[tokio::test]
+async fn with_a_catalog_the_guide_refresh_does_not_wait_for_the_playlist() {
+    let clock = ControlledClock::at("2026-08-29T12:00:00Z");
+    let snapshots = MemorySnapshotStore::default();
+    let seed = RefreshSource::default();
+    seed.push_modified(SourceKind::M3u, INITIAL_M3U);
+    seed.push_modified(SourceKind::Epg, INITIAL_EPG);
+    drop(bootstrap(&seed, &snapshots, &clock, true).await);
+
+    let source = RefreshSource::default();
+    let never = Arc::new(Semaphore::new(0));
+    source.push_modified_with(
+        SourceKind::M3u,
+        UPDATED_M3U,
+        PrivateSourceValidators::default(),
+        Some(never),
+    );
+    source.push_modified(SourceKind::Epg, UPDATED_EPG);
+    let core = snapshot_bootstrap(&source, &snapshots).await;
+    assert!(core.status().generation().is_some());
+
+    core.activate_automation();
+    wait_for(|| source.opens(SourceKind::M3u) == 1 && source.opens(SourceKind::Epg) == 1).await;
+}
+
+#[tokio::test]
 async fn snapshot_only_bootstrap_exposes_stale_catalog_before_revalidation_outcome() {
     let clock = ControlledClock::at("2026-08-29T12:00:00Z");
     let snapshots = MemorySnapshotStore::default();
@@ -1460,6 +1564,62 @@ async fn bootstrap(
     )
     .await
     .expect("core bootstraps")
+}
+
+/// A provider that holds back the playlist until the gate opens.
+fn gated_first_download(playlist: &'static [u8]) -> (RefreshSource, Arc<Semaphore>) {
+    let source = RefreshSource::default();
+    let gate = Arc::new(Semaphore::new(0));
+    source.push_modified_with(
+        SourceKind::M3u,
+        playlist,
+        PrivateSourceValidators::default(),
+        Some(Arc::clone(&gate)),
+    );
+    source.push_modified(SourceKind::Epg, INITIAL_EPG);
+    (source, gate)
+}
+
+async fn assert_guide_follows_playlist(
+    core: &SparrowCore,
+    source: &RefreshSource,
+    gate: &Semaphore,
+) {
+    wait_for(|| source.opens(SourceKind::M3u) == 1).await;
+    settle_scheduler().await;
+    assert_eq!(source.opens(SourceKind::Epg), 0, "the guide did not wait");
+    assert!(matches!(
+        core.status().epg(),
+        Some(SourceState::Deferred {
+            validated_at: None,
+            ..
+        })
+    ));
+
+    gate.add_permits(1);
+    wait_for(|| matches!(core.status().epg(), Some(SourceState::Fresh { .. }))).await;
+    assert_eq!(source.opens(SourceKind::M3u), 1);
+    assert_eq!(source.opens(SourceKind::Epg), 1);
+}
+
+/// A core for both Sources that has only read its snapshots.
+async fn snapshot_bootstrap(
+    source: &RefreshSource,
+    snapshots: &MemorySnapshotStore,
+) -> SparrowCore {
+    SparrowCore::bootstrap_from_snapshots(
+        Some(configuration(
+            "https://provider.fixture.invalid/channels.m3u",
+            Some("https://provider.fixture.invalid/guide.xml"),
+        )),
+        CoreAdapters::new(
+            Arc::new(source.clone()),
+            Arc::new(snapshots.clone()),
+            Arc::new(ControlledClock::at("2026-08-29T12:00:00Z")),
+        ),
+    )
+    .await
+    .expect("snapshot-only core bootstraps")
 }
 
 async fn unconfigured(
