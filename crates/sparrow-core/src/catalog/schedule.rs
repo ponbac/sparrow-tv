@@ -1,7 +1,4 @@
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-};
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 
@@ -59,6 +56,146 @@ pub(super) fn build_programmes<G: GuideSource>(
         };
     };
 
+    let (run_by_guide_id, channel_runs) = match_channels(channels, guide);
+    let mut runs: Vec<ScheduleRun> = Vec::new();
+    runs.resize_with(run_by_guide_id.len(), ScheduleRun::default);
+
+    let total_progs = guide.programme_count();
+    let mut matched_source_indices = Vec::new();
+    let mut unmatched_source_indices = Vec::new();
+    let mut guide_prog_order = Vec::with_capacity(total_progs);
+
+    for source_index in 0..total_progs {
+        let source_u32 = u32::try_from(source_index)
+            .expect("the bounded EPG payload cannot contain more than u32::MAX Programmes");
+        if let Some(&run) = run_by_guide_id.get(guide.programme_guide_channel_id(source_index)) {
+            let matched_idx = u32::try_from(matched_source_indices.len())
+                .expect("matched Programme count fits in u32");
+            assert!(
+                matched_idx < UNMATCHED_PROG_BIT,
+                "matched Programme count must fit in 31 bits"
+            );
+            matched_source_indices.push(source_u32);
+            guide_prog_order.push(matched_idx);
+            runs[run].programmes.push(matched_idx);
+        } else {
+            let unmatched_idx = u32::try_from(unmatched_source_indices.len())
+                .expect("unmatched Programme count fits in u32");
+            assert!(
+                unmatched_idx < UNMATCHED_PROG_BIT,
+                "unmatched Programme count must fit in 31 bits"
+            );
+            unmatched_source_indices.push(source_u32);
+            guide_prog_order.push(UNMATCHED_PROG_BIT | unmatched_idx);
+        }
+    }
+    drop(run_by_guide_id);
+
+    let mut sort_buffer = Vec::new();
+    for run in &mut runs {
+        run.sort(&matched_source_indices, guide, &mut sort_buffer);
+    }
+
+    let entry_count = channel_runs
+        .iter()
+        .flatten()
+        .map(|&run| runs[run].programmes.len())
+        .sum();
+    let mut schedule_entries = Vec::with_capacity(entry_count);
+    let mut schedule_overlap = Vec::with_capacity(entry_count);
+    // Lay the schedules out in ChannelId order (empty schedules get (cursor, cursor)).
+    for &channel_index in channels_by_id {
+        let start = schedule_entries.len();
+        if let Some(run) = channel_runs[channel_index as usize] {
+            let run = &runs[run];
+            schedule_entries.extend(run.programmes.iter().map(|&matched_prog_index| {
+                BuiltScheduleEntry {
+                    channel_index,
+                    matched_prog_index,
+                }
+            }));
+            schedule_overlap.extend_from_slice(&run.overlap);
+        }
+        channel_schedules[channel_index as usize] = (
+            u32::try_from(start).expect("catalogued Programme range fits in u32"),
+            u32::try_from(schedule_entries.len()).expect("catalogued Programme range fits in u32"),
+        );
+    }
+
+    BuiltProgrammes {
+        channel_schedules,
+        schedule_entries,
+        schedule_overlap,
+        matched_source_indices,
+        unmatched_source_indices,
+        guide_prog_order,
+    }
+}
+
+/// The schedule of one guide id. Every Channel matched to that id gets a copy.
+#[derive(Default)]
+struct ScheduleRun {
+    /// Matched Programme indices: in Source order until `sort`, then in schedule order.
+    programmes: Vec<u32>,
+    /// Per position in the sorted `programmes`, the latest-ending Programme so far.
+    overlap: Vec<u32>,
+}
+
+impl ScheduleRun {
+    /// `buffer` only lends its allocation from one run to the next.
+    fn sort<G: GuideSource>(
+        &mut self,
+        matched_source_indices: &[u32],
+        guide: &G,
+        buffer: &mut Vec<(DateTime<Utc>, DateTime<Utc>, u32)>,
+    ) {
+        let source_index = |programme: u32| matched_source_indices[programme as usize] as usize;
+        buffer.clear();
+        buffer.extend(self.programmes.iter().map(|&programme| {
+            let source = source_index(programme);
+            (
+                guide.programme_starts_at(source),
+                guide.programme_ends_at(source),
+                programme,
+            )
+        }));
+        buffer.sort_unstable_by(|left, right| {
+            let (left_source, right_source) = (source_index(left.2), source_index(right.2));
+            (left.0, left.1)
+                .cmp(&(right.0, right.1))
+                .then_with(|| {
+                    guide
+                        .programme_title(left_source)
+                        .cmp(guide.programme_title(right_source))
+                })
+                .then_with(|| {
+                    guide
+                        .programme_description(left_source)
+                        .cmp(&guide.programme_description(right_source))
+                })
+                .then_with(|| left_source.cmp(&right_source))
+        });
+
+        self.programmes.clear();
+        self.overlap.reserve_exact(buffer.len());
+        let Some(&(_, mut latest_end, mut latest)) = buffer.first() else {
+            return;
+        };
+        for &(_, ends_at, programme) in buffer.iter() {
+            if ends_at > latest_end {
+                (latest_end, latest) = (ends_at, programme);
+            }
+            self.programmes.push(programme);
+            self.overlap.push(latest);
+        }
+    }
+}
+
+/// Numbers the guide ids that Channels use, and gives each Channel the number of its guide id.
+fn match_channels<'g, G: GuideSource>(
+    channels: &[ScheduleBuildChannel<'_>],
+    guide: &'g G,
+) -> (HashMap<&'g str, usize>, Vec<Option<usize>>) {
     let guide_channel_count = guide.channel_count();
     let mut guide_ids: HashSet<&str> = HashSet::with_capacity(guide_channel_count);
     let mut guide_names: HashMap<String, Option<&str>> = HashMap::new();
@@ -87,144 +224,21 @@ pub(super) fn build_programmes<G: GuideSource>(
         *m3u_name_counts.entry(channel.name_order).or_default() += 1;
     }
 
-    let mut matched_channels: HashMap<&str, Vec<u32>> = HashMap::new();
-    for (channel_index, channel) in channels.iter().enumerate() {
-        let exact_id = channel.tvg_id.trim();
-        let guide_id = if exact_id.is_empty() {
-            (m3u_name_counts.get(channel.name_order) == Some(&1))
-                .then(|| guide_names.get(channel.name_order).copied().flatten())
-                .flatten()
-        } else {
-            guide_ids.get(exact_id).copied()
-        };
-        if let Some(guide_id) = guide_id {
-            let index = u32::try_from(channel_index)
-                .expect("the bounded M3U payload cannot contain more than u32::MAX Channels");
-            matched_channels.entry(guide_id).or_default().push(index);
-        }
-    }
-
-    let total_progs = guide.programme_count();
-    let mut matched_source_indices = Vec::new();
-    let mut unmatched_source_indices = Vec::new();
-    let mut guide_prog_order = Vec::with_capacity(total_progs);
-    let mut pending = Vec::new();
-
-    for source_index in 0..total_progs {
-        let source_u32 = u32::try_from(source_index)
-            .expect("the bounded EPG payload cannot contain more than u32::MAX Programmes");
-        if let Some(channel_indices) =
-            matched_channels.get(guide.programme_guide_channel_id(source_index))
-        {
-            let matched_idx = u32::try_from(matched_source_indices.len())
-                .expect("matched Programme count fits in u32");
-            assert!(
-                matched_idx < UNMATCHED_PROG_BIT,
-                "matched Programme count must fit in 31 bits"
-            );
-            matched_source_indices.push(source_u32);
-            guide_prog_order.push(matched_idx);
-            for &channel_index in channel_indices {
-                pending.push(BuiltScheduleEntry {
-                    channel_index,
-                    matched_prog_index: matched_idx,
-                });
-            }
-        } else {
-            let unmatched_idx = u32::try_from(unmatched_source_indices.len())
-                .expect("unmatched Programme count fits in u32");
-            assert!(
-                unmatched_idx < UNMATCHED_PROG_BIT,
-                "unmatched Programme count must fit in 31 bits"
-            );
-            unmatched_source_indices.push(source_u32);
-            guide_prog_order.push(UNMATCHED_PROG_BIT | unmatched_idx);
-        }
-    }
-
-    // Build O(1) ChannelId rank lookup so sorting matches lexicographic ChannelId order exactly.
-    let mut id_rank = vec![0_u32; channels.len()];
-    for (rank, &ch_idx) in channels_by_id.iter().enumerate() {
-        id_rank[ch_idx as usize] = rank as u32;
-    }
-
-    pending.sort_unstable_by(|left, right| {
-        compare_entries(left, right, &id_rank, &matched_source_indices, guide)
-    });
-
-    // Assign contiguous (start, end) ranges in ChannelId order (empty schedules get (cursor, cursor)).
-    let mut cursor = 0_usize;
-    for &ch_idx in channels_by_id {
-        let start = cursor;
-        while cursor < pending.len() && pending[cursor].channel_index == ch_idx {
-            cursor += 1;
-        }
-        channel_schedules[ch_idx as usize] = (
-            u32::try_from(start).expect("catalogued Programme range fits in u32"),
-            u32::try_from(cursor).expect("catalogued Programme range fits in u32"),
-        );
-    }
-    debug_assert_eq!(cursor, pending.len());
-
-    // Build prefix-maximum end index per channel schedule.
-    let mut schedule_overlap = Vec::with_capacity(pending.len());
-    let mut max_end_matched = 0_u32;
-    let mut max_end_time = DateTime::<Utc>::MIN_UTC;
-    for (index, entry) in pending.iter().enumerate() {
-        let entry_end = guide
-            .programme_ends_at(matched_source_indices[entry.matched_prog_index as usize] as usize);
-        if index != 0 && pending[index - 1].channel_index == entry.channel_index {
-            if entry_end > max_end_time {
-                max_end_matched = entry.matched_prog_index;
-                max_end_time = entry_end;
-            }
-        } else {
-            max_end_matched = entry.matched_prog_index;
-            max_end_time = entry_end;
-        }
-        schedule_overlap.push(max_end_matched);
-    }
-
-    BuiltProgrammes {
-        channel_schedules,
-        schedule_entries: pending,
-        schedule_overlap,
-        matched_source_indices,
-        unmatched_source_indices,
-        guide_prog_order,
-    }
-}
-
-fn compare_entries<G: GuideSource>(
-    left: &BuiltScheduleEntry,
-    right: &BuiltScheduleEntry,
-    id_rank: &[u32],
-    matched_source_indices: &[u32],
-    guide: &G,
-) -> Ordering {
-    let left_source = matched_source_indices[left.matched_prog_index as usize] as usize;
-    let right_source = matched_source_indices[right.matched_prog_index as usize] as usize;
-    id_rank[left.channel_index as usize]
-        .cmp(&id_rank[right.channel_index as usize])
-        .then_with(|| {
-            guide
-                .programme_starts_at(left_source)
-                .cmp(&guide.programme_starts_at(right_source))
+    let mut run_by_guide_id = HashMap::new();
+    let channel_runs = channels
+        .iter()
+        .map(|channel| {
+            let exact_id = channel.tvg_id.trim();
+            let guide_id = if exact_id.is_empty() {
+                (m3u_name_counts.get(channel.name_order) == Some(&1))
+                    .then(|| guide_names.get(channel.name_order).copied().flatten())
+                    .flatten()
+            } else {
+                guide_ids.get(exact_id).copied()
+            }?;
+            let next_run = run_by_guide_id.len();
+            Some(*run_by_guide_id.entry(guide_id).or_insert(next_run))
         })
-        .then_with(|| {
-            guide
-                .programme_ends_at(left_source)
-                .cmp(&guide.programme_ends_at(right_source))
-        })
-        .then_with(|| {
-            guide
-                .programme_title(left_source)
-                .cmp(guide.programme_title(right_source))
-        })
-        .then_with(|| {
-            guide
-                .programme_description(left_source)
-                .cmp(&guide.programme_description(right_source))
-        })
-        .then_with(|| left_source.cmp(&right_source))
+        .collect();
+    (run_by_guide_id, channel_runs)
 }

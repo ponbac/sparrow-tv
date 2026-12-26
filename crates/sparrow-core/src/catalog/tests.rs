@@ -1277,6 +1277,113 @@ fn ranked_search_orders_name_matches_ahead_of_group_matches_across_pages() {
     assert!(second_page.next().is_none());
 }
 
+proptest! {
+    /// Small ranges, so Programmes tie on every key, overlap, and arrive out of order.
+    #[test]
+    fn every_channel_gets_the_whole_schedule_of_its_guide_id_in_order(
+        tvg_ids in prop::collection::vec(prop::sample::select(vec!["0", "1", "2", "none"]), 0..8),
+        programmes in prop::collection::vec(
+            (
+                prop::sample::select(vec!["0", "1", "2", "undeclared"]),
+                0_i64..4,
+                1_i64..4,
+                prop::sample::select(vec!["a", "b"]),
+                prop::option::of(prop::sample::select(vec!["x", "y"])),
+            ),
+            0..40,
+        ),
+    ) {
+        // The first Channel has no guide id of its own and matches "0" by name.
+        let guide_ids: Vec<&str> = std::iter::once("0").chain(tvg_ids).collect();
+        let first_channels = |count| {
+            let channel = |(index, id): (usize, &&str)| match index {
+                0 => parsed_channel("Named", "Group"),
+                _ => parsed_channel_with_tvg(id, &format!("Channel {index}"), "Group"),
+            };
+            ParsedPlaylist::from_channels(
+                guide_ids.iter().take(count).enumerate().map(channel).collect(),
+            )
+        };
+        let guide = ParsedGuide {
+            channels: ["0", "1", "2"]
+                .map(|id| ParsedGuideChannel {
+                    id: Arc::from(id),
+                    display_names: if id == "0" { vec![Arc::from("Named")] } else { vec![] },
+                })
+                .into(),
+            programmes: programmes
+                .into_iter()
+                .map(|(id, starts_at, length, title, description)| ParsedProgramme {
+                    title: Arc::from(title),
+                    description: description.map(Arc::from),
+                    ..parsed_programme_for(id, starts_at, starts_at + length)
+                })
+                .collect(),
+        };
+        let playlist = first_channels(usize::MAX);
+        let build = |playlist: &ParsedPlaylist, guide: Option<&ParsedGuide>| {
+            ChannelCatalog::from_parsed(&configuration(), playlist, guide, generation(1))
+        };
+        let catalog = build(&playlist, Some(&guide));
+
+        let matched: Vec<&ParsedProgramme> = guide
+            .programmes
+            .iter()
+            .filter(|programme| guide_ids.contains(&&*programme.guide_channel_id))
+            .collect();
+        let mut expected = Vec::new();
+        for channel in catalog.flat.channels_by_id() {
+            let channel = channel.get();
+            let mut schedule: Vec<(u32, &ParsedProgramme)> = (0..)
+                .zip(matched.iter().copied())
+                .filter(|(_, programme)| {
+                    *programme.guide_channel_id == *guide_ids[channel as usize]
+                })
+                .collect();
+            // Stable, so equal Programmes keep their Source order.
+            schedule.sort_by_key(|(_, programme)| {
+                (programme.starts_at, programme.ends_at, &programme.title, &programme.description)
+            });
+            prop_assert_eq!(
+                catalog.flat.channel_schedule_range(channel as usize),
+                expected.len()..expected.len() + schedule.len()
+            );
+            for (position, (index, _)) in schedule.iter().enumerate() {
+                // `max_by_key` keeps the last of equals; the index keeps the first.
+                let latest = schedule[..=position]
+                    .iter()
+                    .rev()
+                    .max_by_key(|(_, programme)| programme.ends_at)
+                    .unwrap();
+                expected.push((channel, *index, latest.0));
+            }
+        }
+        let built: Vec<(u32, u32, u32)> = catalog
+            .flat
+            .schedule_entries()
+            .iter()
+            .zip(catalog.flat.schedule_overlap())
+            .map(|(entry, latest)| {
+                (entry.channel_index.get(), entry.matched_prog_index.get(), latest.get())
+            })
+            .collect();
+        prop_assert_eq!(built, expected);
+
+        let updated = build(&playlist, None).with_updated_guide(&guide, generation(1));
+        prop_assert_eq!(updated.as_bytes(), catalog.as_bytes());
+
+        // Programmes that no Channel used before the playlist changed come into use.
+        let partial = build(&first_channels(2), Some(&guide));
+        let rebuilt = ChannelCatalog::from_parsed_with_existing_guide(
+            &configuration(),
+            &playlist,
+            &partial,
+            generation(1),
+        );
+        prop_assert_eq!(rebuilt.as_bytes(), catalog.as_bytes());
+    }
+}
+
 #[test]
 fn schedule_overlap_index_preserves_long_running_programmes_and_resets_per_channel() {
     let channels = vec![
