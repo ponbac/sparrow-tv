@@ -268,10 +268,9 @@ int sparrow_mpv_event(sparrow_mpv *mpv) {
     case MPV_EVENT_NONE:
         return 0;
     case MPV_EVENT_END_FILE:
-        return ((mpv_event_end_file *)event->data)->reason == MPV_END_FILE_REASON_EOF ? 2 : 3;
     case MPV_EVENT_SHUTDOWN:
     case MPV_EVENT_QUEUE_OVERFLOW:
-        return 3;
+        return 2;
     default:
         return 1;
     }

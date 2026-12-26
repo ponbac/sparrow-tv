@@ -25,7 +25,7 @@ const DEADLINE: Duration = Duration::from_secs(10);
 const CLIP: &[u8] = include_bytes!("fixtures/blue.mpegts");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plays_an_opaque_source_retains_its_picture_on_pause_and_clears_it_on_stop() {
+async fn reopens_an_ended_source_retains_its_picture_on_pause_and_clears_it_on_stop() {
     let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", http.local_addr().unwrap());
     let playlist = format!("#EXTM3U\n#EXTINF:-1,Fixture\n{origin}/private-playback-source.ts\n");
@@ -97,6 +97,19 @@ async fn plays_an_opaque_source_retains_its_picture_on_pause_and_clears_it_on_st
     assert!(blue > 200 && red < 30 && alpha == 255);
     assert!(player.diagnostics().await.unwrap().opaque_playlist);
 
+    // The clip ends, and live TV doesn't.
+    timeout(
+        DEADLINE,
+        state.wait_for(|state| {
+            state.recovery_attempts == 1 && state.phase == TvPlaybackPhase::Playing
+        }),
+    )
+    .await
+    .expect("an ended stream should be opened again")
+    .unwrap();
+    let reopened = player.latest_frame().unwrap();
+    assert_ne!(reopened.key, frame.key);
+
     commands.send(TvPlaybackCommand::Pause).await.unwrap();
     timeout(
         DEADLINE,
@@ -105,7 +118,7 @@ async fn plays_an_opaque_source_retains_its_picture_on_pause_and_clears_it_on_st
     .await
     .expect("pause should release the transport")
     .unwrap();
-    assert_eq!(player.latest_frame().unwrap().key, frame.key);
+    assert_eq!(player.latest_frame().unwrap().key, reopened.key);
     assert!(player.diagnostics().await.is_err());
 
     timeout(DEADLINE, runner.stop()).await.unwrap().unwrap();

@@ -23,11 +23,26 @@ use super::{
     transport::{Open, Opened, Opening, Transport},
 };
 
-const RECOVERY: [Duration; 3] = [
+/// Waits before each new attempt when a Channel doesn't start or its player fails.
+const START_RETRIES: &[Duration] = &[
     Duration::from_secs(1),
     Duration::from_secs(5),
     Duration::from_secs(15),
 ];
+/// Waits before each new attempt at a stream that was playing. The first one
+/// brings back a dropped connection, the others outlast a short outage.
+const RECONNECT_RETRIES: &[Duration] = &[
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(5),
+    Duration::from_secs(5),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+];
+/// A provider that allows one connection can count a lost one for some seconds,
+/// and refuse a new one meanwhile. Its answer to a later reconnect is final.
+const UNDECIDED_RECONNECTS: u8 = 3;
 const ZAP_DELAY: Duration = Duration::from_millis(350);
 const STATUS_INTERVAL: Duration = Duration::from_millis(250);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -140,6 +155,8 @@ pub(super) struct Owner {
     last_host: Option<TvHostId>,
     zap_at: Option<Instant>,
     retry_at: Option<Instant>,
+    /// The recovery attempts are for a stream that was playing.
+    reconnecting: bool,
     start_by: Option<Instant>,
     status_at: Option<Instant>,
     audio_request: Option<AudioTrackId>,
@@ -172,6 +189,7 @@ impl Owner {
             last_host: None,
             zap_at: None,
             retry_at: None,
+            reconnecting: false,
             start_by: None,
             status_at: None,
             audio_request: None,
@@ -485,7 +503,12 @@ impl Owner {
                     session.opened = Some(opened.identity);
                 }
                 Err(error) => {
-                    self.fail(classify(error), Instant::now()).await;
+                    let undecided = self.reconnecting
+                        && (1..=UNDECIDED_RECONNECTS).contains(&self.snapshot.recovery_attempts)
+                        && matches!(error, PlaybackManagerError::Access(_));
+                    let mut setback = classify(error);
+                    setback.retryable |= undecided;
+                    self.fail(setback, Instant::now()).await;
                 }
             }
         }
@@ -879,7 +902,6 @@ impl Owner {
         }
         match event {
             TvPresentationEvent::FirstFrame => self.mark_playing(now).await,
-            TvPresentationEvent::Ended => self.fail(Setback::terminal(Failure::Ended), now).await,
             TvPresentationEvent::StreamInterrupted => self.fail(self.interruption(now), now).await,
             TvPresentationEvent::PlayerUnavailable => {
                 self.fail(Setback::terminal(Failure::PlayerUnavailable), now)
@@ -913,6 +935,7 @@ impl Owner {
             return;
         }
         self.snapshot.first_picture.get_or_insert(now.into_std());
+        self.reconnecting = false;
         self.snapshot.recovery_frame = None;
         self.snapshot.phase = Phase::Playing;
         self.snapshot.last_played = Some(session.target.clone());
@@ -981,7 +1004,21 @@ impl Owner {
             };
         }
         let attempt = self.snapshot.recovery_attempts;
-        if let Some(delay) = RECOVERY
+        let played = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.first_frame.is_some());
+        if failure == Failure::StreamInterrupted && played {
+            self.reconnecting = true;
+        } else if attempt == 0 {
+            self.reconnecting = false;
+        }
+        let retries = if self.reconnecting {
+            RECONNECT_RETRIES
+        } else {
+            START_RETRIES
+        };
+        if let Some(delay) = retries
             .get(usize::from(attempt))
             .filter(|_| retryable && self.session.is_some())
         {

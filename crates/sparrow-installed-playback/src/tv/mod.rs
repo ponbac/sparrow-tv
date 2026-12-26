@@ -137,7 +137,7 @@ impl TvTuneTarget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TvPresentationEvent {
     FirstFrame,
-    Ended,
+    /// The stream broke or ended. Live TV doesn't end.
     StreamInterrupted,
     PlayerUnavailable,
     /// The player can't decode this Channel. A lower Quality Variant may work.
@@ -205,7 +205,6 @@ pub enum TvPlaybackFailure {
     InvalidSource,
     UnsupportedMedia,
     StreamInterrupted,
-    Ended,
     PresentationUnavailable,
     PlayerUnavailable,
     CleanupUnconfirmed,

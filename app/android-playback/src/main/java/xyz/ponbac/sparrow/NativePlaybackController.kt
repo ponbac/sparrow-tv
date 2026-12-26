@@ -430,6 +430,7 @@ internal class NativePlaybackController(
         val mediaSource =
           DefaultMediaSourceFactory(activity)
             .setDataSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(NativePlaybackLoadErrorPolicy())
             .createMediaSource(
               MediaItem.Builder()
                 .setUri(NativePlaybackDataSource.PLAYBACK_URI)
@@ -715,9 +716,7 @@ internal class NativePlaybackController(
       if (!released) {
         phase = Phase.FAILED
         observer?.let { notify ->
-          val interrupted = generateSequence(error.cause) { it.cause }
-            .any { it is NativePlaybackReadInterrupted }
-          notify(if (interrupted) NativePlaybackSignal.STREAM_INTERRUPTED else NativePlaybackSignal.PLAYER_ERROR)
+          notify(if (error.isReadInterrupted()) NativePlaybackSignal.STREAM_INTERRUPTED else NativePlaybackSignal.PLAYER_ERROR)
         }
       }
     }

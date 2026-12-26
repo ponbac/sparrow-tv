@@ -43,7 +43,6 @@ pub fn playback_diagnostics(state: &TvPlaybackSnapshot) -> Option<String> {
         TvPlaybackFailure::InvalidSource => "invalid-source",
         TvPlaybackFailure::UnsupportedMedia => "unsupported-media",
         TvPlaybackFailure::StreamInterrupted => "stream-interrupted",
-        TvPlaybackFailure::Ended => "ended",
         TvPlaybackFailure::PresentationUnavailable => "presentation-unavailable",
         TvPlaybackFailure::PlayerUnavailable => "player-unavailable",
         TvPlaybackFailure::CleanupUnconfirmed => "cleanup-unconfirmed",
@@ -75,7 +74,6 @@ pub fn failure_label(failure: TvPlaybackFailure) -> &'static str {
         TvPlaybackFailure::InvalidSource => "The Playback Source is invalid.",
         TvPlaybackFailure::UnsupportedMedia => "This video or audio format is unsupported.",
         TvPlaybackFailure::StreamInterrupted => "The stream was interrupted.",
-        TvPlaybackFailure::Ended => "The stream ended.",
         TvPlaybackFailure::PlayerUnavailable => "The player is unavailable.",
         TvPlaybackFailure::PresentationUnavailable => "The player didn’t respond.",
         TvPlaybackFailure::CleanupUnconfirmed => {

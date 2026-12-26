@@ -8,6 +8,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import java.io.IOException
 
 internal fun interface NativePlaybackReader {
@@ -65,3 +67,20 @@ internal class NativePlaybackDataSource(
 }
 
 internal class NativePlaybackReadInterrupted : IOException("native playback became unavailable")
+
+internal fun Throwable.isReadInterrupted(): Boolean =
+  generateSequence(this) { it.cause }.any { it is NativePlaybackReadInterrupted }
+
+/**
+ * An interrupted reader never recovers, and only the owner can open another.
+ * Retrying it here would hide the loss until the stall timeout.
+ */
+@OptIn(UnstableApi::class)
+internal class NativePlaybackLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
+  override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+    if (loadErrorInfo.exception.isReadInterrupted()) {
+      C.TIME_UNSET
+    } else {
+      super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
