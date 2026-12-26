@@ -22,7 +22,8 @@ pub use guide_search::{
 };
 use programmes::parse_instant;
 pub use programmes::{
-    GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit, ProgrammeSummary,
+    ExcludedGroups, GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit,
+    ProgrammeSummary,
 };
 pub(crate) use text::{FrozenPageTextArena, PageTextArena, SharedText, TextSlot};
 

@@ -8,7 +8,7 @@ use std::{
 
 use sparrow_core::{
     CatalogGeneration, ChannelGroupFilter, ChannelGroupView, ChannelQuery, CoreError,
-    GuideWindowChannel, GuideWindowQuery, Page, PageCursor, PageLimit, PageRequest,
+    ExcludedGroups, GuideWindowChannel, GuideWindowQuery, Page, PageCursor, PageLimit, PageRequest,
 };
 
 use crate::{BoardView, GuideFamily, GuideWindow, families::append_families};
@@ -57,7 +57,7 @@ pub struct GuidePages {
     pager: Pager,
     selection: u64,
     group: Option<ChannelGroupFilter>,
-    excluded_groups: HashSet<String>,
+    excluded_groups: ExcludedGroups,
     active: LoadedWindow,
     displayed_previous: Option<RetainedWindow>,
 }
@@ -66,7 +66,8 @@ struct RetainedWindow {
     data: LoadedWindow,
     group_source: Option<LoadedWindow>,
     status: PageStatus,
-    replace_after: usize,
+    /// The family and variant count the new rows must hold first. `None` takes any page.
+    replace_at: Option<(u32, usize)>,
 }
 
 #[derive(Clone)]
@@ -84,6 +85,11 @@ impl LoadedWindow {
             families: Arc::default(),
         }
     }
+
+    fn depth(&self) -> Option<(u32, usize)> {
+        let last = self.families.last()?;
+        Some((last.number(), last.variants().len()))
+    }
 }
 
 impl GuidePages {
@@ -93,6 +99,7 @@ impl GuidePages {
         window: GuideWindow,
         excluded_groups: HashSet<String>,
     ) -> Self {
+        let excluded_groups: ExcludedGroups = excluded_groups.into_iter().collect();
         let group = group.filter(|name| !excluded_groups.contains(name.as_str()));
         Self {
             pager: Pager::new(generation),
@@ -135,7 +142,7 @@ impl GuidePages {
                 self.displayed_previous = Some(RetainedWindow {
                     status,
                     group_source: None,
-                    replace_after: prior.page_count,
+                    replace_at: prior.depth(),
                     data: prior,
                 });
             }
@@ -174,27 +181,22 @@ impl GuidePages {
         if self.group == previous.group
             && self.excluded_groups != previous.excluded_groups
             && let Some(shown) = &mut self.displayed_previous
+            && let Some(depth) = shown.data.depth()
         {
-            // Exclusions filter the same raw pages. Restore their depth so a
-            // surviving focused Channel stays visible throughout the read.
-            shown.replace_after = previous
-                .displayed_previous
-                .as_ref()
-                .map_or(previous.active.page_count, |prior| prior.replace_after)
-                .max(1);
-            if !shown.data.families.is_empty() {
-                shown.status = match previous.displayed_status() {
-                    PageStatus::Failed | PageStatus::ReconcileGeneration => PageStatus::Loading,
-                    status => status,
-                };
-            }
+            // Keep every surviving row, and so the focused Channel, on screen
+            // until the new pages hold it too.
+            shown.replace_at = Some(depth);
+            shown.status = match previous.displayed_status() {
+                PageStatus::Failed | PageStatus::ReconcileGeneration => PageStatus::Loading,
+                status => status,
+            };
         }
     }
 
     fn group_placeholder(
         source: LoadedWindow,
         group: Option<&ChannelGroupFilter>,
-        excluded_groups: &HashSet<String>,
+        excluded_groups: &ExcludedGroups,
     ) -> Option<RetainedWindow> {
         if source.page_count == 0 {
             return None;
@@ -222,7 +224,7 @@ impl GuidePages {
             data,
             group_source: Some(source),
             status,
-            replace_after: 1,
+            replace_at: None,
         })
     }
 
@@ -265,7 +267,7 @@ impl GuidePages {
         self.displayed_previous.is_some()
     }
 
-    /// Opens new or hidden-only views without waiting for a focus move.
+    /// Opens new views without waiting for a focus move.
     pub fn needs_automatic_page(&self) -> bool {
         self.status() == PageStatus::Ready
             && (self.is_replacing_window() || self.active.families.is_empty())
@@ -299,7 +301,8 @@ impl GuidePages {
             self.active.window.ends_at(),
             channels,
         )
-        .expect("a GuideWindow is a bounded core query interval");
+        .and_then(|query| query.excluding(self.excluded_groups.clone()))
+        .expect("a GuideWindow is a bounded core query interval, not placed around a Channel");
         GuidePageRequest { id, query }
     }
 
@@ -311,15 +314,10 @@ impl GuidePages {
         let rows = self.pager.complete(request.id, result);
         match rows {
             Ok(page) => {
-                append_families(
-                    Arc::make_mut(&mut self.active.families),
-                    page.items(),
-                    &self.excluded_groups,
-                );
+                append_families(Arc::make_mut(&mut self.active.families), page.items());
                 self.active.page_count += 1;
                 if self.displayed_previous.as_ref().is_some_and(|prior| {
-                    self.active.page_count >= prior.replace_after
-                        || self.status() == PageStatus::Complete
+                    self.active.depth() >= prior.replace_at || self.status() == PageStatus::Complete
                 }) {
                     self.displayed_previous = None;
                 }

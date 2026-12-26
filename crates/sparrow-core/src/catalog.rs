@@ -291,13 +291,16 @@ impl ChannelCatalog {
         query: &GuideWindowQuery,
     ) -> Result<Page<GuideWindowChannel>, CoreError> {
         let channels = query.channels();
+        if !query.excluded_groups().is_empty() {
+            return self.guide_window_excluding(query);
+        }
         let Some(around) = query.around_channel() else {
             return Page::from_range_window(
                 self.generation(),
                 self.channel_range(channels.group()),
                 channels.page(),
                 guide_window_query_hash(query),
-                |range| self.project_guide_window_range(range, query),
+                |range| self.project_guide_window(range, query),
             );
         };
         let position = self
@@ -311,8 +314,37 @@ impl ChannelCatalog {
             position.saturating_sub(usize::from(limit.get()) / 2),
             limit,
             guide_window_query_hash(query),
-            |range| self.project_guide_window_range(range, query),
+            |range| self.project_guide_window(range, query),
         ))
+    }
+
+    /// Pages over the Channels outside the excluded groups. Group records cover
+    /// contiguous runs, so an excluded group costs one lookup however large it is.
+    fn guide_window_excluding(
+        &self,
+        query: &GuideWindowQuery,
+    ) -> Result<Page<GuideWindowChannel>, CoreError> {
+        let visible: Vec<Range<usize>> = self
+            .flat
+            .groups()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                let name = self.flat.group_name(*index);
+                !query.excluded_groups().contains(name)
+            })
+            .map(|(_, group)| group.channel_start.get() as usize..group.channel_end.get() as usize)
+            .collect();
+        Page::from_range_window(
+            self.generation(),
+            0..visible.iter().map(ExactSizeIterator::len).sum(),
+            query.channels().page(),
+            guide_window_query_hash(query),
+            |page| {
+                let channels = visible.into_iter().flatten();
+                self.project_guide_window(channels.skip(page.start).take(page.len()), query)
+            },
+        )
     }
 
     pub(crate) fn search(&self, request: &SearchRequest) -> Result<SearchResults, CoreError> {
@@ -715,27 +747,25 @@ impl ChannelCatalog {
             .collect()
     }
 
-    fn project_guide_window_range(
+    fn project_guide_window(
         &self,
-        range: Range<usize>,
+        channels: impl Iterator<Item = usize>,
         query: &GuideWindowQuery,
     ) -> Arc<[GuideWindowChannel]> {
-        if range.is_empty() {
-            return Arc::from([]);
-        }
+        let channels: Vec<usize> = channels.collect();
         let starts_at = query.starts_at();
         let ends_at = query.ends_at();
         let entries = self.flat.schedule_entries();
-        let channel_summaries = self.project_channels_range(range.clone());
+        let channel_summaries = self.project_channels_indices(&channels);
 
         // Collect overlapping matched programme indices per channel in one pass,
         // deduplicating bounded titles into a single page-owned text arena.
-        let mut per_channel_progs: Vec<Vec<u32>> = Vec::with_capacity(range.len());
+        let mut per_channel_progs: Vec<Vec<u32>> = Vec::with_capacity(channels.len());
         let mut title_map: std::collections::HashMap<u32, (TextSlot, bool)> =
             std::collections::HashMap::new();
-        let mut arena = PageTextArena::with_capacity(range.len().saturating_mul(128));
+        let mut arena = PageTextArena::with_capacity(channels.len().saturating_mul(128));
 
-        for ch_idx in range {
+        for ch_idx in channels {
             let schedule = self.flat.channel_schedule_range(ch_idx);
             let first_possible = self.flat.first_possible_overlap(&schedule, starts_at);
             let mut matched_indices = Vec::new();
@@ -925,8 +955,17 @@ fn guide_window_query_hash(query: &GuideWindowQuery) -> CursorQueryHash {
             hasher.update(&(group.len() as u64).to_le_bytes());
             hasher.update(group.as_bytes());
         }
-        None => {
+        None if query.excluded_groups().is_empty() => {
             hasher.update(&[0]);
+        }
+        None => {
+            let excluded = query.excluded_groups().names();
+            hasher.update(&[2]);
+            hasher.update(&(excluded.len() as u64).to_le_bytes());
+            for group in excluded {
+                hasher.update(&(group.len() as u64).to_le_bytes());
+                hasher.update(group.as_bytes());
+            }
         }
     }
     for instant in [query.starts_at(), query.ends_at()] {
