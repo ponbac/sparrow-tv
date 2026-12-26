@@ -21,8 +21,9 @@ const PROGRAMMES_PER_CHANNEL: usize = 24;
 const MAX_FULL_CATALOG_SEARCH_ALLOCATIONS: usize = 6;
 const MAX_BROAD_SEARCH_ALLOCATIONS: usize = 28;
 // Bounded search scratch plus a per-hit Channel Icon budget (preserved prior
-// effective ceiling of 5,037 bytes across 8 Channel hits and 8 Programme hits).
-const MAX_BROAD_SEARCH_PEAK_BYTES: usize = 5_037;
+// effective ceiling of 5,037 bytes across 8 Channel hits and 8 Programme hits),
+// and two bytes per Programme for its rank.
+const MAX_BROAD_SEARCH_PEAK_BYTES: usize = 5_037 + 2 * CHANNEL_COUNT * PROGRAMMES_PER_CHANNEL;
 const MAX_RETAINED_CATALOG_BYTES: usize = 6_500_000;
 // One bounded 24-Channel page must retain at most one tenth of the pre-fix
 // 102,520-byte collection.

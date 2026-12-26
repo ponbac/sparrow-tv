@@ -1,17 +1,36 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use memchr::memmem::Finder;
+use zerocopy::little_endian::U32;
 
 use crate::domain::{CoreError, PageLimit, SearchTerm, SelectionPrefix};
 
 use super::flat::{ABSENT_U32, FlatCatalog};
 
 pub(super) const SEARCH_CANCELLATION_CHECKPOINT_BYTES: usize = 4 * 1024;
+/// How many Programmes or schedule entries are visited between checks for cancellation.
+pub(super) const ITEMS_PER_CHECK: usize = 1024;
 
+/// Where a match was found, best first.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-struct SearchRank {
-    category: MatchCategory,
-    field_index: usize,
+pub(super) enum SearchField {
+    /// A Channel's name or a Programme's title.
+    Primary,
+    /// A Channel's group name or a Programme's description.
+    Secondary,
+}
+
+/// How well one text matches: by category, then by field, best first.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct SearchRank {
+    pub(super) category: MatchCategory,
+    pub(super) field: SearchField,
+}
+
+impl SearchRank {
+    fn bucket_index(self) -> usize {
+        self.category as usize * SEARCH_FIELDS + self.field as usize
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -61,6 +80,16 @@ impl<'term> SearchMatcher<'term> {
         }
     }
 
+    pub(super) fn rank(
+        &mut self,
+        field: SearchField,
+        text: &[u8],
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<SearchRank>, CoreError> {
+        let category = self.field_rank(text, is_cancelled)?;
+        Ok(category.map(|category| SearchRank { category, field }))
+    }
+
     pub(super) fn field_rank(
         &mut self,
         field: &[u8],
@@ -72,10 +101,8 @@ impl<'term> SearchMatcher<'term> {
         if field.starts_with(self.term_bytes) {
             return Ok(Some(MatchCategory::Prefix));
         }
-        // All match categories require the longest query word to occur somewhere.
         // Reject misses before tokenizing a potentially long Programme description.
-        let required = self.required_token.as_ref().unwrap_or(&self.substring);
-        if !contains_bytes(required, field, is_cancelled)? {
+        if find_bytes(self.required(), field, is_cancelled)?.is_none() {
             return Ok(None);
         }
         if self.contains_all_tokens(field, is_cancelled)? {
@@ -86,6 +113,11 @@ impl<'term> SearchMatcher<'term> {
             (self.required_token.is_none() || self.contains_substring(field, is_cancelled)?)
                 .then_some(MatchCategory::Substring),
         )
+    }
+
+    /// The longest query word. All match categories require it to occur somewhere.
+    pub(super) fn required(&self) -> &Finder<'term> {
+        self.required_token.as_ref().unwrap_or(&self.substring)
     }
 
     fn contains_all_tokens(
@@ -144,35 +176,34 @@ impl<'term> SearchMatcher<'term> {
         field: &[u8],
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, CoreError> {
-        contains_bytes(&self.substring, field, is_cancelled)
+        Ok(find_bytes(&self.substring, field, is_cancelled)?.is_some())
     }
 }
 
-fn contains_bytes(
+fn find_bytes(
     finder: &Finder<'_>,
     field: &[u8],
     is_cancelled: &dyn Fn() -> bool,
-) -> Result<bool, CoreError> {
+) -> Result<Option<usize>, CoreError> {
     if is_cancelled() {
         return Err(CoreError::Cancelled);
     }
     // Give each checkpoint enough lookahead to find a match that begins
     // in its last bytes. The normalized search term is bounded to 256 bytes.
     let overlap = finder.needle().len() - 1;
-    let mut remaining = field;
-    while remaining.len() > SEARCH_CANCELLATION_CHECKPOINT_BYTES {
-        let end = remaining
-            .len()
-            .min(SEARCH_CANCELLATION_CHECKPOINT_BYTES + overlap);
-        if finder.find(&remaining[..end]).is_some() {
-            return Ok(true);
+    let mut start = 0;
+    while field.len() - start > SEARCH_CANCELLATION_CHECKPOINT_BYTES {
+        let checkpoint = start + SEARCH_CANCELLATION_CHECKPOINT_BYTES;
+        let end = field.len().min(checkpoint + overlap);
+        if let Some(found) = finder.find(&field[start..end]) {
+            return Ok(Some(start + found));
         }
         if is_cancelled() {
             return Err(CoreError::Cancelled);
         }
-        remaining = &remaining[SEARCH_CANCELLATION_CHECKPOINT_BYTES..];
+        start = checkpoint;
     }
-    Ok(finder.find(remaining).is_some())
+    Ok(finder.find(&field[start..]).map(|found| start + found))
 }
 
 #[derive(Default)]
@@ -247,12 +278,7 @@ pub(super) fn ranked_channel_selection(
             return Err(CoreError::Cancelled);
         }
         let group_norm = catalog.group_search_name_bytes(group_index);
-        let secondary_rank = matcher
-            .field_rank(group_norm, is_cancelled)?
-            .map(|category| SearchRank {
-                category,
-                field_index: 1,
-            });
+        let secondary_rank = matcher.rank(SearchField::Secondary, group_norm, is_cancelled)?;
         for (item_index, span) in spans[start..end].iter().enumerate() {
             let item_index = start + item_index;
             if is_cancelled() {
@@ -260,12 +286,8 @@ pub(super) fn ranked_channel_selection(
             }
             let off = span.off.get() as usize;
             let len = span.len.get() as usize;
-            let primary_rank = matcher
-                .field_rank(&arena[off..off + len], is_cancelled)?
-                .map(|category| SearchRank {
-                    category,
-                    field_index: 0,
-                });
+            let name = &arena[off..off + len];
+            let primary_rank = matcher.rank(SearchField::Primary, name, is_cancelled)?;
             let best = match (primary_rank, secondary_rank) {
                 (Some(p), Some(s)) => Some(p.min(s)),
                 (Some(p), None) => Some(p),
@@ -281,6 +303,58 @@ pub(super) fn ranked_channel_selection(
     finalize_buckets(buckets, prefix_len, is_cancelled)
 }
 
+fn byte_range(off: U32, len: U32) -> Range<usize> {
+    let start = off.get() as usize;
+    start..start + len.get() as usize
+}
+
+/// Ranks the text of every matched Programme once, in the order it is stored.
+///
+/// Every Channel on the same guide id schedules the same Programmes, so a search
+/// ranks their text here and only looks the ranks up per schedule entry.
+/// `rank` gets a Programme's index, normalized title and normalized description,
+/// and decides which of the two wins. It is called only where a match is possible.
+pub(super) fn rank_programmes(
+    catalog: &FlatCatalog,
+    matcher: &mut SearchMatcher<'_>,
+    is_cancelled: &dyn Fn() -> bool,
+    mut rank: impl FnMut(
+        &mut SearchMatcher<'_>,
+        usize,
+        &[u8],
+        Option<&[u8]>,
+    ) -> Result<Option<SearchRank>, CoreError>,
+) -> Result<Vec<Option<SearchRank>>, CoreError> {
+    let spans = catalog.programme_search_spans();
+    let arena = catalog.programme_search_arena();
+    let mut ranks = Vec::with_capacity(spans.len());
+    // Most Programmes miss most terms, so one scan over all text skips to the
+    // next that can match. A hit across two texts is left for `matcher` to reject.
+    let next_hit = |matcher: &SearchMatcher<'_>, start: usize| -> Result<usize, CoreError> {
+        let found = find_bytes(matcher.required(), &arena[start..], is_cancelled)?;
+        Ok(found.map_or(arena.len(), |found| start + found))
+    };
+    let mut hit = next_hit(matcher, 0)?;
+    for (programme, span) in spans.iter().enumerate() {
+        if programme % ITEMS_PER_CHECK == 0 && is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let title = byte_range(span.primary_off, span.primary_len);
+        let description = (span.secondary_off.get() != ABSENT_U32)
+            .then(|| byte_range(span.secondary_off, span.secondary_len));
+        if hit < title.start {
+            hit = next_hit(matcher, title.start)?;
+        }
+        ranks.push(if hit < description.as_ref().unwrap_or(&title).end {
+            let description = description.map(|range| &arena[range]);
+            rank(matcher, programme, &arena[title], description)?
+        } else {
+            None
+        });
+    }
+    Ok(ranks)
+}
+
 /// Ranks Programmes in exact `schedule_entries` order (ChannelId order, then
 /// schedule order) so equal-ranked ties preserve the exact pagination contract.
 pub(super) fn ranked_programme_selection(
@@ -290,55 +364,32 @@ pub(super) fn ranked_programme_selection(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<SelectionPrefix, CoreError> {
     let entries = catalog.schedule_entries();
-    let spans = catalog.programme_search_spans();
-    let arena = catalog.programme_search_arena();
     let prefix_len = requested_prefix_len.min(entries.len());
     let mut buckets: [RankBucket; RANK_BUCKETS] = std::array::from_fn(|_| RankBucket::default());
 
+    let ranks = rank_programmes(
+        catalog,
+        matcher,
+        is_cancelled,
+        |matcher, _, title, description| {
+            let title = matcher.rank(SearchField::Primary, title, is_cancelled)?;
+            let description = match description {
+                Some(text) => matcher.rank(SearchField::Secondary, text, is_cancelled)?,
+                None => None,
+            };
+            Ok(title.into_iter().chain(description).min())
+        },
+    )?;
     for (item_index, entry) in entries.iter().enumerate() {
-        if is_cancelled() {
+        if item_index % ITEMS_PER_CHECK == 0 && is_cancelled() {
             return Err(CoreError::Cancelled);
         }
-        let doc = &spans[entry.matched_prog_index.get() as usize];
-        let p_off = doc.primary_off.get() as usize;
-        let p_len = doc.primary_len.get() as usize;
-        let mut best = matcher
-            .field_rank(&arena[p_off..p_off + p_len], is_cancelled)?
-            .map(|category| SearchRank {
-                category,
-                field_index: 0,
-            });
-        if doc.secondary_off.get() != ABSENT_U32 {
-            let s_off = doc.secondary_off.get() as usize;
-            let s_len = doc.secondary_len.get() as usize;
-            if let Some(category) =
-                matcher.field_rank(&arena[s_off..s_off + s_len], is_cancelled)?
-            {
-                let candidate = SearchRank {
-                    category,
-                    field_index: 1,
-                };
-                best = Some(best.map_or(candidate, |current| current.min(candidate)));
-            }
-        }
-        if let Some(rank) = best {
+        if let Some(rank) = ranks[entry.matched_prog_index.get() as usize] {
             buckets[rank.bucket_index()].record(item_index, prefix_len);
         }
     }
 
     finalize_buckets(buckets, prefix_len, is_cancelled)
-}
-
-impl SearchRank {
-    fn bucket_index(self) -> usize {
-        let category = match self.category {
-            MatchCategory::Exact => 0,
-            MatchCategory::Prefix => 1,
-            MatchCategory::Token => 2,
-            MatchCategory::Substring => 3,
-        };
-        category * 2 + self.field_index
-    }
 }
 
 pub(super) fn never_cancelled() -> bool {

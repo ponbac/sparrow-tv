@@ -17,31 +17,24 @@ use crate::domain::{
 
 use super::{
     ChannelCatalog,
-    flat::{ABSENT_U32, FlatCatalog},
-    search::{MatchCategory, SearchMatcher},
+    flat::FlatCatalog,
+    search::{
+        ITEMS_PER_CHECK, MatchCategory, SearchField, SearchMatcher, SearchRank, rank_programmes,
+    },
 };
 
 /// How many rows of each hidden group the overview lists.
 const HIDDEN_PREVIEW: usize = 4;
-/// How many entries of one schedule are read between checks for cancellation.
-const ENTRIES_PER_CHECK: usize = 256;
 
 type Instant = (i64, u32);
 /// Copies of one Programme share a start and a title.
 type Identity<'a> = (Instant, &'a str);
 
-/// Where a match was found, best first. A name counts as a title.
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-enum MatchedField {
-    Title,
-    Description,
-}
-
 /// Orders the rows of one group, best first, and finds them again to project.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 struct Key {
     section: GuideSearchSection,
-    field: MatchedField,
+    field: SearchField,
     /// Only later matches have one. It orders them before match quality does.
     starts_at: Instant,
     category: MatchCategory,
@@ -77,7 +70,7 @@ impl Top {
 
     fn record(&mut self, key: Key) {
         self.count += 1;
-        self.strong |= key.field == MatchedField::Title;
+        self.strong |= key.field == SearchField::Primary;
         if self.best.len() < self.keep {
             self.best.push(key);
         } else if let Some(mut worst) = self.best.peek_mut()
@@ -96,7 +89,7 @@ impl Top {
 struct ProgrammeHit {
     programme: u32,
     entry: u32,
-    field: MatchedField,
+    field: SearchField,
     category: MatchCategory,
     copies: u8,
     /// When the first of the copies ends.
@@ -106,6 +99,8 @@ struct ProgrammeHit {
 struct Scan<'a, 'term> {
     flat: &'a FlatCatalog,
     matcher: SearchMatcher<'term>,
+    /// How each Programme matches. One that has ended does not.
+    ranks: Vec<Option<SearchRank>>,
     now: DateTime<Utc>,
     changes_at: Option<Instant>,
     is_cancelled: &'a dyn Fn() -> bool,
@@ -147,7 +142,7 @@ impl<'a> Scan<'a, '_> {
             self.record_change(&family, copies);
             top.record(Key {
                 section,
-                field: MatchedField::Title,
+                field: SearchField::Primary,
                 starts_at: Instant::default(),
                 category,
                 family: first,
@@ -184,10 +179,9 @@ impl<'a> Scan<'a, '_> {
     ) -> Result<BTreeMap<Identity<'a>, ProgrammeHit>, CoreError> {
         let mut hits = BTreeMap::<_, ProgrammeHit>::new();
         let entries = self.flat.schedule_entries();
-        let now = instant(self.now);
         for (copy, channel) in family.clone().enumerate() {
             let schedule = self.remaining_schedule(channel);
-            // Quality Variants usually share a schedule, so match its text once.
+            // Quality Variants usually share a schedule, so collect its hits once.
             let twin = (family.start..channel).position(|earlier| {
                 let earlier = self.remaining_schedule(earlier);
                 earlier.len() == schedule.len()
@@ -207,17 +201,15 @@ impl<'a> Scan<'a, '_> {
                 continue;
             }
             for (read, index) in schedule.enumerate() {
-                if read % ENTRIES_PER_CHECK == 0 && (self.is_cancelled)() {
+                if read % ITEMS_PER_CHECK == 0 && (self.is_cancelled)() {
                     return Err(CoreError::Cancelled);
                 }
                 let programme = entries[index].matched_prog_index.get();
-                let ends_at = self.ends_at(programme);
-                if ends_at <= now {
-                    continue;
-                }
-                let Some((field, category)) = self.programme_rank(programme)? else {
+                let Some(rank) = self.ranks[programme as usize] else {
                     continue;
                 };
+                let SearchRank { category, field } = rank;
+                let ends_at = self.ends_at(programme);
                 hits.entry(self.identity(programme))
                     .and_modify(|hit| {
                         hit.copies |= 1 << copy;
@@ -265,34 +257,6 @@ impl<'a> Scan<'a, '_> {
         }
     }
 
-    fn programme_rank(
-        &mut self,
-        programme: u32,
-    ) -> Result<Option<(MatchedField, MatchCategory)>, CoreError> {
-        let flat = self.flat;
-        let document = &flat.programme_search_spans()[programme as usize];
-        let field =
-            |offset: usize, length: usize| &flat.programme_search_arena()[offset..offset + length];
-        let title = field(
-            document.primary_off.get() as usize,
-            document.primary_len.get() as usize,
-        );
-        if let Some(category) = self.matcher.field_rank(title, self.is_cancelled)? {
-            return Ok(Some((MatchedField::Title, category)));
-        }
-        if document.secondary_off.get() == ABSENT_U32 {
-            return Ok(None);
-        }
-        let description = field(
-            document.secondary_off.get() as usize,
-            document.secondary_len.get() as usize,
-        );
-        Ok(self
-            .matcher
-            .field_rank(description, self.is_cancelled)?
-            .map(|category| (MatchedField::Description, category)))
-    }
-
     fn record_change(&mut self, family: &Range<usize>, named: u8) {
         for channel in copies(family.start, named) {
             if let Some(entry) = self.programme_beside(channel) {
@@ -333,21 +297,13 @@ impl<'a> Scan<'a, '_> {
 
     /// The matching Programme on one of the copies that share a match. Copies
     /// can end it at different times, and one schedule can list it twice.
-    fn matching_copy(
-        &mut self,
-        channel: usize,
-        matched: Identity,
-    ) -> Result<Option<u32>, CoreError> {
-        for entry in self.remaining_schedule(channel) {
-            let programme = self.flat.schedule_entries()[entry].matched_prog_index.get();
-            if self.identity(programme) == matched
-                && self.ends_at(programme) > instant(self.now)
-                && self.programme_rank(programme)?.is_some()
-            {
-                return Ok(Some(programme));
-            }
-        }
-        Ok(None)
+    fn matching_copy(&self, channel: usize, matched: Identity) -> Option<u32> {
+        self.flat.schedule_entries()[self.remaining_schedule(channel)]
+            .iter()
+            .map(|entry| entry.matched_prog_index.get())
+            .find(|&programme| {
+                self.ranks[programme as usize].is_some() && self.identity(programme) == matched
+            })
     }
 
     fn starts_at(&self, programme: u32) -> Instant {
@@ -385,9 +341,32 @@ impl ChannelCatalog {
             GuideSearchScope::Hidden => (0, usize::MAX),
             GuideSearchScope::Group(_) => (0, 0),
         };
+        let mut matcher = SearchMatcher::new(&request.term);
+        let programmes = self.flat.matched_programmes_hot();
+        let now = instant(request.now);
+        // A title match counts before a description match, whatever its category.
+        let ranks = rank_programmes(
+            &self.flat,
+            &mut matcher,
+            is_cancelled,
+            |matcher, programme, title, description| {
+                let programme = &programmes[programme];
+                if (programme.ends_at_secs.get(), programme.ends_at_nanos.get()) <= now {
+                    return Ok(None);
+                }
+                let title = matcher.rank(SearchField::Primary, title, is_cancelled)?;
+                match description {
+                    Some(text) if title.is_none() => {
+                        matcher.rank(SearchField::Secondary, text, is_cancelled)
+                    }
+                    _ => Ok(title),
+                }
+            },
+        )?;
         let mut scan = Scan {
             flat: &self.flat,
-            matcher: SearchMatcher::new(&request.term),
+            matcher,
+            ranks,
             now: request.now,
             changes_at: None,
             is_cancelled,
@@ -458,7 +437,7 @@ impl ChannelCatalog {
                 if is_cancelled() {
                     return Err(CoreError::Cancelled);
                 }
-                self.project_guide_search_row(&mut scan, &key, hidden)
+                Ok(self.project_guide_search_row(&scan, &key, hidden))
             })
             .collect::<Result<_, _>>()?;
         Ok(GuideSearchResults {
@@ -473,12 +452,7 @@ impl ChannelCatalog {
         })
     }
 
-    fn project_guide_search_row(
-        &self,
-        scan: &mut Scan,
-        key: &Key,
-        hidden: bool,
-    ) -> Result<GuideSearchRow, CoreError> {
+    fn project_guide_search_row(&self, scan: &Scan, key: &Key, hidden: bool) -> GuideSearchRow {
         let family = key.family as usize;
         let channels: Vec<_> = copies(family, key.copies).collect();
         let entries = self.flat.schedule_entries();
@@ -493,18 +467,18 @@ impl ChannelCatalog {
             .zip(&channels)
             .map(|(summary, &channel)| {
                 let programme = match matched {
-                    Some(matched) => scan.matching_copy(channel, matched)?,
+                    Some(matched) => scan.matching_copy(channel, matched),
                     None => scan
                         .programme_beside(channel)
                         .map(|entry| entries[entry].matched_prog_index.get()),
                 };
-                Ok(GuideSearchCopy {
+                GuideSearchCopy {
                     channel: summary.clone(),
                     programme: programme.map(|index| self.project_guide_programme(index as usize)),
-                })
+                }
             })
-            .collect::<Result<_, CoreError>>()?;
-        Ok(GuideSearchRow {
+            .collect();
+        GuideSearchRow {
             id: if matched.is_some() {
                 GuideSearchRowId::Programme(key.entry)
             } else {
@@ -514,7 +488,7 @@ impl ChannelCatalog {
             group: GuideSearchGroupId(self.flat.channels_hot()[family].group_index.get()),
             hidden,
             copies,
-        })
+        }
     }
 
     fn project_guide_programme(&self, index: usize) -> GuideProgramme {

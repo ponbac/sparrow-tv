@@ -13,9 +13,9 @@ use static_assertions::assert_not_impl_any;
 use crate::{
     domain::{
         CatalogGeneration, ChannelGroupFilter, ChannelId, ChannelQuery, CoreError, ExcludedGroups,
-        GuideProgramme, GuideWindowQuery, InputField, InputReason, PageCursor, PageLimit,
-        PageRequest, ScheduleQuery, SearchRequest, SearchTerm, SourceConfiguration,
-        SourceConfigurationInput,
+        GuideProgramme, GuideSearchRequest, GuideSearchScope, GuideWindowQuery, InputField,
+        InputReason, PageCursor, PageLimit, PageRequest, ScheduleQuery, SearchRequest, SearchTerm,
+        SourceConfiguration, SourceConfigurationInput,
     },
     m3u::{ParsedChannel, ParsedPlaylist},
     xmltv::{ParsedGuide, ParsedGuideChannel, ParsedProgramme},
@@ -1029,6 +1029,151 @@ fn substring_matching_observes_cancellation_inside_one_pathological_field() {
 
     assert_eq!(result, Err(CoreError::Cancelled));
     assert_eq!(checkpoints.get(), 2);
+}
+
+/// Words that match each other exactly, as a prefix, as a token and inside a word.
+fn search_words(count: std::ops::RangeInclusive<usize>) -> impl Strategy<Value = String> {
+    let word = prop::sample::select(vec!["cup", "final", "cupfinal"]);
+    prop::collection::vec(word, count).prop_map(|words| words.join(" "))
+}
+
+/// Some start with filler that puts their words around a scan checkpoint.
+fn search_descriptions() -> impl Strategy<Value = String> {
+    const CHECKPOINT: usize = super::SEARCH_CANCELLATION_CHECKPOINT_BYTES;
+    let filler = prop_oneof![
+        Just(0),
+        CHECKPOINT - 24..CHECKPOINT,
+        2 * CHECKPOINT - 24..2 * CHECKPOINT,
+    ];
+    (filler, search_words(0..=3))
+        .prop_map(|(filler, words)| format!("{} {words}", "x".repeat(filler)).trim().to_owned())
+}
+
+proptest! {
+    #[test]
+    fn one_pass_ranks_every_programme_text_like_a_scan_of_that_text(
+        texts in prop::collection::vec(
+            (search_words(1..=2), prop::option::of(search_descriptions())),
+            0..6,
+        ),
+        term in prop_oneof![search_words(1..=2), Just("l".to_owned())],
+    ) {
+        let programme = |(index, (title, description)): (usize, &(String, Option<String>))| {
+            ParsedProgramme {
+                title: Arc::from(title.as_str()),
+                description: description.as_deref().map(Arc::from),
+                ..parsed_programme_for("id", index as i64, index as i64 + 1)
+            }
+        };
+        let guide = ParsedGuide {
+            channels: vec![ParsedGuideChannel {
+                id: Arc::from("id"),
+                display_names: Vec::new(),
+            }],
+            programmes: texts.iter().enumerate().map(programme).collect(),
+        };
+        let catalog = ChannelCatalog::from_parsed(
+            &configuration(),
+            &ParsedPlaylist::from_channels(vec![parsed_channel_with_tvg("id", "One", "Group")]),
+            Some(&guide),
+            generation(1),
+        );
+
+        // The pass visits a Programme when the longest word of the term starts in it.
+        let word = term.split(' ').max_by_key(|word| word.len()).unwrap();
+        let term = SearchTerm::parse(&term).unwrap();
+        let mut matcher = super::SearchMatcher::new(&term);
+        let mut scan = |text: &str| {
+            matcher
+                .field_rank(text.as_bytes(), &super::never_cancelled)
+                .unwrap()
+        };
+        let all: String = texts
+            .iter()
+            .flat_map(|(title, description)| [title.as_str(), description.as_deref().unwrap_or("")])
+            .collect();
+        let mut start = 0;
+        let mut expected = Vec::new();
+        for (index, (title, description)) in texts.iter().enumerate() {
+            let end = start + title.len() + description.as_ref().map_or(0, String::len);
+            if all.match_indices(word).any(|(at, _)| (start..end).contains(&at)) {
+                expected.push((index, scan(title), description.as_deref().and_then(&mut scan)));
+            }
+            start = end;
+        }
+
+        let mut visited = Vec::new();
+        super::search::rank_programmes(
+            &catalog.flat,
+            &mut matcher,
+            &super::never_cancelled,
+            |matcher, programme, title, description| {
+                let mut scan = |text| matcher.field_rank(text, &super::never_cancelled).unwrap();
+                visited.push((programme, scan(title), description.and_then(scan)));
+                Ok(None)
+            },
+        )
+        .unwrap();
+        prop_assert_eq!(visited, expected);
+    }
+}
+
+#[test]
+fn programme_searches_keep_checking_for_cancellation_where_nothing_matches() {
+    const CHANNELS: usize = 20;
+    const PROGRAMMES: usize = 5_000;
+    let programme = |index| parsed_programme_for("shared", index, index + 1);
+    let guide = ParsedGuide {
+        channels: vec![ParsedGuideChannel {
+            id: Arc::from("shared"),
+            display_names: Vec::new(),
+        }],
+        programmes: (0..PROGRAMMES as i64).map(programme).collect(),
+    };
+    let channels = (0..CHANNELS)
+        .map(|index| parsed_channel_with_tvg("shared", &format!("Channel {index}"), "Group"))
+        .collect();
+    let catalog = ChannelCatalog::from_parsed(
+        &configuration(),
+        &ParsedPlaylist::from_channels(channels),
+        Some(&guide),
+        generation(1),
+    );
+    let request = GuideSearchRequest {
+        generation: generation(1),
+        term: SearchTerm::parse("absent").unwrap(),
+        excluded: Arc::default(),
+        scope: GuideSearchScope::Overview,
+        now: instant(0),
+        limit: 10,
+    };
+    let page = PageRequest::first(PageLimit::new(10).unwrap());
+    let guide_search =
+        |is_cancelled: &dyn Fn() -> bool| catalog.guide_search(&request, is_cancelled).map(drop);
+    let programme_search = |is_cancelled: &dyn Fn() -> bool| {
+        catalog
+            .search_programmes_with_cancellation(&request.term, &page, is_cancelled)
+            .map(drop)
+    };
+
+    type Search<'a> = &'a dyn Fn(&dyn Fn() -> bool) -> Result<(), CoreError>;
+    for search in [&guide_search as Search, &programme_search] {
+        let checks = Cell::new(0);
+        let cancelled_at = |limit| {
+            checks.set(0);
+            search(&|| {
+                checks.set(checks.get() + 1);
+                checks.get() == limit
+            })
+        };
+        assert_eq!(cancelled_at(usize::MAX), Ok(()));
+        let total = checks.get();
+        assert!(total >= CHANNELS * PROGRAMMES / 1_024, "{total} checks");
+        for limit in (1..=total).step_by(7) {
+            assert_eq!(cancelled_at(limit), Err(CoreError::Cancelled));
+            assert_eq!(checks.get(), limit);
+        }
+    }
 }
 
 #[test]
