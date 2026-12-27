@@ -275,17 +275,23 @@ def report():
         if event["sides"] and not event["competition"]:
             no_league[event["title"]] += len(event["ways"])
 
-    def on_home(item):
-        words = SPORTS[item["sport"]]
-        near = [e for e in latest.values() if abs(e["start"] - item["start"]) <= 45 * 60]
-        return any(words.search(f"{e['title']} {e['competition']} " + " ".join(w["channel"] for w in e["ways"])) for e in near)
+    # An event on Home counts only for the broadcast that starts closest to it.
+    on_home = set()
+    for event in latest.values():
+        text = f"{event['title']} {event['competition']} " + " ".join(way["channel"] for way in event["ways"])
+        for sport, words in SPORTS.items():
+            if words.search(text):
+                near = [(abs(event["start"] - item["start"]), key) for key, item in broadcast.items() if key[0] == sport]
+                distance, key = min(near, default=(float("inf"), None))
+                if distance <= 45 * 60:
+                    on_home.add(key)
 
     # The guide knows more days than the playlist, so only the days of a snapshot count.
     days = {when(name).date() for name in names}
     seen, missed = collections.Counter(), collections.defaultdict(list)
     winter = []
-    for item in sorted(broadcast.values(), key=lambda item: item["start"]):
-        shown = on_home(item)
+    for key, item in sorted(broadcast.items(), key=lambda pair: pair[1]["start"]):
+        shown = key in on_home
         if item["sport"] in ("cross-country", "biathlon"):
             winter.append([clock(item["start"]), item["sport"], item["title"][:60], len(item["networks"]), "yes" if shown else "NO"])
         if len(item["networks"]) >= 3 and datetime.fromtimestamp(item["start"], ZONE).date() in days:
