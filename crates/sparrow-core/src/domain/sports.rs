@@ -55,14 +55,15 @@ pub struct SportsWay {
 }
 
 /// A match, race or other broadcast that the playlist announces with Channels
-/// of its own, joined over every service that lists it.
+/// of its own, joined over every service that lists it. World Cup races can also
+/// be on ordinary Channels only.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SportsEvent {
     pub starts_at: DateTime<Utc>,
     /// For a match, and for what the guide does not know, a guess from how long such
     /// an event takes. No listing says.
     pub ends_at: DateTime<Utc>,
-    /// Both sides for a match, or else what the playlist calls the broadcast.
+    /// Both sides for a match, or else what the playlist or the guide calls it.
     pub title: String,
     pub sides: Option<[SportsSide; 2]>,
     pub competition: Option<&'static str>,

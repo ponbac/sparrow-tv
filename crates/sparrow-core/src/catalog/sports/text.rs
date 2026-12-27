@@ -3,8 +3,8 @@
 use unicode_normalization::UnicodeNormalization;
 
 /// Words in club names that tell no two clubs apart.
-const GENERIC: [&str; 14] = [
-    "fc", "if", "bk", "hc", "sc", "afc", "cf", "ff", "ik", "hk", "ac", "hf", "sk", "is",
+const GENERIC: [&str; 15] = [
+    "fc", "if", "bk", "hc", "sc", "afc", "cf", "ff", "ik", "hk", "ac", "hf", "sk", "is", "sv",
 ];
 
 /// Lowercase words without accents, one space apart.

@@ -142,16 +142,93 @@ async fn a_followed_team_goes_before_a_match_that_every_service_shows() {
     let mut home = home_with(&catalog, "20:40").await;
     assert_eq!(title(&home, home.selected()), "Liverpool ‧ Chelsea");
 
-    // One is in its last minutes, and the other starts in hours.
-    for (team, followed) in [
-        ("Malmö FF", "Malmö FF ‧ AIK"),
-        ("Barcelona", "Barcelona ‧ Sevilla"),
-    ] {
-        home.set_taste(follow(team));
-        assert_eq!(title(&home, home.selected()), followed);
-    }
+    // Even in its last minutes.
     home.set_taste(follow("Malmö FF"));
+    assert_eq!(title(&home, home.selected()), "Malmö FF ‧ AIK");
     assert_eq!(row(&home, HomeRow::Live)[0], "Malmö FF ‧ AIK");
+
+    // One that is hours away leaves room for the big match until then.
+    home.set_taste(follow("Barcelona"));
+    assert_eq!(title(&home, home.selected()), "Liverpool ‧ Chelsea");
+    home.set_clock(clock("21:00").to_utc());
+    assert_eq!(title(&home, home.selected()), "Barcelona ‧ Sevilla");
+}
+
+#[tokio::test]
+async fn what_starts_soon_is_shown_however_many_big_matches_follow() {
+    let mut catalog = "#EXTM3U\n".to_owned();
+    let mut list = |group: &str, listed: &str| {
+        catalog += &format!(
+            "#EXTINF:-1 group-title=\"{group}\",{listed} {group} 19/12\nhttps://fixture.invalid/{}.ts\n",
+            catalog.len()
+        );
+    };
+    list("Arena SE", "13:30 Alpint (D) Slalom");
+    list("Kampen SE", "13:30 Alpint (D) Slalom");
+    let clubs = [
+        "Arsenal",
+        "Chelsea",
+        "Liverpool",
+        "Everton",
+        "Fulham",
+        "Inter",
+        "Juventus",
+        "Roma",
+        "Lazio",
+        "Napoli",
+        "Milan",
+        "Torino",
+        "Dortmund",
+        "Leipzig",
+    ];
+    for club in clubs {
+        for service in ["Arena SE", "Kampen SE", "Extra SE"] {
+            list(service, &format!("21:00 {club} ‧ Hamnens IK"));
+        }
+    }
+    list("Arena SE", "23:00 Malmö FF ‧ AIK");
+    let mut home = home_with(&catalog, "13:20").await;
+    let slalom = "Alpint (D) Slalom";
+    assert_eq!(row(&home, HomeRow::Later)[0], slalom);
+    assert_eq!(home.len(HomeRow::Later), 12);
+    assert!(!row(&home, HomeRow::Later).contains(&"Malmö FF ‧ AIK"));
+
+    home.set_taste(follow("Malmö FF"));
+    let later = row(&home, HomeRow::Later);
+    assert_eq!((later[0], later[11]), (slalom, "Malmö FF ‧ AIK"));
+}
+
+#[tokio::test]
+async fn earlier_viewing_lifts_sports_and_clubs_that_are_in_no_table() {
+    let catalog = "#EXTM3U
+#EXTINF:-1 group-title=\"Arena SE\",20:00 Alpint (D) Slalom Arena SE 19/12
+https://fixture.invalid/1.ts
+#EXTINF:-1 group-title=\"Arena SE\",22:00 Alpint (H) Super-G Arena SE 19/12
+https://fixture.invalid/2.ts
+#EXTINF:-1 group-title=\"Arena SE\",20:00 Hamnens IK ‧ Uddens HC Arena SE 19/12
+https://fixture.invalid/3.ts
+#EXTINF:-1 group-title=\"Arena SE\",22:00 Strandens BK ‧ Hamnens IK Arena SE 19/12
+https://fixture.invalid/4.ts
+#EXTINF:-1 group-title=\"Arena SE\",22:00 Arsenal ‧ Chelsea Arena SE 19/12
+https://fixture.invalid/5.ts
+";
+    let mut home = home_with(catalog, "20:30").await;
+    assert_eq!(row(&home, HomeRow::Later), ["Arsenal ‧ Chelsea"]);
+
+    for (watched, next) in [
+        ("Alpint (D) Slalom", "Alpint (H) Super-G"),
+        ("Hamnens IK ‧ Uddens HC", "Strandens BK ‧ Hamnens IK"),
+    ] {
+        let event = home.events().iter().find(|event| event.title == watched);
+        let habits = home.habits(event.unwrap().ways[0].channel.id());
+        home.set_taste(Taste {
+            minutes: habits.into_iter().map(|habit| (habit, 90.)).collect(),
+            ..Taste::default()
+        });
+        let later = row(&home, HomeRow::Later);
+        assert!(later.contains(&next), "{next} in {later:?}");
+        assert_eq!(later.len(), 2);
+    }
 }
 
 #[tokio::test]
