@@ -252,7 +252,7 @@ impl Home {
     }
 
     pub fn is_live(&self, event: &SportsEvent) -> bool {
-        event.starts_at <= self.now && self.now < event.ends_at
+        event.is_live(self.now)
     }
 
     pub fn follows(&self, event: &SportsEvent) -> bool {

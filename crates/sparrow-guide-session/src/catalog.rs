@@ -26,6 +26,7 @@ use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
 
 use crate::{
     FormFactor, GuideDiagnostics, PlaybackHost, WorkflowDiagnostics, channel_icons::disk_budget,
+    viewing::ViewingLog,
 };
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
@@ -155,6 +156,7 @@ struct State {
     open_state: Mutex<OpenState>,
     playback: Option<Arc<dyn PlaybackHost>>,
     runner: OnceLock<TvPlaybackRunner>,
+    viewing_log: Mutex<Option<ViewingLog>>,
     publication: watch::Sender<Publication>,
     next_group_write: AtomicU64,
     searches: BoundedBlocking,
@@ -285,6 +287,7 @@ impl Catalog {
                 open_state: Mutex::new(OpenState::Uninitialized),
                 playback,
                 runner: OnceLock::new(),
+                viewing_log: Mutex::default(),
                 next_group_write: AtomicU64::new(0),
                 searches: BoundedBlocking::serial(),
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
@@ -329,6 +332,15 @@ impl Catalog {
 
     pub fn runtime(&self) -> Option<&Runtime> {
         self.worker.get()?.as_ref().map(|worker| &worker.runtime)
+    }
+
+    /// Waits until the private log has everything that was watched, and ends it.
+    /// Only for an app that is about to quit.
+    pub async fn finish_viewing_log(&self) {
+        let log = self.state.viewing_log.lock().unwrap().take();
+        if let Some(log) = log {
+            log.finish().await;
+        }
     }
 
     pub fn icon_cache(&self) -> Option<Arc<DiskCache>> {
@@ -1094,6 +1106,8 @@ impl State {
         if let Some(host) = self.playback.as_deref()
             && let Some(runner) = host.start(&catalog)
         {
+            let log = ViewingLog::start(Arc::clone(&catalog), runner.subscribe(), Utc::now);
+            *self.viewing_log.lock().unwrap() = Some(log);
             self.runner.set(runner).ok();
         }
         tokio::spawn(Arc::clone(&self).write_preferences(Arc::clone(&catalog), preference_updates));

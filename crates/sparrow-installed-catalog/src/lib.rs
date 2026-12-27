@@ -6,9 +6,10 @@ mod config_store;
 mod guide_preferences;
 mod retry_store;
 mod taste;
+mod viewing_log;
 
 use std::{
-    fs,
+    fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -28,6 +29,9 @@ pub use guide_preferences::{
     GuidePreferences,
 };
 pub use taste::HomeTaste;
+pub use viewing_log::{
+    LoggedChannel, LoggedEvent, LoggedProgramme, LoggedSide, OnAir, ViewingLine,
+};
 
 use config_store::{SourceConfigurationStore, StoredSourceConfiguration};
 use guide_preferences::GuidePreferenceStore;
@@ -150,6 +154,15 @@ impl InstalledCatalog {
             })
             .await
             .map_err(|_| GuidePreferenceError::Unavailable)?
+    }
+
+    /// Adds a line to the private viewing log on the catalog's blocking pool.
+    /// Await each line before the next one.
+    pub async fn log_viewing(self: &Arc<Self>, line: ViewingLine) -> io::Result<()> {
+        let catalog = Arc::clone(self);
+        self.runtime
+            .spawn_blocking(move || viewing_log::append(&catalog.private_root, &line))
+            .await?
     }
 
     /// Reads the saved locations on the catalog's blocking pool, so a native
