@@ -7,7 +7,8 @@
     collect.py report               write the report again
 
 The history is in ~/.local/share/zippa-history, or in ZIPPA_HISTORY. The addresses come
-from the installed desktop app. Stored lists have no addresses, logins or films in them.
+from source-configuration.json in that folder, or else from the installed desktop app.
+Stored lists have no addresses, logins or films in them.
 """
 import collections
 import concurrent.futures
@@ -28,7 +29,11 @@ from zoneinfo import ZoneInfo
 
 HOME = pathlib.Path.home()
 ROOT = pathlib.Path(os.environ.get("ZIPPA_HISTORY", HOME / ".local/share/zippa-history"))
-SETTINGS = HOME / ".local/share/xyz.ponbac.sparrow/private-v1/source-configuration.json"
+# A computer without the desktop app has its own copy.
+SETTINGS = [
+    ROOT / "source-configuration.json",
+    HOME / ".local/share/xyz.ponbac.sparrow/private-v1/source-configuration.json",
+]
 READER = ROOT / "bin/read_events"
 ZONE = ZoneInfo("Europe/Stockholm")
 STAMP = "%Y-%m-%dT%H%M"
@@ -284,7 +289,7 @@ def main():
     ROOT.mkdir(parents=True, exist_ok=True)
     command, *rest = sys.argv[1:] or ["collect"]
     if command in ("collect", "add"):
-        settings = json.loads(SETTINGS.read_text())
+        settings = json.loads(next(path for path in SETTINGS if path.exists()).read_text())
         if command == "collect":
             at = datetime.now(ZONE)
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
