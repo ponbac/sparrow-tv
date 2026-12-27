@@ -43,12 +43,16 @@ NOT_LIVE = re.compile(r"^/(movie|series|vod|vods|timeshift)/", re.I)
 DATED = re.compile(r"\b\d\d:\d\d\b.*\b\d\d/\d\d\b")
 
 # Sports to look for in the guide, by a part of the title. The report compares them with Home.
+# The first one that fits is the sport, so combined is before its two parts, and table tennis
+# before tennis. The words for cross-country and biathlon are those of catalog/sports/races.rs.
 SPORTS = {
-    "cross-country": r"längd(skid|åkning)|langrenn|langrend|langlauf|maastohiih|cross.country ski|tour de ski",
-    "biathlon": r"skidskytte|skiskyt|biath?lon|ampumahiih",
+    "nordic combined": r"nordi\w+ (kombin|combined)|kombinert",
+    "table tennis": r"bordtennis|tischtennis|table tennis",
+    "cross-country": r"\blängd\b|längd(skid|åkning)|langrenn|langrend|langlauf|maastohiih|cross.country ski"
+                     r"|biegi narciarskie|esqu[ií] de fondo|sci di fondo|ski de fond|tour de ski",
+    "biathlon": r"skidskytte|skisky[td]|biath?lon|ampumahiih",
     "alpine skiing": r"alpin|slalom|störtlopp|super-g|alppihiih",
     "ski jumping": r"backhopp|skihop|hopprenn|skispring|ski jumping|mäkihyp|vierschanzen",
-    "nordic combined": r"nordisk kombin|kombinert|nordische kombin|nordic combined",
     "speed skating": r"skridsko|skøyte|eisschnell|speed skating",
     "figure skating": r"konståkning|kunstløp|eiskunst|figure skating",
     "handball": r"handb[ao]ll?|håndbold|håndball|käsipallo",
@@ -60,7 +64,6 @@ SPORTS = {
     "athletics": r"friidrott|friidrett|leichtathletik|athletics",
     "swimming": r"simning|svømning|schwimmen|swimming",
     "motorsport": r"formel ?1|formula ?1|\bf1\b|motogp|rally|speedway|nascar|indycar",
-    "table tennis": r"bordtennis|tischtennis|table tennis",
     "snooker": r"snooker",
     "darts": r"\bdarts?\b",
     "curling": r"curling",
@@ -168,6 +171,10 @@ def read(name, reader=READER, out=None):
     (out / f"{name}.json").write_text(json.dumps(result, ensure_ascii=False))
 
 
+def sport_of(text):
+    return next((sport for sport, words in SPORTS.items() if words.search(text)), None)
+
+
 def network(channel):
     """Who runs a Channel, by the rule of the app: `network` in catalog/sports/races.rs."""
     # Some names in the guide have "SE|" where the playlist has "SE:".
@@ -200,10 +207,9 @@ def broadcasts(guide):
         elif element.tag == "programme":
             title = element.findtext("title") or ""
             start = guide_time(element.get("start"))
-            if start is not None and not NOT_A_CONTEST.search(title):
-                for sport, words in SPORTS.items():
-                    if words.search(title):
-                        found[sport].append((start, network(names.get(element.get("channel"), "")), title))
+            sport = sport_of(title)
+            if sport and start is not None and not NOT_A_CONTEST.search(title):
+                found[sport].append((start, network(names.get(element.get("channel"), "")), title))
             element.clear()
     result = []
     for sport, airings in found.items():
@@ -278,13 +284,12 @@ def report():
     # An event on Home counts only for the broadcast that starts closest to it.
     on_home = set()
     for event in latest.values():
-        text = f"{event['title']} {event['competition']} " + " ".join(way["channel"] for way in event["ways"])
-        for sport, words in SPORTS.items():
-            if words.search(text):
-                near = [(abs(event["start"] - item["start"]), key) for key, item in broadcast.items() if key[0] == sport]
-                distance, key = min(near, default=(float("inf"), None))
-                if distance <= 45 * 60:
-                    on_home.add(key)
+        channels = " ".join(way["channel"] for way in event["ways"])
+        sport = sport_of(f"{event['title']} {event['competition']}") or sport_of(channels)
+        near = [(abs(event["start"] - item["start"]), key) for key, item in broadcast.items() if key[0] == sport]
+        distance, key = min(near, default=(float("inf"), None))
+        if distance <= 45 * 60:
+            on_home.add(key)
 
     # The guide knows more days than the playlist, so only the days of a snapshot count.
     days = {when(name).date() for name in names}
