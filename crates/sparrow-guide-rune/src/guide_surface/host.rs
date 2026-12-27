@@ -1,6 +1,6 @@
 use super::{Deadline, Guide, Message, due};
 use rune::Tx;
-use sparrow_guide_session::UpdateSnapshot;
+use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
 
 #[derive(Default)]
 pub(super) struct Host {
@@ -13,8 +13,14 @@ pub(super) struct Host {
 
 #[derive(Debug)]
 pub enum UpdateCommand {
-    Check { manual: bool },
-    Start,
+    Check {
+        manual: bool,
+    },
+    /// An automatic start only downloads a release that is waiting, and never one
+    /// whose download the viewer cancelled.
+    Start {
+        automatic: bool,
+    },
     Cancel,
     Finish,
 }
@@ -71,9 +77,18 @@ impl Guide {
         true
     }
 
+    pub(super) fn start_automatic_update(&self) {
+        if matches!(self.update.phase, UpdatePhase::Available { .. })
+            && self.catalog.automatic_updates()
+        {
+            self.update_command(UpdateCommand::Start { automatic: true });
+        }
+    }
+
     pub(super) fn poll_host(&mut self, clock: f64, was_fullscreen: bool, tx: &mut Tx) {
         if due(&mut self.host.startup, clock, tx).is_some() && self.update.enabled() {
             self.update_command(UpdateCommand::Check { manual: false });
+            self.start_automatic_update();
         }
         if let Some(notify) = &self.host.install_prompt {
             let watch = self.pocket_mode(self.layout.profile)
@@ -112,6 +127,9 @@ impl Guide {
             Event::Update(update) => {
                 let was_enabled = self.update.enabled();
                 let changed = self.set_update_snapshot(update);
+                if changed {
+                    self.start_automatic_update();
+                }
                 if !was_enabled && self.update.enabled() && self.host.startup.is_none() {
                     self.schedule_update(tx.clock());
                 }

@@ -93,6 +93,8 @@ struct UpdaterInner {
     revision: u64,
     available: Option<AvailableRelease>,
     installed: Option<InstalledReplacement>,
+    /// The release whose download the viewer cancelled.
+    skipped: Option<ProductVersion>,
     op_id: u64,
     startup_check_ran: bool,
     restarting: bool,
@@ -151,6 +153,7 @@ impl DesktopUpdater {
                 revision: 1,
                 available: None,
                 installed: None,
+                skipped: None,
                 op_id: 0,
                 startup_check_ran: false,
                 restarting: false,
@@ -275,7 +278,7 @@ impl DesktopUpdater {
         }
     }
 
-    pub fn start_update(&self) {
+    pub fn start_update(&self, automatic: bool) {
         let Some(runtime) = self.runtime.clone() else {
             return;
         };
@@ -289,6 +292,12 @@ impl DesktopUpdater {
                         | UpdatePhase::Installing { .. }
                         | UpdatePhase::ReadyToRestart { .. }
                 )
+            {
+                return;
+            }
+            if automatic
+                && (!matches!(guard.phase, UpdatePhase::Available { .. })
+                    || guard.available.as_ref().map(|r| r.version) == guard.skipped)
             {
                 return;
             }
@@ -446,6 +455,7 @@ impl DesktopUpdater {
                 return;
             }
             guard.op_id = guard.op_id.wrapping_add(1);
+            guard.skipped = guard.available.as_ref().map(|r| r.version);
             if let Some((_, task)) = guard.active_task.take() {
                 task.abort();
             }
@@ -1414,6 +1424,59 @@ mod tests {
             ));
             assert_eq!(requests.load(Ordering::SeqCst), 1);
         });
+    }
+
+    #[test]
+    fn an_automatic_start_leaves_a_cancelled_release_to_the_viewer() {
+        // Never driven, so a started download stays pending.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (appdir, packaged_exe) = setup_fake_appdir(dir.path());
+        let appimage = dir.path().join("Sparrow.AppImage");
+        let (baseline, _) = write_fake_appimage(&appimage, b"v1", 0o700);
+        let updater = DesktopUpdater::from_parts(
+            ProductVersion::parse("0.11.4").unwrap(),
+            resolve_appimage_target(&appdir, &appimage, &packaged_exe, baseline, false),
+            Some(UpdateClient::new_loopback("http://127.0.0.1:9/releases").unwrap()),
+            Some(rt.handle().clone()),
+            mpsc::unbounded_channel().0,
+            Vec::new(),
+            Arc::default(),
+            mpsc::unbounded_channel().0,
+        );
+        let find = |version: &str| {
+            let mut guard = updater.inner.lock().unwrap();
+            guard.available = Some(AvailableRelease {
+                version: ProductVersion::parse(version).unwrap(),
+                kind: ReleaseAssetKind::LinuxAppImage,
+                sha256: [0; 32],
+            });
+            guard.phase = UpdatePhase::Available {
+                version: version.into(),
+            };
+        };
+        let downloads = |automatic| {
+            updater.start_update(automatic);
+            matches!(updater.snapshot().phase, UpdatePhase::Downloading { .. })
+        };
+
+        find("0.11.5");
+        assert!(downloads(true));
+        updater.cancel_update();
+        assert!(!downloads(true));
+        assert!(downloads(false));
+        updater.cancel_update();
+        find("0.11.6");
+        assert!(downloads(true), "a newer release starts again");
+        updater.cancel_update();
+        find("0.11.7");
+        updater.inner.lock().unwrap().phase = UpdatePhase::Failed {
+            version: Some("0.11.7".into()),
+            message: "Download failed",
+        };
+        assert!(!downloads(true), "the viewer retries a failed download");
     }
 
     #[test]

@@ -2470,7 +2470,10 @@ fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
     }
     assert_eq!(rt.state.screen.focus(), focus);
     key(&mut rt, Key::Enter);
-    assert!(matches!(commands.try_recv(), Ok(UpdateCommand::Start)));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(UpdateCommand::Start { automatic: false })
+    ));
 
     let mut activate = |phase| {
         publish(HostEvent::Update(UpdateSnapshot {
@@ -2494,7 +2497,7 @@ fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
             version: Some("2".into()),
             message: "Download failed",
         }),
-        Some(UpdateCommand::Start)
+        Some(UpdateCommand::Start { automatic: false })
     ));
     assert!(matches!(
         activate(UpdatePhase::PermissionRequired {
@@ -2523,6 +2526,66 @@ fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
     assert!(rt.state.source.sheet.is_none());
     key(&mut rt, Key::Escape);
     assert!(matches!(rt.state.screen.focus(), ScreenFocus::Board(_)));
+}
+
+#[test]
+fn automatic_updates_start_what_a_check_finds_only_when_saved_on() {
+    use super::source_flow::SourceFocus;
+    use crate::{HostEvent, UpdateCommand};
+    use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
+    let (mut rt, _dir) = open();
+    let (send, commands) = mpsc::channel();
+    let publish = rt.state.attach_host(UpdateSnapshot::default(), move |cmd| {
+        if !matches!(cmd, UpdateCommand::Check { .. }) {
+            send.send(cmd).unwrap();
+        }
+    });
+    let find = |rt: &mut Runtime<Guide>, version: &str| {
+        publish(HostEvent::Update(UpdateSnapshot {
+            revision: rt.state.update.revision + 1,
+            current_version: Some("1".into()),
+            phase: UpdatePhase::Available {
+                version: version.into(),
+            },
+        }));
+        rt.frame(0.);
+    };
+    let toggle = |rt: &mut Runtime<Guide>, enabled| {
+        key(rt, Key::Right);
+        while rt.state.source.pending_automatic_updates.is_some() {
+            let msg = rt.state.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
+            rt.state.sender.send(msg);
+            rt.frame(0.);
+        }
+        assert_eq!(rt.state.automatic_updates(), enabled);
+    };
+
+    find(&mut rt, "2");
+    assert!(commands.try_recv().is_err());
+
+    rt.update(|s, _| s.open_sources());
+    rt.frame(0.);
+    for _ in 0..4 {
+        key(&mut rt, Key::Down);
+    }
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().focus,
+        SourceFocus::AutomaticUpdates
+    );
+    toggle(&mut rt, true);
+    let started = || {
+        matches!(
+            commands.try_recv(),
+            Ok(UpdateCommand::Start { automatic: true })
+        )
+    };
+    assert!(started(), "turning it on starts the waiting release");
+    find(&mut rt, "3");
+    assert!(started());
+
+    toggle(&mut rt, false);
+    find(&mut rt, "4");
+    assert!(commands.try_recv().is_err());
 }
 
 fn resize(rt: &mut Runtime<Guide>, size: (f32, f32)) {

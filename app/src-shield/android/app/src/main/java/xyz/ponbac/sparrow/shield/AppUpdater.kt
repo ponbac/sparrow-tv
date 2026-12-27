@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -161,6 +162,15 @@ internal object AppUpdater {
         }
     }
 
+    /** Android still decides, and may ask for confirmation anyway. */
+    @JvmStatic
+    fun canInstallUnattended(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && canRequestPackageInstalls(context)
+
+    @JvmStatic
+    fun isNetworkUnmetered(context: Context): Boolean =
+        !context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+
     @JvmStatic
     fun canOpenUnknownSourcesSettings(context: Context): Boolean {
         return try {
@@ -192,12 +202,13 @@ internal object AppUpdater {
             Uri.parse("package:$packageName"),
         )
 
+    /** Returns the session, 0 when Rust refused to register it, or -1 on failure. */
     @JvmStatic
     fun stageAndCommitApk(
         context: Context,
         apkPath: String,
         targetVersionCode: Long,
-        registerSession: java.util.function.IntPredicate,
+        unattended: Boolean,
     ): Int {
         awaitStartupReconciliation()
         val app = context.applicationContext
@@ -215,7 +226,13 @@ internal object AppUpdater {
         params.setAppPackageName(app.packageName)
         params.setSize(apkFile.length())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+            params.setRequireUserAction(
+                if (unattended) {
+                    PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                } else {
+                    PackageInstaller.SessionParams.USER_ACTION_REQUIRED
+                },
+            )
         }
 
         var sessionId = -1
@@ -229,12 +246,7 @@ internal object AppUpdater {
                     }
                 }
 
-                // Register ownership with Rust and Kotlin before commit() can deliver any broadcast.
-                if (!registerSession.test(sessionId)) {
-                    tryAbandon(installer, sessionId)
-                    return -1
-                }
-
+                // Register ownership with Kotlin and Rust before commit() can deliver any broadcast.
                 synchronized(lock) {
                     ownedSessionId = sessionId
                     pendingConfirmSessionId = -1
@@ -257,6 +269,11 @@ internal object AppUpdater {
                 }
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                 val pending = PendingIntent.getBroadcast(app, sessionId, callbackIntent, flags)
+                // Last, because a viewer who came back in the meantime must not be interrupted.
+                if (!ShieldActivity.nativeRegisterInstallSession(sessionId, unattended)) {
+                    abandonSession(app, sessionId)
+                    return 0
+                }
                 session.commit(pending.intentSender)
             }
             sessionId

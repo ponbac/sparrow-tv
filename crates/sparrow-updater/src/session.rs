@@ -33,9 +33,24 @@ pub struct InstallSessionTracker {
     /// `(host_id, prompt_eligible)` for the currently resumed Activity.
     /// Newly resumed Activities start ineligible until they explicitly report eligibility.
     resumed_host: Option<(u64, bool)>,
+    /// Activities between onStart and onStop. A replacement starts before the old one stops.
+    started: u32,
 }
 
 impl InstallSessionTracker {
+    pub fn on_activity_started(&mut self) {
+        self.started += 1;
+    }
+
+    pub fn on_activity_stopped(&mut self) {
+        self.started = self.started.saturating_sub(1);
+    }
+
+    /// No Activity is on screen, not even paused or in picture-in-picture.
+    pub fn in_background(&self) -> bool {
+        self.started == 0
+    }
+
     pub fn on_activity_resumed(&mut self, host_id: u64) {
         self.resumed_host = Some((host_id, false));
     }
@@ -235,6 +250,20 @@ mod tests {
                 session_id: 77,
             }
         );
+    }
+
+    #[test]
+    fn a_replacement_activity_keeps_the_app_out_of_the_background() {
+        let mut tracker = InstallSessionTracker::default();
+        assert!(tracker.in_background());
+        tracker.on_activity_started();
+        tracker.on_activity_paused(1);
+        assert!(!tracker.in_background(), "picture-in-picture only pauses");
+        tracker.on_activity_started();
+        tracker.on_activity_stopped();
+        assert!(!tracker.in_background());
+        tracker.on_activity_stopped();
+        assert!(tracker.in_background());
     }
 
     #[test]

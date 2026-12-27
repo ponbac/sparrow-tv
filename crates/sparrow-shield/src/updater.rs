@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex, Once},
 };
 
+use sparrow_core::{Clock as _, SystemClock};
 use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
 use sparrow_updater::{
     AndroidApk, AvailableRelease, InstallCallbackAction, InstallCallbackOutcome,
@@ -17,7 +18,10 @@ use sparrow_updater::{
 };
 use tokio::task::AbortHandle;
 
-use crate::{CATALOG, activity};
+use crate::{CATALOG, activity, playback};
+
+/// A TV can keep the process for days, so opening the Guide checks again after this long.
+const RECHECK_AFTER_SECONDS: i64 = 12 * 60 * 60;
 
 /// Follows the library Android loaded, so an update keeps the ABI the app already runs.
 const WANTED_APK: AndroidApk = if cfg!(target_arch = "aarch64") {
@@ -39,6 +43,8 @@ struct StagedApk {
     version: ProductVersion,
     sha256: [u8; 32],
     path: PathBuf,
+    /// Set for an automatic download until Android gets it. After that, the viewer has to ask.
+    install_when_ready: bool,
 }
 
 struct UpdaterInner {
@@ -50,8 +56,11 @@ struct UpdaterInner {
     available: Option<AvailableRelease>,
     staged: Option<StagedApk>,
     sessions: InstallSessionTracker,
+    /// The release whose download the viewer cancelled.
+    skipped: Option<ProductVersion>,
     op_id: u64,
-    startup_check_ran: bool,
+    /// Unix time.
+    last_silent_check: Option<i64>,
     /// `(op_id, manual)` while a release check is in flight so a manual check can join a silent one.
     in_flight_check: Option<(u64, bool)>,
     active_task: Option<(u64, AbortHandle)>,
@@ -73,8 +82,9 @@ impl AndroidUpdater {
                 available: None,
                 staged: None,
                 sessions: InstallSessionTracker::default(),
+                skipped: None,
                 op_id: 0,
-                startup_check_ran: false,
+                last_silent_check: None,
                 in_flight_check: None,
                 active_task: None,
             })),
@@ -187,6 +197,25 @@ pub(super) fn on_activity_paused(host_id: u64) {
         .on_activity_paused(host_id);
 }
 
+pub(super) fn on_activity_started() {
+    UPDATER
+        .inner
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .sessions
+        .on_activity_started();
+}
+
+pub(super) fn on_activity_stopped() {
+    UPDATER
+        .inner
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .sessions
+        .on_activity_stopped();
+    install_automatically();
+}
+
 pub(super) fn set_prompt_eligible(host_id: u64, eligible: bool) {
     let replay_session = UPDATER
         .inner
@@ -196,6 +225,8 @@ pub(super) fn set_prompt_eligible(host_id: u64, eligible: bool) {
         .set_prompt_eligible(host_id, eligible);
     if let Some(session_id) = replay_session {
         launch_or_recover_confirmation(host_id, session_id);
+    } else if eligible {
+        install_automatically();
     }
 }
 
@@ -216,7 +247,11 @@ pub(super) fn check_for_update(manual: bool) {
         ) {
             return;
         }
-        if !manual && (guard.startup_check_ran || !matches!(guard.phase, UpdatePhase::Idle)) {
+        let now = SystemClock.now().timestamp();
+        let checked_recently = guard
+            .last_silent_check
+            .is_some_and(|at| (0..RECHECK_AFTER_SECONDS).contains(&(now - at)));
+        if !manual && (checked_recently || guard.staged.is_some()) {
             return;
         }
         // If a silent check is already in flight, join it instead of spawning a second request.
@@ -233,7 +268,7 @@ pub(super) fn check_for_update(manual: bool) {
             return;
         };
         if !manual {
-            guard.startup_check_ran = true;
+            guard.last_silent_check = Some(now);
         }
         guard.op_id = guard.op_id.wrapping_add(1);
         let op_id = guard.op_id;
@@ -299,7 +334,8 @@ pub(super) fn check_for_update(manual: bool) {
                             message: err.user_message(),
                         }
                     } else {
-                        UpdatePhase::Idle
+                        guard.last_silent_check = None;
+                        guard.phase.clone()
                     }
                 }
             };
@@ -315,11 +351,14 @@ pub(super) fn check_for_update(manual: bool) {
     }
 }
 
-pub(super) fn start_update() {
+pub(super) fn start_update(automatic: bool) {
+    if automatic && !activity::is_network_unmetered() {
+        return;
+    }
     let Some(runtime) = CATALOG.runtime().map(|rt| rt.handle().clone()) else {
         return;
     };
-    {
+    let (client, updates_dir, release, my_op_id) = {
         let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(
             guard.phase,
@@ -327,6 +366,14 @@ pub(super) fn start_update() {
                 | UpdatePhase::Downloading { .. }
                 | UpdatePhase::Installing { .. }
         ) {
+            return;
+        }
+        // A running check may find a newer release, and reports back when it is done.
+        if automatic
+            && (!matches!(guard.phase, UpdatePhase::Available { .. })
+                || guard.in_flight_check.is_some()
+                || guard.available.as_ref().map(|r| r.version) == guard.skipped)
+        {
             return;
         }
         // If we already have a verified staged APK for the target release, retry install
@@ -344,18 +391,6 @@ pub(super) fn start_update() {
             if let Some(host_id) = host {
                 begin_install_or_request_permission(host_id, true);
             }
-            return;
-        }
-    }
-
-    let (client, updates_dir, release, my_op_id) = {
-        let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(
-            guard.phase,
-            UpdatePhase::Disabled
-                | UpdatePhase::Downloading { .. }
-                | UpdatePhase::Installing { .. }
-        ) {
             return;
         }
         let (Some(client), Some(updates_dir), Some(release)) = (
@@ -480,6 +515,7 @@ pub(super) fn start_update() {
                         version: release.version,
                         sha256: release.sha256,
                         path,
+                        install_when_ready: automatic,
                     });
                     let eligible_host = guard.sessions.eligible_resumed_host();
                     let snapshot = set_phase(
@@ -504,7 +540,9 @@ pub(super) fn start_update() {
         };
         UPDATER.broadcast(snapshot);
 
-        if let Some(host_id) = auto_install_host {
+        if automatic {
+            install_automatically();
+        } else if let Some(host_id) = auto_install_host {
             begin_install_or_request_permission(host_id, false);
         }
     });
@@ -552,6 +590,7 @@ pub(super) fn cancel_update() {
             return;
         }
         guard.op_id = guard.op_id.wrapping_add(1);
+        guard.skipped = guard.available.as_ref().map(|r| r.version);
         if let Some((_, task)) = guard.active_task.take() {
             task.abort();
         }
@@ -575,6 +614,38 @@ pub(super) fn cancel_update() {
 
 pub(super) fn finish_update(host_id: u64) {
     begin_install_or_request_permission(host_id, true);
+}
+
+/// Installing without a dialog closes Zippa, so nobody may be using it.
+fn viewer_is_away(sessions: &InstallSessionTracker) -> bool {
+    sessions.in_background() && !playback::is_casting()
+}
+
+/// Installs a finished automatic download once it is a good moment. Without a confirmation
+/// dialog that is after the viewer left. With one, it is while the Guide is showing.
+pub(super) fn install_automatically() {
+    let (away, host) = {
+        let guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !guard
+            .staged
+            .as_ref()
+            .is_some_and(|staged| staged.install_when_ready)
+            || !matches!(guard.phase, UpdatePhase::ReadyToInstall { .. })
+            || !CATALOG.automatic_updates()
+        {
+            return;
+        }
+        (
+            viewer_is_away(&guard.sessions),
+            guard.sessions.eligible_resumed_host(),
+        )
+    };
+    let unattended = activity::can_install_unattended();
+    if unattended && away {
+        stage_install(true);
+    } else if !unattended && let Some(host_id) = host {
+        begin_install_or_request_permission(host_id, false);
+    }
 }
 
 fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
@@ -633,7 +704,10 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
         };
         activity::abandon_update_session(id);
     }
+    stage_install(false);
+}
 
+fn stage_install(unattended: bool) {
     let Some(runtime) = CATALOG.runtime().map(|rt| rt.handle().clone()) else {
         return;
     };
@@ -686,13 +760,27 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
 
         let session_id = match apk_path.to_str() {
             Some(path_str) => activity::stage_and_commit_update(
-                host_id,
                 path_str,
                 i64::from(target_version.android_version_code()),
+                unattended,
             ),
             None => -1,
         };
-        if session_id <= 0 {
+        if session_id == 0 {
+            // The moment passed while the APK was being copied.
+            let snapshot = {
+                let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.sessions.fail_staging();
+                set_phase(
+                    &mut guard,
+                    UpdatePhase::ReadyToInstall {
+                        version: target_version.to_string(),
+                    },
+                )
+            };
+            UPDATER.broadcast(snapshot);
+            install_automatically();
+        } else if session_id < 0 {
             let snapshot = {
                 let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.sessions.fail_staging();
@@ -710,13 +798,18 @@ fn begin_install_or_request_permission(host_id: u64, user_initiated: bool) {
 }
 
 /// Called synchronously from `AppUpdater.stageAndCommitApk` BEFORE `session.commit()`.
-pub(super) fn register_install_session(session_id: i32) -> bool {
-    UPDATER
-        .inner
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .sessions
-        .register_session(session_id)
+/// Refuses an unattended install when the viewer came back while the APK was being copied.
+pub(super) fn register_install_session(session_id: i32, unattended: bool) -> bool {
+    let mut guard = UPDATER.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    if (unattended && !viewer_is_away(&guard.sessions))
+        || !guard.sessions.register_session(session_id)
+    {
+        return false;
+    }
+    if let Some(staged) = &mut guard.staged {
+        staged.install_when_ready = false;
+    }
+    true
 }
 
 /// Atomically claims a pending confirmation on Android's main thread immediately before
