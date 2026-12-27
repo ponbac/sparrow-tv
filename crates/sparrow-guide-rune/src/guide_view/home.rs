@@ -610,10 +610,7 @@ fn card(s: &Guide, l: Layout, row: HomeRow, index: usize) -> El {
     let (mut art, name, below) = match item {
         HomeItem::Event(index) => {
             let event = &home.events()[index];
-            let name = match &event.sides {
-                Some([a, b]) => format!("{} – {}", a.name, b.name),
-                None => event.title.clone(),
-            };
+            let name = event_name(event);
             let below = event.competition.map(str::to_owned);
             let below = below.unwrap_or_else(|| home.ways(event)[0].label.clone());
             (event_art(s, l, art, event), name, below)
@@ -660,6 +657,13 @@ fn card(s: &Guide, l: Layout, row: HomeRow, index: usize) -> El {
         )
 }
 
+fn event_name(event: &SportsEvent) -> String {
+    match &event.sides {
+        Some([a, b]) => format!("{} – {}", a.name, b.name),
+        None => event.title.clone(),
+    }
+}
+
 fn event_art(s: &Guide, l: Layout, art: El, event: &SportsEvent) -> El {
     let live = s.home.state.is_live(event);
     let mut art = split(art, event_colours(event), 0.5);
@@ -681,7 +685,7 @@ fn event_art(s: &Guide, l: Layout, art: El, event: &SportsEvent) -> El {
             l.rect(16., 44., CARD[0] - 32., CARD[1] - 54.)
                 .items_end()
                 .child(
-                    l.text(event.title.clone(), SAIRA_PREVIEW, 32., 32., 700.)
+                    l.text(event_name(event), SAIRA_PREVIEW, 32., 32., 700.)
                         .w_full()
                         .max_lines(3),
                 ),

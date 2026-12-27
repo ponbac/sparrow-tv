@@ -18,7 +18,9 @@ const LIVE_EVENTS: usize = 20;
 const LATER_EVENTS: usize = 12;
 const LOOK_AHEAD: TimeDelta = TimeDelta::hours(18);
 /// An event that starts within this counts in full for the first one Home shows.
-const SOON: TimeDelta = TimeDelta::hours(3);
+const SOON: TimeDelta = TimeDelta::minutes(30);
+/// The appeal of an event that only one service shows.
+const ONE_SERVICE: f32 = 2.;
 const WAYS: usize = 4;
 /// More than any appeal can add up to, so a followed team always comes first.
 const FOLLOWED: f32 = 100.;
@@ -307,8 +309,14 @@ impl Home {
             let competition = event.competition.map(competition_habit);
             teams.sum::<f32>() + competition.map_or(0., |key| self.taste.habit(&key))
         };
-        // Studio shows and highlights are listed as widely as the matches.
-        let weight = if event.sides.is_some() { 1. } else { 0.5 };
+        // Studio shows and highlights are listed as widely as the matches, but no
+        // ordinary Channel carries them.
+        let carried = event.ways.iter().any(|way| !way.dedicated);
+        let weight = if event.sides.is_some() || carried {
+            1.
+        } else {
+            0.5
+        };
         event.appeal as f32 * weight + habit + followed
     }
 
@@ -319,12 +327,22 @@ impl Home {
             indexes.truncate(limit);
             indexes
         };
-        let all = 0..self.events.len();
         let live = |&index: &usize| self.is_live(&self.events[index]);
         let ahead = |index: usize| self.events[index].starts_at - self.now;
         let later = |&index: &usize| TimeDelta::zero() < ahead(index) && ahead(index) <= LOOK_AHEAD;
-        self.live = best(all.clone().filter(live).collect(), LIVE_EVENTS);
-        self.later = best(all.filter(later).collect(), LATER_EVENTS);
+        // Some services stream dozens of youth matches a day. The Guide has them all.
+        let minor = |&index: &usize| {
+            scores[index] <= ONE_SERVICE && teams(&self.events[index]).next().is_none()
+        };
+        let mut all: Vec<_> = (0..self.events.len())
+            .filter(|index| live(index) || later(index))
+            .collect();
+        if !all.iter().all(minor) {
+            all.retain(|index| !minor(index));
+        }
+        let (live, later) = all.into_iter().partition(live);
+        self.live = best(live, LIVE_EVENTS);
+        self.later = best(later, LATER_EVENTS);
         self.later
             .sort_by_key(|&index| self.events[index].starts_at);
 

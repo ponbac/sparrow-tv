@@ -87,6 +87,8 @@ const COMPETITIONS: [Competition; 24] = [
 /// One event while its listings are joined.
 struct Draft {
     starts_at: DateTime<Utc>,
+    /// When the last Programme that shows a broadcast without sides ends.
+    ends_at: Option<DateTime<Utc>>,
     title: String,
     key: String,
     sides: Option<[Side; 2]>,
@@ -113,6 +115,7 @@ impl Draft {
     fn new(listing: Listing) -> Self {
         Self {
             starts_at: listing.starts_at,
+            ends_at: None,
             title: listing.title,
             key: listing.key,
             sides: listing.sides,
@@ -167,11 +170,13 @@ impl Draft {
     }
 }
 
-/// The words of every spelling of both sides, numbered, to look for in the guide.
+/// The words of every spelling of both sides or of the title, numbered, to look for
+/// in the guide.
 struct Spellings {
     words: HashMap<String, usize>,
-    /// By event and side: any one of the spellings, with all of its words.
-    sides: Vec<Option<[Vec<Vec<usize>>; 2]>>,
+    /// By event and side: any one of the spellings, with all of its words. A title
+    /// is like one side, and an event without any is not looked for.
+    sides: Vec<Vec<Vec<Vec<usize>>>>,
 }
 
 impl Spellings {
@@ -181,7 +186,8 @@ impl Spellings {
             let next = words.len();
             *words.entry(word.to_owned()).or_insert(next)
         };
-        let mut spell = |side: &Side, other: &Side| -> Vec<Vec<usize>> {
+        type Number<'a> = &'a mut dyn FnMut(&str) -> usize;
+        let spell = |number: Number, side: &Side, other: &Side| -> Vec<Vec<usize>> {
             if side.teams.is_empty() {
                 // A guide shortens an unknown name in its own way. "Women" on both
                 // sides tells nothing.
@@ -203,18 +209,18 @@ impl Spellings {
                 .map(|name| {
                     significant(&fold(name))
                         .into_iter()
-                        .map(&mut number)
+                        .map(&mut *number)
                         .collect()
                 })
                 .collect()
         };
         let sides = drafts
             .iter()
-            .map(|draft| {
-                draft
-                    .sides
-                    .as_ref()
-                    .map(|[a, b]| [spell(a, b), spell(b, a)])
+            .map(|draft| match &draft.sides {
+                Some([a, b]) => vec![spell(&mut number, a, b), spell(&mut number, b, a)],
+                // One word, such as "Studio", is no name.
+                None if !draft.key.contains(' ') => Vec::new(),
+                None => vec![vec![draft.key.split(' ').map(&mut number).collect()]],
             })
             .collect();
         Self { words, sides }
@@ -233,13 +239,13 @@ impl Spellings {
     }
 
     fn matches(&self, event: usize, found: &[usize]) -> bool {
-        self.sides[event].as_ref().is_some_and(|sides| {
-            sides.iter().all(|spellings| {
+        let sides = &self.sides[event];
+        !sides.is_empty()
+            && sides.iter().all(|spellings| {
                 spellings
                     .iter()
                     .any(|words| words.iter().all(|word| found.contains(word)))
             })
-        })
     }
 }
 
@@ -364,10 +370,20 @@ impl ChannelCatalog {
                 descriptions.insert(index as u32);
             }
             for event in (first..last).filter(|&event| spellings.matches(event, &found)) {
-                shown.entry(index as u32).or_default().push(event);
                 let title = fold(self.flat.matched_programme_title(index));
+                if drafts[event].sides.is_none() {
+                    // Elsewhere the same words can be about anything.
+                    if !mentions(&title, &drafts[event].key) {
+                        continue;
+                    }
+                    drafts[event].ends_at = drafts[event].ends_at.max(Some(ends_at));
+                }
+                shown.entry(index as u32).or_default().push(event);
                 let description = self.flat.matched_programme_description(index);
                 let description = fold(description.unwrap_or_default());
+                if description == drafts[event].key {
+                    descriptions.remove(&(index as u32));
+                }
                 let vote = COMPETITIONS.iter().position(|competition| {
                     let mut needles = competition.mentions.iter();
                     needles.any(|needle| mentions(&title, needle) || mentions(&description, needle))
@@ -474,7 +490,9 @@ impl ChannelCatalog {
             .collect();
         SportsEvent {
             starts_at: draft.starts_at,
-            ends_at: draft.starts_at + TimeDelta::minutes(minutes),
+            ends_at: draft
+                .ends_at
+                .unwrap_or(draft.starts_at + TimeDelta::minutes(minutes)),
             sides: draft.sides.map(|[home, away]| {
                 [(home, teams[0]), (away, teams[1])].map(|(side, team)| SportsSide {
                     name: side.name,

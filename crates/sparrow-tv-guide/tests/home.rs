@@ -90,9 +90,36 @@ https://fixture.invalid/1.ts
 https://fixture.invalid/2.ts
 ";
     let home = home_with(catalog, "10:00").await;
-    let later = ["Highlights", "Barcelona ‧ Sevilla"];
-    assert_eq!(row(&home, HomeRow::Later), later);
+    // What only one service shows, and nobody knows, is left to the Guide.
+    assert_eq!(row(&home, HomeRow::Later), ["Barcelona ‧ Sevilla"]);
     assert_eq!(title(&home, home.selected()), "Barcelona ‧ Sevilla");
+
+    let only_highlights = catalog
+        .split("#EXTINF:-1 group-title=\"Arena SE\",21")
+        .next();
+    let home = home_with(only_highlights.unwrap(), "10:00").await;
+    assert_eq!(row(&home, HomeRow::Later), ["Highlights"]);
+}
+
+#[tokio::test]
+async fn a_live_match_goes_before_a_bigger_one_that_starts_in_hours() {
+    let mut catalog = "#EXTM3U\n".to_owned();
+    for (group, listed) in [
+        ("Arena SE", "15:00 Coventry ‧ Chelsea"),
+        ("Arena SE", "17:30 Man United ‧ Nottingham Forest"),
+        ("Kampen SE", "17:30 Man United ‧ Nottingham Forest"),
+        ("Extra SE", "17:30 Man United ‧ Nottingham Forest"),
+    ] {
+        catalog += &format!(
+            "#EXTINF:-1 group-title=\"{group}\",{listed} {group} 19/12\nhttps://fixture.invalid/{}.ts\n",
+            catalog.len()
+        );
+    }
+    let mut home = home_with(&catalog, "15:10").await;
+    assert_eq!(title(&home, home.selected()), "Coventry ‧ Chelsea");
+    home.set_clock(clock("17:05").to_utc());
+    let next = "Man United ‧ Nottingham Forest";
+    assert_eq!(title(&home, home.selected()), next);
 }
 
 #[tokio::test]

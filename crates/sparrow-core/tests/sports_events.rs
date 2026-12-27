@@ -164,15 +164,21 @@ async fn names_are_read_the_way_services_write_them() {
                 "01:30 Toronto Raptors ‧ Houston Rockets NBA Grunnserien KINO 01/01 PLUSSE",
             ),
             ("Harbour News SE", "02:00 Inter ‧ Lazio HNTV 01/01"),
+            (
+                "KINO PLUS SE",
+                "03:00 Hamnen IS ‧ Udden IS KINO 01/01 PLUSSE",
+            ),
             ("KINO PLUS SE", "24 Hours of news"),
         ],
         &[],
     )
     .await;
 
-    let [handball, studio, basketball, football] = &events[..] else {
-        panic!("four events, not {events:?}")
+    let [handball, studio, basketball, football, hockey] = &events[..] else {
+        panic!("five events, not {events:?}")
     };
+    assert_eq!(hockey.title, "Hamnen IS ‧ Udden IS");
+    assert_eq!(labels(hockey), ["KINO SE"]);
     assert_eq!(football.title, "Inter ‧ Lazio");
     assert_eq!(football.competition, Some("Serie A"));
     let [falcons, _] = handball.sides.as_ref().unwrap();
@@ -189,6 +195,70 @@ async fn names_are_read_the_way_services_write_them() {
     assert_eq!(
         basketball.starts_at.to_rfc3339(),
         "2027-01-01T00:30:00+00:00"
+    );
+}
+
+#[tokio::test]
+async fn a_tournament_joins_its_languages_and_lasts_as_long_as_the_guide_says() {
+    let events = events(
+        SATURDAY,
+        &[
+            (
+                "Arena Play SE",
+                "20:00 World Darts Championship (SVE) Arena SE 19/12",
+            ),
+            (
+                "Arena Play SE",
+                "20:00 World Darts Championship (ENG) Arena SE 19/12",
+            ),
+            (
+                "Kampen NO",
+                "20:00 World Darts Championship Kampen NO 19/12",
+            ),
+            ("Sport", "Pilen SE"),
+            ("Sport", "Pilen UK"),
+            ("Sport", "News UK"),
+        ],
+        &[
+            (
+                "Pilen SE",
+                "202612192000",
+                "World Darts Championship",
+                "World Darts Championship.",
+            ),
+            (
+                "Pilen UK",
+                "202612192000",
+                "PDC World Darts Championship",
+                "Day 9 of the World Darts Championship.",
+            ),
+            (
+                "News UK",
+                "202612192000",
+                "News",
+                "Results from the World Darts Championship.",
+            ),
+        ],
+    )
+    .await;
+
+    let [darts] = &events[..] else {
+        panic!("one event, not {events:?}")
+    };
+    assert_eq!(darts.title, "World Darts Championship");
+    let services = [
+        "Arena SE (SVE)",
+        "Arena SE (ENG)",
+        "Kampen NO",
+        "Pilen SE",
+        "Pilen UK",
+    ];
+    assert_eq!(labels(darts), services);
+    assert_eq!(darts.ends_at.to_rfc3339(), "2026-12-19T22:59:00+00:00");
+    // Not the entry that only repeats the title.
+    assert_eq!(
+        darts.description.as_deref(),
+        Some("Day 9 of the World Darts Championship.")
     );
 }
 

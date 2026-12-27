@@ -59,7 +59,8 @@ pub struct SportsWay {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SportsEvent {
     pub starts_at: DateTime<Utc>,
-    /// A guess from how long such an event takes. No listing says.
+    /// For a match, and for what the guide does not know, a guess from how long such
+    /// an event takes. No listing says.
     pub ends_at: DateTime<Utc>,
     /// Both sides for a match, or else what the playlist calls the broadcast.
     pub title: String,

@@ -72,6 +72,14 @@ fn is_country(word: &str) -> bool {
     word.len() == 2 && word.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
+/// "(ENG)", which tells apart two broadcasts of one event.
+fn is_language(word: &str) -> bool {
+    let code = word
+        .strip_prefix('(')
+        .and_then(|word| word.strip_suffix(')'));
+    code.is_some_and(|code| code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_uppercase()))
+}
+
 #[derive(Clone)]
 pub(super) struct Side {
     pub name: String,
@@ -142,6 +150,10 @@ pub(super) fn parse<Tz: TimeZone>(
         end -= 1;
     }
     let shown = words.get(..end).filter(|shown| !shown.is_empty())?;
+    let (shown, commentary) = match shown {
+        [shown @ .., last] if !shown.is_empty() && is_language(last) => (shown, Some(*last)),
+        shown => (shown, None),
+    };
     let starts_at = (-1..=1)
         .filter_map(|years| {
             NaiveDate::from_ymd_opt(now.year() + years, month, day)?
@@ -189,13 +201,17 @@ pub(super) fn parse<Tz: TimeZone>(
     if let Some(first) = title.chars().next().filter(|first| first.is_lowercase()) {
         title.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
     }
+    let mut service = service.label(&words[end..]);
+    if let Some(language) = commentary {
+        service = format!("{service} {language}");
+    }
     Some(Listing {
         starts_at: kick_off(starts_at),
         key: fold(&title),
         title,
         sides,
         label,
-        service: service.label(&words[end..]),
+        service,
     })
 }
 

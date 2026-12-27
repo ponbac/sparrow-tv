@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::LazyLock};
 
 use crate::domain::SportsTeam;
 
-use super::text::{fold, significant};
+use super::text::{fold, is_generic, significant};
 
 /// Some of the originals are 4096 pixels wide.
 const CRESTS: &str = "https://a.espncdn.com/combiner/i?w=256&h=256&img=/i/teamlogos/";
@@ -48,13 +48,30 @@ fn key(name: &str) -> String {
 
 /// Every team with this name. Hockey and basketball share many city names.
 pub(super) fn named(name: &str) -> Vec<&'static SportsTeam> {
-    TABLE
-        .by_name
-        .get(&key(name))
-        .into_iter()
-        .flatten()
+    let (name, key) = (fold(name), key(name));
+    let teams = TABLE.by_name.get(&key).into_iter().flatten();
+    teams
         .map(|&index| &TABLE.teams[index])
+        .filter(|team| !is_other_club(team, &name, &key))
         .collect()
+}
+
+/// "Kalmar HC" is not "Kalmar FF", though "Kalmar" can be either.
+fn is_other_club(team: &SportsTeam, name: &str, key_of_name: &str) -> bool {
+    let kinds = |name: &str| -> Vec<String> {
+        let words = name.split(' ').filter(|word| is_generic(word));
+        words.map(str::to_owned).collect()
+    };
+    let listed = kinds(name);
+    let same_name = team.names.iter().filter(|name| key(name) == key_of_name);
+    let known: Vec<_> = same_name.flat_map(|name| kinds(&fold(name))).collect();
+    // "AFC" is an "FC" too.
+    let alike = |a: &String| {
+        known
+            .iter()
+            .any(|b| a.ends_with(b.as_str()) || b.ends_with(a.as_str()))
+    };
+    !listed.is_empty() && !known.is_empty() && !listed.iter().any(alike)
 }
 
 pub(super) fn is_league(name: &str) -> bool {
@@ -83,6 +100,7 @@ mod tests {
             ("Sverige", "Sweden"),
             ("1. FC Köln", "FC Cologne"),
             ("Frölunda", "Frölunda HC"),
+            ("Bournemouth FC", "AFC Bournemouth"),
         ] {
             assert_eq!(
                 named(listed).first().map(|team| team.name()),
@@ -90,6 +108,8 @@ mod tests {
                 "{listed}"
             );
         }
-        assert!(named("THW Kiel").is_empty());
+        for other in ["THW Kiel", "Kalmar HC", "Västerås IK"] {
+            assert!(named(other).is_empty(), "{other}");
+        }
     }
 }
