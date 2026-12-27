@@ -21,6 +21,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -168,10 +169,17 @@ def read(name, reader=READER, out=None):
 
 
 def network(channel):
-    """"SE| Vinter Sport 2 HD" and "Vinter Sport 1 (DK)" are one network."""
-    words = re.sub(r"^\W*\w{2,3}\W*[|:]", "", channel.lower())
-    words = re.sub(r"\([^)]*\)|\b(se|no|dk|fi|de|uk|at|ch|pl|nl|f?hd|uhd|4k|hevc|raw)\b|\d+|[^\w ]", " ", words)
-    return " ".join(words.split()[:2])
+    """Who runs a Channel, by the rule of the app: `network` in catalog/sports/races.rs."""
+    # Some names in the guide have "SE|" where the playlist has "SE:".
+    country, colon, name = channel.replace("|", ":").partition(":")
+    name = name if colon and len(country.strip()) <= 3 else channel
+    plain = unicodedata.normalize("NFKD", name.lower())
+    words = re.findall(r"[^\W_]+", "".join(letter for letter in plain if not unicodedata.combining(letter)))
+    if not words:
+        return ""
+    found = "".join(words[:2]) if len(words[0]) <= 2 else words[0]
+    letters = found.rstrip("0123456789")
+    return "eurosport" if letters == "tnt" else letters if len(letters) >= 3 else found
 
 
 def guide_time(value):
@@ -216,14 +224,9 @@ def table(head, rows):
     return "\n".join("| " + " | ".join(row) + " |" for row in [head, ["---"] * len(head), *rows]) if rows else "None."
 
 
-def same_events(known, events):
-    """Pairs events with the known ones of the same day and title, the closest starts first.
-
-    Darts has two sessions a day with the same title, and the first one leaves the playlist
-    before the second. So a start more than three hours away is another event.
-    """
-    far = 3 * 3600
-    pairs = sorted((abs(event["start"] - start), i, key) for i, event in enumerate(events) for key, start in known.items())
+def closest(known, starts, far):
+    """Pairs each start with the key of a known one, at most `far` seconds away, the closest first."""
+    pairs = sorted((abs(start - old), i, key) for i, start in enumerate(starts) for key, old in known.items())
     found = {}
     for distance, i, key in pairs:
         if distance <= far and i not in found and key not in found.values():
@@ -244,7 +247,9 @@ def report():
             listed[datetime.fromtimestamp(event["start"], ZONE).date(), event["title"]].append(event)
         for (day, title), events in listed.items():
             known = {key: latest[key]["start"] for key in sessions[day, title]}
-            same = same_events(known, events)
+            # Darts has two sessions a day with the same title, and the first one leaves the playlist
+            # before the second. So a start more than three hours away is another event.
+            same = closest(known, [event["start"] for event in events], 3 * 3600)
             for i, event in enumerate(events):
                 key = same.get(i) or (day, title, len(sessions[day, title]))
                 if i not in same:
@@ -254,10 +259,14 @@ def report():
                 starts[key].add(event["start"])
         for channel in history[name]["unread"]:
             unread[channel] = name
-        for item in history[name]["broadcasts"]:
-            key = (item["sport"], item["start"] // 3600)
-            if key not in broadcast or len(item["networks"]) >= len(broadcast[key]["networks"]):
-                broadcast[key] = item
+        for sport in SPORTS:
+            items = [item for item in history[name]["broadcasts"] if item["sport"] == sport]
+            known = {key: item["start"] for key, item in broadcast.items() if key[0] == sport}
+            same = closest(known, [item["start"] for item in items], 20 * 60)
+            for i, item in enumerate(items):
+                key = same.get(i) or (sport, item["start"])
+                if key not in broadcast or len(item["networks"]) >= len(broadcast[key]["networks"]):
+                    broadcast[key] = item
     unknown, no_league = collections.Counter(), collections.Counter()
     for event in latest.values():
         for side in event["sides"]:
