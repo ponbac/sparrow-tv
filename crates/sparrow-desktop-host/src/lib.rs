@@ -36,10 +36,12 @@ pub fn shutdown(
             eprintln!("Zippa shutdown timed out.");
             std::process::exit(1);
         }
-        // A slow disk costs the last minutes of the log, never the relaunch.
+        // A slow disk costs the last lines of the logs, never the relaunch.
         runtime.block_on(async {
-            let log = catalog.finish_viewing_log();
-            tokio::time::timeout(Duration::from_secs(1), log).await.ok()
+            let logs = catalog.finish_logs();
+            tokio::time::timeout(Duration::from_secs(1), logs)
+                .await
+                .ok()
         });
     }
     drop(catalog);

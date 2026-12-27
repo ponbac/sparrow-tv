@@ -909,7 +909,7 @@ impl Guide {
                 p.menu = Some(PlayerMenu::Quality(index));
                 if activate {
                     p.menu = None;
-                    self.tune_channel(channel, true);
+                    self.tune_quality(channel);
                 }
             }
             Some(PlayerMenu::Cast(_)) => {

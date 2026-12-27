@@ -1,11 +1,12 @@
 //! Home on this surface: it reads the events, takes the keys, plays, and learns
 //! what the viewer watches.
 
-use super::{playback_ui::Stage, *};
+use super::{home_visit::HomeVisits, playback_ui::Stage, *};
 use crate::guide_view::home;
 use sparrow_core::{
     CatalogAccess, CatalogGeneration, ChannelId, PageLimit, PageRequest, ScheduleQuery, SportsEvent,
 };
+use sparrow_installed_catalog::ChosenFrom;
 use sparrow_tv_guide::{
     guide_screen::ScreenKey,
     home::{Home, HomeAction, HomeChannel, HomeFocus, HomeIntent, HomeTab},
@@ -27,6 +28,7 @@ pub(crate) struct HomeUi {
     read: Option<AbortOnDrop>,
     /// The Channel that plays, and for how many minutes in a row.
     watching: Option<(ChannelId, u32)>,
+    pub visits: HomeVisits,
 }
 
 pub(crate) struct HomeRead {
@@ -236,7 +238,10 @@ impl Guide {
             HomeIntent::Open(HomeTab::Guide) => self.show_home(false, tx),
             HomeIntent::Open(HomeTab::Search) => self.open_search(tx),
             HomeIntent::Open(HomeTab::Sources) => self.open_sources(),
-            HomeIntent::Act(HomeAction::Watch { channel, .. }) => self.watch(channel),
+            HomeIntent::Act(HomeAction::Watch { channel, .. }) => {
+                self.note_home_choice(&channel, tx);
+                self.watch(channel);
+            }
             HomeIntent::Act(HomeAction::Follow { team, followed }) => {
                 self.await_taste(self.catalog.follow_team(team.name(), !followed));
             }
@@ -246,7 +251,7 @@ impl Guide {
     fn watch(&mut self, channel: ChannelId) {
         let selected = self.playback.state.selected.as_ref();
         if selected.is_none_or(|playing| playing.channel != channel) {
-            self.tune_from_home(channel);
+            self.tune_channel(channel, ChosenFrom::Home);
         } else if !self.portrait(self.layout.profile) {
             self.toggle_fullscreen();
         }

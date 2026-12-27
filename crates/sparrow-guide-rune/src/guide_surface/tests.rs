@@ -2692,6 +2692,98 @@ fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
     assert!(on_home());
 }
 
+/// Each visit in the Home log: its seconds, the last letter and the place of each
+/// match that was in view, and the match that was chosen.
+fn home_visits(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<(u64, String, String)> {
+    let catalog = &rt.state.catalog;
+    let logs = catalog.finish_logs();
+    catalog.runtime().unwrap().block_on(logs);
+    let log = directory.path().join("private-v1/home-log-v1.jsonl");
+    let log = std::fs::read_to_string(log).unwrap();
+    let visits = log.lines().map(|line| {
+        let line: serde_json::Value = serde_json::from_str(line).unwrap();
+        let mut shown: Vec<_> = line["shown"].as_array().unwrap().iter().collect();
+        shown.sort_by_key(|item| item["event"]["title"].as_str());
+        let letter = |item: &serde_json::Value| {
+            let title = item["event"]["title"].as_str().unwrap();
+            title.chars().last().unwrap()
+        };
+        let places = shown
+            .iter()
+            .map(|item| format!("{}{}", letter(item), item["place"]));
+        let chosen = shown.iter().filter(|item| item.get("chosen").is_some());
+        (
+            line["seconds"].as_u64().unwrap(),
+            places.collect::<Vec<_>>().join(" "),
+            chosen.map(|item| letter(item)).collect(),
+        )
+    });
+    visits.collect()
+}
+
+#[test]
+fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
+    fn act(rt: &mut Runtime<Guide>, act: impl FnOnce(&mut Guide, &mut Tx)) {
+        rt.update(act);
+        // Rune says in the next frame what this one brought into view.
+        rt.frame(0.);
+        rt.frame(0.);
+    }
+    let started = Local::now() - TimeDelta::minutes(20);
+    let (time, day) = (started.format("%H:%M"), started.format("%d/%m"));
+    let matches: Vec<_> = ('A'..='L')
+        .map(|team| format!("{time} Harbour {team} ‧ Coast {team} Arena SE {day}"))
+        .collect();
+    let (mut rt, directory) = television_with(&matches);
+
+    // The first match ends, so one more comes into view at the right.
+    act(&mut rt, |_, _| {});
+    rt.frame(3.);
+    act(&mut rt, |s, _| {
+        let events = s.home.state.events()[1..].to_vec();
+        let generation = s.screen.generation().unwrap();
+        s.home.state.set_events(generation, events);
+    });
+    rt.frame(1.);
+    act(&mut rt, |s, tx| s.show_home(false, tx));
+    rt.frame(100.);
+
+    act(&mut rt, |s, tx| s.show_home(true, tx));
+    rt.frame(1.);
+    key(&mut rt, Key::Down);
+    for _ in 0..7 {
+        key(&mut rt, Key::Right);
+    }
+    key(&mut rt, Key::Enter);
+    // Search is over Home before two seconds have gone.
+    act(&mut rt, |s, tx| s.open_search(tx));
+    rt.frame(100.);
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.search.flow.is_open());
+
+    act(&mut rt, |s, tx| s.show_home(false, tx));
+    act(&mut rt, |s, tx| s.show_home(true, tx));
+    rt.frame(3.);
+    rt.set_live_visible(false);
+    rt.frame(100.);
+    rt.set_live_visible(true);
+    rt.frame(5.);
+    // As when the app quits.
+    rt.update(|s, tx| s.end_home_visit(tx));
+
+    let visit = |seconds, shown: &str, chosen: &str| (seconds, shown.into(), chosen.into());
+    assert_eq!(
+        home_visits(&rt, &directory),
+        [
+            visit(4, "A0 B1 C2 D3 E4 F5 G5", ""),
+            visit(1, "B0 C1 D2 E3 F4 G5 H6 I7", "I"),
+            visit(3, "B0 C1 D2 E3 F4 G5", ""),
+            visit(5, "B0 C1 D2 E3 F4 G5", ""),
+        ]
+    );
+}
+
 #[test]
 fn television_held_center_does_not_submit_and_back_blurs_before_closing_search() {
     let (mut rt, _dir) = television();

@@ -111,7 +111,7 @@ impl Guide {
             .restore_playback_focus(self.marker.as_ref().map(|m| &m.channel), false);
     }
 
-    fn covered(&self) -> bool {
+    pub(super) fn covered(&self) -> bool {
         self.setup.is_some()
             || self.source.sheet.is_some()
             || self.screen.group_chooser().is_some()

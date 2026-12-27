@@ -3053,6 +3053,7 @@ version = "0.0.0"
 dependencies = [
  "chrono",
  "rune",
+ "serde_json",
  "sparrow-channel-icons",
  "sparrow-core",
  "sparrow-desktop-host",

@@ -32,6 +32,7 @@ use std::{
 mod band;
 pub(crate) mod cast_ui;
 mod home_ui;
+pub(crate) mod home_visit;
 pub(crate) mod host;
 mod input;
 pub(crate) mod playback_ui;
@@ -245,7 +246,11 @@ impl Guide {
             setup: Some(|s: &mut Guide, wake| {
                 s.sender.1.get_or_init(|| wake);
             }),
-            poll: Some(Self::poll),
+            poll: Some(|s: &mut Guide, clock, tx| {
+                let changed = s.poll(clock, tx);
+                s.note_home(tx);
+                changed
+            }),
             on_key: Some(Self::key),
             ..AppSpec::without_init("Zippa", SIZE, guide_view::view)
         }
@@ -258,6 +263,11 @@ impl Guide {
                 tx.set_cursor(None);
             }
         })
+        .on_visibility(|s, _, tx| {
+            s.note_home(tx);
+            tx.live_only();
+        })
+        .on_quit(|s, tx| s.end_home_visit(tx))
     }
 
     fn observe(&mut self) {

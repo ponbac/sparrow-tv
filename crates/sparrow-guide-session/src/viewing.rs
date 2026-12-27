@@ -1,19 +1,20 @@
-//! Notes in the private viewing log what the player shows, whichever window or
-//! TV it shows it on.
+//! Keeps the private logs: what the player shows, whichever window or TV it shows
+//! it on, and what Home showed.
 
 use std::{sync::Arc, time::Duration};
 
 use chrono::{DateTime, Local, Utc};
 use sparrow_core::{
-    CatalogAccess, CatalogGeneration, ChannelId, PageLimit, PageRequest, ProgrammeSummary,
-    ScheduleQuery, SportsEvent,
+    CatalogAccess, CatalogGeneration, ChannelId, ChannelSummary, PageLimit, PageRequest,
+    ProgrammeSummary, ScheduleQuery, SportsEvent,
 };
 use sparrow_installed_catalog::{
-    InstalledCatalog, LoggedChannel, LoggedEvent, LoggedProgramme, LoggedSide, OnAir, ViewingLine,
+    ChosenFrom, HomeLine, InstalledCatalog, LoggedChannel, LoggedEvent, LoggedProgramme,
+    LoggedSide, OnAir, ViewingLine,
 };
 use sparrow_installed_playback::tv::{TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget};
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, sleep_until},
 };
@@ -29,6 +30,7 @@ const CHECKPOINT_MILLIS: i64 = 5 * 60 * 1000;
 /// One Channel that plays without a pause.
 struct Stretch {
     target: TvTuneTarget,
+    from: Option<ChosenFrom>,
     start: DateTime<Utc>,
     /// Until the last interruption.
     played: Duration,
@@ -40,10 +42,11 @@ struct Stretch {
 }
 
 impl Stretch {
-    fn new(target: TvTuneTarget, start: DateTime<Utc>) -> Self {
+    fn new(target: TvTuneTarget, from: Option<ChosenFrom>, start: DateTime<Utc>) -> Self {
         let now = Instant::now();
         Self {
             target,
+            from,
             start,
             played: Duration::ZERO,
             playing_since: Some(now),
@@ -93,7 +96,7 @@ impl Stretch {
         self.due = Instant::now() + wait;
         self.save(&listings.catalog).await;
         if changed {
-            *self = Self::new(self.target.clone(), now);
+            *self = Self::new(self.target.clone(), None, now);
         }
     }
 
@@ -104,6 +107,7 @@ impl Stretch {
         let line = ViewingLine {
             start: self.start.timestamp(),
             seconds: self.played().as_secs(),
+            from: self.from.filter(|_| !self.logged),
             on_air: self.on_air.clone().filter(|_| !self.logged),
         };
         match catalog.log_viewing(line).await {
@@ -149,6 +153,36 @@ impl ViewingLog {
     }
 }
 
+/// The task that writes visits to Home, in the order they end.
+pub(crate) struct HomeLog {
+    lines: mpsc::UnboundedSender<HomeLine>,
+    task: JoinHandle<()>,
+}
+
+impl HomeLog {
+    pub(crate) fn start(catalog: Arc<InstalledCatalog>) -> Self {
+        let (lines, mut ended) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            while let Some(line) = ended.recv().await {
+                if catalog.log_home(line).await.is_err() {
+                    log::warn!("The Home log missed a visit");
+                }
+            }
+        });
+        Self { lines, task }
+    }
+
+    pub(crate) fn add(&self, line: HomeLine) {
+        self.lines.send(line).ok();
+    }
+
+    /// Waits until the log has every visit.
+    pub(crate) async fn finish(self) {
+        drop(self.lines);
+        self.task.await.ok();
+    }
+}
+
 async fn keep_log(
     catalog: Arc<InstalledCatalog>,
     mut playback: watch::Receiver<TvPlaybackSnapshot>,
@@ -160,8 +194,13 @@ async fn keep_log(
         events: None,
     };
     let mut stretch: Option<Stretch> = None;
+    let mut choice = Choice::default();
     loop {
-        let (target, playing) = watching(&playback.borrow_and_update());
+        let (target, playing) = {
+            let state = playback.borrow_and_update();
+            choice.follow(state.selected.as_ref());
+            watching(&state)
+        };
         match (&mut stretch, target) {
             (Some(stretch), Some(target)) if stretch.target.same_family(&target) => {
                 stretch.target = target;
@@ -173,7 +212,7 @@ async fn keep_log(
                 }
                 stretch = target
                     .filter(|_| playing)
-                    .map(|target| Stretch::new(target, now()));
+                    .map(|target| Stretch::new(target, choice.from.take(), now()));
             }
         }
         let due = stretch.as_ref().map_or_else(Instant::now, |s| s.due);
@@ -189,6 +228,28 @@ async fn keep_log(
     }
     if let Some(mut last) = stretch {
         last.save(&listings.catalog).await;
+    }
+}
+
+/// The last Channel that the viewer chose. The player selects it well before it plays.
+#[derive(Default)]
+struct Choice {
+    channel: Option<TvTuneTarget>,
+    /// Until the first stretch of it begins.
+    from: Option<ChosenFrom>,
+}
+
+impl Choice {
+    fn follow(&mut self, selected: Option<&TvTuneTarget>) {
+        // Another quality, or another try after a failure, is still the same choice.
+        let same = match (&self.channel, selected) {
+            (Some(channel), Some(selected)) => channel.same_family(selected),
+            _ => false,
+        };
+        if !same {
+            self.from = selected.and_then(|target| target.from);
+            self.channel = selected.cloned();
+        }
     }
 }
 
@@ -246,7 +307,7 @@ fn on_air(
             let mut variants = family.variants().iter();
             variants.any(|variant| variant.id() == way.channel.id())
         })?;
-        (event.is_live(now) || way.dedicated).then(|| logged_event(event, way.dedicated))
+        (event.is_live(now) || way.dedicated).then(|| logged_event(event, Some(way.dedicated)))
     });
     let page = PageRequest::first(PageLimit::new(1).ok()?);
     let programme = family_order(channel, family.variants()).find_map(|channel| {
@@ -256,17 +317,21 @@ fn on_air(
         (programme.starts_at() <= now).then(|| logged_programme(programme))
     });
     Some(OnAir {
-        channel: LoggedChannel {
-            id: id.as_str().to_owned(),
-            name: channel.name().to_owned(),
-            group: channel.group().to_owned(),
-        },
+        channel: logged_channel(channel),
         event,
         programme,
     })
 }
 
-fn logged_event(event: &SportsEvent, dedicated: bool) -> LoggedEvent {
+pub fn logged_channel(channel: &ChannelSummary) -> LoggedChannel {
+    LoggedChannel {
+        id: channel.id().as_str().to_owned(),
+        name: channel.name().to_owned(),
+        group: channel.group().to_owned(),
+    }
+}
+
+pub fn logged_event(event: &SportsEvent, dedicated: Option<bool>) -> LoggedEvent {
     let sides = event.sides.iter().flatten().map(|side| LoggedSide {
         name: side.name.clone(),
         team: side.team.map(|team| team.name()),
@@ -282,7 +347,7 @@ fn logged_event(event: &SportsEvent, dedicated: bool) -> LoggedEvent {
     }
 }
 
-fn logged_programme(programme: &ProgrammeSummary) -> LoggedProgramme {
+pub fn logged_programme(programme: &ProgrammeSummary) -> LoggedProgramme {
     LoggedProgramme {
         start: programme.starts_at().timestamp(),
         end: programme.ends_at().timestamp(),
@@ -296,7 +361,7 @@ mod tests {
 
     use chrono::TimeDelta;
     use serde_json::{Value, json};
-    use sparrow_core::{ChannelQuery, ChannelSummary, RefreshTrigger};
+    use sparrow_core::{ChannelQuery, RefreshTrigger};
     use sparrow_installed_catalog::SourceConfigurationUpdate;
     use sparrow_installed_playback::tv::{TvPauseCause, TvPlaybackFailure};
     use tokio::{
@@ -408,6 +473,16 @@ mod tests {
 
         /// The player is in this phase for so many seconds.
         async fn shows(&self, name: &str, phase: TvPlaybackPhase, seconds: u64) {
+            self.chosen(name, None, phase, seconds).await;
+        }
+
+        async fn chosen(
+            &self,
+            name: &str,
+            from: impl Into<Option<ChosenFrom>>,
+            phase: TvPlaybackPhase,
+            seconds: u64,
+        ) {
             let channel = self.channels.iter().find(|c| c.name().contains(name));
             let channel = channel.unwrap();
             let core = self.catalog.core();
@@ -415,7 +490,7 @@ mod tests {
             let family = core.channel_family(generation, channel.number());
             self.playback.send_modify(|state| {
                 let family = family.unwrap().unwrap();
-                state.selected = Some(TvTuneTarget::from_family(&family, channel));
+                state.selected = Some(TvTuneTarget::from_family(&family, channel, from.into()));
                 state.phase = phase;
             });
             tokio::time::sleep(Duration::from_secs(seconds)).await;
@@ -543,6 +618,47 @@ mod tests {
                 stretch("Coast One SD", "Tide tables", 30),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn only_the_first_stretch_of_a_choice_says_where_it_was_made() {
+        use ChosenFrom::{Guide, Home, Zap};
+        use TvPlaybackPhase::{Idle, Playing, Starting, Stopping};
+        let failed = TvPlaybackPhase::Failed {
+            failure: TvPlaybackFailure::StreamInterrupted,
+            can_restart: true,
+        };
+        let player = Player::new().await;
+        // The player selects a Channel before it plays, and a retry is the same choice.
+        player.chosen("Coast Two", Home, Starting, 2).await;
+        player.chosen("Coast Two", Home, failed, 5).await;
+        player.chosen("Coast Two", Home, Starting, 2).await;
+        player.chosen("Coast Two", Home, Playing, 20).await;
+        // Zapping past one more, to a Channel whose best quality does not play.
+        player.chosen("Harbour Town", Zap, Stopping, 1).await;
+        player.chosen("Coast One HD", Guide, Starting, 1).await;
+        player.chosen("Coast One SD", Guide, Starting, 1).await;
+        // Until after the next Programme starts.
+        player.chosen("Coast One SD", Guide, Playing, 12 * 60).await;
+        let paused = TvPlaybackPhase::Paused(TvPauseCause::User);
+        player.chosen("Coast One SD", Guide, paused, 60).await;
+        player.chosen("Coast One SD", Guide, Playing, 20).await;
+        player.playback.send_modify(|state| {
+            state.selected = None;
+            state.phase = Idle;
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        player.chosen("Coast One SD", Zap, Playing, 20).await;
+
+        let lines = player.text();
+        let lines = lines
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let (first, later): (Vec<_>, Vec<_>) =
+            lines.partition(|line| line.get("channel").is_some());
+        let from: Vec<_> = first.iter().map(|line| line["from"].as_str()).collect();
+        assert_eq!(from, [Some("home"), Some("guide"), None, None, Some("zap")]);
+        assert!(later.iter().all(|line| line.get("from").is_none()));
     }
 
     #[tokio::test]

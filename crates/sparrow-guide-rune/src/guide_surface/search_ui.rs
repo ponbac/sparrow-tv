@@ -3,6 +3,7 @@ use crate::guide_view::search_panel;
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use sparrow_guide_session::search_flow::{SearchEffect, SearchFlow, SearchFocus, SearchLayout};
+use sparrow_installed_catalog::ChosenFrom;
 use sparrow_tv_guide::{
     PageUpdate,
     guide_screen::{ScreenFocus, ScreenKey, ToolbarFocus},
@@ -209,7 +210,7 @@ impl Guide {
                 if let Some(tune) = tune
                     && Some(tune.generation) == self.screen.generation()
                 {
-                    self.tune_channel(tune.channel, false);
+                    self.tune_channel(tune.channel, ChosenFrom::Search);
                     self.show_watch();
                 }
             }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sparrow_core::{CatalogAccess, ChannelSummary, PageLimit, PageRequest, SearchTerm};
 use sparrow_guide_session::catalog::{Catalog, Phase};
+use sparrow_installed_catalog::ChosenFrom;
 use sparrow_installed_playback::tv::{
     TvPlaybackCommand, TvPlaybackPhase, TvPlaybackSnapshot, TvTuneTarget,
 };
@@ -413,7 +414,7 @@ impl Dispatcher {
                     .flatten()
                     .ok_or(Failure::CatalogNotReady)?;
                 Ok((
-                    TvTuneTarget::from_family(&family, channel),
+                    TvTuneTarget::from_family(&family, channel, Some(ChosenFrom::AgentControl)),
                     channel.name().to_owned(),
                 ))
             })
