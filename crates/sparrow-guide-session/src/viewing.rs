@@ -22,8 +22,8 @@ use crate::playback::family_order;
 
 /// Anything shorter is zapping past.
 const SHORTEST: Duration = Duration::from_secs(10);
-/// The most that a power cut can take. Programmes and matches also start on
-/// these minutes of the clock.
+/// The most that a power cut can take. Matches also start on these minutes of
+/// the clock.
 const CHECKPOINT_MILLIS: i64 = 5 * 60 * 1000;
 
 /// One Channel that plays without a pause.
@@ -80,6 +80,7 @@ impl Stretch {
             (Some(was), Some(is)) => !was.same_broadcast(is),
             _ => false,
         };
+        let next = next_checkpoint(on_air.as_ref(), now);
         if self.on_air.is_none() {
             self.on_air = on_air;
         }
@@ -87,8 +88,7 @@ impl Stretch {
         let wait = if self.on_air.is_none() {
             SHORTEST
         } else {
-            let into = now.timestamp_millis().rem_euclid(CHECKPOINT_MILLIS);
-            Duration::from_millis((CHECKPOINT_MILLIS - into).unsigned_abs())
+            next
         };
         self.due = Instant::now() + wait;
         self.save(&listings.catalog).await;
@@ -112,6 +112,17 @@ impl Stretch {
             Err(_) => log::warn!("The viewing log missed a line"),
         }
     }
+}
+
+/// Until the next five minutes of the clock, or until what is on ends before that.
+fn next_checkpoint(on_air: Option<&OnAir>, now: DateTime<Utc>) -> Duration {
+    let now = now.timestamp_millis();
+    let event = on_air.and_then(|on| Some(on.event.as_ref()?.end));
+    let programme = on_air.and_then(|on| Some(on.programme.as_ref()?.end));
+    let ends = event.into_iter().chain(programme).map(|end| end * 1000);
+    let clock = now - now.rem_euclid(CHECKPOINT_MILLIS) + CHECKPOINT_MILLIS;
+    let next = ends.filter(|end| *end > now).fold(clock, i64::min);
+    Duration::from_millis((next - now).unsigned_abs())
 }
 
 /// The task that keeps the log. Dropping `stop` ends it.
@@ -322,8 +333,8 @@ mod tests {
             let guide = Arc::new(Mutex::new(format!(
                 r#"<tv><channel id="c1"/><programme start="{}" stop="{}" channel="c1"><title>Tide tables</title></programme><programme start="{}" stop="{}" channel="c1"><title>Harbour news</title><desc>Not logged</desc></programme></tv>"#,
                 stamp(clock(19, 0)),
-                stamp(clock(20, 10)),
-                stamp(clock(20, 10)),
+                stamp(clock(20, 12)),
+                stamp(clock(20, 12)),
                 stamp(clock(23, 0)),
             )));
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -545,8 +556,8 @@ mod tests {
         assert_eq!(
             player.stretches(),
             [
-                stretch("Coast One HD", "Tide tables", 9 * 60),
-                stretch("Coast One HD", "Harbour news", 13 * 60),
+                stretch("Coast One HD", "Tide tables", 11 * 60),
+                stretch("Coast One HD", "Harbour news", 11 * 60),
                 stretch(player.channels[3].name(), "", 117 * 60),
             ]
         );
