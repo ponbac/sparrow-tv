@@ -66,10 +66,10 @@ pub struct HomeShown {
     /// It was also shown large above the rows.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub large: bool,
-    /// The Channel that the viewer pressed Watch for. Whether it played is in the
-    /// viewing log.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chosen: Option<String>,
+    /// The Channels that the viewer pressed Watch for, first one first. Whether they
+    /// played is in the viewing log.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<String>,
     #[serde(flatten)]
     pub item: HomeLogItem,
 }

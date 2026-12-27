@@ -61,7 +61,7 @@ impl Visit {
                 },
                 place,
                 large: false,
-                chosen: None,
+                chosen: Vec::new(),
                 item: logged(home, item),
             });
             self.shown.len() - 1
@@ -148,7 +148,11 @@ impl Guide {
         };
         let visit = home.visits.visit.get_or_insert_with(|| Visit::new(tx));
         if let Some(shown) = visit.note(&home.state, HomeSpot::Card(row, place)) {
-            shown.chosen = Some(channel.as_str().to_owned());
+            let channel = channel.as_str().to_owned();
+            // Another press is for fullscreen.
+            if !shown.chosen.contains(&channel) {
+                shown.chosen.push(channel);
+            }
         }
     }
 
@@ -157,7 +161,7 @@ impl Guide {
             return;
         };
         let seconds = tx.clock() - visit.clock;
-        if seconds >= SHORTEST || visit.shown.iter().any(|shown| shown.chosen.is_some()) {
+        if seconds >= SHORTEST || visit.shown.iter().any(|shown| !shown.chosen.is_empty()) {
             self.catalog.log_home(HomeLine {
                 start: visit.start,
                 seconds: seconds as u64,

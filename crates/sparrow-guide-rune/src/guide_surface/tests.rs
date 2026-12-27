@@ -2794,6 +2794,10 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
 fn a_visit_to_home_goes_on_in_another_layout_and_after_a_choice() {
     let (mut guide, directory) = seeded(None);
     guide.prepare_snapshot().unwrap();
+    let other = guide.screen.families()[1].variants()[0]
+        .channel()
+        .id()
+        .clone();
     let watched = guide.screen.families()[0].variants()[0].channel().id();
     let habits = guide.home.state.habits(watched);
     let saved = guide.catalog.watched(habits, 30).unwrap();
@@ -2820,7 +2824,12 @@ fn a_visit_to_home_goes_on_in_another_layout_and_after_a_choice() {
     // The next Programme begins, and then the viewer presses Watch.
     rt.frame(11. * 60.);
     wait_until(&mut rt, |s| title(s).as_deref() != Some("On air"));
-    rt.update(|s, tx| s.press_home(HomeFocus::Action(0), tx));
+    rt.update(|s, tx| {
+        s.press_home(HomeFocus::Action(0), tx);
+        // An event can offer more than one Channel to choose.
+        s.note_home_choice(&other, tx);
+        s.note_home_choice(&other, tx);
+    });
     rt.frame(60.);
     rt.update(|s, tx| s.end_home_visit(tx));
 
@@ -2829,9 +2838,9 @@ fn a_visit_to_home_goes_on_in_another_layout_and_after_a_choice() {
     assert_eq!(visits[0]["seconds"], 3 + 12 * 60);
     let shown = visits[0]["shown"].as_array().unwrap().iter().map(|item| {
         let title = item["programme"]["title"].as_str().unwrap();
-        (title, item.get("chosen").is_some())
+        (title, item["chosen"].as_array().map(Vec::len))
     });
-    assert!(shown.eq([("On air", false), ("Åska över Öresund 0", true)]));
+    assert!(shown.eq([("On air", None), ("Åska över Öresund 0", Some(2))]));
 }
 
 #[test]

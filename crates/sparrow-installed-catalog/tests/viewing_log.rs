@@ -86,14 +86,14 @@ async fn visits_to_home_have_a_log_of_their_own() {
                 row: HomeLogRow::Live,
                 place: 0,
                 large: true,
-                chosen: Some("ch1_2".into()),
+                chosen: vec!["ch1_2".into()],
                 item: HomeLogItem::Event { event },
             },
             HomeShown {
                 row: HomeLogRow::Channels,
                 place: 3,
                 large: false,
-                chosen: None,
+                chosen: Vec::new(),
                 item: HomeLogItem::Channel {
                     channel,
                     programme: None,
@@ -108,7 +108,7 @@ async fn visits_to_home_have_a_log_of_their_own() {
         fs::read_to_string(file).unwrap(),
         concat!(
             r#"{"start":1000,"seconds":7,"shown":["#,
-            r#"{"row":"live","place":0,"large":true,"chosen":"ch1_2","event":"#,
+            r#"{"row":"live","place":0,"large":true,"chosen":["ch1_2"],"event":"#,
             r#"{"start":2000,"end":9000,"title":"Relay","sides":[],"competition":null,"other_squad":false}},"#,
             r#"{"row":"channels","place":3,"channel":{"id":"ch1_1","name":"Coast One","group":"Coast"}}]}"#,
             "\n"
