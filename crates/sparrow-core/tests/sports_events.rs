@@ -125,6 +125,10 @@ async fn another_squad_of_a_club_does_not_pass_for_the_first_team() {
         SATURDAY,
         &[
             ("Arena Play SE", "13:00 Man City ‧ Everton Arena SE 19/12"),
+            (
+                "Arena Play SE",
+                "14:00 [U16 Harbour Cup] Frölunda HC vs Färjestad BK Arena SE 19/12",
+            ),
             ("Arena Play SE", "15:00 Arsenal ‧ Chelsea Arena SE 19/12"),
             ("Arena Play SE", "18:30 Man City ‧ Arsenal Arena SE 19/12"),
             ("Sport", "Sporten SE"),
@@ -145,7 +149,12 @@ async fn another_squad_of_a_club_does_not_pass_for_the_first_team() {
         .collect();
     assert_eq!(
         found,
-        [(None, true), (None, true), (Some("Premier League"), false)]
+        [
+            (None, true),
+            (Some("Youth"), true),
+            (None, true),
+            (Some("Premier League"), false)
+        ]
     );
 }
 

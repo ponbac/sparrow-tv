@@ -84,6 +84,30 @@ const COMPETITIONS: [Competition; 24] = [
     competition("NBA", 0, &["nba"]),
 ];
 
+/// The first competition that one of these folded texts mentions.
+fn mentioned(texts: &[&str]) -> Option<usize> {
+    COMPETITIONS.iter().position(|competition| {
+        let mut needles = competition.mentions.iter();
+        needles.any(|needle| texts.iter().any(|text| mentions(text, needle)))
+    })
+}
+
+/// What the cup in a listing tells, such as "u16 harbour cup".
+fn cup(name: &str) -> Option<usize> {
+    let is_age = |word: &str| {
+        // "U14P" is for boys.
+        let age = word
+            .strip_prefix('u')
+            .map(|age| age.trim_end_matches(['p', 'f']));
+        age.is_some_and(|age| !age.is_empty() && age.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    if name.split(' ').any(is_age) {
+        COMPETITIONS.iter().position(|known| known.name == "Youth")
+    } else {
+        mentioned(&[name])
+    }
+}
+
 /// One event while its listings are joined.
 struct Draft {
     starts_at: DateTime<Utc>,
@@ -303,6 +327,7 @@ impl ChannelCatalog {
                     label: listing.service.clone(),
                     listings: count,
                 };
+                let cup = listing.cup.as_deref().and_then(cup);
                 let index = drafts
                     .iter()
                     .position(|draft| draft.is(&listing))
@@ -316,6 +341,9 @@ impl ChannelCatalog {
                 }
                 drafts[index].groups.insert(group_index as u32);
                 drafts[index].ways.push(way);
+                if let Some(vote) = cup {
+                    drafts[index].votes[vote] += 1;
+                }
             }
         }
         drafts
@@ -384,11 +412,7 @@ impl ChannelCatalog {
                 if description == drafts[event].key {
                     descriptions.remove(&(index as u32));
                 }
-                let vote = COMPETITIONS.iter().position(|competition| {
-                    let mut needles = competition.mentions.iter();
-                    needles.any(|needle| mentions(&title, needle) || mentions(&description, needle))
-                });
-                if let Some(vote) = vote {
+                if let Some(vote) = mentioned(&[&title, &description]) {
                     drafts[event].votes[vote] += 1;
                 }
             }

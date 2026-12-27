@@ -332,7 +332,9 @@ impl Home {
         let later = |&index: &usize| TimeDelta::zero() < ahead(index) && ahead(index) <= LOOK_AHEAD;
         // Some services stream dozens of youth matches a day. The Guide has them all.
         let minor = |&index: &usize| {
-            scores[index] <= ONE_SERVICE && teams(&self.events[index]).next().is_none()
+            let event = &self.events[index];
+            let known = !event.other_squad && teams(event).next().is_some();
+            scores[index] <= ONE_SERVICE && !known
         };
         let mut all: Vec<_> = (0..self.events.len())
             .filter(|index| live(index) || later(index))

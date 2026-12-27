@@ -86,19 +86,22 @@ async fn a_quiet_morning_shows_the_best_match_of_the_evening() {
     let catalog = "#EXTM3U
 #EXTINF:-1 group-title=\"Arena SE\",12:00 Highlights Arena SE 19/12
 https://fixture.invalid/1.ts
-#EXTINF:-1 group-title=\"Arena SE\",21:00 Barcelona ‧ Sevilla Arena SE 19/12
+#EXTINF:-1 group-title=\"Arena SE\",12:30 [U16 Cup] Frölunda ‧ Färjestad Arena SE 19/12
 https://fixture.invalid/2.ts
+#EXTINF:-1 group-title=\"Arena SE\",21:00 Barcelona ‧ Sevilla Arena SE 19/12
+https://fixture.invalid/3.ts
 ";
     let home = home_with(catalog, "10:00").await;
-    // What only one service shows, and nobody knows, is left to the Guide.
+    // What only one service shows, without a known first team, is left to the Guide.
     assert_eq!(row(&home, HomeRow::Later), ["Barcelona ‧ Sevilla"]);
     assert_eq!(title(&home, home.selected()), "Barcelona ‧ Sevilla");
 
-    let only_highlights = catalog
+    let only_minor = catalog
         .split("#EXTINF:-1 group-title=\"Arena SE\",21")
         .next();
-    let home = home_with(only_highlights.unwrap(), "10:00").await;
-    assert_eq!(row(&home, HomeRow::Later), ["Highlights"]);
+    let home = home_with(only_minor.unwrap(), "10:00").await;
+    let later = ["Highlights", "Frölunda ‧ Färjestad"];
+    assert_eq!(row(&home, HomeRow::Later), later);
 }
 
 #[tokio::test]

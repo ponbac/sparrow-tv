@@ -127,6 +127,8 @@ pub(super) struct Listing {
     pub sides: Option<[Side; 2]>,
     /// What stood before the match, folded, such as "nhl".
     pub label: Option<String>,
+    /// What stood in brackets before it, folded, such as "u16 harbour cup".
+    pub cup: Option<String>,
     pub service: String,
 }
 
@@ -168,9 +170,9 @@ pub(super) fn parse<Tz: TimeZone>(
     if let Some(rest) = title.strip_prefix("4K:") {
         title = rest.trim().to_owned();
     }
-    if title.starts_with('[')
-        && let Some((_, rest)) = title.split_once(']')
-    {
+    let mut cup = None;
+    if let Some((name, rest)) = title.strip_prefix('[').and_then(|t| t.split_once(']')) {
+        cup = Some(fold(name));
         title = rest.trim().to_owned();
     }
     // "NHL: Oilers ‧ Kings". A colon in any other title belongs to it.
@@ -211,6 +213,7 @@ pub(super) fn parse<Tz: TimeZone>(
         title,
         sides,
         label,
+        cup,
         service,
     })
 }
