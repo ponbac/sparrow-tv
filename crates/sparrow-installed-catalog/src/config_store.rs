@@ -272,7 +272,9 @@ pub fn ensure_private_directory(path: &Path) -> Result<(), ConfigurationStoreErr
     Ok(())
 }
 
-fn validate_private_regular_file(metadata: &fs::Metadata) -> Result<(), ConfigurationStoreError> {
+pub(crate) fn validate_private_regular_file(
+    metadata: &fs::Metadata,
+) -> Result<(), ConfigurationStoreError> {
     if metadata.file_type().is_symlink()
         || !metadata.is_file()
         || metadata.permissions().mode() & 0o077 != 0

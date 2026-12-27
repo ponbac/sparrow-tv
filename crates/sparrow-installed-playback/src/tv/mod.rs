@@ -118,6 +118,12 @@ impl TvTuneTarget {
         }
     }
 
+    /// Whether both are one Channel Number, in the same or another quality.
+    pub fn same_family(&self, other: &Self) -> bool {
+        let mut variants = self.variants.iter();
+        self.channel == other.channel || variants.any(|variant| variant.channel == other.channel)
+    }
+
     /// The same Channel Number at its next lower quality, if it has one.
     fn lowered(&self) -> Option<Self> {
         let quality = self.quality?;

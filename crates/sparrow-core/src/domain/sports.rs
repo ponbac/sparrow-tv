@@ -78,3 +78,9 @@ pub struct SportsEvent {
     /// its competition.
     pub appeal: u32,
 }
+
+impl SportsEvent {
+    pub fn is_live(&self, now: DateTime<Utc>) -> bool {
+        self.starts_at <= now && now < self.ends_at
+    }
+}
