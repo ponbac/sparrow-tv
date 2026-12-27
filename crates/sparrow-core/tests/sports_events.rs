@@ -159,6 +159,26 @@ async fn another_squad_of_a_club_does_not_pass_for_the_first_team() {
 }
 
 #[tokio::test]
+async fn a_replay_of_a_match_is_still_the_first_team() {
+    let events = events(
+        SATURDAY,
+        &[
+            ("Arena Play SE", "10:00 Barcelona ‧ Sevilla Arena SE 19/12"),
+            ("Arena Play SE", "21:00 Barcelona ‧ Sevilla Arena SE 19/12"),
+            ("Kampen NO", "23:30 Sevilla - FC Barcelona Kampen NO 19/12"),
+        ],
+        &[],
+    )
+    .await;
+
+    let found: Vec<_> = events
+        .iter()
+        .map(|event| (event.competition, event.other_squad))
+        .collect();
+    assert_eq!(found, [(Some("La Liga"), false); 3]);
+}
+
+#[tokio::test]
 async fn names_are_read_the_way_services_write_them() {
     let events = events(
         "2026-12-31T20:00:00+01:00",

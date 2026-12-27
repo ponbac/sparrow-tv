@@ -126,6 +126,35 @@ async fn a_live_match_goes_before_a_bigger_one_that_starts_in_hours() {
 }
 
 #[tokio::test]
+async fn a_followed_team_goes_before_a_match_that_every_service_shows() {
+    let mut catalog = "#EXTM3U\n".to_owned();
+    let mut list = |group: &str, listed: &str| {
+        catalog += &format!(
+            "#EXTINF:-1 group-title=\"{group}\",{listed} {group} 19/12\nhttps://fixture.invalid/{}.ts\n",
+            catalog.len()
+        );
+    };
+    list("Arena SE", "19:00 Malmö FF ‧ AIK");
+    list("Arena SE", "23:00 Barcelona ‧ Sevilla");
+    for service in 0..60 {
+        list(&format!("Kampen{service} SE"), "20:30 Liverpool ‧ Chelsea");
+    }
+    let mut home = home_with(&catalog, "20:40").await;
+    assert_eq!(title(&home, home.selected()), "Liverpool ‧ Chelsea");
+
+    // One is in its last minutes, and the other starts in hours.
+    for (team, followed) in [
+        ("Malmö FF", "Malmö FF ‧ AIK"),
+        ("Barcelona", "Barcelona ‧ Sevilla"),
+    ] {
+        home.set_taste(follow(team));
+        assert_eq!(title(&home, home.selected()), followed);
+    }
+    home.set_taste(follow("Malmö FF"));
+    assert_eq!(row(&home, HomeRow::Live)[0], "Malmö FF ‧ AIK");
+}
+
+#[tokio::test]
 async fn earlier_viewing_lifts_the_same_teams_and_competitions() {
     let mut home = home_at("20:30").await;
     let watched = home

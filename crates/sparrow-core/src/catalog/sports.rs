@@ -127,6 +127,10 @@ struct Draft {
     description: Option<(u8, u32)>,
 }
 
+fn same_sides([a, b]: &[Side; 2], [c, d]: &[Side; 2]) -> bool {
+    a.is(c) && b.is(d) || a.is(d) && b.is(c)
+}
+
 struct Way {
     channel: usize,
     /// Its service or its own name, with the country if the playlist tells it.
@@ -155,10 +159,18 @@ impl Draft {
     fn is(&self, listing: &Listing) -> bool {
         (self.starts_at - listing.starts_at).abs() <= SAME_EVENT
             && match (&self.sides, &listing.sides) {
-                (Some([a, b]), Some([c, d])) => a.is(c) && b.is(d) || a.is(d) && b.is(c),
+                (Some(sides), Some(others)) => same_sides(sides, others),
                 (None, None) => self.key == listing.key,
                 _ => false,
             }
+    }
+
+    /// A second broadcast of one match, such as a replay, has the same sides.
+    fn is_other_match(&self, other: &Self) -> bool {
+        match (&self.sides, &other.sides) {
+            (Some(sides), Some(others)) => !same_sides(sides, others),
+            _ => false,
+        }
     }
 
     /// Two known teams that play in one league, or else the best guess for each side.
@@ -288,24 +300,28 @@ impl ChannelCatalog {
             let start = draft.starts_at.with_timezone(&now.timezone());
             start.date_naive()
         };
-        let mut played = HashMap::<_, u32>::new();
+        let mut played = HashMap::<_, Vec<&Draft>>::new();
         for draft in &drafts {
             let day = day(draft);
             for team in draft.teams().into_iter().flatten().filter(is_football) {
-                *played.entry((team.name(), day)).or_default() += 1;
+                played.entry((team.name(), day)).or_default().push(draft);
             }
         }
+        let twice: Vec<_> = drafts
+            .iter()
+            .map(|draft| {
+                let day = day(draft);
+                let mut teams = draft.teams().into_iter().flatten();
+                teams.any(|team| {
+                    let matches = played.get(&(team.name(), day)).into_iter().flatten();
+                    matches.into_iter().any(|other| draft.is_other_match(other))
+                })
+            })
+            .collect();
         drafts
             .into_iter()
-            .map(|draft| {
-                let day = day(&draft);
-                let twice = draft
-                    .teams()
-                    .into_iter()
-                    .flatten()
-                    .any(|team| played.get(&(team.name(), day)) > Some(&1));
-                self.finish(draft, twice, home)
-            })
+            .zip(twice)
+            .map(|(draft, twice)| self.finish(draft, twice, home))
             .collect()
     }
 
@@ -460,8 +476,8 @@ impl ChannelCatalog {
         self.quality(channel) == Some(ChannelQuality::Uhd)
     }
 
-    /// `twice` says that a team of this event has another one that day, so a
-    /// second squad plays one of them.
+    /// `twice` says that a team of this event also meets someone else that day, so
+    /// a second squad plays one of the matches.
     fn finish(&self, mut draft: Draft, twice: bool, home: Option<&str>) -> SportsEvent {
         let teams = draft.teams();
         let shared = match teams {

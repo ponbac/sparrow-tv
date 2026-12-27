@@ -22,8 +22,6 @@ const SOON: TimeDelta = TimeDelta::minutes(30);
 /// The appeal of an event that only one service shows.
 const ONE_SERVICE: f32 = 2.;
 const WAYS: usize = 4;
-/// More than any appeal can add up to, so a followed team always comes first.
-const FOLLOWED: f32 = 100.;
 /// The most that earlier viewing can add for one team or competition.
 const MAX_HABIT: f32 = 8.;
 
@@ -300,8 +298,8 @@ impl Home {
         self.arrange();
     }
 
+    /// Without whether the viewer follows a team, which counts before any score.
     fn score(&self, event: &SportsEvent) -> f32 {
-        let followed = if self.follows(event) { FOLLOWED } else { 0. };
         let habit = if event.other_squad {
             0.
         } else {
@@ -317,13 +315,21 @@ impl Home {
         } else {
             0.5
         };
-        event.appeal as f32 * weight + habit + followed
+        event.appeal as f32 * weight + habit
     }
 
     fn arrange(&mut self) {
         let scores: Vec<_> = self.events.iter().map(|event| self.score(event)).collect();
+        let followed: Vec<_> = self
+            .events
+            .iter()
+            .map(|event| self.follows(event))
+            .collect();
         let best = |mut indexes: Vec<usize>, limit| {
-            indexes.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+            indexes.sort_by(|&a, &b| {
+                let by_score = scores[b].total_cmp(&scores[a]);
+                followed[b].cmp(&followed[a]).then(by_score)
+            });
             indexes.truncate(limit);
             indexes
         };
@@ -351,7 +357,8 @@ impl Home {
         // What is over leaves the rows, and then something else is selected.
         let shown = self.selected.and_then(|item| self.find(item)).is_some();
         if !self.touched || !shown {
-            // What is on now wins, unless a clearly better match is coming up.
+            // A followed team wins, then what is on now, unless a clearly better match
+            // is coming up.
             let later = self.later.iter().map(|&index| {
                 let soon = ahead(index) <= SOON;
                 (index, scores[index] * if soon { 1. } else { 0.5 })
@@ -367,7 +374,9 @@ impl Home {
                     (index, scores[index] * if ending { 0.5 } else { 1.25 })
                 })
                 .chain(later)
-                .max_by_key(|(index, score)| ((score * 100.) as i64, Reverse(*index)))
+                .max_by_key(|&(index, score)| {
+                    (followed[index], (score * 100.) as i64, Reverse(index))
+                })
                 .map(|(index, _)| HomeItem::Event(index));
             self.selected = first.or_else(|| {
                 let mut rows = self.rows();
