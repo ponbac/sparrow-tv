@@ -54,7 +54,16 @@ impl Guide {
                     self.sync(tx.clock());
                     return true;
                 }
+                if self.home_open() {
+                    return false;
+                }
                 if self.hour_focus.take().is_some() {
+                    return true;
+                }
+                if self.form != sparrow_guide_session::FormFactor::Desktop
+                    && self.home.state.is_available()
+                {
+                    self.show_home(true, tx);
                     return true;
                 }
                 if self.form == sparrow_guide_session::FormFactor::Television
@@ -82,7 +91,11 @@ impl Guide {
         };
         self.layout.focus_visible = true;
         self.hover = None;
-        self.press(key, tx);
+        if self.home_open() {
+            self.home_key(key, tx);
+        } else {
+            self.press(key, tx);
+        }
         true
     }
 
@@ -107,6 +120,7 @@ impl Guide {
         if key == ScreenKey::Activate && action == ScreenAction::Unavailable {
             match self.screen.focus() {
                 ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => self.tune(),
+                ScreenFocus::Toolbar(ToolbarFocus::Home) => self.show_home(true, tx),
                 ScreenFocus::Toolbar(ToolbarFocus::Search) => self.open_search(tx),
                 ScreenFocus::Toolbar(target) => {
                     self.open_sources();

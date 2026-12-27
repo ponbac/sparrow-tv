@@ -1,5 +1,6 @@
 use super::{Command, Guide, Message, channel_title};
 use sparrow_core::{CatalogGeneration, ChannelDirection, ChannelId};
+use sparrow_guide_session::FormFactor;
 use sparrow_installed_playback::tv::TvTuneTarget;
 use sparrow_tv_guide::{
     guide_screen::ScreenFocus, normalize_preference_title, now_focus::NowFocus,
@@ -21,6 +22,7 @@ pub(crate) struct Tune {
     generation: CatalogGeneration,
     target: TvTuneTarget,
     preference: Option<(String, String)>,
+    fullscreen: bool,
 }
 
 impl Guide {
@@ -44,6 +46,15 @@ impl Guide {
         self.show_watch();
     }
     pub(crate) fn tune_channel(&mut self, channel: ChannelId, prefer: bool) {
+        self.start_tune(channel, prefer, false);
+    }
+
+    /// A television shows what Home plays in fullscreen.
+    pub(crate) fn tune_from_home(&mut self, channel: ChannelId) {
+        self.start_tune(channel, false, self.form == FormFactor::Television);
+    }
+
+    fn start_tune(&mut self, channel: ChannelId, prefer: bool, fullscreen: bool) {
         let (Some(activation), Some(generation)) = (self.activation, self.screen.generation())
         else {
             return;
@@ -66,6 +77,7 @@ impl Guide {
                 generation,
                 target: TvTuneTarget::from_family(&family, selected),
                 preference,
+                fullscreen,
             })
         }) else {
             return;
@@ -83,6 +95,9 @@ impl Guide {
             })
         {
             return false;
+        }
+        if tune.fullscreen {
+            self.send_playback(Command::Fullscreen);
         }
         if let (Some((group, title)), Some(quality)) = (tune.preference, tune.target.quality) {
             self.catalog.prefer_variant(group, title, quality);

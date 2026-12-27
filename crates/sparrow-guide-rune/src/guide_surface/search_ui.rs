@@ -196,6 +196,9 @@ impl Guide {
             SearchEffect::Edit => tx.focus_when_shown("search-input", false),
             SearchEffect::ClearRecent => self.await_searches(self.catalog.clear_searches()),
             SearchEffect::ShowGroup(name) => {
+                if self.home_open() {
+                    self.show_home(false, tx);
+                }
                 let action = self.screen.show_group(&name);
                 self.group_action(action, tx);
             }

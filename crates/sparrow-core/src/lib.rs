@@ -41,7 +41,7 @@ pub use domain::{
     ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
     SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError,
     SourceAccessFailure, SourceConfiguration, SourceConfigurationInput, SourceKind,
-    SourceReadError, SourceState, StoreError,
+    SourceReadError, SourceState, SportsEvent, SportsSide, SportsTeam, SportsWay, StoreError,
 };
 pub use ports::{
     CatalogCacheMapping, CatalogCacheValidation, Clock, CoreAdapters, PrepareActivationOutcome,

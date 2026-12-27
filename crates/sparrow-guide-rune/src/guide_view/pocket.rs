@@ -66,12 +66,8 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
                 .truncate()
                 .shrink(),
         );
-    bar = bar.child(field);
-    for (name, target, appearance) in [
-        ("choose-groups", groups, false),
-        ("appearance", sources, true),
-        (band::toolbar_action(ToolbarFocus::Sources), sources, false),
-    ] {
+    let home = ScreenFocus::Toolbar(ToolbarFocus::Home);
+    let round = |(name, target, appearance): (&'static str, ScreenFocus, bool)| {
         let active = focus == target && !appearance;
         let ink = if active {
             Color::srgb(ON_ACCENT)
@@ -82,6 +78,8 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
             l.icon(&PALETTE, 26., ink)
         } else if target == groups {
             l.icon(&icons::CHOOSE_GROUPS, 26., ink)
+        } else if target == home {
+            l.icon(&icons::HOME, 26., ink)
         } else {
             sources_mark::render(
                 l,
@@ -121,9 +119,20 @@ pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
                     .fill(Color::srgb(if active { ON_ACCENT } else { ACCENT })),
             );
         }
-        bar = bar.child(button);
-    }
-    if show_clock(l.width) {
+        button
+    };
+    let shows_home = s.screen.home_toolbar_visible();
+    let home_button = shows_home.then_some((band::toolbar_action(ToolbarFocus::Home), home, false));
+    bar = bar.children(home_button.map(round)).child(field).children(
+        [
+            ("choose-groups", groups, false),
+            ("appearance", sources, true),
+            (band::toolbar_action(ToolbarFocus::Sources), sources, false),
+        ]
+        .map(&round),
+    );
+    let home_width = if shows_home { TOOLBAR_HEIGHT + GAP } else { 0. };
+    if show_clock(l.width - home_width) {
         bar = bar.child(
             l.text(
                 s.now.format("%H:%M").to_string(),

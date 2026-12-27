@@ -41,7 +41,7 @@ pub(crate) fn stacked(layout: Layout) -> bool {
 }
 
 /// The Channel Icons of the visible lines.
-pub(crate) fn visible_icons(flow: &SearchFlow, visible: Range<usize>) -> Vec<&ChannelIcon> {
+pub(crate) fn visible_icons(flow: &SearchFlow, visible: Range<usize>) -> Vec<&str> {
     let state = flow.state();
     state
         .lines()
@@ -52,6 +52,7 @@ pub(crate) fn visible_icons(flow: &SearchFlow, visible: Range<usize>) -> Vec<&Ch
             SearchLine::Row(index) => state.rows()[*index].channel().icon(),
             _ => None,
         })
+        .map(ChannelIcon::as_str)
         .collect()
 }
 
