@@ -445,7 +445,8 @@ impl Home {
         }
     }
 
-    fn find(&self, item: HomeItem) -> Option<(HomeRow, usize)> {
+    /// The card of an item.
+    pub fn find(&self, item: HomeItem) -> Option<(HomeRow, usize)> {
         HomeRow::ALL.into_iter().find_map(|row| {
             let index = (0..self.len(row)).find(|&index| self.item(row, index) == Some(item))?;
             Some((row, index))

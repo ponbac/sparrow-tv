@@ -4,7 +4,7 @@ use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use sparrow_core::GuideSearchScope;
 use sparrow_guide_session::search_flow::SearchFocus;
-use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus};
+use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus, home::HomeFocus};
 use std::fmt::Write;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -2690,6 +2690,157 @@ fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
     key(&mut rt, Key::Escape);
     rt.frame(0.);
     assert!(on_home());
+}
+
+fn home_log(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<serde_json::Value> {
+    let catalog = &rt.state.catalog;
+    let logs = catalog.finish_logs();
+    catalog.runtime().unwrap().block_on(logs);
+    let log = directory.path().join("private-v1/home-log-v1.jsonl");
+    let log = std::fs::read_to_string(log).unwrap();
+    log.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Each visit in the Home log: its seconds, the last letter and the place of each
+/// match that was in view, and the match that was chosen.
+fn home_visits(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<(u64, String, String)> {
+    let log = home_log(rt, directory);
+    let visits = log.iter().map(|line| {
+        let mut shown: Vec<_> = line["shown"].as_array().unwrap().iter().collect();
+        shown.sort_by_key(|item| item["event"]["title"].as_str());
+        let letter = |item: &serde_json::Value| {
+            let title = item["event"]["title"].as_str().unwrap();
+            title.chars().last().unwrap()
+        };
+        let places = shown
+            .iter()
+            .map(|item| format!("{}{}", letter(item), item["place"]));
+        let chosen = shown.iter().filter(|item| item.get("chosen").is_some());
+        (
+            line["seconds"].as_u64().unwrap(),
+            places.collect::<Vec<_>>().join(" "),
+            chosen.map(|item| letter(item)).collect(),
+        )
+    });
+    visits.collect()
+}
+
+#[test]
+fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
+    fn act(rt: &mut Runtime<Guide>, act: impl FnOnce(&mut Guide, &mut Tx)) {
+        rt.update(act);
+        // Rune says in the next frame what this one brought into view.
+        rt.frame(0.);
+        rt.frame(0.);
+    }
+    let started = Local::now() - TimeDelta::minutes(20);
+    let (time, day) = (started.format("%H:%M"), started.format("%d/%m"));
+    let matches: Vec<_> = ('A'..='L')
+        .map(|team| format!("{time} Harbour {team} ‧ Coast {team} Arena SE {day}"))
+        .collect();
+    let (mut rt, directory) = television_with(&matches);
+
+    // The first match ends, so one more comes into view at the right.
+    act(&mut rt, |_, _| {});
+    rt.frame(3.);
+    act(&mut rt, |s, _| {
+        let events = s.home.state.events()[1..].to_vec();
+        let generation = s.screen.generation().unwrap();
+        s.home.state.set_events(generation, events);
+    });
+    rt.frame(1.);
+    act(&mut rt, |s, tx| s.show_home(false, tx));
+    rt.frame(100.);
+
+    act(&mut rt, |s, tx| s.show_home(true, tx));
+    rt.frame(1.);
+    key(&mut rt, Key::Down);
+    for _ in 0..7 {
+        key(&mut rt, Key::Right);
+    }
+    key(&mut rt, Key::Enter);
+    // Search is over Home before two seconds have gone.
+    act(&mut rt, |s, tx| s.open_search(tx));
+    rt.frame(100.);
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.search.flow.is_open());
+
+    act(&mut rt, |s, tx| s.show_home(false, tx));
+    act(&mut rt, |s, tx| s.show_home(true, tx));
+    rt.frame(3.);
+    rt.set_live_visible(false);
+    rt.frame(100.);
+    rt.set_live_visible(true);
+    rt.frame(5.);
+    // As when the app quits.
+    rt.update(|s, tx| s.end_home_visit(tx));
+
+    let visit = |seconds, shown: &str, chosen: &str| (seconds, shown.into(), chosen.into());
+    assert_eq!(
+        home_visits(&rt, &directory),
+        [
+            visit(4, "A0 B1 C2 D3 E4 F5 G5", ""),
+            visit(1, "B0 C1 D2 E3 F4 G5 H6 I7", "I"),
+            visit(3, "B0 C1 D2 E3 F4 G5", ""),
+            visit(5, "B0 C1 D2 E3 F4 G5", ""),
+        ]
+    );
+}
+
+#[test]
+fn a_visit_to_home_goes_on_in_another_layout_and_after_a_choice() {
+    let (mut guide, directory) = seeded(None);
+    guide.prepare_snapshot().unwrap();
+    let other = guide.screen.families()[1].variants()[0]
+        .channel()
+        .id()
+        .clone();
+    let watched = guide.screen.families()[0].variants()[0].channel().id();
+    let habits = guide.home.state.habits(watched);
+    let saved = guide.catalog.watched(habits, 30).unwrap();
+    assert!(saved.blocking_recv().unwrap());
+    let now = guide.now;
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.set_wall_time(now.into());
+    rt.update(|s, _| {
+        s.home.state.set_taste(s.catalog.taste());
+        s.read_home();
+    });
+    wait_until(&mut rt, |s| !s.home.state.channels().is_empty());
+    rt.update(|s, tx| s.show_home(true, tx));
+    rt.frame(0.);
+    rt.frame(0.);
+
+    rt.frame(3.);
+    resize(&mut rt, (420., 800.));
+    let title = |s: &Guide| {
+        let programme = s.home.state.channels()[0].programme.as_ref();
+        programme.map(|programme| programme.title().to_owned())
+    };
+    assert_eq!(title(&rt.state).as_deref(), Some("On air"));
+    // The next Programme begins, and then the viewer presses Watch.
+    rt.frame(11. * 60.);
+    wait_until(&mut rt, |s| title(s).as_deref() != Some("On air"));
+    rt.update(|s, tx| {
+        s.press_home(HomeFocus::Action(0), tx);
+        // An event can offer more than one Channel to choose.
+        s.note_home_choice(&other, tx);
+        s.note_home_choice(&other, tx);
+    });
+    rt.frame(60.);
+    rt.update(|s, tx| s.end_home_visit(tx));
+
+    let visits = home_log(&rt, &directory);
+    assert_eq!(visits.len(), 1);
+    assert_eq!(visits[0]["seconds"], 3 + 12 * 60);
+    let shown = visits[0]["shown"].as_array().unwrap().iter().map(|item| {
+        let title = item["programme"]["title"].as_str().unwrap();
+        (title, item["chosen"].as_array().map(Vec::len))
+    });
+    assert!(shown.eq([("On air", None), ("Åska över Öresund 0", Some(2))]));
 }
 
 #[test]

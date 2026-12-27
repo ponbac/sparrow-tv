@@ -5,11 +5,14 @@ use std::{
     sync::Arc,
 };
 
-use sparrow_installed_catalog::{InstalledCatalog, LoggedChannel, OnAir, ViewingLine};
+use sparrow_installed_catalog::{
+    ChosenFrom, HomeLine, HomeLogItem, HomeLogRow, HomeShown, InstalledCatalog, LoggedChannel,
+    LoggedEvent, OnAir, ViewingLine,
+};
 use tempfile::tempdir;
 
 const FIRST: &str = concat!(
-    r#"{"start":1000,"seconds":10,"channel":{"id":"ch1_1","name":"Coast \"One\"\nHD","group":"Coast"}}"#,
+    r#"{"start":1000,"seconds":10,"from":"home","channel":{"id":"ch1_1","name":"Coast \"One\"\nHD","group":"Coast"}}"#,
     "\n"
 );
 const LONGER: &str = "{\"start\":1000,\"seconds\":300}\n";
@@ -58,6 +61,62 @@ async fn a_full_log_makes_room_when_a_stretch_begins() {
 }
 
 #[tokio::test]
+async fn visits_to_home_have_a_log_of_their_own() {
+    let directory = tempdir().unwrap();
+    let catalog = open(directory.path()).await;
+    let event = LoggedEvent {
+        start: 2000,
+        end: 9000,
+        title: "Relay".into(),
+        sides: Vec::new(),
+        competition: None,
+        other_squad: false,
+        dedicated: None,
+    };
+    let channel = LoggedChannel {
+        id: "ch1_1".into(),
+        name: "Coast One".into(),
+        group: "Coast".into(),
+    };
+    let visit = HomeLine {
+        start: 1000,
+        seconds: 7,
+        shown: vec![
+            HomeShown {
+                row: HomeLogRow::Live,
+                place: 0,
+                large: true,
+                chosen: vec!["ch1_2".into()],
+                item: HomeLogItem::Event { event },
+            },
+            HomeShown {
+                row: HomeLogRow::Channels,
+                place: 3,
+                large: false,
+                chosen: Vec::new(),
+                item: HomeLogItem::Channel {
+                    channel,
+                    programme: None,
+                },
+            },
+        ],
+    };
+    catalog.log_home(visit).await.unwrap();
+    assert!(!log_file(&catalog).exists());
+    let file = catalog.private_root().join("home-log-v1.jsonl");
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        concat!(
+            r#"{"start":1000,"seconds":7,"shown":["#,
+            r#"{"row":"live","place":0,"large":true,"chosen":["ch1_2"],"event":"#,
+            r#"{"start":2000,"end":9000,"title":"Relay","sides":[],"competition":null,"other_squad":false}},"#,
+            r#"{"row":"channels","place":3,"channel":{"id":"ch1_1","name":"Coast One","group":"Coast"}}]}"#,
+            "\n"
+        )
+    );
+}
+
+#[tokio::test]
 async fn the_log_is_not_written_through_a_link() {
     let directory = tempdir().unwrap();
     let catalog = open(directory.path()).await;
@@ -72,6 +131,7 @@ fn begins() -> ViewingLine {
     ViewingLine {
         start: 1000,
         seconds: 10,
+        from: Some(ChosenFrom::Home),
         on_air: Some(OnAir {
             channel: LoggedChannel {
                 id: "ch1_1".into(),
@@ -88,6 +148,7 @@ fn goes_on() -> ViewingLine {
     ViewingLine {
         start: 1000,
         seconds: 300,
+        from: None,
         on_air: None,
     }
 }

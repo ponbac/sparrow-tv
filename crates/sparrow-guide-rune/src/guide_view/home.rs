@@ -6,6 +6,7 @@ use super::{
     playback::{PLAY, TALLY},
     *,
 };
+use crate::guide_surface::home_visit::HomeSpot;
 use chrono::TimeDelta;
 use rune::{Color, ScrollSpec, SurfaceFit, Tx, col, el, row};
 use sparrow_core::{ChannelIcon, SportsEvent, SportsSide};
@@ -140,6 +141,12 @@ pub(super) fn render(s: &Guide) -> El {
     background.child(page)
 }
 
+/// The private log hears when this is in view. `on_visible` is silent when it goes away.
+fn noted(el: El, spot: HomeSpot) -> El {
+    el.on_visible(move |s: &mut Guide, visible, tx| s.home_spot(spot, visible, tx))
+        .on_unmount(move |s: &mut Guide, tx| s.home_spot(spot, false, tx))
+}
+
 fn gutter(l: Layout) -> f32 {
     if l.compact_pocket() {
         POCKET_GUTTER
@@ -223,16 +230,17 @@ fn wide_hero(s: &Guide, l: Layout, docked: bool) -> El {
                 .size(l.px(wide), l.px(art))
         }));
     }
-    hero.child(
-        l.rect(GUTTER, BAND_TOP, l.width - 2. * GUTTER, TOOLBAR_HEIGHT)
-            .child(tabs(s, l)),
-    )
-    .child(words)
-    .child(
-        l.rect(GUTTER, height - 82., l.width - 2. * GUTTER, CHIP_HEIGHT)
-            .gap(l.px(20.))
-            .children(actions(s, l)),
-    )
+    noted(hero.key("home-hero"), HomeSpot::Large)
+        .child(
+            l.rect(GUTTER, BAND_TOP, l.width - 2. * GUTTER, TOOLBAR_HEIGHT)
+                .child(tabs(s, l)),
+        )
+        .child(words)
+        .child(
+            l.rect(GUTTER, height - 82., l.width - 2. * GUTTER, CHIP_HEIGHT)
+                .gap(l.px(20.))
+                .children(actions(s, l)),
+        )
 }
 
 fn tall_hero(s: &Guide, l: Layout, docked: bool) -> El {
@@ -248,7 +256,7 @@ fn tall_hero(s: &Guide, l: Layout, docked: bool) -> El {
         above = above
             .children(crests(s, l, art).map(|crests| crests.w_full().h(l.px(art)).my(l.px(10.))));
     }
-    col()
+    noted(col().key("home-hero"), HomeSpot::Large)
         .w_full()
         .pt(l.px(12.))
         .pb(l.px(26.))
@@ -637,8 +645,7 @@ fn card(s: &Guide, l: Layout, row: HomeRow, index: usize) -> El {
         // Under a pointer, the one shown large.
         art = art.child(ring(0., 2.5, Color::srgb(TEXT).alpha(0.8)));
     }
-    col()
-        .key(card_key(row, index))
+    noted(col().key(card_key(row, index)), HomeSpot::Card(row, index))
         .w(l.px(width))
         .pressable()
         .on_press(move |s: &mut Guide, tx: &mut Tx| s.press_home(target, tx))

@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
 };
 
+use serde::Serialize;
 use sparrow_core::{
     BackgroundRefreshCancel, CatalogAccess, CatalogStatus, CoreAdapters, CoreError,
     SourceConfiguration, SparrowCore, SystemClock,
@@ -30,12 +31,14 @@ pub use guide_preferences::{
 };
 pub use taste::HomeTaste;
 pub use viewing_log::{
-    LoggedChannel, LoggedEvent, LoggedProgramme, LoggedSide, OnAir, ViewingLine,
+    ChosenFrom, HomeLine, HomeLogItem, HomeLogRow, HomeShown, LoggedChannel, LoggedEvent,
+    LoggedProgramme, LoggedSide, OnAir, ViewingLine,
 };
 
 use config_store::{SourceConfigurationStore, StoredSourceConfiguration};
 use guide_preferences::GuidePreferenceStore;
 use retry_store::InstalledRetryPolicyStore;
+use viewing_log::{HOME_LOG, VIEWING_LOG};
 
 const PRIVATE_DIRECTORY: &str = "private-v1";
 const SNAPSHOT_DIRECTORY: &str = "snapshots-v1";
@@ -159,9 +162,24 @@ impl InstalledCatalog {
     /// Adds a line to the private viewing log on the catalog's blocking pool.
     /// Await each line before the next one.
     pub async fn log_viewing(self: &Arc<Self>, line: ViewingLine) -> io::Result<()> {
+        let begins = line.on_air.is_some();
+        self.append_log(VIEWING_LOG, line, begins).await
+    }
+
+    /// Adds a visit to the private Home log. Await each one before the next.
+    pub async fn log_home(self: &Arc<Self>, line: HomeLine) -> io::Result<()> {
+        self.append_log(HOME_LOG, line, true).await
+    }
+
+    async fn append_log(
+        self: &Arc<Self>,
+        log: &'static str,
+        line: impl Serialize + Send + 'static,
+        begins: bool,
+    ) -> io::Result<()> {
         let catalog = Arc::clone(self);
         self.runtime
-            .spawn_blocking(move || viewing_log::append(&catalog.private_root, &line))
+            .spawn_blocking(move || viewing_log::append(&catalog.private_root, log, &line, begins))
             .await?
     }
 

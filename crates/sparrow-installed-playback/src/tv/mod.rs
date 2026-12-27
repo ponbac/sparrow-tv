@@ -16,6 +16,7 @@ pub use cast::{CAST_HOST, CastDevice, CastLink, CastProblem, CastState, CastVolu
 use std::{future::Future, io::Read, pin::Pin, sync::Arc};
 
 use sparrow_core::{CatalogAccess, ChannelFamily, ChannelId, ChannelQuality, ChannelSummary};
+use sparrow_installed_catalog::ChosenFrom;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
@@ -86,6 +87,8 @@ pub struct TvTuneTarget {
     pub channel: ChannelId,
     pub number: u32,
     pub quality: Option<ChannelQuality>,
+    /// Where the viewer chose it, for the private viewing log.
+    pub from: Option<ChosenFrom>,
     /// Every Quality Variant of the same Channel Number, this one included.
     variants: Arc<[TvQualityVariant]>,
 }
@@ -96,12 +99,18 @@ impl TvTuneTarget {
             channel,
             number,
             quality: None,
+            from: None,
             variants: Arc::default(),
         }
     }
 
-    pub fn from_family(family: &ChannelFamily, channel: &ChannelSummary) -> Self {
+    pub fn from_family(
+        family: &ChannelFamily,
+        channel: &ChannelSummary,
+        from: Option<ChosenFrom>,
+    ) -> Self {
         Self {
+            from,
             number: channel.number(),
             channel: channel.id().clone(),
             quality: channel.variant().map(|variant| variant.quality()),

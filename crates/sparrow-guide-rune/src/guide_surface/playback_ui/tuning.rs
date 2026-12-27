@@ -1,6 +1,7 @@
 use super::{Command, Guide, Message, channel_title};
 use sparrow_core::{CatalogGeneration, ChannelDirection, ChannelId};
 use sparrow_guide_session::FormFactor;
+use sparrow_installed_catalog::ChosenFrom;
 use sparrow_installed_playback::tv::TvTuneTarget;
 use sparrow_tv_guide::{
     guide_screen::ScreenFocus, normalize_preference_title, now_focus::NowFocus,
@@ -42,19 +43,24 @@ impl Guide {
             .channel()
             .id()
             .clone();
-        self.tune_channel(channel, false);
+        self.tune_channel(channel, ChosenFrom::Guide);
         self.show_watch();
     }
-    pub(crate) fn tune_channel(&mut self, channel: ChannelId, prefer: bool) {
-        self.start_tune(channel, prefer, false);
+
+    pub(crate) fn tune_channel(&mut self, channel: ChannelId, from: ChosenFrom) {
+        self.start_tune(channel, false, Some(from));
     }
 
-    /// A television shows what Home plays in fullscreen.
-    pub(crate) fn tune_from_home(&mut self, channel: ChannelId) {
-        self.start_tune(channel, false, self.form == FormFactor::Television);
+    /// Another Quality Variant of the Channel that plays. It becomes the preferred one.
+    pub(crate) fn tune_quality(&mut self, channel: ChannelId) {
+        let from = self.playback.shown().and_then(|target| target.from);
+        self.start_tune(channel, true, from);
     }
 
-    fn start_tune(&mut self, channel: ChannelId, prefer: bool, fullscreen: bool) {
+    fn start_tune(&mut self, channel: ChannelId, prefer: bool, from: Option<ChosenFrom>) {
+        // A television shows what Home plays in fullscreen.
+        let fullscreen =
+            !prefer && from == Some(ChosenFrom::Home) && self.form == FormFactor::Television;
         let (Some(activation), Some(generation)) = (self.activation, self.screen.generation())
         else {
             return;
@@ -75,7 +81,7 @@ impl Guide {
                 revision,
                 activation,
                 generation,
-                target: TvTuneTarget::from_family(&family, selected),
+                target: TvTuneTarget::from_family(&family, selected, from),
                 preference,
                 fullscreen,
             })
@@ -147,7 +153,11 @@ impl Guide {
                 .adjacent_channel_family(generation, number, direction, &excluded)
                 .ok()??;
             let channel = preferences.preferred_channel(&family)?;
-            Some(TvTuneTarget::from_family(&family, channel))
+            Some(TvTuneTarget::from_family(
+                &family,
+                channel,
+                Some(ChosenFrom::Zap),
+            ))
         }) else {
             return;
         };

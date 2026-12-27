@@ -245,7 +245,7 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
                     board::quality_chip(l, v.quality(), selected, false)
                         .control_hover()
                         .pressable()
-                        .on_press(move |s: &mut Guide| s.tune_channel(id.clone(), true)),
+                        .on_press(move |s: &mut Guide| s.tune_quality(id.clone())),
                 );
             }
         }

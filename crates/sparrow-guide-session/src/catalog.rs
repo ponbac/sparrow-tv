@@ -19,14 +19,15 @@ use sparrow_core::{
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState, SportsEvent,
 };
 use sparrow_installed_catalog::{
-    GuidePreferenceChange, GuidePreferenceWrite, InstalledCatalog, SavedSourceLocations,
+    GuidePreferenceChange, GuidePreferenceWrite, HomeLine, InstalledCatalog, SavedSourceLocations,
     SourceConfigurationUpdate,
 };
 use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
 
 use crate::{
-    FormFactor, GuideDiagnostics, PlaybackHost, WorkflowDiagnostics, channel_icons::disk_budget,
-    viewing::ViewingLog,
+    FormFactor, GuideDiagnostics, PlaybackHost, WorkflowDiagnostics,
+    channel_icons::disk_budget,
+    viewing::{HomeLog, ViewingLog},
 };
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
@@ -157,6 +158,7 @@ struct State {
     playback: Option<Arc<dyn PlaybackHost>>,
     runner: OnceLock<TvPlaybackRunner>,
     viewing_log: Mutex<Option<ViewingLog>>,
+    home_log: Mutex<Option<HomeLog>>,
     publication: watch::Sender<Publication>,
     next_group_write: AtomicU64,
     searches: BoundedBlocking,
@@ -288,6 +290,7 @@ impl Catalog {
                 playback,
                 runner: OnceLock::new(),
                 viewing_log: Mutex::default(),
+                home_log: Mutex::default(),
                 next_group_write: AtomicU64::new(0),
                 searches: BoundedBlocking::serial(),
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
@@ -334,11 +337,22 @@ impl Catalog {
         self.worker.get()?.as_ref().map(|worker| &worker.runtime)
     }
 
-    /// Waits until the private log has everything that was watched, and ends it.
+    /// Adds a visit to the private Home log.
+    pub fn log_home(&self, visit: HomeLine) {
+        if let Some(log) = &*self.state.home_log.lock().unwrap() {
+            log.add(visit);
+        }
+    }
+
+    /// Waits until the private logs have everything, and ends them.
     /// Only for an app that is about to quit.
-    pub async fn finish_viewing_log(&self) {
-        let log = self.state.viewing_log.lock().unwrap().take();
-        if let Some(log) = log {
+    pub async fn finish_logs(&self) {
+        let home = self.state.home_log.lock().unwrap().take();
+        if let Some(log) = home {
+            log.finish().await;
+        }
+        let viewing = self.state.viewing_log.lock().unwrap().take();
+        if let Some(log) = viewing {
             log.finish().await;
         }
     }
@@ -1103,6 +1117,7 @@ impl State {
         self.foreground_attach_count.fetch_add(1, Ordering::SeqCst);
         catalog.load_guide_preferences().await.ok();
         self.publish_variant_preferences(&catalog);
+        *self.home_log.lock().unwrap() = Some(HomeLog::start(Arc::clone(&catalog)));
         if let Some(host) = self.playback.as_deref()
             && let Some(runner) = host.start(&catalog)
         {
