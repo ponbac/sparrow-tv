@@ -27,7 +27,8 @@ const BACKDROP_Y: f32 = 42.;
 const AMBIENT_Y: f32 = BACKDROP_Y + BUTTON_HEIGHT + 6.;
 const UPDATE_HEADING_Y: f32 = AMBIENT_Y + BUTTON_HEIGHT + 18.;
 const UPDATE_ROW_Y: f32 = UPDATE_HEADING_Y + 38.;
-const UPDATE_DETAIL_Y: f32 = UPDATE_ROW_Y + BUTTON_HEIGHT + 6.;
+const AUTOMATIC_Y: f32 = UPDATE_ROW_Y + BUTTON_HEIGHT + 6.;
+const UPDATE_DETAIL_Y: f32 = AUTOMATIC_Y + BUTTON_HEIGHT + 6.;
 const UPDATE_DETAIL_HEIGHT: f32 = 46.;
 const STATUS_Y: f32 = UPDATE_DETAIL_Y + UPDATE_DETAIL_HEIGHT + 14.;
 const CARD_Y: f32 = STATUS_Y + BUTTON_HEIGHT + 12.;
@@ -111,6 +112,10 @@ fn action(l: Layout, sheet: &Sheet, focus: SourceFocus, label: &'static str) -> 
     )
 }
 
+fn on_off(on: bool) -> String {
+    if on { "‹  On  ›" } else { "‹  Off  ›" }.into()
+}
+
 pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
     use SourceFocus::*;
     let l = s.layout.region(s.layout.m.sheet);
@@ -126,7 +131,7 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
         let button = pill(l, sheet, focus, l.rect(0., y, w, BUTTON_HEIGHT))
             .child(l.text(title, SAIRA, 22., 30., 600.).color(color))
             .child(l.text(value, SAIRA, 21., 30., 500.).color(color).truncate());
-        if focus == Update && !s.update.enabled() {
+        if matches!(focus, Update | AutomaticUpdates) && !s.update.enabled() {
             button.opacity(0.55)
         } else {
             target(button, focus)
@@ -182,12 +187,7 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
             Ambient,
             AMBIENT_Y,
             "Ambient light",
-            if s.ambient_light() {
-                "‹  On  ›"
-            } else {
-                "‹  Off  ›"
-            }
-            .into(),
+            on_off(s.ambient_light()),
         ))
         .child(app)
         .child(setting(
@@ -197,6 +197,12 @@ pub(super) fn render(s: &Guide, sheet: &Sheet, keyboard: f32) -> El {
             s.update
                 .action_label()
                 .unwrap_or_else(|| "Unavailable".into()),
+        ))
+        .child(setting(
+            AutomaticUpdates,
+            AUTOMATIC_Y,
+            "Automatic updates",
+            on_off(s.automatic_updates()),
         ))
         .child(
             l.rect(0., UPDATE_DETAIL_Y, w, UPDATE_DETAIL_HEIGHT)

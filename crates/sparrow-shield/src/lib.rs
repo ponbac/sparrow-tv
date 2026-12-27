@@ -83,7 +83,7 @@ fn open_guide() {
     let mut events = EVENTS.lock().unwrap_or_else(PoisonError::into_inner);
     let send = guide.attach_host(updater::snapshot(), move |command| match command {
         UpdateCommand::Check { manual } => updater::check_for_update(manual),
-        UpdateCommand::Start => updater::start_update(),
+        UpdateCommand::Start { automatic } => updater::start_update(automatic),
         UpdateCommand::Cancel => updater::cancel_update(),
         UpdateCommand::Finish => updater::finish_update(id),
     });
@@ -291,8 +291,9 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeRegis
     _: EnvUnowned,
     _: JObject,
     session_id: i32,
+    unattended: jboolean,
 ) -> jboolean {
-    updater::register_install_session(session_id)
+    updater::register_install_session(session_id, unattended)
 }
 
 #[unsafe(no_mangle)]
@@ -350,6 +351,11 @@ pub extern "system" fn Java_xyz_ponbac_sparrow_shield_ShieldActivity_nativeCatal
     active: jboolean,
 ) {
     CATALOG.set_active(id as u64, active);
+    if active {
+        updater::on_activity_started();
+    } else {
+        updater::on_activity_stopped();
+    }
 }
 
 #[unsafe(no_mangle)]

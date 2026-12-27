@@ -11,6 +11,7 @@ use std::{
 use jni::{
     Env, JavaVM, jni_sig, jni_str,
     objects::{Global, JClass, JObject, JString, JValue},
+    strings::JNIStr,
 };
 
 use crate::cast::CastStatus;
@@ -144,14 +145,12 @@ pub(super) fn register_app_context(env: &mut Env<'_>, app_context: &JObject<'_>)
     }
 }
 
-fn call_cast_service(
-    action: impl FnOnce(&mut Env<'_>, &JClass<'_>, &JObject<'_>) -> jni::errors::Result<()>,
-) {
-    let (Some(vm), Some(context), Some(class)) =
-        (JVM.get(), APP_CONTEXT.get(), CAST_SERVICE_CLASS.get())
-    else {
-        return;
-    };
+/// Calls a static method with the application context, whether or not an Activity exists.
+fn call_static<T>(
+    class: &OnceLock<Global<JClass<'static>>>,
+    action: impl FnOnce(&mut Env<'_>, &JClass<'_>, &JObject<'_>) -> jni::errors::Result<T>,
+) -> Option<T> {
+    let (vm, context, class) = (JVM.get()?, APP_CONTEXT.get()?, class.get()?);
     vm.attach_current_thread(|env| {
         let result = action(env, class.as_ref(), context.as_obj());
         if result.is_err() && env.exception_check() {
@@ -159,12 +158,12 @@ fn call_cast_service(
         }
         result
     })
-    .ok();
+    .ok()
 }
 
 /// Shows what the TV plays outside the app. Without a device, casting is over.
 pub(super) fn show_cast(status: &CastStatus) {
-    call_cast_service(|env, class, context| {
+    call_static(&CAST_SERVICE_CLASS, |env, class, context| {
         let device = JString::from_str(env, status.device.as_deref().unwrap_or_default())?;
         let channel = JString::from_str(env, &status.channel)?;
         env.call_static_method(
@@ -186,7 +185,7 @@ pub(super) fn show_cast(status: &CastStatus) {
 }
 
 pub(super) fn listen_for_tvs(active: bool) {
-    call_cast_service(|env, class, context| {
+    call_static(&CAST_SERVICE_CLASS, |env, class, context| {
         env.call_static_method(
             class,
             jni_str!("search"),
@@ -242,25 +241,51 @@ pub(super) fn open_unknown_sources_settings(id: u64) -> bool {
     }) && opened
 }
 
-pub(super) fn stage_and_commit_update(id: u64, apk_path: &str, target_version_code: i64) -> i32 {
-    let mut session_id = -1;
-    let ok = call(id, |env, activity| {
+/// Whether Android 12 or later may install an update without asking.
+pub(super) fn can_install_unattended() -> bool {
+    ask_updater(jni_str!("canInstallUnattended"))
+}
+
+pub(super) fn is_network_unmetered() -> bool {
+    ask_updater(jni_str!("isNetworkUnmetered"))
+}
+
+/// A question that can't be asked counts as "no".
+fn ask_updater(question: &JNIStr) -> bool {
+    call_static(&APP_UPDATER_CLASS, |env, class, context| {
+        env.call_static_method(
+            class,
+            question,
+            jni_sig!("(Landroid/content/Context;)Z"),
+            &[JValue::Object(context)],
+        )?
+        .z()
+    })
+    .unwrap_or(false)
+}
+
+/// Returns the session, 0 when `register_install_session` refused it, or -1 on failure.
+pub(super) fn stage_and_commit_update(
+    apk_path: &str,
+    target_version_code: i64,
+    unattended: bool,
+) -> i32 {
+    call_static(&APP_UPDATER_CLASS, |env, class, context| {
         let path = JString::from_str(env, apk_path)?;
-        session_id = env
-            .call_method(
-                activity,
-                jni_str!("stageAndCommitUpdate"),
-                jni_sig!("(JLjava/lang/String;J)I"),
-                &[
-                    JValue::Long(id as i64),
-                    JValue::Object(path.as_ref()),
-                    JValue::Long(target_version_code),
-                ],
-            )?
-            .i()?;
-        Ok(())
-    });
-    if ok { session_id } else { -1 }
+        env.call_static_method(
+            class,
+            jni_str!("stageAndCommitApk"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/String;JZ)I"),
+            &[
+                JValue::Object(context),
+                JValue::Object(path.as_ref()),
+                JValue::Long(target_version_code),
+                JValue::Bool(unattended),
+            ],
+        )?
+        .i()
+    })
+    .unwrap_or(-1)
 }
 
 pub(super) fn launch_pending_update_confirmation(id: u64, session_id: i32) -> bool {
@@ -279,46 +304,27 @@ pub(super) fn launch_pending_update_confirmation(id: u64, session_id: i32) -> bo
 }
 
 pub(super) fn await_startup_reconciliation() {
-    let (Some(vm), Some(updater_class)) = (JVM.get(), APP_UPDATER_CLASS.get()) else {
-        return;
-    };
-    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        let res = env.call_static_method(
-            updater_class,
+    call_static(&APP_UPDATER_CLASS, |env, class, _| {
+        env.call_static_method(
+            class,
             jni_str!("awaitStartupReconciliation"),
             jni_sig!("()V"),
             &[],
-        );
-        if res.is_err() && env.exception_check() {
-            env.exception_clear();
-        }
+        )?;
         Ok(())
-    })
-    .ok();
+    });
 }
 
 pub(super) fn abandon_update_session(session_id: i32) {
-    let (Some(vm), Some(app_context), Some(updater_class)) =
-        (JVM.get(), APP_CONTEXT.get(), APP_UPDATER_CLASS.get())
-    else {
-        return;
-    };
-    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        let res = env.call_static_method(
-            updater_class,
+    call_static(&APP_UPDATER_CLASS, |env, class, context| {
+        env.call_static_method(
+            class,
             jni_str!("abandonSession"),
             jni_sig!("(Landroid/content/Context;I)V"),
-            &[
-                JValue::Object(app_context.as_obj()),
-                JValue::Int(session_id),
-            ],
-        );
-        if res.is_err() && env.exception_check() {
-            env.exception_clear();
-        }
+            &[JValue::Object(context), JValue::Int(session_id)],
+        )?;
         Ok(())
-    })
-    .ok();
+    });
 }
 
 pub(super) fn set_immersive(id: u64, active: bool) {

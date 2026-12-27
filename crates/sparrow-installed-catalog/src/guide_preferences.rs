@@ -30,6 +30,7 @@ const APPEARANCE_FILE: &str = "appearance-v1.json";
 const GROUP_ORDER_FILE: &str = "group-order-v1.json";
 const SEARCHES_FILE: &str = "recent-searches-v1.json";
 const HOME_FILE: &str = "home-v1.json";
+const UPDATES_FILE: &str = "updates-v1.json";
 const MAX_HOME_BYTES: usize = 256 * 1024;
 const MAX_SEARCHES: usize = 8;
 const MAX_SEARCHES_BYTES: usize = 16 * 1024;
@@ -61,6 +62,7 @@ pub struct GuidePreferences {
     variant_preferences: HashMap<String, ChannelQuality>,
     recent_searches: Arc<[String]>,
     home: HomeTaste,
+    updates: UpdatesRecord,
 }
 
 impl GuidePreferences {
@@ -70,6 +72,10 @@ impl GuidePreferences {
 
     pub fn ambient_light(&self) -> bool {
         !self.appearance.ambient_disabled
+    }
+
+    pub const fn automatic_updates(&self) -> bool {
+        self.updates.automatic
     }
 
     pub fn excluded_groups(&self) -> &HashSet<String> {
@@ -228,6 +234,7 @@ pub enum GuidePreferenceWrite {
     SetAmbientLight {
         enabled: bool,
     },
+    SetAutomaticUpdates(bool),
 }
 
 impl From<Vec<GuidePreferenceChange>> for GuidePreferenceWrite {
@@ -314,6 +321,11 @@ impl GuidePreferenceStore {
             .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        recovered.updates = read_private_file(&root.join(UPDATES_FILE), 4096)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         if recovered != GuidePreferences::default() {
             self.active.send_replace(Arc::new(recovered));
         }
@@ -375,6 +387,10 @@ impl GuidePreferenceStore {
                 next.appearance.ambient_disabled = !enabled;
                 Record::Appearance
             }
+            GuidePreferenceWrite::SetAutomaticUpdates(automatic) => {
+                next.updates.automatic = automatic;
+                Record::Updates
+            }
         };
         let (next, synced) = if next == *previous {
             if !self.directory_sync_pending.load(Ordering::Relaxed) {
@@ -406,6 +422,7 @@ enum Record {
     Appearance,
     Searches,
     Home,
+    Updates,
 }
 
 impl Record {
@@ -432,6 +449,10 @@ impl Record {
                 encode_record(&preferences.recent_searches, MAX_SEARCHES_BYTES)?,
             ),
             Self::Home => (HOME_FILE, encode_record(&preferences.home, MAX_HOME_BYTES)?),
+            Self::Updates => (
+                UPDATES_FILE,
+                encode_record(&preferences.updates, MAX_RECORD_BYTES)?,
+            ),
         })
     }
 }
@@ -471,6 +492,12 @@ fn valid_family(family: &str) -> bool {
 struct AppearanceRecord {
     backdrop: GuideBackdrop,
     ambient_disabled: bool,
+}
+
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+struct UpdatesRecord {
+    automatic: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -535,6 +562,7 @@ impl PreferenceRecord<'_> {
         Some(GuidePreferences {
             appearance: AppearanceRecord::default(),
             group_order: Vec::new(),
+            updates: UpdatesRecord::default(),
             excluded_groups: self
                 .groups
                 .excluded
@@ -651,6 +679,22 @@ mod tests {
         assert_eq!(reopened.backdrop(), GuideBackdrop::Flat);
         assert!(!reopened.ambient_light());
         assert!(reopened.excluded_groups().contains("News"));
+    }
+
+    #[test]
+    fn automatic_updates_are_off_until_enabled_and_survive_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let reopen = || GuidePreferenceStore::new().load(root.path()).unwrap();
+        assert!(!reopen().automatic_updates());
+        for enabled in [true, false] {
+            GuidePreferenceStore::new()
+                .update(
+                    root.path(),
+                    GuidePreferenceWrite::SetAutomaticUpdates(enabled),
+                )
+                .unwrap();
+            assert_eq!(reopen().automatic_updates(), enabled);
+        }
     }
 
     #[test]

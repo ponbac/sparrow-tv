@@ -14,7 +14,7 @@ use sparrow_installed_playback::tv::{
 };
 use tokio::sync::watch;
 
-use crate::{activity, android_player::AndroidPlayer};
+use crate::{activity, android_player::AndroidPlayer, updater};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct CastStatus {
@@ -88,7 +88,11 @@ pub(super) async fn follow(
             });
         if status != shown {
             activity::show_cast(&status);
+            let ended = status.device.is_none();
             shown = status;
+            if ended {
+                updater::install_automatically();
+            }
         }
         let changed = tokio::select! {
             changed = cast.changed() => changed,

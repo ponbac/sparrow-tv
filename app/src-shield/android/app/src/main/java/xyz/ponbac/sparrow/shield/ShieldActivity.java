@@ -275,17 +275,6 @@ public final class ShieldActivity extends Activity {
         return true;
     }
 
-    public int stageAndCommitUpdate(long id, String apkPath, long targetVersionCode) {
-        if (id != hostId) {
-            return -1;
-        }
-        return AppUpdater.stageAndCommitApk(
-                getApplicationContext(),
-                apkPath,
-                targetVersionCode,
-                ShieldActivity::nativeRegisterInstallSession);
-    }
-
     public boolean launchPendingUpdateConfirmation(long id, int sessionId) {
         if (!AppUpdater.hasPendingConfirmation(sessionId)) {
             return false;
@@ -344,7 +333,7 @@ public final class ShieldActivity extends Activity {
     private native void nativeRegisterHost(long id, boolean television, boolean supportsPip);
     private native void nativeUpdateActivityResumed(long id, boolean canInstall);
     private native void nativeUpdateActivityPaused(long id);
-    private static native boolean nativeRegisterInstallSession(int sessionId);
+    static native boolean nativeRegisterInstallSession(int sessionId, boolean unattended);
     private static native void nativeInstallStatus(int sessionId, int outcome, boolean hasConfirmIntent);
     private static native boolean nativeClaimPendingConfirmation(long hostId, int sessionId);
     private static native void nativeConfirmLaunched(int sessionId);

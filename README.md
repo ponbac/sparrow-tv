@@ -53,6 +53,8 @@ Download the [latest release](https://github.com/ponbac/sparrow-tv/releases/late
 2. Enter an **XMLTV** address for programme times and descriptions and select **Load channels**. Alternatively, choose **Skip for now** and add it later under **Sources**.
 3. Choose **Open the guide** and select a channel to start watching.
 
+To get new versions without looking for them, open **Sources** and turn on **Automatic updates**. Linux runs the new version the next time you start Zippa. Android 12 and later normally install it after you leave the app. On Android 11 and earlier, including Shield, Android asks you to confirm each one. Android downloads updates automatically only on networks without a data limit, such as Wi-Fi.
+
 Keep your playlist link private. It can contain your account credentials.
 
 ## Controls

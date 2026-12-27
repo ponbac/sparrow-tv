@@ -700,6 +700,18 @@ impl Catalog {
         Some(result)
     }
 
+    /// The saved choice. A change that is still being written doesn't count yet.
+    pub fn automatic_updates(&self) -> bool {
+        self.state
+            .catalog
+            .get()
+            .is_some_and(|catalog| catalog.guide_preferences().automatic_updates())
+    }
+
+    pub fn set_automatic_updates(&self, enabled: bool) -> Option<oneshot::Receiver<bool>> {
+        self.save_preference(GuidePreferenceWrite::SetAutomaticUpdates(enabled))
+    }
+
     pub fn prefer_variant(
         &self,
         group: String,

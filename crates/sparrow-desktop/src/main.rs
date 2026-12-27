@@ -97,7 +97,7 @@ fn run() -> Result<(), &'static str> {
     );
     let send = guide.attach_host(updater.snapshot(), move |command| match command {
         UpdateCommand::Check { manual } => updater.check_for_update(manual),
-        UpdateCommand::Start => updater.start_update(),
+        UpdateCommand::Start { automatic } => updater.start_update(automatic),
         UpdateCommand::Cancel => updater.cancel_update(),
         UpdateCommand::Finish => updater.finish_update(),
     });

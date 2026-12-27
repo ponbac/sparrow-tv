@@ -119,6 +119,11 @@ pub(super) fn get() -> Option<&'static Playback> {
     PLAYBACK.get()
 }
 
+/// Whether a TV is playing for this device, or is being reached to do so.
+pub(super) fn is_casting() -> bool {
+    get().is_some_and(|playback| playback.caster.state().borrow().link.device().is_some())
+}
+
 pub(super) fn diagnostics() -> (&'static str, Option<u32>, bool, u64) {
     let Some(playback) = get() else {
         return ("Unavailable", None, false, 0);

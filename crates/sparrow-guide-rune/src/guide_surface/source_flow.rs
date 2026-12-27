@@ -16,6 +16,7 @@ pub(crate) enum SourceFocus {
     Backdrop,
     Ambient,
     Update,
+    AutomaticUpdates,
     Refresh,
     Diagnostics,
     DiagnosticText,
@@ -54,6 +55,7 @@ pub(crate) struct SourceFlow {
     pub editor: Option<(SetupField, TextEdit)>,
     pending_backdrop: Option<(u64, GuideBackdrop)>,
     pending_ambient: Option<(u64, bool)>,
+    pub(super) pending_automatic_updates: Option<(u64, bool)>,
 }
 impl SourceFlow {
     fn reset(&mut self) {
@@ -86,6 +88,7 @@ pub(crate) enum SourceResult {
     Retry(Option<CatalogProgress>),
     Backdrop(u64, bool),
     Ambient(u64, bool),
+    AutomaticUpdates(u64, bool),
 }
 
 impl Guide {
@@ -103,7 +106,10 @@ impl Guide {
         self.sync_update_toolbar();
         if !self.update.enabled()
             && let Some(sheet) = &mut self.source.sheet
-            && sheet.focus == SourceFocus::Update
+            && matches!(
+                sheet.focus,
+                SourceFocus::Update | SourceFocus::AutomaticUpdates
+            )
         {
             sheet.focus = SourceFocus::Ambient;
         }
@@ -129,6 +135,11 @@ impl Guide {
         self.source
             .pending_ambient
             .map_or_else(|| self.catalog.ambient_light(), |(_, value)| value)
+    }
+    pub(crate) fn automatic_updates(&self) -> bool {
+        self.source
+            .pending_automatic_updates
+            .map_or_else(|| self.catalog.automatic_updates(), |(_, value)| value)
     }
     pub(crate) fn source_edit(&mut self, field: SetupField, tx: &mut Tx) {
         if !self.source.draft().busy {
@@ -231,6 +242,19 @@ impl Guide {
                 }
                 return !ok;
             }
+            SourceResult::AutomaticUpdates(id, ok)
+                if source.pending_automatic_updates.is_some_and(|p| p.0 == id) =>
+            {
+                source.pending_automatic_updates = None;
+                if !ok
+                    && current
+                    && let Some(sheet) = &mut source.sheet
+                {
+                    sheet.feedback = Some("Couldn’t save automatic updates.");
+                }
+                self.start_automatic_update();
+                return !ok;
+            }
             SourceResult::Saved(result) => {
                 if result.is_ok() {
                     self.screen.clear_group_selection();
@@ -329,7 +353,7 @@ impl Guide {
         match key {
             Key::Escape if !tx.key_repeat() => self.close_sources(tx),
             Key::Enter if !tx.key_repeat() => return self.source_action(focus, false, tx),
-            Key::Left | Key::Right if matches!(focus, Backdrop | Ambient) => {
+            Key::Left | Key::Right if matches!(focus, Backdrop | Ambient | AutomaticUpdates) => {
                 return self.source_action(focus, *key == Key::Left, tx);
             }
             Key::Up | Key::Down => {
@@ -340,6 +364,7 @@ impl Guide {
                     Backdrop,
                     Ambient,
                     Update,
+                    AutomaticUpdates,
                     Refresh,
                     Diagnostics,
                     DiagnosticText,
@@ -349,7 +374,7 @@ impl Guide {
                     Save,
                 ];
                 let mut controls = order.into_iter().filter(|item| match item {
-                    Update => self.update.enabled(),
+                    Update | AutomaticUpdates => self.update.enabled(),
                     Refresh => status
                         .as_ref()
                         .is_some_and(|s| s.configuration().is_configured()),
@@ -420,6 +445,15 @@ impl Guide {
                     SourceResult::Ambient(id, preference_saved(saved).await)
                 });
             }
+            AutomaticUpdates => {
+                sheet.feedback = None;
+                let enabled = !self.automatic_updates();
+                let saved = self.catalog.set_automatic_updates(enabled);
+                self.source.pending_automatic_updates = Some((id, enabled));
+                self.source_task(async move {
+                    SourceResult::AutomaticUpdates(id, preference_saved(saved).await)
+                });
+            }
             Update => {
                 use crate::UpdateCommand;
                 use sparrow_guide_session::UpdatePhase::*;
@@ -430,7 +464,7 @@ impl Guide {
                     Available { .. }
                     | Failed {
                         version: Some(_), ..
-                    } => UpdateCommand::Start,
+                    } => UpdateCommand::Start { automatic: false },
                     Downloading { .. } => UpdateCommand::Cancel,
                     ReadyToRestart { .. } | ReadyToInstall { .. } | PermissionRequired { .. } => {
                         UpdateCommand::Finish
