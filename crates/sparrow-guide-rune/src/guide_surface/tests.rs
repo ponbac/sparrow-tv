@@ -947,7 +947,7 @@ mod player {
             rt.pointer_move(SIZE.0 / 2., y);
             rt.frame(0.);
             assert!(rt.state.playback.visible);
-            let mut texts = rt.elements().into_iter().filter_map(|el| el.text.clone());
+            let mut texts = rt.elements().into_iter().filter_map(|el| el.text);
             assert!(texts.any(|text| text == "80%"));
             rt.frame(5.);
             rt.frame(5.);

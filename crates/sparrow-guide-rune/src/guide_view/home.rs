@@ -892,6 +892,12 @@ fn over(s: &Guide) -> El {
     };
     let gutter = gutter(g);
     // The words must be readable over snow and ice, however low the window is.
+    // In a low one no part of the picture is left between them and the tabs.
+    let (alpha, [from, to]) = if dark > 280. {
+        (0., [150., dark - 130.])
+    } else {
+        (0.6, [dark + 20.; 2])
+    };
     let shade_at = |y: f32, alpha| ((y / g.height).clamp(0., 1.), ink.alpha(alpha));
     let shade = l
         .rect(0., 0., l.width, l.height)
@@ -899,8 +905,8 @@ fn over(s: &Guide) -> El {
             std::f32::consts::PI,
             [
                 shade_at(0., 0.7),
-                shade_at(150., 0.),
-                shade_at((dark - 130.).max(150.), 0.),
+                shade_at(from, alpha),
+                shade_at(to, alpha),
                 shade_at(dark + 20., 0.6),
                 shade_at(cards, 0.86),
                 shade_at(g.height, 1.),
