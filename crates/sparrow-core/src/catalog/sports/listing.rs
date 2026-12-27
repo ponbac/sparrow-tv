@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
 use crate::domain::SportsTeam;
 
 use super::{
-    teams,
+    age_group, races, teams,
     text::{fold, is_generic, mentions, significant},
 };
 
@@ -125,11 +125,30 @@ pub(super) struct Listing {
     /// The folded title.
     pub key: String,
     pub sides: Option<[Side; 2]>,
+    /// The sport, for a race.
+    pub race: Option<&'static str>,
     /// What stood before the match, folded, such as "nhl".
     pub label: Option<String>,
     /// What stood in brackets before it, folded, such as "u16 harbour cup".
     pub cup: Option<String>,
+    /// The age group in the cup, such as "u16".
+    pub age_group: Option<String>,
     pub service: String,
+}
+
+/// A race that only the Programme Guide has.
+pub(super) fn race_in_guide(sport: &'static str, title: &str, starts_at: DateTime<Utc>) -> Listing {
+    Listing {
+        starts_at: kick_off(starts_at),
+        title: title.to_owned(),
+        key: fold(title),
+        sides: None,
+        race: Some(sport),
+        label: None,
+        cup: None,
+        age_group: None,
+        service: String::new(),
+    }
 }
 
 /// `now` picks the year, which no listing states, and the time zone of the clock.
@@ -207,12 +226,15 @@ pub(super) fn parse<Tz: TimeZone>(
     if let Some(language) = commentary {
         service = format!("{service} {language}");
     }
+    let key = fold(&title);
     Some(Listing {
         starts_at: kick_off(starts_at),
-        key: fold(&title),
+        race: sides.is_none().then(|| races::sport(&key)).flatten(),
+        key,
         title,
         sides,
         label,
+        age_group: cup.as_deref().and_then(age_group).map(str::to_owned),
         cup,
         service,
     })

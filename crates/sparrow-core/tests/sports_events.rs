@@ -6,7 +6,8 @@ use sparrow_core::{SourceConfigurationInput, SparrowCore, SportsEvent};
 use support::{MemorySnapshotStore, ScriptedSource, adapters};
 
 /// `channels` are pairs of a Channel Group and a Channel name. The guide has one
-/// entry per Channel that its Programme names.
+/// entry per Channel that its Programme names, from "202612192000" to the end of the
+/// day or to the hour in "202612192000-21".
 async fn events(
     now: &str,
     channels: &[(&str, &str)],
@@ -19,12 +20,13 @@ async fn events(
         );
     }
     let mut epg = "<tv>".to_owned();
-    for (channel, start, title, description) in programmes {
+    for (channel, times, title, description) in programmes {
+        let (start, end) = times.split_once('-').unwrap_or((times, "23"));
         epg += &format!(
             "<channel id=\"{channel}\"><display-name>{channel}</display-name></channel>\
              <programme start=\"{start}00 +0100\" stop=\"{}5900 +0100\" channel=\"{channel}\">\
              <title>{title}</title><desc>{description}</desc></programme>",
-            start[..8].to_owned() + "23"
+            start[..8].to_owned() + end
         );
     }
     epg += "</tv>";
@@ -388,4 +390,152 @@ async fn a_match_after_the_clocks_change_keeps_its_own_time() {
         events[0].starts_at.to_rfc3339(),
         "2026-03-29T10:00:00+00:00"
     );
+}
+
+#[tokio::test]
+async fn a_world_cup_race_that_no_playlist_lists_comes_from_the_guide() {
+    const LANGLAUF: &str = "Langlauf: Weltcup Davos";
+    let events = events(
+        SATURDAY,
+        &[
+            // Something else, which tells that the viewer is Swedish.
+            ("Arena Play SE", "20:00 Arsenal ‧ Chelsea Arena SE 19/12"),
+            ("Sport", "Vinter SE"),
+            ("Sport", "Kanal 1 NO"),
+            ("Sport", "DE: Alpen 1"),
+            ("Sport", "DE: Alpen 2"),
+            ("Sport", "Loipe AT"),
+        ],
+        &[
+            // The same replay on two Channels of one broadcaster.
+            ("DE: Alpen 1", "202612190900-09", LANGLAUF, ""),
+            ("DE: Alpen 2", "202612190900-09", LANGLAUF, ""),
+            ("DE: Alpen 1", "202612191745-19", LANGLAUF, "Aus Davos."),
+            ("Loipe AT", "202612191750-19", "Langlauf Weltcup", ""),
+            (
+                "Vinter SE",
+                "202612191755-19",
+                "Längdskidor: Världscupen",
+                "Sprint i Davos.",
+            ),
+            ("Kanal 1 NO", "202612191755-19", "V-cup langrenn", ""),
+        ],
+    )
+    .await;
+
+    let races: Vec<_> = events
+        .iter()
+        .filter(|event| event.sides.is_none())
+        .collect();
+    let [race] = &races[..] else {
+        panic!("one race, not {races:?}")
+    };
+    assert_eq!(race.title, "Längdskidor: Världscupen");
+    assert_eq!(race.competition, Some("Cross-country skiing"));
+    assert_eq!(race.starts_at.to_rfc3339(), "2026-12-19T17:00:00+00:00");
+    assert_eq!(race.description.as_deref(), Some("Sprint i Davos."));
+    assert_eq!(labels(race)[..2], ["Vinter SE", "Kanal 1 NO"]);
+    assert_eq!(race.ways.len(), 4);
+}
+
+#[tokio::test]
+async fn one_race_joins_the_words_of_each_service_and_the_channels_that_show_it() {
+    let events = events(
+        SATURDAY,
+        &[
+            (
+                "Arena Play SE",
+                "14:20 Skidskytte (D) Sprint Arena SE 19/12",
+            ),
+            (
+                "Arena Play NO",
+                "14:25 Skiskyting (K) Sprint Arena NO 19/12",
+            ),
+            (
+                "Arena Play SE",
+                "15:05 Skidskytte (H) Sprint Arena SE 19/12",
+            ),
+            (
+                "Arena Play SE",
+                "14:30 Nordisk kombination (H) Längd 10km Arena SE 19/12",
+            ),
+            ("Sport", "Vinter SE"),
+        ],
+        &[(
+            "Vinter SE",
+            "202612191425-15",
+            "Skidskytte: Världscupen",
+            "",
+        )],
+    )
+    .await;
+
+    let found: Vec<_> = events
+        .iter()
+        .map(|event| (event.title.as_str(), event.competition, labels(event)))
+        .collect();
+    let women = vec!["Arena SE", "Arena NO", "Vinter SE"];
+    assert_eq!(
+        found,
+        [
+            ("Skidskytte (D) Sprint", Some("Biathlon"), women),
+            ("Nordisk kombination (H) Längd 10km", None, vec!["Arena SE"]),
+            ("Skidskytte (H) Sprint", Some("Biathlon"), vec!["Arena SE"]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn age_groups_and_the_first_team_of_two_clubs_play_matches_of_their_own() {
+    let events = events(
+        SATURDAY,
+        &[
+            (
+                "Arena Play SE",
+                "17:45 [U16 Regional] Rögle BK vs Malmö Redhawks Arena SE 19/12",
+            ),
+            (
+                "Arena Play SE",
+                "18:30 [J20 Nationell] Rögle BK vs Malmö Redhawks Arena SE 19/12",
+            ),
+            (
+                "Arena Play SE",
+                "19:00 Rögle ‧ Malmö Redhawks Arena SE 19/12",
+            ),
+            ("Kampen SE", "19:00 Rögle ‧ Malmö Redhawks Kampen SE 19/12"),
+            // One match, though only one of the two says whose it is.
+            (
+                "Arena Play SE",
+                "12:00 [U14P] Brynäs vs Timrå Arena SE 19/12",
+            ),
+            ("Kampen SE", "12:00 Brynäs ‧ Timrå Kampen SE 19/12"),
+        ],
+        &[],
+    )
+    .await;
+
+    let found: Vec<_> = events
+        .iter()
+        .map(|event| (event.competition, event.ways.len()))
+        .collect();
+    let youth = Some("Youth");
+    assert_eq!(
+        found,
+        [(youth, 2), (youth, 1), (youth, 1), (Some("SHL"), 2)]
+    );
+}
+
+#[tokio::test]
+async fn a_club_keeps_the_letters_that_look_like_a_country() {
+    let events = events(
+        SATURDAY,
+        &[(
+            "Arena Play SE",
+            "17:30 Frankfurt ‧ Hamburger SV Arena SE 19/12",
+        )],
+        &[],
+    )
+    .await;
+    assert_eq!(events[0].title, "Frankfurt ‧ Hamburger SV");
+    assert_eq!(events[0].competition, Some("Bundesliga"));
 }

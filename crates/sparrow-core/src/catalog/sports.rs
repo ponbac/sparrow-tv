@@ -1,8 +1,10 @@
 //! Sports events for Home. The playlist announces each one with a Channel per
 //! service that shows it. This joins them, and asks the Programme Guide which
-//! competition it is and which ordinary Channels carry it.
+//! competition it is and which ordinary Channels carry it. World Cup races also
+//! come from the guide alone.
 
 mod listing;
+mod races;
 mod teams;
 mod text;
 
@@ -16,7 +18,8 @@ use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use crate::domain::{ChannelQuality, SportsEvent, SportsSide, SportsTeam, SportsWay};
 
 use self::{
-    listing::{Listing, Service, Side},
+    listing::{Listing, Service, Side, race_in_guide},
+    races::{Airing, SAME_RACE},
     text::{fold, mentions, significant},
 };
 use super::{
@@ -27,8 +30,12 @@ use super::{
 
 /// Services start their broadcast of one match at most this far apart.
 const SAME_EVENT: TimeDelta = TimeDelta::minutes(80);
+/// The same when only one of them says that it is a youth match.
+const SAME_YOUTH_MATCH: TimeDelta = TimeDelta::minutes(15);
 /// The Programme that shows a match starts at most this long after kick-off.
 const LATE_PROGRAMME: TimeDelta = TimeDelta::minutes(5);
+/// How many more people a World Cup race draws than its broadcasters show.
+const RACE_DRAW: u32 = 6;
 /// It is still on this long after kick-off. A preview show is not.
 const MATCH_UNDER_WAY: TimeDelta = TimeDelta::minutes(30);
 
@@ -57,11 +64,11 @@ const OTHER_SQUADS: usize = 4;
 
 /// The first one that a Programme mentions counts, so the more specific come first.
 #[rustfmt::skip]
-const COMPETITIONS: [Competition; 24] = [
+const COMPETITIONS: [Competition; 25] = [
     competition("Women’s Super League", 0, &["wsl", "womens super league"]),
     competition("Damallsvenskan", 0, &["damallsvenskan"]),
     competition("Women", 0, &["women", "womens", "kvinner", "kvinder", "dam", "damer", "frauen", "feminine", "femenina"]),
-    competition("Youth", 0, &["youth league", "u18", "u19", "u21", "u23"]),
+    competition("Youth", 0, &["youth league", "u18", "u19", "u21", "u23", "j18", "j20"]),
     competition("Champions League", 8, &["champions league"]),
     competition("Europa League", 4, &["europa league"]),
     competition("Conference League", 2, &["conference league"]),
@@ -77,6 +84,7 @@ const COMPETITIONS: [Competition; 24] = [
     competition("Bundesliga", 5, &["bundesliga"]),
     competition("Serie A", 5, &["serie a"]),
     competition("Ligue 1", 2, &["ligue 1"]),
+    competition("Svenska cupen", 2, &["svenska cupen"]),
     competition("Allsvenskan", 4, &["allsvenskan"]),
     competition("Championship", 0, &["championship"]),
     competition("NHL", 0, &["nhl"]),
@@ -92,16 +100,20 @@ fn mentioned(texts: &[&str]) -> Option<usize> {
     })
 }
 
-/// What the cup in a listing tells, such as "u16 harbour cup".
-fn cup(name: &str) -> Option<usize> {
-    let is_age = |word: &str| {
+/// The age group in the name of a cup: "u16" in "u16 harbour cup", or "j20" in hockey.
+fn age_group(cup: &str) -> Option<&str> {
+    cup.split(' ').find(|word| {
         // "U14P" is for boys.
         let age = word
-            .strip_prefix('u')
+            .strip_prefix(['u', 'j'])
             .map(|age| age.trim_end_matches(['p', 'f']));
         age.is_some_and(|age| !age.is_empty() && age.bytes().all(|byte| byte.is_ascii_digit()))
-    };
-    if name.split(' ').any(is_age) {
+    })
+}
+
+/// What the cup in a listing tells.
+fn cup(name: &str) -> Option<usize> {
+    if age_group(name).is_some() {
         COMPETITIONS.iter().position(|known| known.name == "Youth")
     } else {
         mentioned(&[name])
@@ -117,6 +129,11 @@ struct Draft {
     key: String,
     sides: Option<[Side; 2]>,
     label: Option<String>,
+    age_group: Option<String>,
+    /// The sport, for a race.
+    race: Option<&'static str>,
+    /// The guide entries that show the race.
+    airings: Vec<u32>,
     /// The Channel Groups that list it.
     groups: HashSet<u32>,
     ways: Vec<Way>,
@@ -144,6 +161,9 @@ impl Draft {
         Self {
             starts_at: listing.starts_at,
             ends_at: None,
+            race: listing.race,
+            airings: Vec::new(),
+            age_group: listing.age_group,
             title: listing.title,
             key: listing.key,
             sides: listing.sides,
@@ -157,12 +177,31 @@ impl Draft {
     }
 
     fn is(&self, listing: &Listing) -> bool {
-        (self.starts_at - listing.starts_at).abs() <= SAME_EVENT
+        let apart = (self.starts_at - listing.starts_at).abs();
+        // Each service has its own words for a race, but there is one at a time.
+        if self.race.is_some() || listing.race.is_some() {
+            return self.race == listing.race && apart <= SAME_RACE;
+        }
+        // Two clubs often let several age groups meet on one evening, and not every
+        // service tells which one it shows.
+        let near = match (&self.age_group, &listing.age_group) {
+            (Some(group), Some(other)) if group != other => return false,
+            (Some(_), None) | (None, Some(_)) => SAME_YOUTH_MATCH,
+            _ => SAME_EVENT,
+        };
+        apart <= near
             && match (&self.sides, &listing.sides) {
                 (Some(sides), Some(others)) => same_sides(sides, others),
                 (None, None) => self.key == listing.key,
                 _ => false,
             }
+    }
+
+    fn add_airings(&mut self, airings: &[Airing]) {
+        self.airings = airings.iter().map(|airing| airing.programme).collect();
+        self.airings.sort_unstable();
+        self.airings.dedup();
+        self.ends_at = airings.iter().map(|airing| airing.ends_at).max();
     }
 
     /// A second broadcast of one match, such as a replay, has the same sides.
@@ -254,6 +293,8 @@ impl Spellings {
             .iter()
             .map(|draft| match &draft.sides {
                 Some([a, b]) => vec![spell(&mut number, a, b), spell(&mut number, b, a)],
+                // `join_races` has found these.
+                None if draft.race.is_some() => Vec::new(),
                 // One word, such as "Studio", is no name.
                 None if !draft.key.contains(' ') => Vec::new(),
                 None => vec![vec![draft.key.split(' ').map(&mut number).collect()]],
@@ -290,10 +331,11 @@ impl ChannelCatalog {
     /// zone the listings mean. The result stays valid for this generation.
     pub(crate) fn sports_events<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Vec<SportsEvent> {
         let mut drafts = self.join_listings(now);
-        drafts.sort_by_key(|draft| draft.starts_at);
         // The playlist puts the viewer's own country first.
         let first = drafts.iter().flat_map(|draft| &draft.groups).min();
         let home = first.and_then(|&group| listing::country(self.flat.group_name(group as usize)));
+        self.join_races(&mut drafts, home);
+        drafts.sort_by_key(|draft| draft.starts_at);
         self.join_guide(&mut drafts, home);
 
         let day = |draft: &Draft| {
@@ -365,6 +407,55 @@ impl ChannelCatalog {
         drafts
     }
 
+    /// Finds who shows the races of the playlist, and the races that it leaves out.
+    fn join_races(&self, drafts: &mut Vec<Draft>, home: Option<&str>) {
+        let programmes = self.flat.matched_programmes_hot();
+        let documents = self.flat.programme_search_spans();
+        let arena = self.flat.programme_search_arena();
+        // By Programme.
+        let sports: Vec<_> = documents
+            .iter()
+            .map(|document| {
+                let start = document.primary_off.get() as usize;
+                let title = &arena[start..start + document.primary_len.get() as usize];
+                races::guide_sport(std::str::from_utf8(title).ok()?)
+            })
+            .collect();
+        let at = |seconds| DateTime::from_timestamp(seconds, 0).unwrap_or_default();
+        let airings = self.flat.schedule_entries().iter().filter_map(|entry| {
+            let programme = entry.matched_prog_index.get();
+            let times = &programmes[programme as usize];
+            Some(Airing {
+                sport: sports[programme as usize]?,
+                starts_at: at(times.starts_at_secs.get()),
+                ends_at: at(times.ends_at_secs.get()),
+                channel: entry.channel_index.get() as usize,
+                programme,
+            })
+        });
+        let mut airings = races::without_loops(airings.collect());
+        for draft in drafts.iter_mut().filter(|draft| draft.race.is_some()) {
+            let shows = |airing: &mut Airing| {
+                draft.race == Some(airing.sport)
+                    && (draft.starts_at - airing.starts_at).abs() <= SAME_RACE
+            };
+            let shown: Vec<_> = airings.extract_if(.., shows).collect();
+            draft.add_airings(&shown);
+        }
+        for race in races::live(&airings, |channel| self.flat.channel_name(channel)) {
+            let rank = |airing: &&Airing| {
+                reads(home, self.flat.channel_name(airing.channel)).unwrap_or(u8::MAX)
+            };
+            let (Some(named), Some(last)) = (race.iter().min_by_key(rank), race.last()) else {
+                continue;
+            };
+            let title = self.flat.matched_programme_title(named.programme as usize);
+            let mut draft = Draft::new(race_in_guide(named.sport, title, last.starts_at));
+            draft.add_airings(&race);
+            drafts.push(draft);
+        }
+    }
+
     /// `drafts` are sorted by start.
     fn join_guide(&self, drafts: &mut [Draft], home: Option<&str>) {
         let spellings = Spellings::of(drafts);
@@ -374,6 +465,12 @@ impl ChannelCatalog {
         let mut shown = HashMap::<u32, Vec<usize>>::new();
         // The others only advertise the channel or the league.
         let mut descriptions = HashSet::new();
+        for (event, draft) in drafts.iter().enumerate() {
+            for &programme in &draft.airings {
+                shown.entry(programme).or_default().push(event);
+                descriptions.insert(programme);
+            }
+        }
         for (index, programme) in self.flat.matched_programmes_hot().iter().enumerate() {
             let at = |seconds| DateTime::from_timestamp(seconds, 0).unwrap_or_default();
             let starts_at = at(programme.starts_at_secs.get());
@@ -489,9 +586,12 @@ impl ChannelCatalog {
             .rev()
             .max_by_key(|&index| draft.votes[index])
             // Handball and hockey have a Bundesliga too, and clubs with the same names.
-            .filter(|&index| draft.votes[index] > 0 && known > 0)
+            .filter(|&index| draft.votes[index] > 0)
+            // What tells another squad apart holds for every club.
+            .filter(|&index| known > 0 || index < OTHER_SQUADS && draft.sides.is_some())
             .filter(|&index| known == 2 || !teams::is_league(COMPETITIONS[index].name));
         let competition = match voted {
+            _ if draft.race.is_some() => draft.race,
             Some(index) => Some(COMPETITIONS[index].name),
             None => shared.filter(|league| !league.is_empty() && !twice),
         };
@@ -499,6 +599,7 @@ impl ChannelCatalog {
             .iter()
             .find(|known| Some(known.name) == competition)
             .map_or(0, |competition| competition.draw);
+        let draw = draft.race.map_or(draw, |_| RACE_DRAW);
         let minutes = match teams[0].map(|team| team.league) {
             Some("NHL" | "SHL" | "NBA") => 160,
             Some("NFL") => 200,

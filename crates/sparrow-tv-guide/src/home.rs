@@ -19,6 +19,12 @@ const LATER_EVENTS: usize = 12;
 const LOOK_AHEAD: TimeDelta = TimeDelta::hours(18);
 /// An event that starts within this counts in full for the first one Home shows.
 const SOON: TimeDelta = TimeDelta::minutes(30);
+/// One that starts within this is among the later ones, however small it is.
+const NEXT: TimeDelta = TimeDelta::minutes(60);
+/// A followed team goes before everything else this long before its match.
+const FOLLOWED_AHEAD: TimeDelta = TimeDelta::hours(2);
+/// How much more such a match counts even before that.
+const FOLLOWED: f32 = 2.;
 /// The appeal of an event that only one service shows.
 const ONE_SERVICE: f32 = 2.;
 const WAYS: usize = 4;
@@ -40,6 +46,38 @@ fn team_habit(team: &SportsTeam) -> String {
 
 fn competition_habit(competition: &str) -> String {
     format!("competition/{competition}")
+}
+
+/// What no team or competition in our tables covers: the clubs that are not in them,
+/// the other squads of those that are, and "World Darts Championship".
+fn other_habits(event: &SportsEvent) -> Vec<String> {
+    if let Some(sides) = &event.sides {
+        let others = sides
+            .iter()
+            .filter(|side| side.team.is_none() || event.other_squad);
+        return others.map(|side| format!("side/{}", side.name)).collect();
+    }
+    if event.competition.is_some() {
+        return Vec::new();
+    }
+    // Without the day and the discipline: "Alpint (D) Slalom", "Darts: Premier League, night 2".
+    let ends = [": ", " ("];
+    let end = ends.iter().filter_map(|end| event.title.find(end)).min();
+    let series = &event.title[..end.unwrap_or(event.title.len())];
+    let words = series
+        .split(' ')
+        .filter(|word| word.parse::<u32>().is_err());
+    vec![format!("series/{}", words.collect::<Vec<_>>().join(" "))]
+}
+
+/// What makes this viewer want to see an event, as keys of [`Taste::minutes`].
+fn event_habits(event: &SportsEvent) -> Vec<String> {
+    let mut habits = other_habits(event);
+    if !event.other_squad {
+        habits.extend(teams(event).map(team_habit));
+        habits.extend(event.competition.map(competition_habit));
+    }
+    habits
 }
 
 fn channel_habit(channel: &ChannelId) -> String {
@@ -231,11 +269,7 @@ impl Home {
 
     /// What a viewer of this Channel is watching now, as keys of [`Taste::minutes`].
     pub fn habits(&self, channel: &ChannelId) -> Vec<String> {
-        let mut habits = Vec::new();
-        if let Some(event) = self.event_on(channel).filter(|event| !event.other_squad) {
-            habits.extend(teams(event).map(team_habit));
-            habits.extend(event.competition.map(competition_habit));
-        }
+        let mut habits = self.event_on(channel).map_or_else(Vec::new, event_habits);
         let mut ways = self.events.iter().flat_map(|event| &event.ways);
         if !ways.any(|way| way.dedicated && way.channel.id() == channel) {
             habits.push(channel_habit(channel));
@@ -298,23 +332,15 @@ impl Home {
         self.arrange();
     }
 
-    /// Without whether the viewer follows a team, which counts before any score.
+    /// Without whether the viewer follows a team.
     fn score(&self, event: &SportsEvent) -> f32 {
-        let habit = if event.other_squad {
-            0.
-        } else {
-            let teams = teams(event).map(|team| self.taste.habit(&team_habit(team)));
-            let competition = event.competition.map(competition_habit);
-            teams.sum::<f32>() + competition.map_or(0., |key| self.taste.habit(&key))
-        };
+        let habits = event_habits(event);
+        let habit: f32 = habits.iter().map(|key| self.taste.habit(key)).sum();
         // Studio shows and highlights are listed as widely as the matches, but no
         // ordinary Channel carries them.
         let carried = event.ways.iter().any(|way| !way.dedicated);
-        let weight = if event.sides.is_some() || carried {
-            1.
-        } else {
-            0.5
-        };
+        let known = event.sides.is_some() || event.competition.is_some();
+        let weight = if known || carried { 1. } else { 0.5 };
         event.appeal as f32 * weight + habit
     }
 
@@ -340,7 +366,7 @@ impl Home {
         let minor = |&index: &usize| {
             let event = &self.events[index];
             let known = !event.other_squad && teams(event).next().is_some();
-            scores[index] <= ONE_SERVICE && !known
+            scores[index].max(event.appeal as f32) <= ONE_SERVICE && !known
         };
         let mut all: Vec<_> = (0..self.events.len())
             .filter(|index| live(index) || later(index))
@@ -350,7 +376,11 @@ impl Home {
         }
         let (live, later) = all.into_iter().partition(live);
         self.live = best(live, LIVE_EVENTS);
-        self.later = best(later, LATER_EVENTS);
+        let sure = |&index: &usize| followed[index] || ahead(index) <= NEXT;
+        let (sure, rest) = later.into_iter().partition(sure);
+        self.later = best(sure, LATER_EVENTS);
+        let room = LATER_EVENTS - self.later.len();
+        self.later.extend(best(rest, room));
         self.later
             .sort_by_key(|&index| self.events[index].starts_at);
 
@@ -358,10 +388,18 @@ impl Home {
         let shown = self.selected.and_then(|item| self.find(item)).is_some();
         if !self.touched || !shown {
             // A followed team wins, then what is on now, unless a clearly better match
-            // is coming up.
+            // is coming up. The longer the wait, the better it must be.
             let later = self.later.iter().map(|&index| {
-                let soon = ahead(index) <= SOON;
-                (index, scores[index] * if soon { 1. } else { 0.5 })
+                let wait = ahead(index);
+                let hours = wait.num_minutes() as f32 / 60.;
+                let mut score = scores[index];
+                if wait > SOON {
+                    score *= 0.5 / (1. + hours / 6.);
+                }
+                if followed[index] {
+                    score *= FOLLOWED;
+                }
+                (index, score)
             });
             let first = self
                 .live
@@ -375,7 +413,8 @@ impl Home {
                 })
                 .chain(later)
                 .max_by_key(|&(index, score)| {
-                    (followed[index], (score * 100.) as i64, Reverse(index))
+                    let first = followed[index] && ahead(index) <= FOLLOWED_AHEAD;
+                    (first, (score * 100.) as i64, Reverse(index))
                 })
                 .map(|(index, _)| HomeItem::Event(index));
             self.selected = first.or_else(|| {
