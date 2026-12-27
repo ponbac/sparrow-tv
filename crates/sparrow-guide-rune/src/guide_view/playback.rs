@@ -91,7 +91,9 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let [grown, chrome] = p.growth.shown(reduced_motion);
     let screen = [0., 0., l.width, l.height];
     let [x, y, w, h] = std::array::from_fn(|i| l.m.dock[i] + (screen[i] - l.m.dock[i]) * grown);
-    let pic_r = l.px(picture_radius(l) * (1. - grown));
+    let over = s.home_over_picture();
+    let radius = if over { 0. } else { picture_radius(l) };
+    let pic_r = l.px(radius * (1. - grown));
     let mut picture = l
         .rect(x, y, w, h)
         .key("picture")
@@ -147,7 +149,6 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
         cover = cover.clip_rounded(pic_r);
     }
     // Home covers the lower part of the picture. What is said there moves up.
-    let over = s.home_over_picture();
     let clear = if over { h * (0.52 + 0.48 * grown) } else { h };
     if field {
         cover = cover.child(tune::field(l, p, w, h, clear));

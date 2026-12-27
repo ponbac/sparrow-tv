@@ -339,6 +339,9 @@ mod player {
     }
     fn click(rt: &mut Runtime<Guide>, key: &str) {
         let (x, y) = rt.find(key).unwrap();
+        press(rt, [x, y]);
+    }
+    fn press(rt: &mut Runtime<Guide>, [x, y]: [f32; 2]) {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -773,7 +776,6 @@ mod player {
     #[test]
     fn a_match_has_its_channels_and_teams_in_the_bar_of_the_player() {
         use super::super::playback_ui::Control;
-        use sparrow_installed_playback::tv::TvRecoveryFrame;
         let (mut rt, _dir, [first, _]) = matches();
         let mut state = snapshot(&rt, true);
         state.selected = Some(first);
@@ -802,8 +804,20 @@ mod player {
         key(&mut rt, Key::Left);
         assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
 
-        // Home comes over the picture, which goes on in the same place.
-        state.phase = Phase::Playing;
+        // It can be tried again as soon as it fills the screen.
+        for full in [false, true] {
+            state.controls.fullscreen = full;
+            publish(&mut rt, &state);
+        }
+        assert_eq!(rt.state.playback.control, Some(Control::Restart));
+    }
+
+    #[test]
+    fn home_lies_over_the_picture_that_goes_on() {
+        use sparrow_installed_playback::tv::TvRecoveryFrame;
+        let (mut rt, _dir, [first, _]) = matches();
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
         publish(&mut rt, &state);
         rt.state.picture_sample(Arc::new(TvRecoveryFrame {
             width: 4,
@@ -814,14 +828,133 @@ mod player {
         publish(&mut rt, &state);
         assert!(rt.state.home_over_picture());
         assert!(rt.state.playback.flight.is_none());
-        assert!(rt.find("home-Live-0").is_some());
+        // The words below a card belong to it.
+        rt.settle_all();
+        let [x, y, w, h] = rt.presented("home-Live-1").unwrap().0;
+        press(&mut rt, [x + w / 2., y + h - 4.]);
+        let second = HomeFocus::Card(rt.state.home.state.cells()[1].item);
+        assert_eq!(rt.state.home.state.focus(), second);
+    }
 
-        // A match that failed can be tried again as soon as it fills the screen.
-        state.phase = failed;
+    /// A new catalog has one more Channel for the first match, and long names for both.
+    fn more_channels(rt: &mut Runtime<Guide>) {
+        let home = &rt.state.home.state;
+        let mut events = home.events().to_vec();
+        let mut more = events[1].ways.clone();
+        more.extend(events[0].ways.clone());
+        for way in &mut more {
+            way.label = "A Channel with a name that needs a lot of room".into();
+            way.dedicated = true;
+        }
+        more.dedup_by(|a, b| a.channel.id() == b.channel.id());
+        events[0].ways = more;
+        let read = home_ui::HomeRead {
+            generation: home.generation().unwrap(),
+            events: Some(events),
+            channels: Vec::new(),
+        };
+        rt.state.sender.send(Message::Home(read));
+        rt.frame(0.);
+    }
+
+    #[test]
+    fn a_choice_in_the_bar_keeps_the_focus_in_a_new_catalog() {
+        use super::super::playback_ui::Control;
+        let (mut rt, _dir, [first, _]) = matches();
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
         publish(&mut rt, &state);
-        state.controls.fullscreen = true;
+        key(&mut rt, Key::Right);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
+
+        more_channels(&mut rt);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(2)));
+    }
+
+    #[test]
+    fn a_choice_with_the_focus_is_in_view_in_a_narrow_window() {
+        use super::super::playback_ui::Control;
+        let (mut rt, _dir, [first, _]) = matches();
+        rt.state.form = FormFactor::Desktop;
+        resize(&mut rt, (500., 800.));
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
         publish(&mut rt, &state);
-        assert_eq!(rt.state.playback.control, Some(Control::Restart));
+        more_channels(&mut rt);
+        let inside = |rt: &mut Runtime<Guide>, times: usize, k: Key| {
+            for _ in 0..times {
+                key(rt, k.clone());
+            }
+            rt.settle_all();
+            let Some(Control::Choice(index)) = rt.state.playback.control else {
+                panic!("a choice has the focus");
+            };
+            let [x, _, w, _] = rt.presented(&format!("home-choice-{index}")).unwrap().0;
+            let [left, _, room, _] = rt.presented("player-choices").unwrap().0;
+            assert!(
+                left <= x + 0.5 && x + w <= left + room + 0.5,
+                "{index} from {x} to {} in {left} to {}",
+                x + w,
+                left + room
+            );
+            index
+        };
+        assert_eq!(inside(&mut rt, 1, Key::Right), 1);
+        assert_eq!(inside(&mut rt, 1, Key::Right), 2);
+        assert_eq!(inside(&mut rt, 2, Key::Left), 0);
+    }
+
+    #[test]
+    fn home_lies_over_the_picture_in_a_low_window_too() {
+        let (mut rt, _dir, [first, _]) = matches();
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (800., 360.));
+        let mut state = snapshot(&rt, false);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        assert!(rt.state.home_over_picture());
+        assert_eq!(rt.presented("picture").unwrap().0[3], 360.);
+        assert!(rt.find("player-Pause").is_none());
+        // An upright phone has the picture above the page.
+        resize(&mut rt, (412., 915.));
+        assert!(!rt.state.home_over_picture());
+        assert!(rt.find("home-page").is_some());
+    }
+
+    #[test]
+    fn a_large_item_below_the_first_scrolls_into_view() {
+        let (mut rt, _dir, _) = matches();
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (800., 360.));
+        key(&mut rt, Key::Down);
+        rt.settle_all();
+        let [_, y, _, h] = rt.presented("home-Live-1").unwrap().0;
+        assert!(0. <= y && y + h <= 360., "from {y} to {}", y + h);
+        key(&mut rt, Key::Up);
+        rt.settle_all();
+        assert!(rt.presented("home-tabs").unwrap().0[1] >= 0.);
+    }
+
+    #[test]
+    fn the_bar_of_a_match_goes_away_under_a_pointer_on_the_picture() {
+        let (mut rt, _dir, [first, _]) = matches();
+        rt.state.form = FormFactor::Desktop;
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        state.controls.volume = 0.8;
+        publish(&mut rt, &state);
+        let mut rest_at = |y: f32| {
+            rt.pointer_move(SIZE.0 / 2., y);
+            rt.frame(0.);
+            assert!(rt.state.playback.visible);
+            let mut texts = rt.elements().into_iter().filter_map(|el| el.text.clone());
+            assert!(texts.any(|text| text == "80%"));
+            rt.frame(5.);
+            rt.frame(5.);
+            rt.state.playback.visible
+        };
+        assert!(!rest_at(SIZE.1 * 0.4));
+        assert!(rest_at(SIZE.1 - 60.));
     }
 
     #[test]

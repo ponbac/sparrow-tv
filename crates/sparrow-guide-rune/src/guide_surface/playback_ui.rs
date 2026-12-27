@@ -4,6 +4,7 @@ use super::{
     cast_ui::{CastChoice, CastUi, NoTvs},
     due,
 };
+use crate::guide_view::home;
 use chrono::{DateTime, Utc};
 use rune::{Key, KeyEvent, Pixels, Tx};
 use sparrow_core::{
@@ -536,21 +537,28 @@ impl Guide {
         if self.playback.stage() == Stage::Failed {
             return first;
         }
-        let home = &self.home.state;
-        let playing = home.playing_event().and_then(|event| {
-            let choices = home.choices(event);
-            choices.iter().position(|choice| {
-                matches!(choice, HomeAction::Watch { channel, .. } if home.is_playing(channel))
-            })
+        let state = &self.home.state;
+        let playing = state.playing_event().and_then(|event| {
+            let choices = state.choices(event);
+            let playing = |choice: &_| matches!(choice, HomeAction::Watch { playing: true, .. });
+            choices.iter().position(playing)
         });
         playing.map(Control::Choice).or(first)
     }
 
     /// Shows the bar when Home goes to fullscreen.
-    pub(super) fn show_player_choices(&mut self, clock: f64) {
-        self.playback.reveal(clock);
+    pub(super) fn show_player_choices(&mut self, tx: &mut Tx) {
+        self.playback.reveal(tx.clock());
         if self.form == FormFactor::Television {
             self.playback.control = self.first_control();
+            self.reveal_player_choice(tx);
+        }
+    }
+
+    /// The choices can be wider than the window.
+    fn reveal_player_choice(&self, tx: &mut Tx) {
+        if let Some(Control::Choice(index)) = self.playback.control {
+            home::reveal_choice("player-choices", index, tx);
         }
     }
 
@@ -563,8 +571,9 @@ impl Guide {
         home.choices(home.playing_event()?).into_iter().nth(index)
     }
 
-    pub(super) fn restore_player_choice(&mut self, choice: Option<HomeAction>) {
-        if !matches!(self.playback.control, Some(Control::Choice(_))) {
+    pub(super) fn restore_player_choice(&mut self, choice: Option<HomeAction>, tx: &mut Tx) {
+        let before = self.playback.control;
+        if !matches!(before, Some(Control::Choice(_))) {
             return;
         }
         let home = &self.home.state;
@@ -574,6 +583,9 @@ impl Guide {
             choices.position(|other| other.is_same(&choice))
         });
         self.playback.control = same.map(Control::Choice).or_else(|| self.first_control());
+        if self.playback.control != before {
+            self.reveal_player_choice(tx);
+        }
     }
 
     pub(super) fn viewports(&self, scale: f32) {
@@ -944,6 +956,7 @@ impl Guide {
             p.control = first;
         }
         p.arm(clock);
+        self.reveal_player_choice(tx);
         true
     }
     pub(crate) fn pick_player(&mut self, index: usize, activate: bool, tx: &mut Tx) {

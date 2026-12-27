@@ -189,15 +189,18 @@ pub enum HomeSection {
     Channels,
 }
 
-/// A section of the front page, as wide as `columns`.
+/// A section of the front page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HomeBlock {
     pub section: HomeSection,
+    /// How many items are side by side.
     pub columns: usize,
+    /// The width in the columns of [`Home::grid`].
+    pub span: usize,
     pub items: Vec<HomeItem>,
 }
 
-/// Where an item is, counted in columns and lines from the top left.
+/// Where an item is, counted in lines and the columns of [`Home::grid`] from the top left.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HomeCell {
     pub item: HomeItem,
@@ -214,6 +217,8 @@ pub enum HomeAction {
         channel: ChannelId,
         label: String,
         uhd: bool,
+        /// The one that plays, among those for this event.
+        playing: bool,
     },
     Follow {
         team: &'static SportsTeam,
@@ -241,8 +246,8 @@ pub enum HomeIntent {
         item: HomeItem,
         channel: ChannelId,
     },
-    /// The item is what plays already.
-    Fullscreen,
+    /// What was chosen plays already.
+    AlreadyPlaying,
     Follow {
         team: &'static SportsTeam,
         followed: bool,
@@ -271,7 +276,8 @@ pub struct Home {
     top: Vec<HomeItem>,
     shelves: Vec<Vec<HomeBlock>>,
     cells: Vec<HomeCell>,
-    /// The Channel that plays, in every quality.
+    grid: usize,
+    /// The Channel that plays, in the quality that plays and then in the others.
     playing: Vec<ChannelId>,
     playing_event: Option<usize>,
     /// The event that the viewer played last.
@@ -333,9 +339,21 @@ impl Home {
         &self.shelves
     }
 
-    /// Every item in view once. Drawing and the arrow keys both go by it.
+    /// Every item in view once, where the arrow keys find it. The sections are drawn
+    /// from [`Home::shelves`], in the same grid.
     pub fn cells(&self) -> &[HomeCell] {
         &self.cells
+    }
+
+    /// The columns that the large items and the sections of the front page are placed in.
+    pub fn grid(&self) -> usize {
+        self.grid
+    }
+
+    /// Whether an item is at the top of the page, or beside what is.
+    pub fn is_at_top(&self, cell: &HomeCell) -> bool {
+        let first = self.cells.first();
+        cell.shelf == 0 && first.is_some_and(|first| cell.y.start < first.y.end)
     }
 
     pub fn cell(&self, item: HomeItem) -> Option<&HomeCell> {
@@ -415,11 +433,16 @@ impl Home {
 
     /// The way that plays the event.
     pub fn playing_way(&self) -> Option<&SportsWay> {
-        let mut ways = self.events[self.playing_event?].ways.iter();
-        ways.find(|way| self.is_playing(way.channel.id()))
+        self.way_that_plays(&self.events[self.playing_event?])
     }
 
-    pub fn is_playing(&self, channel: &ChannelId) -> bool {
+    /// Several qualities of the Channel can be listed. The one that plays goes first.
+    fn way_that_plays<'a>(&self, event: &'a SportsEvent) -> Option<&'a SportsWay> {
+        let listed = |id: &ChannelId| event.ways.iter().find(|way| way.channel.id() == id);
+        self.playing.iter().find_map(listed)
+    }
+
+    fn is_playing(&self, channel: &ChannelId) -> bool {
         self.playing.contains(channel)
     }
 
@@ -521,7 +544,7 @@ impl Home {
         self.change(|home| home.now = now);
     }
 
-    /// The Channel that plays, in every quality.
+    /// The Channel that plays, in the quality that plays and then in the others.
     pub fn set_playing(&mut self, channels: Vec<ChannelId>) {
         if self.playing != channels {
             self.change(|home| home.playing = channels);
@@ -667,6 +690,7 @@ impl Home {
         // On a phone the two medium items share the only column.
         let unit = if columns == 1 { 2 } else { 1 };
         let all = columns * unit;
+        self.grid = all;
         let cells: &[_] = match (self.top.len(), columns) {
             (0, _) => &[],
             (1, 1) => &[(0..all, 0..3)],
@@ -701,7 +725,7 @@ impl Home {
                 _ => sections.push((section, vec![item])),
             }
         }
-        self.shelves = shelves(sections, columns);
+        self.shelves = shelves(sections, columns, unit);
         let mut line = self.cells.iter().map(|cell| cell.y.end).max().unwrap_or(0);
         for (shelf, blocks) in self.shelves.iter().enumerate() {
             let mut left = 0;
@@ -775,30 +799,35 @@ impl Home {
         waits.then(|| event.starts_at - OPENS_AHEAD)
     }
 
-    /// The best Channels for an event that work now, those in the viewer's own groups first.
+    /// The best Channels for an event that work now, those in the viewer's own groups
+    /// first, and the one that plays.
     fn ways<'a>(&self, event: &'a SportsEvent) -> Vec<&'a SportsWay> {
         let open = self.is_open(event);
-        let mut ways: Vec<_> = event.ways.iter().collect();
-        ways.retain(|way| open || !way.dedicated);
-        ways.sort_by_key(|way| self.hidden.contains(way.channel.group()));
-        let mut rest = ways.split_off(ways.len().min(WAYS)).into_iter();
+        let mut all: Vec<_> = event.ways.iter().collect();
+        all.retain(|way| open || !way.dedicated);
+        all.sort_by_key(|way| self.hidden.contains(way.channel.group()));
+        let mut ways: Vec<_> = all.iter().copied().take(WAYS).collect();
         // An ordinary Channel is the one that still works when the others do not.
         if ways.iter().all(|way| way.dedicated)
-            && let Some(ordinary) = rest.clone().find(|way| !way.dedicated)
+            && let Some(ordinary) = all.into_iter().find(|way| !way.dedicated)
         {
             ways[WAYS - 1] = ordinary;
         }
-        ways.extend(rest.find(|way| self.is_playing(way.channel.id())));
+        let playing = self.way_that_plays(event);
+        let missing = |way: &&SportsWay| ways.iter().all(|w| w.channel.id() != way.channel.id());
+        ways.extend(playing.filter(missing));
         ways
     }
 
     /// The Channels for an event, the best one first, and the teams to follow.
     pub fn choices(&self, event: usize) -> Vec<HomeAction> {
         let event = &self.events[event];
+        let playing = self.way_that_plays(event).map(|way| way.channel.id());
         let ways = self.ways(event).into_iter().map(|way| HomeAction::Watch {
             channel: way.channel.id().clone(),
             label: way.label.clone(),
             uhd: way.uhd,
+            playing: playing == Some(way.channel.id()),
         });
         let follows = teams(event).map(|team| HomeAction::Follow {
             team,
@@ -885,38 +914,32 @@ impl Home {
 
     /// What is on plays. An event that has not started shows what it offers.
     pub fn activate(&mut self) -> HomeIntent {
-        let watch = |home: &mut Self, item, action| match action {
-            Some(HomeAction::Watch { channel, .. }) => {
-                if let HomeItem::Event(event) = item {
-                    home.chosen = Some(event);
-                }
-                HomeIntent::Watch { item, channel }
-            }
-            Some(HomeAction::Follow { team, followed }) => HomeIntent::Follow { team, followed },
-            None => HomeIntent::None,
-        };
         match self.focus() {
             HomeFocus::Tab(tab) => HomeIntent::Open(tab),
             HomeFocus::Choice(choice) => {
                 let Some(event) = self.opened() else {
                     return HomeIntent::None;
                 };
-                let action = self.choices(event).into_iter().nth(choice);
-                if matches!(action, Some(HomeAction::Watch { .. })) {
+                let intent = self.take(event, choice);
+                if matches!(
+                    intent,
+                    HomeIntent::Watch { .. } | HomeIntent::AlreadyPlaying
+                ) {
                     self.close();
                 }
-                watch(self, HomeItem::Event(event), action)
+                intent
             }
-            HomeFocus::Card(item) if self.playing_item() == Some(item) => HomeIntent::Fullscreen,
+            HomeFocus::Card(item) if self.playing_item() == Some(item) => {
+                HomeIntent::AlreadyPlaying
+            }
             HomeFocus::Card(HomeItem::Playing) => HomeIntent::None,
             HomeFocus::Card(item @ HomeItem::Channel(index)) => HomeIntent::Watch {
                 item,
                 channel: self.channels[index].channel.id().clone(),
             },
-            HomeFocus::Card(item @ HomeItem::Event(event)) => {
+            HomeFocus::Card(HomeItem::Event(event)) => {
                 if self.is_live(&self.events[event]) {
-                    let best = self.choices(event).into_iter().next();
-                    return watch(self, item, best);
+                    return self.take(event, 0);
                 }
                 self.touched = true;
                 self.opened = Some(Opened { event, choice: 0 });
@@ -927,15 +950,22 @@ impl Home {
 
     /// One of the choices for the event that plays.
     pub fn choose(&mut self, choice: usize) -> HomeIntent {
-        let Some(event) = self.playing_event else {
-            return HomeIntent::None;
-        };
+        match self.playing_event {
+            Some(event) => self.take(event, choice),
+            None => HomeIntent::None,
+        }
+    }
+
+    fn take(&mut self, event: usize, choice: usize) -> HomeIntent {
         match self.choices(event).into_iter().nth(choice) {
-            Some(HomeAction::Watch { channel, .. }) if self.is_playing(&channel) => {
-                HomeIntent::Fullscreen
-            }
-            Some(HomeAction::Watch { channel, .. }) => {
+            Some(HomeAction::Watch {
+                channel, playing, ..
+            }) => {
                 self.chosen = Some(event);
+                if playing {
+                    self.arrange();
+                    return HomeIntent::AlreadyPlaying;
+                }
                 HomeIntent::Watch {
                     item: HomeItem::Event(event),
                     channel,
@@ -969,13 +999,18 @@ impl HomeBlock {
 }
 
 /// Puts the sections side by side, as many as fit, and fills the space that is left.
-fn shelves(sections: Vec<(HomeSection, Vec<HomeItem>)>, columns: usize) -> Vec<Vec<HomeBlock>> {
+fn shelves(
+    sections: Vec<(HomeSection, Vec<HomeItem>)>,
+    columns: usize,
+    unit: usize,
+) -> Vec<Vec<HomeBlock>> {
     let mut shelves: Vec<Vec<HomeBlock>> = Vec::new();
     let used = |shelf: &[HomeBlock]| shelf.iter().map(|block| block.columns).sum::<usize>();
     for (section, items) in sections {
         let block = HomeBlock {
             section,
             columns: items.len().div_ceil(LINES).min(columns),
+            span: 0,
             items,
         };
         match shelves.last_mut() {
@@ -989,6 +1024,9 @@ fn shelves(sections: Vec<(HomeSection, Vec<HomeItem>)>, columns: usize) -> Vec<V
             if let Some(block) = longest.filter(|block| block.lines() > 1) {
                 block.columns += 1;
             }
+        }
+        for block in shelf {
+            block.span = block.columns * unit;
         }
     }
     shelves

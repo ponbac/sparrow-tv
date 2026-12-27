@@ -27,10 +27,13 @@ const HEADING: f32 = 48.;
 const RADIUS: f32 = 16.;
 /// A card over the picture.
 const CARD: [f32; 2] = [322., 181.];
+/// The art in a list.
+const THUMBNAIL: [f32; 2] = [112., 56.];
 const CHIP_HEIGHT: f32 = 60.;
 const STAR: u32 = 0xffd76a;
 /// A match this close to the end that the app guesses is ending.
 const ENDING: i64 = 15;
+const ENDING_SOON: &str = "Ending soon";
 /// How many items around the focus have their images on a television.
 const NEAR: usize = 24;
 
@@ -39,6 +42,11 @@ pub(crate) fn card_key(home: &Home, item: HomeItem) -> String {
         Some((row, index)) => format!("home-{row:?}-{index}"),
         None => "home-playing".into(),
     }
+}
+
+/// Scrolls one of the [`choices`] into view. They can be wider than the window.
+pub(crate) fn reveal_choice(scope: &str, index: usize, tx: &mut Tx) {
+    tx.scroll_into_view_in(scope, format!("home-choice-{index}"));
 }
 
 /// The page, drawn larger in windows wider than a television's canvas.
@@ -130,7 +138,7 @@ fn page(s: &Guide, columns: usize) -> El {
     let gap = if columns == 1 { 14. } else { GAP };
     let gutter = gutter(g);
     let grid = Grid {
-        columns: if columns == 1 { 2. } else { columns as f32 },
+        columns: home.grid() as f32,
         width: g.width - 2. * gutter,
         line: match columns {
             // The lists below keep room for four lines on a television.
@@ -233,13 +241,7 @@ fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock) -> El {
         l.text(block.items.len().to_string(), SAIRA, 23., 30., 500.)
             .color(Color::srgba(DIM))
     });
-    // On a phone the grid counts in halves of its only column.
-    let half = if s.home.state.shape() == (HomeShape::Page { columns: 1 }) {
-        2
-    } else {
-        1
-    };
-    let width = grid.across(block.columns * half);
+    let width = grid.across(block.span);
     let each = (width - (block.columns - 1) as f32 * grid.gap) / block.columns as f32;
     let lines = block.items.chunks(block.columns).map(|items| {
         let lines = items.iter().map(|&item| list_line(s, l, item, each));
@@ -260,11 +262,11 @@ fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock) -> El {
 }
 
 fn heading(s: &Guide, section: HomeSection) -> &'static str {
-    let evening = (5..17).contains(&s.now.hour());
+    let daytime = (5..17).contains(&s.now.hour());
     match section {
         HomeSection::Now => "On now",
         HomeSection::Today => "Later today",
-        HomeSection::Tonight if evening => "Tonight",
+        HomeSection::Tonight if daytime => "Tonight",
         HomeSection::Tonight => "Later tonight",
         HomeSection::Tomorrow => "Tomorrow",
         HomeSection::Channels => "Your channels",
@@ -381,6 +383,22 @@ fn pressed(s: &Guide, item: HomeItem) -> El {
 }
 
 fn tile(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El {
+    let tile = pressed(s, item)
+        .size(l.px(w), l.px(h))
+        .child(tile_art(s, l, item, [w, h], size));
+    if size == Size::Large {
+        // It is noted a second time, as the largest.
+        tile.child(noted(
+            el().key("home-large").absolute(0., 0.).w_full().h_full(),
+            HomeSpot::Large,
+        ))
+    } else {
+        tile
+    }
+}
+
+/// With the ring of the focus.
+fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El {
     let ink = Color::srgb(INK);
     let mut art = art(s, l, item, [w, h], size)
         .radius(l.px(RADIUS))
@@ -465,23 +483,18 @@ fn tile(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> E
             .child(ring(6., 4., ink))
             .child(ring(0., 6., Color::srgb(ACCENT)));
     }
-    let tile = pressed(s, item).size(l.px(w), l.px(h)).child(art);
-    if size == Size::Large {
-        // It is noted a second time, as the largest.
-        tile.child(noted(
-            el().key("home-large").absolute(0., 0.).w_full().h_full(),
-            HomeSpot::Large,
-        ))
-    } else {
-        tile
-    }
+    art
 }
 
 fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32) -> El {
     let focused = shown_focus(s) == Some(HomeFocus::Card(item));
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
     let dim = Color::srgba(if focused { ON_ACCENT_DIM } else { DIM });
-    let (name, below) = names(s, item);
+    let (name, mut below) = names(s, item);
+    // A line has no tag, so the more important things are said before the rest.
+    if let Some(said) = said_first(s, item) {
+        below = format!("{said} · {below}");
+    }
     let time = match item {
         HomeItem::Event(index) => {
             let event = &s.home.state.events()[index];
@@ -521,9 +534,10 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32) -> El {
     };
     line.children(time.map(|time| time.w(l.px(82.))))
         .child(
-            art(s, l, item, [112., 56.], Size::Card)
+            art(s, l, item, THUMBNAIL, Size::Card)
                 .radius(l.px(9.))
-                .clip_rounded(l.px(9.)),
+                .clip_rounded(l.px(9.))
+                .children(progress(s, l, item, THUMBNAIL, 0.)),
         )
         .child(
             col()
@@ -666,41 +680,73 @@ fn crest(s: &Guide, l: Layout, side: &SportsSide, size: f32) -> Option<El> {
 
 /// The tag of a tile: what plays, how far a match is, or when it starts.
 fn status(s: &Guide, l: Layout, item: HomeItem) -> Option<El> {
-    let (colour, text) = progress_words(s, item)?;
+    let on = on(s, item);
+    let text = match (item, &on) {
+        (_, Some(on)) if on.plays => on.word.into(),
+        (HomeItem::Event(index), _) => when(s, &s.home.state.events()[index]),
+        _ => return None,
+    };
     Some(
         badge(l)
-            .children(colour.map(|colour| dot(l, colour)))
+            .children(on.map(|on| dot(l, on.colour)))
             .child(badge_text(l, text)),
     )
 }
 
-/// With a colour for what is on.
-fn progress_words(s: &Guide, item: HomeItem) -> Option<(Option<Color>, String)> {
+/// What plays or is on.
+struct On {
+    colour: Color,
+    word: &'static str,
+    plays: bool,
+}
+
+fn on(s: &Guide, item: HomeItem) -> Option<On> {
     let home = &s.home.state;
     if home.playing_item() == Some(item) {
         let stage = s.playback.stage();
-        let text = match stage {
+        let word = match stage {
             Stage::Playing => "Playing",
             stage => stage.label(),
         };
-        return Some((Some(stage.color()), text.into()));
+        return Some(On {
+            colour: stage.color(),
+            word,
+            plays: true,
+        });
+    }
+    let live = matches!(item, HomeItem::Event(index) if home.is_live(&home.events()[index]));
+    live.then(|| On {
+        colour: Color::srgb(TALLY),
+        word: "Live",
+        plays: false,
+    })
+}
+
+/// What a line in a list says before the competition.
+fn said_first(s: &Guide, item: HomeItem) -> Option<&'static str> {
+    let on = on(s, item)?;
+    if on.plays {
+        return Some(on.word);
     }
     let HomeItem::Event(index) = item else {
         return None;
     };
-    let event = &home.events()[index];
-    Some(if home.is_live(event) {
-        (Some(Color::srgb(TALLY)), gone(s, event))
-    } else {
-        (None, start(s, event))
-    })
+    is_ending(s, &s.home.state.events()[index]).then_some(ENDING_SOON)
 }
 
-/// "40 min in", or "Ending soon".
-fn gone(s: &Guide, event: &SportsEvent) -> String {
+fn is_ending(s: &Guide, event: &SportsEvent) -> bool {
+    (event.ends_at - s.now.to_utc()).num_minutes() <= ENDING
+}
+
+/// "40 min in", "Ending soon", or the time at which it starts. A match can go on after
+/// the end that the app guessed.
+fn when(s: &Guide, event: &SportsEvent) -> String {
     let now = s.now.to_utc();
-    if (event.ends_at - now).num_minutes() <= ENDING {
-        return "Ending soon".into();
+    if now < event.starts_at {
+        return start(s, event);
+    }
+    if is_ending(s, event) {
+        return ENDING_SOON.into();
     }
     match (now - event.starts_at).num_minutes() {
         ..3 => "Just started".into(),
@@ -760,8 +806,9 @@ fn progress(
     let gone = (s.now.to_utc() - event.starts_at).as_seconds_f32();
     let whole = (event.ends_at - event.starts_at).as_seconds_f32();
     s.home.state.is_live(event).then(|| {
-        let bar = |width: f32| el().absolute(0., 0.).size(l.px(width), l.px(8.));
-        l.rect(inset, height - 8. - inset, width, 8.)
+        let thick = if height < 100. { 5. } else { 8. };
+        let bar = |width: f32| el().absolute(0., 0.).size(l.px(width), l.px(thick));
+        l.rect(inset, height - thick - inset, width, thick)
             .fill(Color::BLACK.alpha(0.45))
             .child(bar(width * (gone / whole).clamp(0., 1.)).fill(Color::srgb(TALLY)))
     })
@@ -778,14 +825,12 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
             .shrink()
     };
     let line = row().center_y().h(l.px(34.)).gap(l.px(16.));
-    let playing = home.playing_item() == Some(item);
-    let line = match progress_words(s, item) {
-        Some((Some(colour), text)) => {
-            let text = if playing { &text } else { "Live" };
-            line.child(dot(l, colour)).child(strong(text))
-        }
-        _ => line,
+    let on = on(s, item);
+    let line = match &on {
+        Some(on) => line.child(dot(l, on.colour)).child(strong(on.word)),
+        None => line,
     };
+    let playing = on.is_some_and(|on| on.plays);
     let feedback = playing.then(|| s.playback.feedback()).flatten();
     if let Some(feedback) = feedback {
         return line.child(note(feedback.into_owned()));
@@ -793,12 +838,12 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
     match item {
         HomeItem::Event(index) => {
             let event = &home.events()[index];
-            let when = if home.is_live(event) {
-                gone(s, event)
-            } else {
-                let minutes = minutes_left(event.starts_at, s.now.to_utc());
-                format!("{} · in {}", start(s, event), duration(minutes))
-            };
+            let now = s.now.to_utc();
+            let mut when = when(s, event);
+            if now < event.starts_at {
+                let minutes = minutes_left(event.starts_at, now);
+                when = format!("{when} · in {}", duration(minutes));
+            }
             line.children(event.competition.map(strong))
                 .child(note(when))
         }
@@ -836,6 +881,16 @@ fn over(s: &Guide) -> El {
     let ink = Color::srgb(INK);
     let cards = g.height - 302.;
     let words = cards - 218.;
+    // A sideways phone has no room for them. The cards say most of it.
+    let described = home
+        .selected()
+        .filter(|_| words >= BAND_TOP + TOOLBAR_HEIGHT);
+    let dark = if described.is_some() {
+        words
+    } else {
+        cards - 64.
+    };
+    let gutter = gutter(g);
     // The words must be readable over snow and ice, however low the window is.
     let shade_at = |y: f32, alpha| ((y / g.height).clamp(0., 1.), ink.alpha(alpha));
     let shade = l
@@ -845,8 +900,8 @@ fn over(s: &Guide) -> El {
             [
                 shade_at(0., 0.7),
                 shade_at(150., 0.),
-                shade_at((words - 130.).max(150.), 0.),
-                shade_at(words + 20., 0.6),
+                shade_at((dark - 130.).max(150.), 0.),
+                shade_at(dark + 20., 0.6),
                 shade_at(cards, 0.86),
                 shade_at(g.height, 1.),
             ],
@@ -854,9 +909,9 @@ fn over(s: &Guide) -> El {
         .on_backdrop_press(|s: &mut Guide| {
             s.toggle_fullscreen();
         });
-    let described = home.selected().map(|item| {
+    let described = described.map(|item| {
         noted(
-            g.rect(GUTTER, words, g.width - 2. * GUTTER, 124.)
+            g.rect(gutter, words, g.width - 2. * gutter, 124.)
                 .key("home-large"),
             HomeSpot::Large,
         )
@@ -880,25 +935,31 @@ fn over(s: &Guide) -> El {
                 el().h(g.px(44.))
                     .children(head.map(|head| g.text(head, SAIRA, 27., 34., 650.))),
             )
-            .child(tile(s, g, cell.item, CARD, Size::Card))
             .child(
-                g.text(name, SAIRA_TITLE, 28., 34., 700.)
-                    .mt(g.px(10.))
-                    .w_full()
-                    .truncate(),
-            )
-            .child(
-                g.text(below, SAIRA, 23., 28., 500.)
-                    .w_full()
-                    .truncate()
-                    .color(Color::srgba(DIM)),
+                pressed(s, cell.item).w_full().child(
+                    col()
+                        .w_full()
+                        .child(tile_art(s, g, cell.item, CARD, Size::Card))
+                        .child(
+                            g.text(name, SAIRA_TITLE, 28., 34., 700.)
+                                .mt(g.px(10.))
+                                .w_full()
+                                .truncate(),
+                        )
+                        .child(
+                            g.text(below, SAIRA, 23., 28., 500.)
+                                .w_full()
+                                .truncate()
+                                .color(Color::srgba(DIM)),
+                        ),
+                ),
             )
     });
     let page = el()
         .w_full()
         .h_full()
         .child(
-            g.rect(GUTTER, BAND_TOP - 8., g.width - 2. * GUTTER, TOOLBAR_HEIGHT)
+            g.rect(gutter, BAND_TOP - 8., g.width - 2. * gutter, TOOLBAR_HEIGHT)
                 .child(tabs(s, g)),
         )
         .children(described)
@@ -985,8 +1046,7 @@ pub(super) fn choices(
             line = line.child(line_between.fill(Color::srgb(TEXT).alpha(0.22)));
         }
         let focused = focus == Some(index);
-        let playing =
-            matches!(&action, HomeAction::Watch { channel, .. } if home.is_playing(channel));
+        let playing = matches!(&action, HomeAction::Watch { playing: true, .. });
         let ink = Color::srgb(if focused || playing { ON_ACCENT } else { TEXT });
         let chip = el()
             .key(format!("home-choice-{index}"))

@@ -498,10 +498,44 @@ async fn a_match_with_many_channels_still_offers_an_ordinary_one() {
     let label = |home: &Home, way: usize| home.events()[0].ways[way].label.clone();
     let expected = [0, 1, 2, 5].map(|way| label(&home, way));
     assert_eq!(services(&home, "Barcelona ‧ Sevilla"), expected);
-    // What plays is among them, whatever it is.
-    play(&mut home, "Barcelona ‧ Sevilla", 4);
-    let offered = services(&home, "Barcelona ‧ Sevilla");
-    assert_eq!(offered[4..], [label(&home, 4)]);
+    // What plays is among them once, whatever it is.
+    for way in 0..6 {
+        play(&mut home, "Barcelona ‧ Sevilla", way);
+        let mut expected = expected.to_vec();
+        if !expected.contains(&label(&home, way)) {
+            expected.push(label(&home, way));
+        }
+        assert_eq!(services(&home, "Barcelona ‧ Sevilla"), expected);
+        assert_eq!(marked(&home), [label(&home, way)]);
+    }
+}
+
+/// The Channels of the first event that are marked as playing.
+fn marked(home: &Home) -> Vec<String> {
+    let label = |action| match action {
+        HomeAction::Watch {
+            label,
+            playing: true,
+            ..
+        } => Some(label),
+        _ => None,
+    };
+    home.choices(0).into_iter().filter_map(label).collect()
+}
+
+#[tokio::test]
+async fn another_quality_of_what_plays_is_still_a_choice() {
+    let catalog = listed(&[("20:00 Barcelona ‧ Sevilla", &["Arena SE", "Kampen SE"])]);
+    let mut home = home_with(&catalog, "20:30").await;
+    let ways = home.events()[0].ways.clone();
+    let [first, second] = [0, 1].map(|way| ways[way].channel.id().clone());
+    // Both are the same Channel, and the second one plays.
+    home.set_playing(vec![second.clone(), first.clone()]);
+    assert_eq!(marked(&home), [ways[1].label.clone()]);
+    assert_eq!(home.choose(1), HomeIntent::AlreadyPlaying);
+    assert!(matches!(home.choose(0), HomeIntent::Watch { channel, .. } if channel == first));
+    home.set_playing(vec![first, second]);
+    assert_eq!(marked(&home), [ways[0].label.clone()]);
 }
 
 #[tokio::test]
@@ -514,8 +548,8 @@ async fn home_knows_which_match_plays() {
         Some(HomeItem::Event(event(&home, "Liverpool ‧ Chelsea")))
     );
     assert_eq!(focused(&home), "Liverpool ‧ Chelsea");
-    assert_eq!(home.activate(), HomeIntent::Fullscreen);
-    assert_eq!(home.choose(1), HomeIntent::Fullscreen);
+    assert_eq!(home.activate(), HomeIntent::AlreadyPlaying);
+    assert_eq!(home.choose(1), HomeIntent::AlreadyPlaying);
     assert!(matches!(home.choose(0), HomeIntent::Watch { .. }));
 
     // The focus stays on another card when what plays changes.
@@ -534,7 +568,7 @@ async fn home_knows_which_match_plays() {
     home.set_playing(vec![unknown]);
     home.reset();
     assert_eq!(home.focus(), HomeFocus::Card(HomeItem::Playing));
-    assert_eq!(home.activate(), HomeIntent::Fullscreen);
+    assert_eq!(home.activate(), HomeIntent::AlreadyPlaying);
     assert_eq!(home.find(HomeItem::Playing), None);
 }
 

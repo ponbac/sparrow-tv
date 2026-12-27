@@ -24,7 +24,8 @@ macro_rules! sport {
     };
 }
 
-/// The first one that fits is the sport.
+/// The first one that fits is the sport. This is only decoration, so a programme about a
+/// sport gets its drawing too, which has no competition for the core.
 static SPORTS: [Sport; 5] = [
     sport!("darts", ["darts"]),
     sport!("biathlon", ["biathlon", "skidskytte", "skiskyt"]),

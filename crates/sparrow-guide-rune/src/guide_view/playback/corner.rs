@@ -154,6 +154,20 @@ pub(super) fn action_button(l: Layout, p: &PlaybackUi, c: Control, size: f32, sm
     }
 }
 
+/// That the sound is off, or a volume that the viewer has changed.
+pub(super) fn volume(l: Layout, p: &PlaybackUi, small: bool) -> Option<El> {
+    if p.state.controls.muted {
+        return Some(l.icon(&MUTED, 26., Color::srgb(ACCENT)));
+    }
+    let percent = |volume: f32| (100. * volume).round() as u8;
+    let volume = percent(p.volume());
+    let changed = volume != percent(TvPlaybackControls::default().volume);
+    (!small && changed).then(|| {
+        l.text(format!("{volume}%"), SAIRA, 26., 32., 500.)
+            .color(Color::srgba(DIM))
+    })
+}
+
 fn identity(s: &Guide, station: &Station, small: bool) -> El {
     let l = s.layout;
     let p = &s.playback;
@@ -185,16 +199,7 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
         .truncate()
         .color(dim),
     );
-    let percent = |volume: f32| (100. * volume).round() as u8;
-    let volume = percent(p.volume());
-    if p.state.controls.muted {
-        secondary = secondary.child(l.icon(&MUTED, 26., Color::srgb(ACCENT)));
-    } else if !small && volume != percent(TvPlaybackControls::default().volume) {
-        secondary = secondary.child(
-            l.text(format!("{volume}%"), SAIRA, 26., 32., 500.)
-                .color(dim),
-        );
-    }
+    secondary = secondary.children(volume(l, p, small));
     if feedback.is_none() {
         if !small && let Some(left) = &station.remaining {
             secondary = secondary.child(l.text(left, SAIRA, 26., 32., 500.).color(dim));
