@@ -174,6 +174,15 @@ def network(channel):
     return " ".join(words.split()[:2])
 
 
+def guide_time(value):
+    """Reads the same forms as the app: with or without an offset, or a space before it."""
+    value = (value or "").replace(" ", "")
+    try:
+        return datetime.strptime(value if value[14:] else value + "+0000", "%Y%m%d%H%M%S%z").timestamp()
+    except ValueError:
+        return None
+
+
 def broadcasts(guide):
     """Sports that several networks start within 20 minutes, which a replay is not."""
     names, found = {}, collections.defaultdict(list)
@@ -182,10 +191,10 @@ def broadcasts(guide):
             names[element.get("id")] = element.findtext("display-name") or ""
         elif element.tag == "programme":
             title = element.findtext("title") or ""
-            if not NOT_A_CONTEST.search(title):
+            start = guide_time(element.get("start"))
+            if start is not None and not NOT_A_CONTEST.search(title):
                 for sport, words in SPORTS.items():
                     if words.search(title):
-                        start = datetime.strptime(element.get("start"), "%Y%m%d%H%M%S %z").timestamp()
                         found[sport].append((start, network(names.get(element.get("channel"), "")), title))
             element.clear()
     result = []
@@ -207,22 +216,42 @@ def table(head, rows):
     return "\n".join("| " + " | ".join(row) + " |" for row in [head, ["---"] * len(head), *rows]) if rows else "None."
 
 
+def same_events(known, events):
+    """Pairs events with the known ones of the same day and title, the closest starts first.
+
+    Darts has two sessions a day with the same title, and the first one leaves the playlist
+    before the second. So a start more than three hours away is another event.
+    """
+    far = 3 * 3600
+    pairs = sorted((abs(event["start"] - start), i, key) for i, event in enumerate(events) for key, start in known.items())
+    found = {}
+    for distance, i, key in pairs:
+        if distance <= far and i not in found and key not in found.values():
+            found[i] = key
+    return found
+
+
 def report():
     names = snapshots()
     history = {name: json.loads((ROOT / "events" / f"{name}.json").read_text()) for name in names}
     clock = lambda seconds: datetime.fromtimestamp(seconds, ZONE).strftime("%a %d %b %H:%M")
     # An event is on many snapshots. The latest one knows best.
     latest, first, starts, unread, broadcast = {}, {}, collections.defaultdict(set), {}, {}
+    sessions = collections.defaultdict(list)
     for name in names:
-        times = collections.Counter()
-        for event in sorted(history[name]["events"], key=lambda event: event["start"]):
-            day = datetime.fromtimestamp(event["start"], ZONE).date()
-            # Darts has two sessions a day with the same title.
-            times[day, event["title"]] += 1
-            key = (day, event["title"], times[day, event["title"]])
-            latest[key] = event
-            first.setdefault(key, when(name).timestamp())
-            starts[key].add(event["start"])
+        listed = collections.defaultdict(list)
+        for event in history[name]["events"]:
+            listed[datetime.fromtimestamp(event["start"], ZONE).date(), event["title"]].append(event)
+        for (day, title), events in listed.items():
+            known = {key: latest[key]["start"] for key in sessions[day, title]}
+            same = same_events(known, events)
+            for i, event in enumerate(events):
+                key = same.get(i) or (day, title, len(sessions[day, title]))
+                if i not in same:
+                    sessions[day, title].append(key)
+                latest[key] = event
+                first.setdefault(key, when(name).timestamp())
+                starts[key].add(event["start"])
         for channel in history[name]["unread"]:
             unread[channel] = name
         for item in history[name]["broadcasts"]:
