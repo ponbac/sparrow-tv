@@ -450,6 +450,7 @@ impl Guide {
         let source_focus = self.source.sheet.as_ref().map(|sheet| sheet.focus);
         let lane = guide_view::lane::current(&self.screen);
         let chooser_focus = self.screen.group_chooser().map(GroupChooser::focus);
+        let home_cell = self.home_cell();
         let mut scrolls = false;
         while let Ok(msg) = self.inbox.try_recv() {
             match msg {
@@ -536,7 +537,10 @@ impl Guide {
                 changed = true;
             }
         }
-        self.place_home(tx);
+        self.follow_playback(was_fullscreen, tx);
+        if self.layout.focus_visible && home_cell != self.home_cell() {
+            self.reveal_home(tx);
+        }
         changed |= self.poll_band(clock, tx);
         self.tick_count(clock, tx);
         changed |= due(&mut self.rollover, clock, tx).is_some();

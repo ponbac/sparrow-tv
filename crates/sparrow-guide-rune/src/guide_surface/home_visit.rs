@@ -14,7 +14,7 @@ const SHORTEST: f64 = 2.;
 /// Where Home shows an item.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum HomeSpot {
-    /// The selected one, above the rows.
+    /// The one that is described: the largest, or the one with the focus over the picture.
     Large,
     Card(HomeRow, usize),
 }
@@ -52,7 +52,10 @@ impl Visit {
             .shown
             .iter()
             .position(|shown| is_same(shown, home, item));
-        let index = known.unwrap_or_else(|| {
+        let index = if let Some(index) = known {
+            index
+        } else {
+            let item = logged(home, item)?;
             self.shown.push(HomeShown {
                 row: match row {
                     HomeRow::Live => HomeLogRow::Live,
@@ -62,10 +65,10 @@ impl Visit {
                 place,
                 large: false,
                 chosen: Vec::new(),
-                item: logged(home, item),
+                item,
             });
             self.shown.len() - 1
-        });
+        };
         let shown = &mut self.shown[index];
         shown.large |= spot == HomeSpot::Large;
         Some(shown)
@@ -89,18 +92,19 @@ fn is_same(shown: &HomeShown, home: &Home, item: HomeItem) -> bool {
     }
 }
 
-fn logged(home: &Home, item: HomeItem) -> HomeLogItem {
+fn logged(home: &Home, item: HomeItem) -> Option<HomeLogItem> {
     match item {
-        HomeItem::Event(index) => HomeLogItem::Event {
+        HomeItem::Event(index) => Some(HomeLogItem::Event {
             event: logged_event(&home.events()[index], None),
-        },
+        }),
         HomeItem::Channel(index) => {
             let channel = &home.channels()[index];
-            HomeLogItem::Channel {
+            Some(HomeLogItem::Channel {
                 channel: logged_channel(&channel.channel),
                 programme: channel.programme.as_ref().map(logged_programme),
-            }
+            })
         }
+        HomeItem::Playing => None,
     }
 }
 
@@ -139,11 +143,10 @@ impl Guide {
         }
     }
 
-    /// The viewer pressed Watch for the selected item.
-    pub(super) fn note_home_choice(&mut self, channel: &ChannelId, tx: &Tx) {
+    /// The viewer played an item.
+    pub(super) fn note_home_choice(&mut self, item: HomeItem, channel: &ChannelId, tx: &Tx) {
         let home = &mut self.home;
-        let selected = home.state.selected().and_then(|item| home.state.find(item));
-        let Some((row, place)) = selected else {
+        let Some((row, place)) = home.state.find(item) else {
             return;
         };
         let visit = home.visits.visit.get_or_insert_with(|| Visit::new(tx));

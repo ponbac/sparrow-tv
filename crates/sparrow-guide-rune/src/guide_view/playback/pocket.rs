@@ -448,6 +448,13 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
         })
         .clip_soft(0.)
         .gap(l.px(14.));
+    if let Some(event) = s.home.state.playing_event() {
+        let press = |s: &mut Guide, index, tx: &mut Tx| {
+            s.activate_player(Control::Choice(index), tx);
+        };
+        let choices = home::choices(s, l, event, None, press);
+        list = list.child(el().w_full().scroll_x().child(choices));
+    }
     if let Some(sub) = p.station() {
         let now = s.now.to_utc();
         let current = sub.current(now);

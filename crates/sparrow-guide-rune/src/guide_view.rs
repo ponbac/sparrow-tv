@@ -18,6 +18,7 @@ pub(crate) mod search_panel;
 mod setup;
 mod sources;
 mod sources_mark;
+mod sport_art;
 mod text_field;
 pub(crate) mod timeline;
 
@@ -230,8 +231,16 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     } else {
         guide_content(guide, s, calm).child(ambient)
     };
-    let content = rune::el().key("content").w_full().h_full().child(guide);
-    let mut content = playback::render(content, s, cx.is_reduced_motion());
+    let content = rune::el().key("content").w_full().h_full();
+    // The picture is a hole in what is drawn before it.
+    let mut content = if s.home_over_picture() {
+        if s.fullscreen() {
+            guide = guide.inert();
+        }
+        playback::render(content, s, cx.is_reduced_motion()).child(guide)
+    } else {
+        playback::render(content.child(guide), s, cx.is_reduced_motion())
+    };
     if s.source.sheet.is_some() || searching {
         content = content.inert();
     }

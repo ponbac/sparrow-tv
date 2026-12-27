@@ -4,7 +4,11 @@ use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use sparrow_core::GuideSearchScope;
 use sparrow_guide_session::search_flow::SearchFocus;
-use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus, home::HomeFocus};
+use sparrow_tv_guide::{
+    PageStatus,
+    guide_screen::ScreenFocus,
+    home::{HomeFocus, HomeItem},
+};
 use std::fmt::Write;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -752,6 +756,89 @@ mod player {
         key(&mut rt, Key::Escape);
         assert!(rt.state.playback.menu.is_none());
         assert!(rt.state.fullscreen());
+    }
+
+    /// Two matches are on, and the first one plays.
+    fn matches() -> (Runtime<Guide>, tempfile::TempDir, [TvTuneTarget; 2]) {
+        let other = match_on_now().replace("Harbour Town ‧ Barcelona", "Coast ‧ Sevilla");
+        let (rt, dir) = television_with(&[match_on_now(), other]);
+        let events = rt.state.home.state.events();
+        let targets = [0, 1].map(|index| {
+            let channel = &events[index].ways[0].channel;
+            TvTuneTarget::new(channel.id().clone(), channel.number())
+        });
+        (rt, dir, targets)
+    }
+
+    #[test]
+    fn a_match_has_its_channels_and_teams_in_the_bar_of_the_player() {
+        use super::super::playback_ui::Control;
+        use sparrow_installed_playback::tv::TvRecoveryFrame;
+        let (mut rt, _dir, [first, _]) = matches();
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(0)));
+        assert!(rt.state.playback.visible && rt.find("home-choice-0").is_some());
+
+        key(&mut rt, Key::Right);
+        key(&mut rt, Key::Enter);
+        wait_until(&mut rt, |s| !s.home.state.taste().teams.is_empty());
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
+
+        // The Channel that plays already has nothing more to do.
+        key(&mut rt, Key::Left);
+        key(&mut rt, Key::Enter);
+        assert!(!rt.state.playback.visible);
+
+        let failed = Phase::Failed {
+            failure: TvPlaybackFailure::PlayerUnavailable,
+            can_restart: true,
+        };
+        state.phase = failed;
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.visible);
+        assert_eq!(rt.state.playback.control, Some(Control::Restart));
+        key(&mut rt, Key::Left);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
+
+        // Home comes over the picture, which goes on in the same place.
+        state.phase = Phase::Playing;
+        publish(&mut rt, &state);
+        rt.state.picture_sample(Arc::new(TvRecoveryFrame {
+            width: 4,
+            height: 3,
+            bgra: vec![180; 48],
+        }));
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        assert!(rt.state.home_over_picture());
+        assert!(rt.state.playback.flight.is_none());
+        assert!(rt.find("home-Live-0").is_some());
+
+        // A match that failed can be tried again as soon as it fills the screen.
+        state.phase = failed;
+        publish(&mut rt, &state);
+        state.controls.fullscreen = true;
+        publish(&mut rt, &state);
+        assert_eq!(rt.state.playback.control, Some(Control::Restart));
+    }
+
+    #[test]
+    fn home_goes_to_the_match_that_a_channel_step_is_about_to_play() {
+        let (mut rt, _dir, [first, second]) = matches();
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        state.pending_zap = Some(second);
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        let focus = HomeFocus::Card(HomeItem::Event(1));
+        assert_eq!(rt.state.home.state.focus(), focus);
+        // Fullscreen would cancel the step.
+        let tunes = rt.state.playback.tune_revision;
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.playback.tune_revision > tunes);
     }
 
     #[test]
@@ -2732,14 +2819,6 @@ fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
     assert!(on_home());
     assert!(rt.find("home-Live-0").is_some() && rt.find("card-0").is_none());
 
-    // Follow the second side, the only one that Home knows.
-    key(&mut rt, Key::Right);
-    key(&mut rt, Key::Enter);
-    wait_until(&mut rt, |s| !s.home.state.taste().teams.is_empty());
-    let teams = &rt.state.home.state.taste().teams;
-    assert!(teams.contains("Barcelona"));
-
-    key(&mut rt, Key::Left);
     let tunes = rt.state.playback.tune_revision;
     key(&mut rt, Key::Enter);
     assert!(rt.state.playback.tune_revision > tunes);
@@ -2800,12 +2879,12 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     }
     let started = Local::now() - TimeDelta::minutes(20);
     let (time, day) = (started.format("%H:%M"), started.format("%d/%m"));
-    let matches: Vec<_> = ('A'..='L')
+    let matches: Vec<_> = ('A'..='Z')
         .map(|team| format!("{time} Harbour {team} ‧ Coast {team} Arena SE {day}"))
         .collect();
     let (mut rt, directory) = television_with(&matches);
 
-    // The first match ends, so one more comes into view at the right.
+    // The first match ends, so one more comes into view at the bottom.
     act(&mut rt, |_, _| {});
     rt.frame(3.);
     act(&mut rt, |s, _| {
@@ -2819,9 +2898,8 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
 
     act(&mut rt, |s, tx| s.show_home(true, tx));
     rt.frame(1.);
-    key(&mut rt, Key::Down);
-    for _ in 0..7 {
-        key(&mut rt, Key::Right);
+    for _ in 0..6 {
+        key(&mut rt, Key::Down);
     }
     key(&mut rt, Key::Enter);
     // Search is over Home before two seconds have gone.
@@ -2841,14 +2919,18 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     // As when the app quits.
     rt.update(|s, tx| s.end_home_visit(tx));
 
+    // The page has room for three cards and three rows of four.
+    let first = "A0 B1 C2 D3 E4 F5 G6 H7 I8 J9 K10 L11 M12 N13 O14 P14";
+    let later = "B0 C1 D2 E3 F4 G5 H6 I7 J8 K9 L10 M11 N12 O13 P14";
+    let scrolled = format!("{later} Q15 R16 S17 T18 U19");
     let visit = |seconds, shown: &str, chosen: &str| (seconds, shown.into(), chosen.into());
     assert_eq!(
         home_visits(&rt, &directory),
         [
-            visit(4, "A0 B1 C2 D3 E4 F5 G5", ""),
-            visit(1, "B0 C1 D2 E3 F4 G5 H6 I7", "I"),
-            visit(3, "B0 C1 D2 E3 F4 G5", ""),
-            visit(5, "B0 C1 D2 E3 F4 G5", ""),
+            visit(4, first, ""),
+            visit(1, &scrolled, "T"),
+            visit(3, later, ""),
+            visit(5, later, ""),
         ]
     );
 }
@@ -2888,10 +2970,11 @@ fn a_visit_to_home_goes_on_in_another_layout_and_after_a_choice() {
     rt.frame(11. * 60.);
     wait_until(&mut rt, |s| title(s).as_deref() != Some("On air"));
     rt.update(|s, tx| {
-        s.press_home(HomeFocus::Action(0), tx);
+        let card = HomeItem::Channel(0);
+        s.press_home(HomeFocus::Card(card), tx);
         // An event can offer more than one Channel to choose.
-        s.note_home_choice(&other, tx);
-        s.note_home_choice(&other, tx);
+        s.note_home_choice(card, &other, tx);
+        s.note_home_choice(card, &other, tx);
     });
     rt.frame(60.);
     rt.update(|s, tx| s.end_home_visit(tx));

@@ -21,6 +21,7 @@ macro_rules! icon {
 mod cast;
 mod corner;
 mod fullscreen;
+mod match_line;
 pub(super) mod pocket;
 mod signal_mark;
 mod tune;
@@ -32,7 +33,7 @@ const AMBER: u32 = 0xffb45d;
 const DOCK_RADIUS: f32 = 8.;
 
 impl Stage {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Playing => "Live",
             Self::Paused => "Paused",
@@ -42,7 +43,7 @@ impl Stage {
             Self::Failed => "Playback failed",
         }
     }
-    fn color(self) -> Color {
+    pub(super) fn color(self) -> Color {
         Color::srgb(match self {
             Self::Playing => TALLY,
             Self::Paused => TEXT,
@@ -66,12 +67,19 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let subject = p.station();
     let now = s.now.to_utc();
     let programme = subject.and_then(|sub| sub.current(now));
+    // A Channel that the playlist made for a match is named after all that it knows
+    // about the match.
+    let home = &s.home.state;
+    let event = home
+        .playing_event()
+        .map(|event| home::event_name(&home.events()[event]));
+    let way = home.playing_way();
     let station = Station {
         identity: subject.map_or(target.number, |s| s.family.number()),
         number: p.shown_number(target),
-        name: subject.map_or("", |sub| &sub.title),
-        programme: programme.map(|slot| slot.title()),
-        remaining: programme.map(|slot| {
+        name: way.map_or_else(|| subject.map_or("", |sub| &*sub.title), |way| &way.label),
+        programme: event.as_deref().or(programme.map(|slot| slot.title())),
+        remaining: programme.filter(|_| event.is_none()).map(|slot| {
             format!(
                 "{} min left",
                 sparrow_tv_guide::time::minutes_left(slot.ends_at(), now)
@@ -138,10 +146,14 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     if pic_r > 0. {
         cover = cover.clip_rounded(pic_r);
     }
+    // Home covers the lower part of the picture. What is said there moves up.
+    let over = s.home_over_picture();
+    let clear = if over { h * (0.52 + 0.48 * grown) } else { h };
     if field {
-        cover = cover.child(tune::field(l, p, w, h));
+        cover = cover.child(tune::field(l, p, w, h, clear));
     }
     if grown == 0.
+        && !over
         && !reduced_motion
         && !casting
         && let Some(lock) = tune::lock(l, p)
@@ -149,7 +161,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
         root = root.child(lock);
     }
     root = root.child(picture).child(cover);
-    if chrome > 0. {
+    if chrome > 0. && !over {
         let mut dock_chrome = el().key("dock-chrome").absolute(0., 0.).w_full().h_full();
         if chrome < 1. {
             dock_chrome = dock_chrome.opacity(chrome);

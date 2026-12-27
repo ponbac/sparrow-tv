@@ -10,6 +10,7 @@ use sparrow_core::{
     CatalogGeneration, ChannelDirection, ChannelFamily, ChannelId, Page, PageLimit, PageRequest,
     ProgrammeSummary, ScheduleQuery,
 };
+use sparrow_guide_session::FormFactor;
 use sparrow_guide_session::playback::{
     channel_title, failure_label, family_order, playback_diagnostics,
 };
@@ -20,7 +21,10 @@ use sparrow_installed_playback::{
         TvTuneTarget,
     },
 };
-use sparrow_tv_guide::guide_screen::{ScreenFocus, ToolbarFocus};
+use sparrow_tv_guide::{
+    guide_screen::{ScreenFocus, ToolbarFocus},
+    home::HomeAction,
+};
 use std::{borrow::Cow, collections::VecDeque, sync::Arc, time::Instant};
 mod growth;
 mod tuning;
@@ -96,6 +100,8 @@ pub(crate) enum Control {
     Quality,
     CopyDiagnostics,
     Stop,
+    /// One of the choices for the match that plays.
+    Choice(usize),
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Stage {
@@ -416,6 +422,10 @@ impl PlaybackUi {
         self.control = None;
         self.arm(clock);
     }
+    pub(super) fn conceal(&mut self) {
+        self.visible = self.stage() != Stage::Playing;
+        self.control = None;
+    }
     pub fn leave_island(&mut self, clock: f64) {
         if self.visible {
             self.arm(clock);
@@ -511,6 +521,61 @@ impl Guide {
             .runner()
             .is_some_and(|r| r.commands().try_send(command).is_ok())
     }
+    /// Everything that the player's bar offers, from left to right.
+    fn player_controls(&self) -> Vec<Control> {
+        let home = &self.home.state;
+        let choices = home.playing_event().map(|event| home.choices(event).len());
+        let choices = (0..choices.unwrap_or_default()).map(Control::Choice);
+        choices.chain(self.playback.actions()).collect()
+    }
+
+    /// The control that gets the focus first: the Channel that plays, if there is a choice,
+    /// and otherwise what gets a failed one going again.
+    fn first_control(&self) -> Option<Control> {
+        let first = self.playback.actions().first().copied();
+        if self.playback.stage() == Stage::Failed {
+            return first;
+        }
+        let home = &self.home.state;
+        let playing = home.playing_event().and_then(|event| {
+            let choices = home.choices(event);
+            choices.iter().position(|choice| {
+                matches!(choice, HomeAction::Watch { channel, .. } if home.is_playing(channel))
+            })
+        });
+        playing.map(Control::Choice).or(first)
+    }
+
+    /// Shows the bar when Home goes to fullscreen.
+    pub(super) fn show_player_choices(&mut self, clock: f64) {
+        self.playback.reveal(clock);
+        if self.form == FormFactor::Television {
+            self.playback.control = self.first_control();
+        }
+    }
+
+    /// The choice with the focus, by what it is.
+    pub(super) fn player_choice(&self) -> Option<HomeAction> {
+        let Some(Control::Choice(index)) = self.playback.control else {
+            return None;
+        };
+        let home = &self.home.state;
+        home.choices(home.playing_event()?).into_iter().nth(index)
+    }
+
+    pub(super) fn restore_player_choice(&mut self, choice: Option<HomeAction>) {
+        if !matches!(self.playback.control, Some(Control::Choice(_))) {
+            return;
+        }
+        let home = &self.home.state;
+        let choices = home.playing_event().map(|event| home.choices(event));
+        let same = choice.and_then(|choice| {
+            let mut choices = choices.iter().flatten();
+            choices.position(|other| other.is_same(&choice))
+        });
+        self.playback.control = same.map(Control::Choice).or_else(|| self.first_control());
+    }
+
     pub(super) fn viewports(&self, scale: f32) {
         if let Some(host) = self.catalog.playback() {
             let l = self.layout;
@@ -611,7 +676,11 @@ impl Guide {
         }
         self.marker = PlayingMarker::new(p);
         let full = p.fullscreen();
+        // Nothing moves when the picture fills the window already, so it can stay live.
+        let l = self.layout;
+        let moves = l.m.dock != [0., 0., l.width, l.height];
         if was_full != full
+            && moves
             && let Some(frame) = &p.clean_frame
         {
             p.flight = Some((still_pixels(frame), clock + Growth::seconds(full)));
@@ -648,7 +717,10 @@ impl Guide {
             if p.stage() == Stage::Failed && (changed || !was_full) {
                 p.menu = None;
                 p.control = actions.first().copied();
-            } else if p.control.is_some_and(|c| !actions.contains(&c)) {
+            } else if p
+                .control
+                .is_some_and(|c| !matches!(c, Control::Choice(_)) && !actions.contains(&c))
+            {
                 p.control = actions.first().copied();
             }
         }
@@ -785,6 +857,8 @@ impl Guide {
             return false;
         }
         let home = self.home_open();
+        let actions = self.player_controls();
+        let first = self.first_control();
         let p = &mut self.playback;
         if !p.fullscreen() && p.menu.is_none() {
             if p.dock_focus {
@@ -814,10 +888,9 @@ impl Guide {
         self.layout.focus_visible = true;
         if key == &Key::Escape {
             let Some(menu) = p.menu.take() else {
-                return self.toggle_fullscreen()
-                    || self.form == sparrow_guide_session::FormFactor::Television;
+                return self.toggle_fullscreen() || self.form == FormFactor::Television;
             };
-            if (p.fullscreen() || self.form != sparrow_guide_session::FormFactor::Handheld)
+            if (p.fullscreen() || self.form != FormFactor::Handheld)
                 && menu.control() != Control::More
             {
                 p.menu = Some(PlayerMenu::More(menu.control()));
@@ -838,7 +911,6 @@ impl Guide {
             }
             return true;
         } else if let Some(c) = p.control {
-            let actions = p.actions();
             match key {
                 Key::Up => {
                     p.control = None;
@@ -846,13 +918,15 @@ impl Guide {
                 }
                 Key::Down => return false,
                 Key::Left | Key::Right => {
-                    let next = if key == &Key::Left {
-                        actions.first()
-                    } else {
-                        actions.last()
-                    }
-                    .copied();
-                    if next == p.control {
+                    let index = actions.iter().position(|&other| other == c);
+                    let next = match (index, key) {
+                        (None, _) => first,
+                        (Some(index), Key::Left) => {
+                            index.checked_sub(1).map(|index| actions[index])
+                        }
+                        (Some(index), _) => actions.get(index + 1).copied(),
+                    };
+                    if next.is_none() {
                         return false;
                     }
                     p.control = next;
@@ -867,7 +941,7 @@ impl Guide {
         } else {
             p.visible = true;
             p.dial = false;
-            p.control = p.actions().first().copied();
+            p.control = first;
         }
         p.arm(clock);
         true
@@ -945,6 +1019,7 @@ impl Guide {
             Control::Transport => {
                 self.toggle_pause();
             }
+            Control::Choice(choice) => self.choose_for_match(choice),
             Control::More => p.menu = Some(PlayerMenu::More(Control::Fullscreen)),
             Control::Fullscreen => {
                 self.toggle_fullscreen();
