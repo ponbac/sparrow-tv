@@ -2,6 +2,7 @@
 //! chose there.
 
 use super::*;
+use crate::guide_view::layout::PocketMode;
 use sparrow_core::ChannelId;
 use sparrow_guide_session::viewing::{logged_channel, logged_event, logged_programme};
 use sparrow_installed_catalog::{HomeLine, HomeLogItem, HomeLogRow, HomeShown};
@@ -77,8 +78,12 @@ fn is_same(shown: &HomeShown, home: &Home, item: HomeItem) -> bool {
             let other = &home.events()[index];
             event.start == other.starts_at.timestamp() && event.title == other.title
         }
-        (HomeLogItem::Channel { channel, .. }, HomeItem::Channel(index)) => {
-            channel.id == home.channels()[index].channel.id().as_str()
+        (HomeLogItem::Channel { channel, programme }, HomeItem::Channel(index)) => {
+            let other = &home.channels()[index];
+            let now = other.programme.as_ref();
+            channel.id == other.channel.id().as_str()
+                && programme.as_ref().map(|p| (p.start, p.title.as_str()))
+                    == now.map(|p| (p.starts_at().timestamp(), p.title()))
         }
         _ => false,
     }
@@ -117,10 +122,15 @@ impl Guide {
             && self.home_open()
             && !self.fullscreen()
             && !self.covered()
+            && self.pocket_mode(self.layout.profile) == PocketMode::Guide
             && tx.window_visible();
-        let home = &mut self.home;
-        if !open || home.visits.in_view.is_empty() {
+        if !open {
             self.end_home_visit(tx);
+            return;
+        }
+        let home = &mut self.home;
+        // Another layout takes every part away before it shows its own.
+        if home.visits.in_view.is_empty() {
             return;
         }
         let visit = home.visits.visit.get_or_insert_with(|| Visit::new(tx));
@@ -129,15 +139,17 @@ impl Guide {
         }
     }
 
-    /// The viewer pressed Watch for the selected item, which ends the visit.
+    /// The viewer pressed Watch for the selected item.
     pub(super) fn note_home_choice(&mut self, channel: &ChannelId, tx: &Tx) {
         let home = &mut self.home;
+        let selected = home.state.selected().and_then(|item| home.state.find(item));
+        let Some((row, place)) = selected else {
+            return;
+        };
         let visit = home.visits.visit.get_or_insert_with(|| Visit::new(tx));
-        // A card can also play when the large one is out of view.
-        if let Some(shown) = visit.note(&home.state, HomeSpot::Large) {
+        if let Some(shown) = visit.note(&home.state, HomeSpot::Card(row, place)) {
             shown.chosen = Some(channel.as_str().to_owned());
         }
-        self.end_home_visit(tx);
     }
 
     pub(super) fn end_home_visit(&mut self, tx: &Tx) {

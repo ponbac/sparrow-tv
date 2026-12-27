@@ -4,7 +4,7 @@ use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use sparrow_core::GuideSearchScope;
 use sparrow_guide_session::search_flow::SearchFocus;
-use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus};
+use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus, home::HomeFocus};
 use std::fmt::Write;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -2692,16 +2692,22 @@ fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
     assert!(on_home());
 }
 
-/// Each visit in the Home log: its seconds, the last letter and the place of each
-/// match that was in view, and the match that was chosen.
-fn home_visits(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<(u64, String, String)> {
+fn home_log(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<serde_json::Value> {
     let catalog = &rt.state.catalog;
     let logs = catalog.finish_logs();
     catalog.runtime().unwrap().block_on(logs);
     let log = directory.path().join("private-v1/home-log-v1.jsonl");
     let log = std::fs::read_to_string(log).unwrap();
-    let visits = log.lines().map(|line| {
-        let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    log.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Each visit in the Home log: its seconds, the last letter and the place of each
+/// match that was in view, and the match that was chosen.
+fn home_visits(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<(u64, String, String)> {
+    let log = home_log(rt, directory);
+    let visits = log.iter().map(|line| {
         let mut shown: Vec<_> = line["shown"].as_array().unwrap().iter().collect();
         shown.sort_by_key(|item| item["event"]["title"].as_str());
         let letter = |item: &serde_json::Value| {
@@ -2782,6 +2788,50 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
             visit(5, "B0 C1 D2 E3 F4 G5", ""),
         ]
     );
+}
+
+#[test]
+fn a_visit_to_home_goes_on_in_another_layout_and_after_a_choice() {
+    let (mut guide, directory) = seeded(None);
+    guide.prepare_snapshot().unwrap();
+    let watched = guide.screen.families()[0].variants()[0].channel().id();
+    let habits = guide.home.state.habits(watched);
+    let saved = guide.catalog.watched(habits, 30).unwrap();
+    assert!(saved.blocking_recv().unwrap());
+    let now = guide.now;
+    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    rt.set_wall_time(now.into());
+    rt.update(|s, _| {
+        s.home.state.set_taste(s.catalog.taste());
+        s.read_home();
+    });
+    wait_until(&mut rt, |s| !s.home.state.channels().is_empty());
+    rt.update(|s, tx| s.show_home(true, tx));
+    rt.frame(0.);
+    rt.frame(0.);
+
+    rt.frame(3.);
+    resize(&mut rt, (420., 800.));
+    let title = |s: &Guide| {
+        let programme = s.home.state.channels()[0].programme.as_ref();
+        programme.map(|programme| programme.title().to_owned())
+    };
+    assert_eq!(title(&rt.state).as_deref(), Some("On air"));
+    // The next Programme begins, and then the viewer presses Watch.
+    rt.frame(11. * 60.);
+    wait_until(&mut rt, |s| title(s).as_deref() != Some("On air"));
+    rt.update(|s, tx| s.press_home(HomeFocus::Action(0), tx));
+    rt.frame(60.);
+    rt.update(|s, tx| s.end_home_visit(tx));
+
+    let visits = home_log(&rt, &directory);
+    assert_eq!(visits.len(), 1);
+    assert_eq!(visits[0]["seconds"], 3 + 12 * 60);
+    let shown = visits[0]["shown"].as_array().unwrap().iter().map(|item| {
+        let title = item["programme"]["title"].as_str().unwrap();
+        (title, item.get("chosen").is_some())
+    });
+    assert!(shown.eq([("On air", false), ("Åska över Öresund 0", true)]));
 }
 
 #[test]

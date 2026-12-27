@@ -196,10 +196,9 @@ async fn keep_log(
     let mut stretch: Option<Stretch> = None;
     let mut choice = Choice::default();
     loop {
-        let (target, playing) = {
+        let (selected, (target, playing)) = {
             let state = playback.borrow_and_update();
-            choice.follow(state.selected.as_ref());
-            watching(&state)
+            (state.selected.clone(), watching(&state))
         };
         match (&mut stretch, target) {
             (Some(stretch), Some(target)) if stretch.target.same_family(&target) => {
@@ -209,7 +208,11 @@ async fn keep_log(
             (_, target) => {
                 if let Some(mut ended) = stretch.take() {
                     ended.save(&listings.catalog).await;
+                    if !ended.logged {
+                        choice.from = ended.from;
+                    }
                 }
+                choice.follow(selected.as_ref());
                 stretch = target
                     .filter(|_| playing)
                     .map(|target| Stretch::new(target, choice.from.take(), now()));
@@ -235,7 +238,7 @@ async fn keep_log(
 #[derive(Default)]
 struct Choice {
     channel: Option<TvTuneTarget>,
-    /// Until the first stretch of it begins.
+    /// Until the log has a stretch of it.
     from: Option<ChosenFrom>,
 }
 
@@ -631,6 +634,9 @@ mod tests {
         let player = Player::new().await;
         // The player selects a Channel before it plays, and a retry is the same choice.
         player.chosen("Coast Two", Home, Starting, 2).await;
+        player.chosen("Coast Two", Home, failed, 5).await;
+        player.chosen("Coast Two", Home, Starting, 2).await;
+        player.chosen("Coast Two", Home, Playing, 5).await;
         player.chosen("Coast Two", Home, failed, 5).await;
         player.chosen("Coast Two", Home, Starting, 2).await;
         player.chosen("Coast Two", Home, Playing, 20).await;

@@ -21,7 +21,7 @@ use crate::config_store::validate_private_regular_file;
 /// The files, without their extension.
 pub(crate) const VIEWING_LOG: &str = "viewing-log-v1";
 pub(crate) const HOME_LOG: &str = "home-log-v1";
-/// Years of ordinary viewing. The old file is as large again.
+/// Years of viewing, and about one of visits to Home. The old file is as large again.
 const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 
 /// All times are in seconds, and moments count from 1970.
@@ -30,8 +30,8 @@ pub struct ViewingLine {
     pub start: i64,
     /// How long the picture has played since `start`, without interruptions.
     pub seconds: u64,
-    /// Where the viewer chose the Channel. `None` for a stretch that began by
-    /// itself, as when the next Programme starts.
+    /// Where the viewer chose the Channel, on the first line after that. `None` when
+    /// earlier viewing goes on, as after a pause or when the next Programme starts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<ChosenFrom>,
     /// `None` for a stretch that the log already has.
@@ -49,7 +49,7 @@ pub enum ChosenFrom {
     AgentControl,
 }
 
-/// One visit to Home, until it closes, something covers it, or a Channel is chosen.
+/// One visit to Home, until it closes or something covers it.
 #[derive(Serialize)]
 pub struct HomeLine {
     pub start: i64,
