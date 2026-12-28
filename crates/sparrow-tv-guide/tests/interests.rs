@@ -1,6 +1,6 @@
 mod support;
 
-use chrono::DateTime;
+use chrono::{Local, NaiveDateTime};
 use sparrow_core::Interest;
 use sparrow_tv_guide::{
     home::{Home, Taste, Topic},
@@ -24,13 +24,15 @@ https://fixture.invalid/6.ts
 ";
 
 async fn home(taste: Taste) -> Home {
-    home_at(taste, "2026-12-19T18:00:00+01:00").await
+    home_at(taste, "2026-12-19T18:00:00").await
 }
 
 async fn home_at(taste: Taste, now: &str) -> Home {
     let fixture = support::open(CATALOG.into(), None).await;
     let core = fixture.core();
-    let now = DateTime::parse_from_rfc3339(now).unwrap();
+    // Home tells the evening from the morning by the time of the device.
+    let now: NaiveDateTime = now.parse().unwrap();
+    let now = now.and_local_timezone(Local).unwrap();
     let generation = core.status().generation().unwrap();
     let mut home = Home::default();
     home.set_taste(taste);
@@ -117,7 +119,7 @@ async fn ok_goes_through_the_choices_and_a_team_stays_listed() {
 
 #[tokio::test]
 async fn the_page_counts_the_events_until_the_morning_and_not_only_what_home_shows() {
-    let day = "2026-12-19T07:00:00+01:00";
+    let day = "2026-12-19T07:00:00";
     let home = home_at(Taste::default(), day).await;
     let page = Interests::new(&home);
     let hockey = rows(&page, &home, InterestSection::IceHockey);

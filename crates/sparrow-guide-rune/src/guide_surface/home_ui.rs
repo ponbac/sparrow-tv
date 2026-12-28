@@ -12,7 +12,7 @@ use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
     guide_screen::ScreenKey,
     home::{Home, HomeAction, HomeCell, HomeChannel, HomeFocus, HomeIntent, HomeShape, HomeTab},
-    interests::Interests,
+    interests::{InterestChange, Interests},
 };
 use tokio::sync::oneshot;
 
@@ -183,7 +183,8 @@ impl Guide {
         }
         let saved = self.catalog.taste();
         let home = &mut self.home.state;
-        if self.home.interests.is_some() || home.taste().interests != saved.interests {
+        let shown = home.taste();
+        if shown.interests != saved.interests || shown.teams != saved.teams {
             home.prefer(saved);
         } else {
             home.set_taste(saved);
@@ -379,8 +380,12 @@ impl Guide {
     }
 
     fn follow_team(&mut self, team: &SportsTeam, follow: bool) {
-        let save = self.catalog.follow_team(team.name(), follow);
-        self.await_taste(save);
+        let name = team.name().to_owned();
+        let change = InterestChange::Team { name, follow };
+        let mut taste = self.home.state.taste().clone();
+        change.apply(&mut taste);
+        self.home.state.set_taste(taste);
+        self.save_choice(change);
     }
 
     /// Where the focus is on Home, and what is around it. New data can move it.

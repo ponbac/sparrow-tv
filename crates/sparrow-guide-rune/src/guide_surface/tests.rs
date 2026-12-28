@@ -3245,10 +3245,10 @@ fn a_choice_on_the_interests_page_changes_home_before_it_is_saved() {
     assert_eq!(chosen(&rt), ("Football", None));
     // Nothing below the page takes the keys.
     let tunes = rt.state.playback.tune_revision;
-    key(&mut rt, Key::Enter);
-    assert_eq!(chosen(&rt).1, Some(Interest::Follow));
     rt.update(|s, tx| {
-        assert!(s.interests_key(&ENTER, tx));
+        for _ in 0..2 {
+            assert!(s.interests_key(&ENTER, tx));
+        }
         // What is saved after the first choice knows nothing of the second.
         let save = s.catalog.watched(vec!["channel".into()], 5);
         s.await_taste(save);
@@ -3281,11 +3281,14 @@ fn a_choice_that_could_not_be_saved_is_taken_back() {
         for _ in 0..2 {
             s.interests_key(&ENTER, tx);
         }
+        // The viewer goes back before it turns out that they could not be saved.
+        s.close_interests(tx);
     });
     assert_eq!(largest(&rt), "Golf: Harbour Open");
     wait_until(&mut rt, |s| s.home.unsaved == 0);
-    assert_eq!(chosen(&rt).1, None);
     assert_eq!(largest(&rt), "Real Madrid ‧ Barcelona");
+    key(&mut rt, Key::Enter);
+    assert_eq!(chosen(&rt).1, None);
     std::fs::remove_dir(&pending).unwrap();
     key(&mut rt, Key::Enter);
     wait_until(&mut rt, |s| s.home.unsaved == 0);

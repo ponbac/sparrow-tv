@@ -634,7 +634,7 @@ async fn the_sport_that_a_listing_names_decides_which_club_and_league_it_is() {
 #[tokio::test]
 async fn what_a_listing_says_counts_more_than_the_names_of_the_clubs() {
     let listings = [
-        "13:00 Football: AFC Wimbledon ‧ Barnsley Arena SE 19/12",
+        "13:00 League One: AFC Wimbledon ‧ Barnsley Arena SE 19/12",
         "14:00 Fotboll: Le Mans ‧ Lens Arena SE 19/12",
         "15:00 WSL: Arsenal ‧ Chelsea Arena SE 19/12",
         "16:00 U18: Liverpool ‧ Everton Arena SE 19/12",
@@ -642,9 +642,21 @@ async fn what_a_listing_says_counts_more_than_the_names_of_the_clubs() {
         "18:00 Veikkausliiga: HJK ‧ KuPS Arena SE 19/12",
         "19:00 F-liiga: Classic ‧ Happee Arena SE 19/12",
         "20:00 Korisliiga: Honka ‧ Seagulls Arena SE 19/12",
+        "22:00 [Premier League] U21: Arsenal ‧ Chelsea Arena SE 19/12",
+        "23:00 Ice Hockey World Championship: Sverige ‧ Finland Arena SE 19/12",
     ];
     let listings = listings.map(|name| ("Arena Play SE", name));
-    let events = events(SATURDAY, &listings, &[]).await;
+    let events = events(
+        SATURDAY,
+        &[&[("Sport", "Kanal 1 SE")], &listings[..]].concat(),
+        &[(
+            "Kanal 1 SE",
+            "202612191255-15",
+            "Football: AFC Wimbledon - Barnsley",
+            "",
+        )],
+    )
+    .await;
 
     let found = events
         .iter()
@@ -661,6 +673,8 @@ async fn what_a_listing_says_counts_more_than_the_names_of_the_clubs() {
             (Some(Football), None, false),
             (Some(Floorball), None, false),
             (Some(Basketball), None, false),
+            (Some(Football), Some("Youth"), true),
+            (Some(IceHockey), None, false),
         ]
     );
 }

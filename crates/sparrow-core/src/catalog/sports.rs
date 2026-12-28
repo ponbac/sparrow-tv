@@ -433,7 +433,12 @@ impl ChannelCatalog {
                     listings: count,
                 };
                 let said = [&listing.cup, &listing.label];
-                let cup = said.into_iter().flatten().find_map(|said| cup(said));
+                // "[Premier League] U21:" is of the other squads, which come first.
+                let cup = said
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|said| cup(said))
+                    .min();
                 let index = drafts
                     .iter()
                     .position(|draft| draft.is(&listing))
@@ -651,6 +656,18 @@ impl ChannelCatalog {
     fn tell_sport(&self, draft: &mut Draft) {
         let labels = [&draft.label, &draft.cup].into_iter().flatten().cloned();
         // The name of a club in our table is about no sport: "AFC Wimbledon", "Le Mans".
+        let clubs = draft.sides.iter().flatten().flat_map(|side| &side.teams);
+        let clubs: Vec<_> = clubs
+            .flat_map(|team| &team.names)
+            .map(|name| format!(" {} ", fold(name)))
+            .collect();
+        let without_clubs = |title: &str| {
+            let title = format!(" {} ", fold(title));
+            let left = clubs
+                .iter()
+                .fold(title, |left, club| left.replace(club, " "));
+            left.trim().to_owned()
+        };
         let names: Vec<_> = match &draft.sides {
             Some(sides) => {
                 let unknown = sides.iter().filter(|side| side.teams.is_empty());
@@ -672,7 +689,7 @@ impl ChannelCatalog {
         };
         let league = said.iter().find_map(|text| sport::league(text));
         let carriers = sorted(&draft.carriers).into_iter();
-        said.extend(carriers.map(|index| fold(self.flat.matched_programme_title(index))));
+        said.extend(carriers.map(|index| without_clubs(self.flat.matched_programme_title(index))));
         let sport = said.iter().find_map(|text| sport::mentioned(text));
         // Finnish floorball has a league of that name too.
         let is_match = sport == Some(Sport::IceHockey) && draft.sides.is_some();
@@ -704,7 +721,13 @@ impl ChannelCatalog {
             .filter(|&index| draft.votes[index] > 0)
             // What tells another squad apart holds for every club.
             .filter(|&index| known > 0 || index < OTHER_SQUADS && draft.sides.is_some())
-            .filter(|&index| known == 2 || !teams::is_league(COMPETITIONS[index].name));
+            // "World Championship" is not the English league.
+            .filter(|&index| {
+                let name = COMPETITIONS[index].name;
+                let mut teams = teams.iter().flatten();
+                !teams::is_league(name)
+                    || known == 2 && teams.all(|team| team.sport() == Sport::of_league(name))
+            });
         let competition = match voted {
             _ if draft.race.is_some() => draft.race,
             Some(index) => Some(COMPETITIONS[index].name),

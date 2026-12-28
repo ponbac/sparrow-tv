@@ -107,6 +107,10 @@ impl Guide {
         let change = page.activate(&taste);
         change.apply(&mut taste);
         self.home.state.prefer(taste);
+        self.save_choice(change);
+    }
+
+    pub(super) fn save_choice(&mut self, change: InterestChange) {
         let save = match change {
             InterestChange::Team { name, follow } => self.catalog.follow_team(&name, follow),
             InterestChange::Topic { topic, interest } => {

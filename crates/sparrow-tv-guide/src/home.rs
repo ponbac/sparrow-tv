@@ -76,11 +76,10 @@ impl Topic {
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        let (kind, rest) = key.split_once('/')?;
-        if kind == "sport" {
-            return Sport::from_name(rest).map(Self::Sport);
+        if let Some(sport) = key.strip_prefix("sport/") {
+            return Sport::from_name(sport).map(Self::Sport);
         }
-        let (sport, league) = rest.split_once('/')?;
+        let (sport, league) = key.strip_prefix("league/")?.split_once('/')?;
         Some(Self::League(
             Sport::from_name(sport)?,
             league.to_owned().into(),
