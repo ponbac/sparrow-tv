@@ -5,6 +5,7 @@
 
 mod listing;
 mod races;
+mod sport;
 mod teams;
 mod tennis;
 mod text;
@@ -16,7 +17,7 @@ use std::{
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 
-use crate::domain::{ChannelQuality, SportsEvent, SportsSide, SportsTeam, SportsWay};
+use crate::domain::{ChannelQuality, Sport, SportsEvent, SportsSide, SportsTeam, SportsWay};
 
 use self::{
     listing::{Listing, Service, Side, race_in_guide},
@@ -135,6 +136,10 @@ struct Draft {
     age_group: Option<String>,
     /// The sport, for a race and for tennis from the guide.
     race: Option<&'static str>,
+    /// What the listings, their Channel Groups or the guide say that it is.
+    sport: Option<Sport>,
+    /// The league that the listings or their Channel Groups name.
+    league: Option<&'static str>,
     /// The guide entries that show it, when it is known from them.
     airings: Vec<u32>,
     /// What to say for [`SportsEvent::appeal`] instead of counting who shows it.
@@ -167,6 +172,8 @@ impl Draft {
             starts_at: listing.starts_at,
             ends_at: None,
             race: listing.race,
+            sport: None,
+            league: None,
             airings: Vec::new(),
             appeal: None,
             age_group: listing.age_group,
@@ -217,6 +224,35 @@ impl Draft {
             (Some(sides), Some(others)) => !same_sides(sides, others),
             _ => false,
         }
+    }
+
+    /// Leaves out the teams of other sports, so "Ishockey: AIK ‧ Kalmar" is no match in
+    /// the football league that both names have too.
+    fn set_sport(&mut self, sport: Option<Sport>) {
+        self.sport = sport;
+        if let Some(sport) = sport {
+            for side in self.sides.iter_mut().flatten() {
+                side.teams
+                    .retain(|team| team.sport().is_none_or(|other| other == sport));
+            }
+        }
+    }
+
+    /// The leagues that both sides have a team in are of several sports, and nothing
+    /// says which one this is. American cities do this all the time, but what is listed
+    /// here with their names alone is hockey.
+    fn is_ambiguous(&self) -> bool {
+        let Some([home, away]) = &self.sides else {
+            return false;
+        };
+        let shared = home
+            .teams
+            .iter()
+            .filter(|a| away.teams.iter().any(|b| a.league == b.league))
+            .filter(|team| !matches!(team.league, "NHL" | "NFL" | "NBA" | "MLS"))
+            .filter_map(|team| team.sport());
+        let shared: HashSet<_> = shared.collect();
+        shared.len() > 1
     }
 
     /// Two known teams that play in one league, or else the best guess for each side.
@@ -345,6 +381,9 @@ impl ChannelCatalog {
         self.add_tennis(&mut drafts, home);
         drafts.sort_by_key(|draft| draft.starts_at);
         self.join_guide(&mut drafts, home);
+        for draft in &mut drafts {
+            self.tell_sport(draft);
+        }
 
         let day = |draft: &Draft| {
             let start = draft.starts_at.with_timezone(&now.timezone());
@@ -608,6 +647,26 @@ impl ChannelCatalog {
         }
     }
 
+    fn tell_sport(&self, draft: &mut Draft) {
+        let listed = [Some(&draft.key), draft.label.as_ref(), draft.cup.as_ref()];
+        let listed = listed.into_iter().flatten().cloned();
+        let sorted = |found: &HashSet<u32>| {
+            let mut found: Vec<_> = found.iter().map(|&index| index as usize).collect();
+            found.sort_unstable();
+            found
+        };
+        let groups = sorted(&draft.groups).into_iter();
+        let groups = groups.map(|group| fold(self.flat.group_name(group)));
+        let mut said: Vec<_> = listed.chain(groups).collect();
+        if draft.sides.is_some() {
+            draft.league = said.iter().find_map(|text| sport::league(text));
+        }
+        let carriers = sorted(&draft.carriers).into_iter();
+        said.extend(carriers.map(|index| fold(self.flat.matched_programme_title(index))));
+        let sport = said.iter().find_map(|text| sport::mentioned(text));
+        draft.set_sport(sport);
+    }
+
     fn quality(&self, channel: usize) -> Option<ChannelQuality> {
         decode_quality(self.flat.channels_hot()[channel].quality).flatten()
     }
@@ -621,7 +680,7 @@ impl ChannelCatalog {
     fn finish(&self, mut draft: Draft, twice: bool, home: Option<&str>) -> SportsEvent {
         let teams = draft.teams();
         let shared = match teams {
-            [Some(a), Some(b)] if a.league == b.league => Some(a.league),
+            [Some(a), Some(b)] if a.league == b.league && !draft.is_ambiguous() => Some(a.league),
             _ => None,
         };
         let known = teams.iter().flatten().count();
@@ -641,7 +700,24 @@ impl ChannelCatalog {
                 let other_cup = draft.cup.as_ref().is_some_and(|cup| *cup != fold(league));
                 !league.is_empty() && !twice && !other_cup
             }),
-        };
+        }
+        .or(draft.league);
+        let sport = draft.sport.or_else(|| match teams {
+            _ if draft.race.is_some() => [Sport::Biathlon, Sport::CrossCountry, Sport::Tennis]
+                .into_iter()
+                .find(|sport| draft.race == Some(sport.name())),
+            // One of them alone can share its name with a club in another sport.
+            [Some(a), Some(b)] if !draft.is_ambiguous() => {
+                a.sport().filter(|sport| b.sport() == Some(*sport))
+            }
+            // Of the competitions in our table, these alone are not only in football.
+            _ => {
+                let others = ["Women", "Youth", "NHL", "NFL", "NBA"];
+                let competition = voted.map(|index| COMPETITIONS[index].name);
+                let football = competition.is_some_and(|name| !others.contains(&name));
+                football.then_some(Sport::Football)
+            }
+        });
         let draw = COMPETITIONS
             .iter()
             .find(|known| Some(known.name) == competition)
@@ -689,6 +765,7 @@ impl ChannelCatalog {
             }),
             title: draft.title,
             competition,
+            sport,
             other_squad: voted.map_or(twice, |index| index < OTHER_SQUADS),
             description: draft.description.and_then(|(_, programme)| {
                 let text = self.flat.matched_programme_description(programme as usize);

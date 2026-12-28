@@ -2,6 +2,64 @@ use chrono::{DateTime, Utc};
 
 use super::ChannelSummary;
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Sport {
+    Alpine,
+    AmericanFootball,
+    Bandy,
+    Basketball,
+    Biathlon,
+    CrossCountry,
+    Cycling,
+    Darts,
+    Fighting,
+    Floorball,
+    Football,
+    Freestyle,
+    Golf,
+    Handball,
+    HorseRacing,
+    IceHockey,
+    Motorsport,
+    Powerboat,
+    Shooting,
+    SkiJumping,
+    Sliding,
+    Tennis,
+    Volleyball,
+}
+
+impl Sport {
+    /// Also identifies the sport in saved preferences.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Alpine => "Alpine skiing",
+            Self::AmericanFootball => "American football",
+            Self::Bandy => "Bandy",
+            Self::Basketball => "Basketball",
+            Self::Biathlon => "Biathlon",
+            Self::CrossCountry => "Cross-country skiing",
+            Self::Cycling => "Cycling",
+            Self::Darts => "Darts",
+            Self::Fighting => "Boxing and MMA",
+            Self::Floorball => "Floorball",
+            Self::Football => "Football",
+            Self::Freestyle => "Freestyle and snowboard",
+            Self::Golf => "Golf",
+            Self::Handball => "Handball",
+            Self::HorseRacing => "Horse racing",
+            Self::IceHockey => "Ice hockey",
+            Self::Motorsport => "Motorsport",
+            Self::Powerboat => "Powerboat racing",
+            Self::Shooting => "Shooting",
+            Self::SkiJumping => "Ski jumping",
+            Self::Sliding => "Bobsleigh and luge",
+            Self::Tennis => "Tennis",
+            Self::Volleyball => "Volleyball",
+        }
+    }
+}
+
 /// A club or national team that Home can draw.
 #[derive(Debug)]
 pub struct SportsTeam {
@@ -15,6 +73,17 @@ impl SportsTeam {
     /// The name that identifies the team, also in saved preferences.
     pub fn name(&self) -> &'static str {
         self.names[0]
+    }
+
+    /// `None` for one without a league: a country has teams in several sports.
+    pub(crate) fn sport(&self) -> Option<Sport> {
+        match self.league {
+            "" => None,
+            "NFL" => Some(Sport::AmericanFootball),
+            "NBA" => Some(Sport::Basketball),
+            "NHL" | "SHL" | "HockeyAllsvenskan" | "Liiga" => Some(Sport::IceHockey),
+            _ => Some(Sport::Football),
+        }
     }
 
     /// Its league is in our table for the crests, not because many people watch it.
@@ -81,6 +150,8 @@ pub struct SportsEvent {
     pub title: String,
     pub sides: Option<[SportsSide; 2]>,
     pub competition: Option<&'static str>,
+    /// Only when it is clear which one.
+    pub sport: Option<Sport>,
     /// Another squad of these clubs plays, such as the women's team, as far as
     /// the Programme Guide tells.
     pub other_squad: bool,

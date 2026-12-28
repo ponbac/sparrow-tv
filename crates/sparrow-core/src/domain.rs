@@ -26,7 +26,7 @@ pub use programmes::{
     ExcludedGroups, GuideProgramme, GuideWindowChannel, GuideWindowQuery, ProgrammeSearchHit,
     ProgrammeSummary,
 };
-pub use sports::{SportsEvent, SportsSide, SportsTeam, SportsWay};
+pub use sports::{Sport, SportsEvent, SportsSide, SportsTeam, SportsWay};
 pub(crate) use text::{FrozenPageTextArena, PageTextArena, SharedText, TextSlot};
 
 const MAX_SOURCE_LOCATION_BYTES: usize = 16 * 1024;
