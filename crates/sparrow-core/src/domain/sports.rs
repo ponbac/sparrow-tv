@@ -55,8 +55,8 @@ pub struct SportsWay {
 }
 
 /// A match, race or other broadcast that the playlist announces with Channels
-/// of its own, joined over every service that lists it. World Cup races can also
-/// be on ordinary Channels only.
+/// of its own, joined over every service that lists it. World Cup races and
+/// tennis can also be on ordinary Channels only.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SportsEvent {
     pub starts_at: DateTime<Utc>,
@@ -75,7 +75,7 @@ pub struct SportsEvent {
     /// viewer's country first.
     pub ways: Vec<SportsWay>,
     /// How many people care, judged by how widely the event is broadcast and by
-    /// its competition.
+    /// its competition. For tennis from the guide, by its tournament alone.
     pub appeal: u32,
 }
 

@@ -1,11 +1,12 @@
 //! Sports events for Home. The playlist announces each one with a Channel per
 //! service that shows it. This joins them, and asks the Programme Guide which
-//! competition it is and which ordinary Channels carry it. World Cup races also
-//! come from the guide alone.
+//! competition it is and which ordinary Channels carry it. World Cup races and
+//! tennis also come from the guide alone.
 
 mod listing;
 mod races;
 mod teams;
+mod tennis;
 mod text;
 
 use std::{
@@ -130,10 +131,12 @@ struct Draft {
     sides: Option<[Side; 2]>,
     label: Option<String>,
     age_group: Option<String>,
-    /// The sport, for a race.
+    /// The sport, for a race and for tennis from the guide.
     race: Option<&'static str>,
-    /// The guide entries that show the race.
+    /// The guide entries that show it, when it is known from them.
     airings: Vec<u32>,
+    /// What to say for [`SportsEvent::appeal`] instead of counting who shows it.
+    appeal: Option<u32>,
     /// The Channel Groups that list it.
     groups: HashSet<u32>,
     ways: Vec<Way>,
@@ -163,6 +166,7 @@ impl Draft {
             ends_at: None,
             race: listing.race,
             airings: Vec::new(),
+            appeal: None,
             age_group: listing.age_group,
             title: listing.title,
             key: listing.key,
@@ -335,6 +339,7 @@ impl ChannelCatalog {
         let first = drafts.iter().flat_map(|draft| &draft.groups).min();
         let home = first.and_then(|&group| listing::country(self.flat.group_name(group as usize)));
         self.join_races(&mut drafts, home);
+        self.add_tennis(&mut drafts, home);
         drafts.sort_by_key(|draft| draft.starts_at);
         self.join_guide(&mut drafts, home);
 
@@ -407,18 +412,20 @@ impl ChannelCatalog {
         drafts
     }
 
-    /// Finds who shows the races of the playlist, and the races that it leaves out.
-    fn join_races(&self, drafts: &mut Vec<Draft>, home: Option<&str>) {
+    /// The Programmes on every Channel that `sport` knows by their number and
+    /// lowercase title.
+    fn airings(&self, sport: impl Fn(usize, &str) -> Option<&'static str>) -> Vec<Airing> {
         let programmes = self.flat.matched_programmes_hot();
         let documents = self.flat.programme_search_spans();
         let arena = self.flat.programme_search_arena();
         // By Programme.
         let sports: Vec<_> = documents
             .iter()
-            .map(|document| {
+            .enumerate()
+            .map(|(programme, document)| {
                 let start = document.primary_off.get() as usize;
                 let title = &arena[start..start + document.primary_len.get() as usize];
-                races::guide_sport(std::str::from_utf8(title).ok()?)
+                sport(programme, std::str::from_utf8(title).ok()?)
             })
             .collect();
         let at = |seconds| DateTime::from_timestamp(seconds, 0).unwrap_or_default();
@@ -433,7 +440,39 @@ impl ChannelCatalog {
                 programme,
             })
         });
-        let mut airings = races::without_loops(airings.collect());
+        airings.collect()
+    }
+
+    /// Adds the tennis that the guide has. A playlist that lists a tournament too would
+    /// give it a second card, but none was seen to.
+    fn add_tennis(&self, drafts: &mut Vec<Draft>, home: Option<&str>) {
+        let airings = self.airings(|programme, title| {
+            let description = || self.flat.matched_programme_description(programme);
+            let starts_at = || self.flat.matched_programme_starts_at(programme);
+            tennis::tournament_in(title, description, starts_at)
+        });
+        let sessions = tennis::live(
+            &airings,
+            |channel| self.flat.channel_name(channel),
+            |channel| reads(home, channel).unwrap_or(u8::MAX),
+        );
+        drafts.extend(sessions.into_iter().map(|session| Draft {
+            starts_at: session.starts_at,
+            ends_at: Some(session.ends_at),
+            airings: session.programmes,
+            appeal: Some(session.appeal),
+            ..Draft::new(race_in_guide(
+                tennis::SPORT,
+                session.title,
+                session.starts_at,
+            ))
+        }));
+    }
+
+    /// Finds who shows the races of the playlist, and the races that it leaves out.
+    fn join_races(&self, drafts: &mut Vec<Draft>, home: Option<&str>) {
+        let airings = self.airings(|_, title| races::guide_sport(title));
+        let mut airings = races::without_loops(airings);
         for draft in drafts.iter_mut().filter(|draft| draft.race.is_some()) {
             let shows = |airing: &mut Airing| {
                 draft.race == Some(airing.sport)
@@ -648,7 +687,7 @@ impl ChannelCatalog {
                 text.map(str::to_owned)
             }),
             ways,
-            appeal: 2 * listed + carried + draw,
+            appeal: draft.appeal.unwrap_or(2 * listed + carried + draw),
         }
     }
 }

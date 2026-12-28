@@ -656,3 +656,27 @@ async fn services_in_hidden_groups_come_last() {
     home.set_hidden_groups(&HashSet::from(["Arena SE".to_owned()]));
     assert_eq!(services(&home, match_), ["Kampen SE", "Arena SE"]);
 }
+
+#[tokio::test]
+async fn the_parts_of_a_day_of_tennis_share_a_card() {
+    let service: &[_] = &["Arena SE"];
+    // Each is taken to last two hours.
+    let catalog = listed(&[
+        ("17:00 Racket Open", service),
+        ("19:00 Racket Open", service),
+        ("21:00 Racket Open", service),
+    ]);
+    for (time, live) in [("16:00", 0), ("18:00", 1), ("20:00", 1)] {
+        let mut home = home_with(&catalog, time).await;
+        let mut events = home.events().to_vec();
+        for event in &mut events {
+            event.competition = Some("Tennis");
+        }
+        home.set_events(home.generation().unwrap(), events);
+        let cards = [HomeRow::Live, HomeRow::Later].map(|row| home.len(row));
+        assert_eq!(cards, [live, 1 - live], "{time}");
+    }
+    // Two sessions of darts are two events, and so are two squads of one club.
+    let home = home_with(&catalog, "18:00").await;
+    assert_eq!(home.len(HomeRow::Later), 2);
+}
