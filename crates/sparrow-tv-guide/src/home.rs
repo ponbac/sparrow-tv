@@ -20,14 +20,18 @@ const LATER_EVENTS: usize = 12;
 const LOOK_AHEAD: TimeDelta = TimeDelta::hours(18);
 /// An event that starts within this counts in full for the first one Home shows.
 const SOON: TimeDelta = TimeDelta::minutes(30);
-/// One that starts within this is among the later ones, however small it is.
+/// What starts within this is among the later ones, however big the others are. Of the
+/// matches only the best [`NEXT_MATCHES`] are.
 const NEXT: TimeDelta = TimeDelta::minutes(60);
+const NEXT_MATCHES: usize = LATER_EVENTS / 2;
 /// A followed team goes before everything else this long before its match.
 const FOLLOWED_AHEAD: TimeDelta = TimeDelta::hours(2);
 /// How much more such a match counts even before that.
 const FOLLOWED: f32 = 2.;
 /// The appeal of an event that only one service shows.
 const ONE_SERVICE: f32 = 2.;
+/// The appeal of a match that two services show. A small league has rounds of them.
+const SMALL_MATCH: f32 = 4.;
 /// The most Channels to choose from for one event.
 const WAYS: usize = 4;
 /// Channels that the playlist made for one event work from this long before it starts.
@@ -685,11 +689,18 @@ impl Home {
             let ahead = ahead(index);
             TimeDelta::zero() < ahead && ahead <= LOOK_AHEAD && !goes_on(index)
         };
-        // Some services stream dozens of youth matches a day. The Guide has them all.
+        let known = |index: usize| {
+            let event = &self.events[index];
+            !event.other_squad && teams(event).any(|team| !team.is_in_small_league())
+        };
+        // Some services stream whole rounds of small leagues. The Guide has them all.
         let minor = |&index: &usize| {
             let event = &self.events[index];
-            let known = !event.other_squad && teams(event).next().is_some();
-            scores[index].max(event.appeal as f32) <= ONE_SERVICE && !known
+            let most = match event.sides {
+                Some(_) => SMALL_MATCH,
+                None => ONE_SERVICE,
+            };
+            scores[index].max(event.appeal as f32) <= most && !known(index) && !followed[index]
         };
         let mut all: Vec<_> = (0..self.events.len())
             .filter(|index| live(index) || later(index))
@@ -699,7 +710,14 @@ impl Home {
         }
         let (live, later) = all.into_iter().partition(live);
         self.live = best(live, LIVE_EVENTS);
-        let sure = |&index: &usize| followed[index] || ahead(index) <= NEXT;
+        let next = later.iter().copied();
+        let next = next.filter(|&index| ahead(index) <= NEXT);
+        let (matches, mut next): (Vec<_>, Vec<_>) =
+            next.partition(|&index| self.events[index].sides.is_some());
+        let mut matches = best(matches, usize::MAX);
+        matches.sort_by_key(|&index| !known(index));
+        next.extend(matches.into_iter().take(NEXT_MATCHES));
+        let sure = |index: &usize| followed[*index] || next.contains(index);
         let (sure, rest) = later.into_iter().partition(sure);
         self.later = best(sure, LATER_EVENTS);
         let room = LATER_EVENTS - self.later.len();
@@ -751,9 +769,16 @@ impl Home {
             }
         }
         let stays = |item: &HomeItem| first.contains(item) || staged == Some(*item);
-        self.top.retain(stays);
-        for item in first {
-            if self.top.len() < TOP && !self.top.contains(&item) {
+        let kept: Vec<_> = self.top.drain(..).filter(stays).collect();
+        // The afternoon and the evening of a tournament are one event to the viewer.
+        let same = |a: HomeItem, b: HomeItem| match (a, b) {
+            (HomeItem::Event(a), HomeItem::Event(b)) => {
+                self.events[a].title == self.events[b].title
+            }
+            _ => a == b,
+        };
+        for item in kept.into_iter().chain(first) {
+            if self.top.len() < TOP && !self.top.iter().any(|&other| same(other, item)) {
                 self.top.push(item);
             }
         }

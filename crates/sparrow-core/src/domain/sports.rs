@@ -17,6 +17,20 @@ impl SportsTeam {
         self.names[0]
     }
 
+    /// Its league is in our table for the crests, not because many people watch it.
+    pub fn is_in_small_league(&self) -> bool {
+        matches!(
+            self.league,
+            "2. Bundesliga"
+                | "Championship"
+                | "HockeyAllsvenskan"
+                | "La Liga 2"
+                | "League One"
+                | "Liiga"
+                | "Serie B"
+        )
+    }
+
     /// Where the crest is served.
     pub fn crest(&self) -> &str {
         &self.crest

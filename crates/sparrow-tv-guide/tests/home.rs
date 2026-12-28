@@ -257,6 +257,103 @@ async fn what_starts_soon_is_shown_however_many_big_matches_follow() {
 }
 
 #[tokio::test]
+async fn a_round_of_a_small_league_is_left_to_the_guide() {
+    let two = ["Arena SE", "Kampen SE"];
+    let catalog = listed(&[
+        ("18:30 Ilves ‧ Tappara", &["Arena SE"]),
+        ("18:30 [SM-liiga] Lukko ‧ Ässät", &two),
+        ("18:30 Hamnens IK ‧ Uddens HC", &two),
+        ("17:30 Strandens BK ‧ Vikens HC", &two),
+        ("18:30 Alpint (D) Slalom", &two),
+        ("18:30 Sverige ‧ Finland", &["Arena SE"]),
+        ("20:00 [Copa del Rey] Barcelona ‧ Sevilla", &["Arena SE"]),
+        ("21:00 Liverpool ‧ Chelsea", &SERVICES),
+    ]);
+    let mut home = home_with(&catalog, "18:00").await;
+    let mut later = row(&home, HomeRow::Later);
+    later.sort_unstable();
+    let shown = [
+        "Alpint (D) Slalom",
+        "Barcelona ‧ Sevilla",
+        "Liverpool ‧ Chelsea",
+        "Sverige ‧ Finland",
+    ];
+    assert_eq!(later, shown);
+    assert_eq!(home.len(HomeRow::Live), 0);
+
+    home.set_taste(follow("Tappara"));
+    let later = row(&home, HomeRow::Later);
+    assert!(later.contains(&"Ilves ‧ Tappara") && !later.contains(&"Lukko ‧ Ässät"));
+}
+
+#[tokio::test]
+async fn a_round_that_starts_soon_leaves_room_for_others_and_the_evening() {
+    let four = ["Arena SE", "Kampen SE", "Extra SE", "Final SE"];
+    // A small league that has many viewers today.
+    let mut round = Vec::from([
+        "Ilves ‧ Tappara",
+        "Lukko ‧ Ässät",
+        "Jukurit ‧ Kärpät",
+        "HIFK ‧ JYP",
+        "KalPa ‧ KooKoo",
+        "Pelicans ‧ SaiPa",
+    ]);
+    let others = [
+        "Uddens",
+        "Vikens",
+        "Strandens",
+        "Fjordens",
+        "Bergens",
+        "Dalens",
+    ];
+    let others = others.map(|name| format!("{name} HC ‧ Hamnens IK"));
+    round.extend(others.iter().map(String::as_str));
+    let round: Vec<_> = round.iter().map(|sides| format!("14:00 {sides}")).collect();
+    let clubs = [
+        "Inter", "Juventus", "Roma", "Lazio", "Napoli", "Milan", "Torino",
+    ];
+    let evening = clubs.map(|club| format!("20:45 {club} ‧ Hamnens IK"));
+    let mut events: Vec<(&str, &[&str])> = vec![
+        ("13:30 Alpint (D) Slalom", &four[..2]),
+        ("13:45 Sverige ‧ Finland", &four[..1]),
+    ];
+    events.extend(round.iter().map(|event| (&**event, &four[..3])));
+    events.extend(evening.iter().map(|event| (&**event, &four[..])));
+
+    let home = home_with(&listed(&events), "13:20").await;
+    let later = row(&home, HomeRow::Later);
+    assert_eq!(later[..2], ["Alpint (D) Slalom", "Sverige ‧ Finland"]);
+    let of = |events: &[String]| {
+        let shown = |title: &&&str| events.iter().any(|event| event.ends_with(**title));
+        later.iter().filter(shown).count()
+    };
+    assert_eq!((of(&round), of(&evening)), (5, 5));
+}
+
+#[tokio::test]
+async fn two_sessions_of_a_tournament_take_one_large_place() {
+    let darts = "World Darts Championship";
+    let four = ["Arena SE", "Kampen SE", "Extra SE", "Final SE"];
+    let catalog = listed(&[
+        ("13:00 World Darts Championship", &four[..2]),
+        ("19:00 World Darts Championship", &four),
+        ("20:00 Barcelona ‧ Sevilla", &four),
+    ]);
+    let mut home = home_with(&catalog, "14:40").await;
+    home.set_shape(HomeShape::Page {
+        columns: 3,
+        stage: true,
+    });
+    assert_eq!(large(&home), ["Barcelona ‧ Sevilla", darts]);
+    assert_eq!(home.cells().len(), 3);
+
+    // The evening is the large one when the viewer plays the afternoon.
+    home.move_focus(Right);
+    play(&mut home, darts, 0);
+    assert_eq!(large(&home), [darts, "Barcelona ‧ Sevilla"]);
+}
+
+#[tokio::test]
 async fn earlier_viewing_lifts_sports_and_clubs_that_are_in_no_table() {
     let catalog = "#EXTM3U
 #EXTINF:-1 group-title=\"Arena SE\",20:00 Alpint (D) Slalom Arena SE 19/12
