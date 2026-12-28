@@ -207,16 +207,21 @@ pub(super) fn tournament_in<'a>(
     })?;
     let begins = |word: &str, with: &[&str]| with.iter().any(|with| word.starts_with(with));
     let year = starts_at.year().to_string();
+    let is_year =
+        |word: &&str| word.len() == 4 && (word.starts_with("19") || word.starts_with("20"));
     let mut words = title.split(' ');
     let old = words.any(|word| {
-        let is_year = word.len() == 4 && (word.starts_with("19") || word.starts_with("20"));
-        is_year && word != year
+        is_year(&word) && word != year
             || OTHER_SPORTS.contains(&word)
             || begins(word, &REPLAY)
             || begins(word, &SHOW)
     });
     let description = fold(description().unwrap_or_default());
-    let old = old || description.split(' ').any(|word| begins(word, &REPLAY));
+    let words = || description.split(' ');
+    // What is live can tell who won last year, but then it tells this year too.
+    let old = old
+        || words().any(|word| begins(word, &REPLAY))
+        || words().any(|word| is_year(&word)) && !words().any(|word| word == year);
     (!old).then_some(tournament.name)
 }
 
@@ -405,9 +410,12 @@ mod tests {
         ] {
             assert_eq!(shown(title, "", time), None, "{title} {time}");
         }
-        for old in ["Repris från igår.", "Höjdpunkter från finalen."] {
+        for old in ["Repris från igår.", "Höjdpunkter 2027", "Final 2024"] {
             assert_eq!(shown("Wimbledon", old, "2027-07-01T12:00:00Z"), None);
         }
+        let live = "Vinnaren 2026 är tillbaka i Wimbledon 2027.";
+        let title = shown("Wimbledon", live, "2027-07-01T12:00:00Z");
+        assert_eq!(title, Some("Wimbledon"));
         assert!(
             TENNIS
                 .iter()
