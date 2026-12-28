@@ -526,6 +526,43 @@ async fn age_groups_and_the_first_team_of_two_clubs_play_matches_of_their_own() 
 }
 
 #[tokio::test]
+async fn hockey_clubs_with_the_name_of_a_football_club_show_their_own_crest() {
+    let events = events(
+        SATURDAY,
+        &[
+            ("Arena Play SE", "15:15 AIK ‧ Kalmar HC Arena SE 19/12"),
+            ("Arena Play SE", "18:00 Rögle BK ‧ HV 71 Arena SE 19/12"),
+            ("Arena Play SE", "20:00 AIK ‧ Kalmar FF Arena SE 19/12"),
+            // A cup is not a match in the league of the two.
+            (
+                "Arena Play SE",
+                "21:00 [Hamnpucken] Timrå IK vs Brynäs IF Arena SE 19/12",
+            ),
+        ],
+        &[],
+    )
+    .await;
+
+    let found: Vec<_> = events
+        .iter()
+        .map(|event| {
+            let sides = event.sides.as_ref().unwrap();
+            let teams = sides.each_ref().map(|side| side.team.unwrap().name());
+            (event.competition, teams)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (Some("HockeyAllsvenskan"), ["AIK Hockey", "Kalmar HC"]),
+            (Some("SHL"), ["Rögle BK", "HV71"]),
+            (Some("Allsvenskan"), ["AIK", "Kalmar FF"]),
+            (None, ["Timrå IK", "Brynäs IF"]),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_club_keeps_the_letters_that_look_like_a_country() {
     let events = events(
         SATURDAY,

@@ -3,7 +3,7 @@
 
 Run it once a season, after promotions, and read the diff:
     python3 scripts/teams.py
-Columns: league, crest path on ESPN's image host, two kit colours, names.
+Columns: league, crest path on the image host, two kit colours, names.
 """
 import json
 import pathlib
@@ -143,24 +143,55 @@ PLAIN_CRESTS = {
     "Schalke 04",
 }
 
-# Swedish hockey is not on ESPN. A crest-less row still gives a card its colours.
-SHL = """Brynäs IF|Brynäs	f2c200	101010
-Djurgårdens IF|Djurgården	00305f	ffd400
-Frölunda HC|Frölunda	00573f	c8102e
-Färjestad BK|Färjestad	006b3f	ffc72c
-HV71	0a2240	ffc600
-IF Björklöven|Björklöven	006b3c	ffd200
-Leksands IF|Leksand	0055a4	ffffff
-Linköping HC|Linköping	00205b	c8102e
-Luleå HF|Luleå	d7282f	ffc72c
-Malmö Redhawks	c8102e	101820
-MoDo Hockey|MoDo	c8102e	00843d
-Rögle BK|Rögle	00693e	ffffff
-Skellefteå AIK|Skellefteå	ffb81c	101010
-Timrå IK|Timrå	c8102e	ffffff
-Växjö Lakers	00539b	f58220
-Örebro HK|Örebro Hockey|Örebro	c8102e	101010
-AIK Hockey	101010	ffd100"""
+# Nordic hockey is not on ESPN. The crests are on TheSportsDB, whose page for a league has
+# them all: https://www.thesportsdb.com/league/4419 (SHL), 5162 (HockeyAllsvenskan), 4931 (Liiga).
+HOCKEY = {
+    "SHL": """n7ngcn1700826181	f2c200	101010	Brynäs IF|Brynäs
+eoxtmh1644937914	00305f	ffd400	Djurgårdens IF|Djurgården
+1zbgup1656774483	00573f	c8102e	Frölunda HC|Frölunda
+svvxxu1421610693	006b3f	ffc72c	Färjestad BK|Färjestad
+k10ji41663411948	0a2240	ffc600	HV71|HV 71
+0yuhv71700826189	006b3c	ffd200	IF Björklöven|Björklöven
+330nt41783580950	00205b	c8102e	Linköping HC|Linköping
+5l7gw41644937943	d7282f	ffc72c	Luleå HF|Luleå
+j8gnby1644937928	c8102e	101820	Malmö Redhawks|Malmö Red Hawks
+5b0pij1644937975	00693e	ffffff	Rögle BK|Rögle
+rvqqtq1421696143	ffb81c	101010	Skellefteå AIK|Skellefteå
+48lnn71624589534	c8102e	ffffff	Timrå IK|Timrå
+5q04mx1644937962	00539b	f58220	Växjö Lakers
+wqtspp1422389481	c8102e	101010	Örebro HK|Örebro Hockey|Örebro""",
+    "HockeyAllsvenskan": """yg6wx11571572525	101010	ffd100	AIK Hockey|AIK
+h2i61r1700826162	df041f	ffea00	Almtuna IS|Almtuna
+k85ttj1700826172	002d74	ffffff	BIK Karlskoga|Karlskoga
+g047d01571572694	003b81	ff142c	IK Oskarshamn|Oskarshamn
+1oop2f1700826368	b90a0a	ffffff	Kalmar HC|Kalmar
+ruij751571478402	0055a4	ffffff	Leksands IF|Leksand
+wpvvyr1421609878	c8102e	00843d	MoDo Hockey|MoDo
+3p58o01571572794	5a9822	ef2322	Mora IK|Mora
+lxq87h1700826490	e93137	101010	Nybro Vikings|Nybro
+5jkc0q1700826206	0064b0	f8db12	Södertälje SK|Södertälje
+fu3agb1718712090	101010	c9a35a	Vimmerby HC|Vimmerby
+gx7bzm1719659863	102039	fec700	Visby/Roma HK|Visby/Roma
+5u1a2i1700826227	fdd200	101010	Västerås IK|VIK Västerås HK|VIK Västerås
+hgrpy21700826197	006733	ffee00	Östersunds IK|Östersund""",
+    "Liiga": """3ktweu1615670043	e61e32	082868	HIFK
+4291v21615843616	d77f21	101010	HPK
+c6omqh1615670134	fdca00	101010	Ilves
+2hrpny1615901190	101010	ffffff	JYP
+d55kx01615576109	ee1c24	fff400	Jokerit
+alp8i31615845277	003172	fcf9e1	Jukurit
+60lpvs1615670221	9e1517	fbcc19	KalPa
+zighik1744201970	003da5	f3b301	Kiekko-Espoo|K-Espoo
+fbwm0n1615670466	e8762d	101010	KooKoo
+vd4yxz1615671162	101010	fce185	Kärpät
+dwta4b1630267680	003da5	fbdd00	Lukko|Lukko Rauma
+dv3nvi1615670617	02113a	89c6eb	Pelicans
+ti4o4d1615844188	fee400	101010	SaiPa
+l3l2nt1615670942	c8102e	101010	Vaasan Sport|Sport
+fb4gwa1615670833	231f20	ffffff	TPS|TPS Turku
+zlgguo1615670725	042077	f3680e	Tappara
+wdlopg1615669899	e61e23	101010	Ässät""",
+}
 
 
 def crest_on_dark(logos):
@@ -189,9 +220,8 @@ def main():
             if team["displayName"] in PLAIN_CRESTS:
                 colours = ["ffffff", "ffffff"]
             rows.append([league, crest, *(c.lower() for c in colours), "|".join(names)])
-    for line in SHL.splitlines():
-        names, *colours = line.split("\t")
-        rows.append(["SHL", "", *colours, names])
+    for league, teams in HOCKEY.items():
+        rows += [[league, *f"badge/{line}".split("\t")] for line in teams.splitlines()]
     unknown = (set(ALIASES) | PLAIN_CRESTS) - {row[4].split("|")[0] for row in rows}
     if unknown:
         raise SystemExit(f"No team has these names any more: {sorted(unknown)}")
