@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::guide_view::home;
-use rune::{Tx, col};
+use rune::{AnimExt, Tx, col};
 use sparrow_tv_guide::home::HomeItem;
 
 const BUTTON: f32 = 72.;
@@ -96,13 +96,13 @@ pub(super) fn render(l: Layout, s: &Guide, event: usize) -> El {
                 .child(choices)
                 .children(buttons),
         );
+    // The picture is on its way over the lists, where this would lie on top of them.
+    let [grown, _] = p.growth.shown(false);
+    let comes = Curve::tween(0.28, Easing::EASE_OUT).delay(if grown < 1. { 0.18 } else { 0. });
     shade
         .key("player-match")
         .instant_changes()
         .transition(Transition::opacity())
-        .transition_motion(
-            Curve::tween(0.28, Easing::EASE_OUT),
-            Curve::tween(0.48, Easing::EASE_OUT),
-        )
+        .transition_motion(comes, Curve::tween(0.48, Easing::EASE_OUT))
         .child(panel)
 }

@@ -314,7 +314,7 @@ mod player {
     use super::*;
     use sparrow_installed_playback::tv::{
         CastDevice, CastLink, CastState, CastVolume, Casting, TvPauseCause, TvPlaybackFailure,
-        TvPlaybackPhase as Phase, TvPlaybackSnapshot, TvTuneTarget,
+        TvPlaybackPhase as Phase, TvPlaybackSnapshot, TvRecoveryFrame, TvTuneTarget,
     };
 
     fn snapshot(rt: &Runtime<Guide>, full: bool) -> TvPlaybackSnapshot {
@@ -729,15 +729,10 @@ mod player {
 
     #[test]
     fn television_lands_the_picture_and_hides_focused_controls_but_not_an_open_menu() {
-        use sparrow_installed_playback::tv::TvRecoveryFrame;
         let (mut rt, _dir) = television();
         let mut state = snapshot(&rt, false);
         publish(&mut rt, &state);
-        rt.state.picture_sample(Arc::new(TvRecoveryFrame {
-            width: 4,
-            height: 3,
-            bgra: vec![180; 48],
-        }));
+        rt.state.picture_sample(still());
         state.controls.fullscreen = true;
         publish(&mut rt, &state);
         assert!(rt.state.playback.flight.is_some());
@@ -812,18 +807,196 @@ mod player {
         assert_eq!(rt.state.playback.control, Some(Control::Restart));
     }
 
-    #[test]
-    fn home_lies_over_the_picture_that_goes_on() {
-        use sparrow_installed_playback::tv::TvRecoveryFrame;
-        let (mut rt, _dir, [first, _]) = matches();
-        let mut state = snapshot(&rt, true);
-        state.selected = Some(first);
-        publish(&mut rt, &state);
-        rt.state.picture_sample(Arc::new(TvRecoveryFrame {
+    /// The Channel that OK asks for. The guide doesn't get to see the message itself.
+    fn tuned_with_ok(rt: &mut Runtime<Guide>) -> Tune {
+        let inbox = std::mem::replace(&mut rt.state.inbox, mpsc::channel().1);
+        key(rt, Key::Enter);
+        let messages = std::iter::from_fn(|| inbox.recv_timeout(Duration::from_secs(3)).ok());
+        let mut tunes = messages.filter_map(|message| match message {
+            Message::Tune(tune) => Some(tune),
+            _ => None,
+        });
+        let tune = tunes.next().expect("OK asks for a Channel");
+        rt.state.inbox = inbox;
+        tune
+    }
+
+    fn says(rt: &Runtime<Guide>, words: &str) -> bool {
+        let mut texts = rt.elements().into_iter().filter_map(|el| el.text);
+        texts.any(|text| text == words)
+    }
+
+    fn bounds(rt: &mut Runtime<Guide>, key: &str) -> [f32; 4] {
+        rt.settle_all();
+        rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0
+    }
+
+    fn still() -> Arc<TvRecoveryFrame> {
+        Arc::new(TvRecoveryFrame {
             width: 4,
             height: 3,
             bgra: vec![180; 48],
-        }));
+        })
+    }
+
+    const FIRST: HomeFocus = HomeFocus::Card(HomeItem::Event(0));
+
+    #[test]
+    fn a_match_plays_in_the_large_card_and_a_second_press_fills_the_screen() {
+        let (mut rt, _dir, [first, second]) = matches();
+        let card = bounds(&mut rt, "home-Live-0");
+        let tune = tuned_with_ok(&mut rt);
+        assert!(tune.target.channel == first.channel && !tune.fullscreen);
+
+        let mut state = snapshot(&rt, false);
+        state.selected = Some(first);
+        state.phase = Phase::Starting;
+        publish(&mut rt, &state);
+        // The card says it until there is a picture.
+        assert!(says(&rt, "Tuning") && rt.find("picture").is_none());
+        // Also on the way to another Channel from one that was reconnecting.
+        state.recovery_frame = Some(still());
+        publish(&mut rt, &state);
+        assert!(rt.find("picture").is_some());
+        state.pending_zap = Some(second);
+        publish(&mut rt, &state);
+        assert!(says(&rt, "Tuning") && rt.find("picture").is_none());
+        state.pending_zap = None;
+        state.recovery_frame = None;
+        state.phase = Phase::Playing;
+        publish(&mut rt, &state);
+        assert_eq!(bounds(&mut rt, "home-Live-0"), card);
+        let [x, y, w, h] = bounds(&mut rt, "picture");
+        assert_eq!([x + w, y, h], [card[0] + card[2], card[1], card[3]]);
+        assert!((w / h - 16. / 9.).abs() < 0.01, "{w} x {h}");
+        assert!(says(&rt, "OK for fullscreen"));
+
+        let tunes = rt.state.playback.tune_revision;
+        for pointer in [false, true] {
+            // Going to fullscreen clears this, also without a player to command.
+            rt.state.pocket.turned = true;
+            if pointer {
+                press(&mut rt, [x + w / 2., y + h / 2.]);
+            } else {
+                key(&mut rt, Key::Enter);
+            }
+            assert!(!rt.state.pocket.turned);
+        }
+        assert_eq!(rt.state.playback.tune_revision, tunes);
+
+        for full in [true, false] {
+            state.controls.fullscreen = full;
+            publish(&mut rt, &state);
+            assert!(rt.find("home-choice-0").is_some());
+        }
+        assert_eq!(rt.state.home.state.focus(), FIRST);
+        assert_eq!(bounds(&mut rt, "picture"), [x, y, w, h]);
+        assert!(!says(&rt, "OK for fullscreen"));
+    }
+
+    #[test]
+    fn the_channels_beside_the_picture_take_presses_and_back_leaves_them_for_it() {
+        let (mut rt, _dir, [first, _]) = matches();
+        let mut state = snapshot(&rt, false);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        key(&mut rt, Key::Left);
+        assert_eq!(rt.state.home.state.focus(), HomeFocus::Choice(0));
+        key(&mut rt, Key::Escape);
+        assert_eq!(rt.state.home.state.focus(), FIRST);
+
+        // They don't open as a sheet in a window without room for them.
+        rt.state.form = FormFactor::Desktop;
+        key(&mut rt, Key::Left);
+        resize(&mut rt, (500., 900.));
+        assert_eq!(rt.state.home.state.focus(), FIRST);
+        resize(&mut rt, SIZE);
+
+        // The second one is a team.
+        let [x, y, w, h] = bounds(&mut rt, "home-choice-1");
+        assert!(x + w <= bounds(&mut rt, "picture")[0]);
+        press(&mut rt, [x + w / 2., y + h / 2.]);
+        wait_until(&mut rt, |s| !s.home.state.taste().teams.is_empty());
+        assert_eq!(rt.state.playback.shown(), state.selected.as_ref());
+    }
+
+    #[test]
+    fn what_plays_stays_in_place_while_the_lists_below_it_scroll() {
+        let names = (0..24).map(|i| {
+            let since = TimeDelta::minutes(if i < 3 { 20 } else { -60 });
+            match_since(since).replace("Harbour Town", &format!("Harbour {i}"))
+        });
+        let (mut rt, _dir) = television_with(&names.collect::<Vec<_>>());
+        let mut state = snapshot(&rt, false);
+        let channel = &rt.state.home.state.events()[0].ways[0].channel;
+        state.selected = Some(TvTuneTarget::new(channel.id().clone(), channel.number()));
+        publish(&mut rt, &state);
+        let picture = bounds(&mut rt, "picture");
+        for _ in 0..6 {
+            key(&mut rt, Key::Down);
+        }
+        let HomeFocus::Card(item) = rt.state.home.state.focus() else {
+            panic!("the focus is in the lists");
+        };
+        let line = guide_view::home::card_key(&rt.state.home.state, item);
+        let [_, y, _, h] = bounds(&mut rt, &line);
+        assert!(picture[1] + picture[3] < y && y + h <= SIZE.1, "{y} {h}");
+        assert_eq!(bounds(&mut rt, "picture"), picture);
+        // Nor do the lists move for a press on the picture or its Channel, or after
+        // fullscreen.
+        for part in ["picture", "home-choice-0"] {
+            let [x, y, w, h] = bounds(&mut rt, part);
+            press(&mut rt, [x + w / 2., y + h / 2.]);
+            for full in [true, false] {
+                state.controls.fullscreen = full;
+                publish(&mut rt, &state);
+                // Back is a key.
+                rt.state.layout.focus_visible = true;
+            }
+            assert_eq!(rt.state.home.state.focus(), FIRST);
+            assert!(rt.scroll_offset_f64("home-page").unwrap().1 > 0.);
+        }
+        // Back from the lists goes to the top.
+        key(&mut rt, Key::Down);
+        key(&mut rt, Key::Escape);
+        assert_eq!(rt.state.home.state.focus(), FIRST);
+        rt.settle_all();
+        assert_eq!(rt.scroll_offset_f64("home-page").unwrap().1, 0.);
+    }
+
+    #[test]
+    fn what_plays_is_in_view_when_the_window_loses_the_room_for_it() {
+        let names = (0..24).map(|i| match_on_now().replace("Harbour Town", &format!("H {i}")));
+        let (mut rt, _dir) = television_with(&names.collect::<Vec<_>>());
+        rt.state.form = FormFactor::Desktop;
+        let mut state = snapshot(&rt, false);
+        let channel = &rt.state.home.state.events()[19].ways[0].channel;
+        state.selected = Some(TvTuneTarget::new(channel.id().clone(), channel.number()));
+        publish(&mut rt, &state);
+        let playing = rt.state.home.state.playing_event().unwrap();
+        let playing = HomeItem::Event(playing);
+        let card = guide_view::home::card_key(&rt.state.home.state, playing);
+        // From the picture, and from the Channels beside it.
+        for part in [HomeFocus::Card(playing), HomeFocus::Choice(0)] {
+            resize(&mut rt, SIZE);
+            rt.state.home.state.set_focus(part);
+            resize(&mut rt, (900., 506.25));
+            assert!(rt.state.home_over_picture());
+            assert_eq!(rt.state.home.state.focus(), HomeFocus::Card(playing));
+            let [x, _, w, _] = bounds(&mut rt, &card);
+            assert!(x >= 0. && x + w <= 900., "{part:?} {x} {w}");
+        }
+    }
+
+    #[test]
+    fn home_lies_over_the_picture_in_a_window_without_room_beside_it() {
+        let (mut rt, _dir, [first, _]) = matches();
+        rt.state.form = FormFactor::Desktop;
+        resize(&mut rt, (900., 506.25));
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        rt.state.picture_sample(still());
         state.controls.fullscreen = false;
         publish(&mut rt, &state);
         assert!(rt.state.home_over_picture());
@@ -846,7 +1019,8 @@ mod player {
         more.extend(events[0].ways.clone());
         for way in &mut more {
             way.label = name.into();
-            way.dedicated = true;
+            // One that a service made for the match has nothing on long before it.
+            way.dedicated = false;
         }
         more.dedup_by(|a, b| a.channel.id() == b.channel.id());
         events[0].ways = more;
@@ -1030,10 +1204,10 @@ mod player {
         publish(&mut rt, &state);
         let focus = HomeFocus::Card(HomeItem::Event(1));
         assert_eq!(rt.state.home.state.focus(), focus);
-        // Fullscreen would cancel the step.
-        let tunes = rt.state.playback.tune_revision;
-        key(&mut rt, Key::Enter);
-        assert!(rt.state.playback.tune_revision > tunes);
+        // Fullscreen alone would cancel the step.
+        let next = state.pending_zap.unwrap().channel;
+        let tune = tuned_with_ok(&mut rt);
+        assert!(tune.target.channel == next && tune.fullscreen);
     }
 
     #[test]

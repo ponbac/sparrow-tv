@@ -1,6 +1,5 @@
 use super::{Command, Guide, Message, channel_title};
 use sparrow_core::{CatalogGeneration, ChannelDirection, ChannelId};
-use sparrow_guide_session::FormFactor;
 use sparrow_installed_catalog::ChosenFrom;
 use sparrow_installed_playback::tv::TvTuneTarget;
 use sparrow_tv_guide::{
@@ -21,9 +20,9 @@ pub(crate) struct Tune {
     revision: u64,
     activation: u64,
     generation: CatalogGeneration,
-    target: TvTuneTarget,
+    pub(in super::super) target: TvTuneTarget,
     preference: Option<(String, String)>,
-    fullscreen: bool,
+    pub(in super::super) fullscreen: bool,
 }
 
 impl Guide {
@@ -48,19 +47,27 @@ impl Guide {
     }
 
     pub(crate) fn tune_channel(&mut self, channel: ChannelId, from: ChosenFrom) {
-        self.start_tune(channel, false, Some(from));
+        self.home.state.follow_playing();
+        self.start_tune(channel, false, Some(from), false);
+    }
+
+    pub(crate) fn tune_in_fullscreen(&mut self, channel: ChannelId, from: ChosenFrom) {
+        self.start_tune(channel, false, Some(from), true);
     }
 
     /// Another Quality Variant of the Channel that plays. It becomes the preferred one.
     pub(crate) fn tune_quality(&mut self, channel: ChannelId) {
         let from = self.playback.shown().and_then(|target| target.from);
-        self.start_tune(channel, true, from);
+        self.start_tune(channel, true, from, false);
     }
 
-    fn start_tune(&mut self, channel: ChannelId, prefer: bool, from: Option<ChosenFrom>) {
-        // A television shows what Home plays in fullscreen.
-        let fullscreen =
-            !prefer && from == Some(ChosenFrom::Home) && self.form == FormFactor::Television;
+    fn start_tune(
+        &mut self,
+        channel: ChannelId,
+        prefer: bool,
+        from: Option<ChosenFrom>,
+        fullscreen: bool,
+    ) {
         let (Some(activation), Some(generation)) = (self.activation, self.screen.generation())
         else {
             return;

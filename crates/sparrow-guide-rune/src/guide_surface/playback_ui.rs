@@ -538,11 +538,8 @@ impl Guide {
             return first;
         }
         let state = &self.home.state;
-        let playing = state.playing_event().and_then(|event| {
-            let choices = state.choices(event);
-            let playing = |choice: &_| matches!(choice, HomeAction::Watch { playing: true, .. });
-            choices.iter().position(playing)
-        });
+        let event = state.playing_event();
+        let playing = event.and_then(|event| state.playing_choice(event));
         playing.map(Control::Choice).or(first)
     }
 

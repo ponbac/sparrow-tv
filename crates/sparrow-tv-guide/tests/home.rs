@@ -3,6 +3,7 @@ mod support;
 use std::collections::HashSet;
 
 use chrono::{DateTime, FixedOffset, TimeDelta};
+use sparrow_core::ChannelId;
 use sparrow_tv_guide::{
     home::{
         Home, HomeAction, HomeFocus, HomeIntent, HomeItem, HomeRow, HomeSection, HomeShape,
@@ -105,6 +106,13 @@ fn play(home: &mut Home, title: &str, way: usize) {
     let way = &home.events()[event(home, title)].ways[way];
     let channel = way.channel.id().clone();
     home.set_playing(vec![channel]);
+}
+
+/// A Channel that no event has.
+fn unlisted(home: &Home) -> ChannelId {
+    let known = home.events()[0].ways[0].channel.id().as_str();
+    let end = if known.ends_with('0') { "1" } else { "0" };
+    ChannelId::parse(format!("{}{end}", &known[..known.len() - 1])).unwrap()
 }
 
 fn follow(team: &str) -> Taste {
@@ -358,6 +366,13 @@ fn reached(home: &mut Home) -> HashSet<HomeItem> {
     found
 }
 
+fn page(columns: usize) -> HomeShape {
+    HomeShape::Page {
+        columns,
+        stage: false,
+    }
+}
+
 #[tokio::test]
 async fn every_item_has_one_place_and_the_arrows_reach_it() {
     let morning = ["15:00", "18:30"];
@@ -368,12 +383,7 @@ async fn every_item_has_one_place_and_the_arrows_reach_it() {
     busy.extend(["15:00"; 12]);
     for times in [&morning[..], &evening, &busy] {
         let mut home = home_with(&matches(times), "14:40").await;
-        for shape in [
-            HomeShape::Page { columns: 3 },
-            HomeShape::Page { columns: 2 },
-            HomeShape::Page { columns: 1 },
-            HomeShape::Over,
-        ] {
+        for shape in [page(3), page(2), page(1), HomeShape::Over] {
             home.set_shape(shape);
             let items: HashSet<_> = home.cells().iter().map(|cell| cell.item).collect();
             let count = home.len(HomeRow::Live) + home.len(HomeRow::Later);
@@ -561,15 +571,165 @@ async fn home_knows_which_match_plays() {
     assert_eq!(focused(&home), "Dortmund ‧ Leverkusen");
 
     // A Channel without a match gets a card of its own.
-    let known = home.events()[0].ways[0].channel.id().as_str();
-    let end = if known.ends_with('0') { "1" } else { "0" };
-    let unknown = format!("{}{end}", &known[..known.len() - 1]);
-    let unknown = sparrow_core::ChannelId::parse(&unknown).unwrap();
-    home.set_playing(vec![unknown]);
+    home.set_playing(vec![unlisted(&home)]);
     home.reset();
     assert_eq!(home.focus(), HomeFocus::Card(HomeItem::Playing));
     assert_eq!(home.activate(), HomeIntent::AlreadyPlaying);
     assert_eq!(home.find(HomeItem::Playing), None);
+}
+
+/// The large items, the largest first.
+fn large(home: &Home) -> Vec<&str> {
+    let cells = home.cells().iter().take_while(|cell| cell.shelf == 0);
+    cells.map(|cell| title(home, Some(cell.item))).collect()
+}
+
+/// Home at 20:30 where what plays is the largest item, and its large items.
+async fn stage() -> (Home, [String; 3]) {
+    let mut home = home_at("20:30").await;
+    home.set_shape(HomeShape::Page {
+        columns: 3,
+        stage: true,
+    });
+    let top: Vec<_> = large(&home).into_iter().map(str::to_owned).collect();
+    (home, top.try_into().unwrap())
+}
+
+#[tokio::test]
+async fn what_plays_trades_places_with_the_largest_item() {
+    let (mut home, [first, second, third]) = stage().await;
+    let listed = "Inter ‧ Roma";
+    assert!(![&first, &second, &third].contains(&&listed.to_owned()));
+
+    // One of the medium items.
+    home.set_focus(card(&home, &third));
+    home.follow_playing();
+    play(&mut home, &third, 0);
+    assert_eq!(large(&home), [&*third, &second, &first]);
+    assert_eq!(focused(&home), third);
+
+    // One in a list, for which only the largest item goes away.
+    home.set_focus(card(&home, listed));
+    home.follow_playing();
+    play(&mut home, listed, 0);
+    assert_eq!(large(&home), [listed, &second, &first]);
+    assert_eq!(focused(&home), listed);
+    let below = home.shelves().iter().flatten();
+    let mut below = below.flat_map(|block| &block.items);
+    assert!(below.any(|&item| title(&home, Some(item)) == third));
+
+    // It stays there afterwards, and new data leaves it there.
+    home.set_playing(Vec::new());
+    home.set_clock(clock("20:31").to_utc());
+    assert_eq!(large(&home), [listed, &second, &first]);
+    assert_eq!(focused(&home), listed);
+}
+
+#[tokio::test]
+async fn the_focus_follows_what_plays_until_the_viewer_moves() {
+    let (mut home, [first, second, third]) = stage().await;
+    home.set_focus(HomeFocus::Tab(HomeTab::Search));
+    home.follow_playing();
+    play(&mut home, &first, 0);
+    assert_eq!(focused(&home), first);
+    home.move_focus(Right);
+    assert_eq!(focused(&home), second);
+    play(&mut home, &third, 0);
+    assert_eq!(large(&home)[0], third);
+    assert_eq!(focused(&home), second);
+    assert!(home.return_to_stage());
+    assert_eq!(focused(&home), third);
+    assert!(!home.return_to_stage());
+    // From the picture a step to another Channel stays there.
+    play(&mut home, &first, 0);
+    assert_eq!(focused(&home), first);
+}
+
+#[tokio::test]
+async fn a_channel_without_a_match_is_the_largest_item_while_it_plays() {
+    // Only a page with a stage has a card for it.
+    let mut page = home_at("20:30").await;
+    let focus = page.focus();
+    page.follow_playing();
+    page.set_playing(vec![unlisted(&page)]);
+    assert_eq!(page.focus(), focus);
+
+    let (mut home, [first, second, _]) = stage().await;
+    home.follow_playing();
+    home.set_playing(vec![unlisted(&home)]);
+    assert_eq!(home.selected(), Some(HomeItem::Playing));
+    assert_eq!(home.focus(), HomeFocus::Card(HomeItem::Playing));
+    assert!(!home.move_focus(Left));
+    home.move_focus(Right);
+    assert_eq!(focused(&home), first);
+
+    // Another one takes its place, and the others stay in theirs.
+    let listed = "Inter ‧ Roma";
+    play(&mut home, listed, 0);
+    assert_eq!(large(&home), [listed, &first, &second]);
+    // Also when its match leaves the catalog.
+    let mut events = home.events().to_vec();
+    events.retain(|event| event.title != listed);
+    home.set_events(home.generation().unwrap(), events);
+    let others: Vec<_> = home.cells()[1..3].iter().map(|cell| cell.item).collect();
+    let others = others.into_iter().map(|item| title(&home, Some(item)));
+    assert!(others.eq([&*first, &second]));
+    assert_eq!(home.staged(), Some(HomeItem::Playing));
+    home.set_playing(Vec::new());
+    assert!(
+        !home
+            .cells()
+            .iter()
+            .any(|cell| cell.item == HomeItem::Playing)
+    );
+    assert_eq!(focused(&home), first);
+}
+
+#[tokio::test]
+async fn the_choices_beside_the_picture_are_left_of_it() {
+    let (mut home, _) = stage().await;
+    let match_ = "Liverpool ‧ Chelsea";
+    assert!(!home.move_focus(Left));
+    play(&mut home, match_, 1);
+    // First the Channel that plays.
+    assert!(home.move_focus(Left));
+    assert_eq!(home.focus(), HomeFocus::Choice(1));
+    assert_eq!(home.opened(), None);
+    assert!(!home.move_focus(Left) && home.move_focus(Up));
+    assert!(matches!(home.activate(), HomeIntent::Watch { .. }));
+    play(&mut home, match_, 0);
+    assert_eq!(home.focus(), HomeFocus::Choice(0));
+    assert_eq!(home.activate(), HomeIntent::AlreadyPlaying);
+
+    // The same choice in a new catalog.
+    home.move_focus(Down);
+    let mut events = home.events().to_vec();
+    events.reverse();
+    home.set_events(home.generation().unwrap(), events);
+    assert_eq!(home.focus(), HomeFocus::Choice(1));
+
+    // Beyond the first and the last one, and to the side.
+    let last = home.choices(event(&home, match_)).len() - 1;
+    home.set_focus(HomeFocus::Choice(last));
+    home.move_focus(Down);
+    assert_eq!(home.focus(), HomeFocus::Card(home.shelves()[0][0].items[0]));
+    home.set_focus(HomeFocus::Choice(0));
+    home.move_focus(Up);
+    assert_eq!(home.focus(), HomeFocus::Tab(HomeTab::Home));
+    home.set_focus(HomeFocus::Choice(0));
+    home.move_focus(Right);
+    assert_eq!(focused(&home), match_);
+
+    // Back goes to the picture, also from a list.
+    home.move_focus(Down);
+    home.set_focus(HomeFocus::Choice(0));
+    assert!(home.close());
+    assert_eq!(focused(&home), match_);
+
+    // They leave with the picture.
+    home.set_focus(HomeFocus::Choice(0));
+    home.set_playing(Vec::new());
+    assert_eq!((home.opened(), focused(&home)), (None, match_));
 }
 
 #[tokio::test]
