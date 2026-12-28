@@ -21,7 +21,7 @@ use crate::{
         ConfigurationStoreError, activate_private_file, ensure_private_directory,
         open_private_directory, read_private_file, sync_private_directory,
     },
-    taste::HomeTaste,
+    taste::{HomeTaste, Interest},
 };
 
 const PREFERENCES_FILE: &str = "guide-preferences.json";
@@ -224,6 +224,11 @@ pub enum GuidePreferenceWrite {
         team: String,
         follow: bool,
     },
+    /// What to show on Home of the sport or league with this key.
+    SetInterest {
+        key: String,
+        interest: Option<Interest>,
+    },
     /// Adds viewing time to each of the keys. `day` counts from 1970.
     Watched {
         keys: Vec<String>,
@@ -373,6 +378,10 @@ impl GuidePreferenceStore {
             }
             GuidePreferenceWrite::FollowTeam { team, follow } => {
                 next.home.follow(team, follow);
+                Record::Home
+            }
+            GuidePreferenceWrite::SetInterest { key, interest } => {
+                next.home.set_interest(key, interest);
                 Record::Home
             }
             GuidePreferenceWrite::Watched { keys, minutes, day } => {
@@ -756,6 +765,11 @@ mod tests {
         save(follow("Harbour United", true)).unwrap();
         save(follow("Rovers", true)).unwrap();
         save(follow("Rovers", false)).unwrap();
+        save(GuidePreferenceWrite::SetInterest {
+            key: "sport/Golf".into(),
+            interest: Some(Interest::Hide),
+        })
+        .unwrap();
         save(GuidePreferenceWrite::Watched {
             keys: vec!["channel/1".into()],
             minutes: 5,
@@ -767,6 +781,8 @@ mod tests {
         let home = reopened.home();
         assert_eq!(home.teams().collect::<Vec<_>>(), ["Harbour United"]);
         assert_eq!(home.habits(1000).collect::<Vec<_>>(), [("channel/1", 5.)]);
+        let interests: Vec<_> = home.interests().collect();
+        assert_eq!(interests, [("sport/Golf", Interest::Hide)]);
 
         std::fs::write(root.path().join(HOME_FILE), "damaged").unwrap();
         let recovered = GuidePreferenceStore::new().load(root.path()).unwrap();

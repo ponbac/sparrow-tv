@@ -12,6 +12,7 @@ use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
     guide_screen::ScreenKey,
     home::{Home, HomeAction, HomeCell, HomeChannel, HomeFocus, HomeIntent, HomeShape, HomeTab},
+    interests::Interests,
 };
 use tokio::sync::oneshot;
 
@@ -27,6 +28,10 @@ pub(crate) struct HomeUi {
     /// What the layout has room for, and where the picture goes there, while Home is open.
     placed: Option<(HomeShape, [f32; 4])>,
     read: Option<AbortOnDrop>,
+    /// The page over Home where the viewer says what to see there.
+    pub(super) interests: Option<Interests>,
+    /// The choices of the viewer that are being saved.
+    pub(super) unsaved: usize,
     /// The Channel that plays, and for how many minutes in a row.
     watching: Option<(ChannelId, u32)>,
     pub visits: HomeVisits,
@@ -118,7 +123,7 @@ impl Guide {
     }
 
     pub(super) fn home_catalog(&mut self) {
-        self.home.state.set_taste(self.catalog.taste());
+        self.read_taste();
         self.read_home();
     }
 
@@ -160,7 +165,7 @@ impl Guide {
     }
 
     pub(super) fn taste_saved(&mut self) -> bool {
-        self.home.state.set_taste(self.catalog.taste());
+        self.read_taste();
         // The player shows the teams of its match too.
         self.home_open() || self.home.state.playing_event().is_some()
     }
@@ -170,6 +175,7 @@ impl Guide {
         self.home.closed = !open;
         self.playback.dock_focus = false;
         self.hover = None;
+        self.home.interests = None;
         self.home.state.close();
         if open {
             let home = &mut self.home.state;
@@ -308,13 +314,14 @@ impl Guide {
         self.sync(tx.clock());
     }
 
-    fn activate_home(&mut self, tx: &mut Tx) {
+    pub(super) fn activate_home(&mut self, tx: &mut Tx) {
         let intent = self.home.state.activate();
         match intent {
             HomeIntent::None => self.reveal_home(tx),
-            HomeIntent::Open(HomeTab::Home) => {}
+            HomeIntent::Open(HomeTab::Home) => self.close_interests(tx),
             HomeIntent::Open(HomeTab::Guide) => self.show_home(false, tx),
             HomeIntent::Open(HomeTab::Search) => self.open_search(tx),
+            HomeIntent::Open(HomeTab::Interests) => self.open_interests(tx),
             HomeIntent::Open(HomeTab::Sources) => self.open_sources(),
             HomeIntent::Watch { item, channel } => {
                 self.note_home_choice(item, &channel, tx);
@@ -351,8 +358,9 @@ impl Guide {
         self.show_watch();
     }
 
-    fn follow_team(&self, team: &SportsTeam, follow: bool) {
-        self.await_taste(self.catalog.follow_team(team.name(), follow));
+    fn follow_team(&mut self, team: &SportsTeam, follow: bool) {
+        let save = self.catalog.follow_team(team.name(), follow);
+        self.await_choice(save);
     }
 
     /// Where the focus is on Home, and what is around it. New data can move it.

@@ -30,6 +30,9 @@ impl Guide {
             if self.search.flow.is_open() {
                 return false;
             }
+            if self.interests().is_some() {
+                return self.interests_key(event, tx);
+            }
             if self.player_key(event, tx) {
                 return true;
             }

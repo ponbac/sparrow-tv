@@ -8,6 +8,7 @@ pub(crate) mod group_slide;
 pub(crate) mod groups;
 pub(crate) mod home;
 pub mod icons;
+pub(crate) mod interests;
 pub(crate) mod lane;
 pub mod layout;
 pub mod minute;
@@ -142,6 +143,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     let searching = s.search.flow.is_open();
     let calm = s.source.sheet.is_some()
         || searching
+        || s.interests().is_some()
         || cx.is_reduced_motion()
         || s.screen.group_chooser().is_some();
     let [grown, chrome] = s.playback.growth.shown(cx.is_reduced_motion());
@@ -245,7 +247,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         // It comes back when the picture is in its place.
         content = content.child(home::front(s, cx.is_reduced_motion()).opacity(chrome));
     }
-    if s.source.sheet.is_some() || searching {
+    if s.source.sheet.is_some() || searching || s.interests().is_some() {
         content = content.inert();
     }
     if s.screen.group_chooser().is_some() {
@@ -260,6 +262,8 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         root = root.child(sources::render(s, sheet, keyboard));
     } else if searching {
         root = root.child(search_panel::render(s, keyboard).key("search-layer"));
+    } else if let Some(page) = s.interests() {
+        root = root.child(interests::render(s, page));
     }
     if s.band.error.is_some() {
         root = root.child(

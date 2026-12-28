@@ -21,16 +21,17 @@ use sparrow_tv_guide::{
         Home, HomeAction, HomeBlock, HomeCell, HomeChannel, HomeFocus, HomeItem, HomeSection,
         HomeShape, HomeTab,
     },
+    interests::Interests,
     time::{minutes_left, timeline_day_label},
 };
 
 /// The space between the large items, and between the columns.
-const GAP: f32 = 24.;
+pub(super) const GAP: f32 = 24.;
 const LINE: f32 = 80.;
 const HEADING: f32 = 48.;
 pub(super) const RADIUS: f32 = 16.;
 /// Above the large items.
-const HEAD: f32 = BAND_TOP + TOOLBAR_HEIGHT + 20.;
+pub(super) const HEAD: f32 = BAND_TOP + TOOLBAR_HEIGHT + 20.;
 /// The least that is beside the picture in the large card.
 const STRIP: f32 = 226.;
 /// The choices beside the picture, and those in the sheet, as each scrolls.
@@ -55,7 +56,7 @@ const CARD: [f32; 2] = [322., 181.];
 /// The art in a list.
 const THUMBNAIL: [f32; 2] = [112., 56.];
 const CHIP_HEIGHT: f32 = 60.;
-const STAR: u32 = 0xffd76a;
+pub(super) const STAR: u32 = 0xffd76a;
 /// A match this close to the end that the app guesses is ending.
 const ENDING: i64 = 15;
 const ENDING_SOON: &str = "Ending soon";
@@ -75,7 +76,7 @@ pub(crate) fn reveal_choice(scope: &str, index: usize, tx: &mut Tx) {
 }
 
 /// The page, drawn larger in windows wider than a television's canvas.
-fn canvas(l: Layout) -> Layout {
+pub(super) fn canvas(l: Layout) -> Layout {
     let mut page = l.region(l.m.safe);
     let scale = (page.width / 2100.).max(1.);
     let geometry = &mut page.geometry;
@@ -301,6 +302,7 @@ fn staged_page(s: &Guide) -> El {
         .scroll_margin(g.px(HEADING))
         .scroll_edge_fade(g.px(22.))
         .child(el().h(g.px(22.)))
+        .children(all_hidden(s, g))
         .children(shelves(s, g, grid))
         .child(el().h(g.px(BAND_TOP)));
     background(s).child(
@@ -343,6 +345,7 @@ fn page(s: &Guide) -> El {
                 .h(g.px(height * (grid.line + grid.gap) - grid.gap + 26.))
                 .children(top),
         )
+        .children(all_hidden(s, g))
         .children(shelves(s, g, grid))
         .child(el().h(g.px(BAND_TOP)));
     background(s).child(g.place(content))
@@ -355,7 +358,7 @@ fn background(s: &Guide) -> El {
         .child(glow(s, l))
 }
 
-fn toolbar(s: &Guide, l: Layout) -> El {
+pub(super) fn toolbar(s: &Guide, l: Layout) -> El {
     el().w_full()
         .h(l.px(HEAD))
         .px(l.px(gutter(l)))
@@ -366,6 +369,21 @@ fn toolbar(s: &Guide, l: Layout) -> El {
 fn scrolling() -> El {
     col().key("home-page").w_full().h_full().scroll(ScrollSpec {
         stick_bottom: false,
+    })
+}
+
+/// Why Home has nothing to show, and what to do about it.
+fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
+    s.home.state.is_empty().then(|| {
+        l.text(
+            "You have hidden everything that is on today. Open Interests to show some of it again.",
+            SAIRA,
+            27.,
+            36.,
+            600.,
+        )
+        .wrap()
+        .px(l.px(gutter(l) + 18.))
     })
 }
 
@@ -489,7 +507,7 @@ fn noted(el: El, spot: HomeSpot) -> El {
         .on_unmount(move |s: &mut Guide, tx| s.home_spot(spot, false, tx))
 }
 
-fn gutter(l: Layout) -> f32 {
+pub(super) fn gutter(l: Layout) -> f32 {
     if l.compact_pocket() {
         POCKET_GUTTER
     } else {
@@ -504,6 +522,12 @@ fn shown_focus(s: &Guide) -> Option<HomeFocus> {
 
 fn tabs(s: &Guide, l: Layout) -> El {
     let compact = l.compact_pocket();
+    let page = s.interests();
+    let open = match page {
+        Some(_) => HomeTab::Interests,
+        None => HomeTab::Home,
+    };
+    let focus = shown_focus(s).filter(|_| page.is_none_or(Interests::on_tabs));
     let mut bar = el()
         .w_full()
         .h(l.px(TOOLBAR_HEIGHT))
@@ -511,7 +535,7 @@ fn tabs(s: &Guide, l: Layout) -> El {
         .center_y()
         .gap(l.px(if compact { 2. } else { 8. }));
     for tab in HomeTab::ALL {
-        let active = shown_focus(s) == Some(HomeFocus::Tab(tab));
+        let active = focus == Some(HomeFocus::Tab(tab));
         let ink = Color::srgb(if active { ON_ACCENT } else { TEXT });
         let mut button = el()
             .key(format!("home-tab-{tab:?}"))
@@ -524,21 +548,22 @@ fn tabs(s: &Guide, l: Layout) -> El {
             .on_press(move |s: &mut Guide, tx: &mut Tx| s.press_home(HomeFocus::Tab(tab), tx));
         button = if active {
             button.fill(Color::srgb(ACCENT))
-        } else if tab == HomeTab::Home {
+        } else if tab == open {
             button.fill(Color::srgb(TEXT).alpha(0.16))
         } else {
             button.control_hover()
         };
-        if tab == HomeTab::Sources {
+        if tab == HomeTab::Interests {
             bar = bar.child(el().grow(1.));
-            if s.update.shows_indicator() {
-                let dot = Color::srgb(if active { ON_ACCENT } else { ACCENT });
-                button = button.child(el().size(l.px(9.), l.px(9.)).radius(l.px(4.5)).fill(dot));
-            }
+        }
+        if tab == HomeTab::Sources && s.update.shows_indicator() {
+            let dot = Color::srgb(if active { ON_ACCENT } else { ACCENT });
+            button = button.child(el().size(l.px(9.), l.px(9.)).radius(l.px(4.5)).fill(dot));
         }
         bar = bar.child(button.child(l.text(format!("{tab:?}"), SAIRA, 20., 28., 600.).color(ink)));
     }
-    if l.width > 600. {
+    // On an upright phone the tabs need all of the width.
+    if l.width > 700. {
         bar = bar.child(el().pl(l.px(14.)).child(minute::clock(s, l)));
     }
     bar

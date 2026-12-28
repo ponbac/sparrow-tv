@@ -61,13 +61,17 @@ impl Guide {
                 self.dismiss_search(tx);
                 return true;
             }
+            if self.interests().is_some() {
+                self.close_interests(tx);
+                return true;
+            }
             if choosing {
                 self.choose(GroupChooserIntent::Close, tx);
                 return true;
             }
             return self.fullscreen() && self.toggle_fullscreen();
         }
-        let overlay = self.source.sheet.is_some() || searching || choosing;
+        let overlay = self.covered();
         if let Key::Media(key) = event.key {
             if tv {
                 if matches!(key, MediaKey::Next | MediaKey::Previous)

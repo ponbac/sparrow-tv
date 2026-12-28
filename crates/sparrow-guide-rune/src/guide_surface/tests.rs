@@ -7,7 +7,7 @@ use sparrow_guide_session::search_flow::SearchFocus;
 use sparrow_tv_guide::{
     PageStatus,
     guide_screen::ScreenFocus,
-    home::{HomeFocus, HomeItem},
+    home::{HomeFocus, HomeItem, HomeTab, Interest},
 };
 use std::fmt::Write;
 use tokio::{
@@ -3201,6 +3201,160 @@ fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
     key(&mut rt, Key::Escape);
     rt.frame(0.);
     assert!(on_home());
+}
+
+/// Home on a television, with a match and golf on, and the focus on the Interests tab.
+fn at_interests() -> (Runtime<Guide>, tempfile::TempDir) {
+    let started = Local::now() - TimeDelta::minutes(20);
+    let (time, day) = (started.format("%H:%M"), started.format("%d/%m"));
+    let listing = |event: &str| format!("{time} {event} Arena SE {day}");
+    let (mut rt, dir) = television_with(&[
+        listing("Real Madrid ‧ Barcelona"),
+        listing("Golf: Harbour Open"),
+    ]);
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right] {
+        key(&mut rt, k);
+    }
+    assert_eq!(largest(&rt), "Real Madrid ‧ Barcelona");
+    (rt, dir)
+}
+
+fn largest(rt: &Runtime<Guide>) -> &str {
+    let home = &rt.state.home.state;
+    match home.selected() {
+        Some(HomeItem::Event(index)) => &home.events()[index].title,
+        other => panic!("an event, not {other:?}"),
+    }
+}
+
+/// The row with the focus on the Interests page, and what the viewer chose for it.
+fn chosen(rt: &Runtime<Guide>) -> (&str, Option<Interest>) {
+    let row = rt.state.interests().unwrap().row();
+    (&row.name, row.interest(rt.state.home.state.taste()))
+}
+
+#[test]
+fn a_choice_on_the_interests_page_changes_home_before_it_is_saved() {
+    let (mut rt, _dir) = at_interests();
+    key(&mut rt, Key::Enter);
+    assert_eq!(chosen(&rt), ("All football", None));
+    // Nothing below the page takes the keys.
+    let tunes = rt.state.playback.tune_revision;
+    key(&mut rt, Key::Enter);
+    assert_eq!(chosen(&rt).1, Some(Interest::Follow));
+    rt.update(|s, tx| {
+        let enter = KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        };
+        assert!(s.interests_key(&enter, tx));
+        // Viewing that is saved in between knows nothing of the choice.
+        s.taste_saved();
+    });
+    assert_eq!(chosen(&rt).1, Some(Interest::Hide));
+    assert_eq!(rt.state.playback.tune_revision, tunes);
+
+    key(&mut rt, Key::Escape);
+    assert!(rt.find("interests-page").is_none());
+    assert_eq!(largest(&rt), "Golf: Harbour Open");
+    wait_until(&mut rt, |s| s.home.unsaved == 0);
+    assert_eq!(largest(&rt), "Golf: Harbour Open");
+    let home = &rt.state.home.state;
+    assert_eq!(home.focus(), HomeFocus::Tab(HomeTab::Interests));
+
+    key(&mut rt, Key::Enter);
+    assert_eq!(chosen(&rt), ("All football", Some(Interest::Hide)));
+}
+
+#[test]
+fn a_choice_that_could_not_be_saved_is_taken_back() {
+    let (mut rt, dir) = at_interests();
+    key(&mut rt, Key::Enter);
+    let pending = dir.path().join("private-v1/.guide-preferences.pending");
+    std::fs::create_dir(&pending).unwrap();
+    key(&mut rt, Key::Enter);
+    wait_until(&mut rt, |s| s.home.unsaved == 0);
+    assert_eq!(chosen(&rt).1, None);
+    std::fs::remove_dir(&pending).unwrap();
+    key(&mut rt, Key::Enter);
+    wait_until(&mut rt, |s| s.home.unsaved == 0);
+    assert_eq!(chosen(&rt).1, Some(Interest::Follow));
+}
+
+#[test]
+fn hiding_everything_leaves_home_open_and_says_why() {
+    let (mut rt, _dir) = at_interests();
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Enter);
+    for _ in 0..2 {
+        key(&mut rt, Key::Right);
+    }
+    while chosen(&rt).0 != "Golf" {
+        key(&mut rt, Key::Down);
+    }
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.home_open());
+    let mut texts = rt.elements().into_iter().filter_map(|el| el.text);
+    assert!(texts.any(|text| text.starts_with("You have hidden everything")));
+}
+
+#[test]
+fn the_tabs_and_search_work_from_the_interests_page() {
+    let (mut rt, _dir) = at_interests();
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Up);
+    assert!(rt.state.interests().unwrap().on_tabs());
+    key(&mut rt, Key::Left);
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.search.flow.is_open());
+    while rt.state.search.flow.is_open() {
+        key(&mut rt, Key::Escape);
+    }
+    assert!(rt.find("interests-page").is_some());
+    key(&mut rt, Key::Left);
+    key(&mut rt, Key::Enter);
+    assert!(!rt.state.home_open());
+    rt.update(|s, tx| s.show_home(true, tx));
+    assert!(rt.state.interests().is_none(), "Home opens on its own page");
+}
+
+#[test]
+fn a_phone_has_the_interests_below_each_other() {
+    let (mut rt, _dir) = at_interests();
+    rt.state.form = FormFactor::Handheld;
+    for (width, choice) in [(360., Interest::Follow), (375., Interest::Hide)] {
+        resize(&mut rt, (width, 780.));
+        key(&mut rt, Key::Enter);
+        rt.settle_all();
+        for tab in HomeTab::ALL {
+            let [x, _, w, _] = rt.presented(&format!("home-tab-{tab:?}")).unwrap().0;
+            assert!(
+                0. <= x && x + w <= width,
+                "{tab:?}: {x} to {} of {width}",
+                x + w
+            );
+        }
+        let last = {
+            let page = rt.state.interests().unwrap();
+            let rows = page.sections().map(|(_, rows)| rows.len());
+            rows.sum::<usize>()
+        };
+        for _ in 1..last {
+            key(&mut rt, Key::Down);
+        }
+        rt.settle_all();
+        let place = rt.state.interests().unwrap().place();
+        assert_eq!(place.0, 3);
+        let row = format!("interest-{}-{}", place.0, place.1);
+        let [_, y, _, h] = rt.presented(&row).unwrap().0;
+        assert!(0. <= y && y + h <= 780., "from {y} to {}", y + h);
+        click(&mut rt, &row);
+        assert_eq!(chosen(&rt).1, Some(choice));
+        key(&mut rt, Key::Escape);
+    }
 }
 
 fn home_log(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<serde_json::Value> {

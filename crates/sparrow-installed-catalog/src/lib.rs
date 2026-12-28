@@ -29,7 +29,7 @@ pub use guide_preferences::{
     GuideBackdrop, GuidePreferenceChange, GuidePreferenceError, GuidePreferenceWrite,
     GuidePreferences,
 };
-pub use taste::HomeTaste;
+pub use taste::{HomeTaste, Interest};
 pub use viewing_log::{
     ChosenFrom, HomeLine, HomeLogItem, HomeLogRow, HomeShown, LoggedChannel, LoggedEvent,
     LoggedProgramme, LoggedSide, OnAir, ViewingLine,

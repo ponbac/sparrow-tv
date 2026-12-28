@@ -8,6 +8,7 @@ pub mod group_chooser;
 mod group_order;
 pub mod guide_screen;
 pub mod home;
+pub mod interests;
 pub mod now_focus;
 mod pages;
 pub mod preview;

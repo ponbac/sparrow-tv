@@ -116,6 +116,7 @@ impl Guide {
             || self.source.sheet.is_some()
             || self.screen.group_chooser().is_some()
             || self.search.flow.is_open()
+            || self.interests().is_some()
     }
 
     pub(crate) fn pocket_mode(&self, profile: Profile) -> PocketMode {

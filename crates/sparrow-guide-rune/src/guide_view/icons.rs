@@ -18,6 +18,7 @@ icon!(CHEVRON_LEFT);
 icon!(CHEVRON_UP);
 icon!(CHOOSE_GROUPS);
 icon!(CLOSE);
+icon!(HIDDEN);
 icon!(HOME);
 icon!(NOW);
 icon!(SEARCH_AGAIN);
