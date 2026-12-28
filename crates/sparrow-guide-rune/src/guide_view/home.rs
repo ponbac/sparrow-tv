@@ -883,10 +883,8 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
         ),
     };
     let Some(sides) = &event.sides else {
-        return field(0.5).children(sport_art::of(event).map(|drawing| {
-            let drawn = el().key("drawing").absolute(0., 0.).w_full().h_full();
-            drawn.pixels_fit(drawing, SurfaceFit::Fill)
-        }));
+        let drawing = el().key("drawing").absolute(0., 0.).w_full().h_full();
+        return field(0.5).child(drawing.pixels_fit(sport_art::of(event, small), SurfaceFit::Fill));
     };
     // Each crest lies on the colour of its own side.
     let seam = seam([w, h], [w * (across[0] + across[1]) / 2., h * middle]);

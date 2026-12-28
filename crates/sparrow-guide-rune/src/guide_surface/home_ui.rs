@@ -2,7 +2,7 @@
 //! what the viewer watches.
 
 use super::{home_visit::HomeVisits, playback_ui::Stage, *};
-use crate::guide_view::{home, layout::PocketClass};
+use crate::guide_view::{home, layout::PocketClass, sport_art};
 use sparrow_core::{
     CatalogAccess, CatalogGeneration, ChannelId, PageLimit, PageRequest, ScheduleQuery,
     SportsEvent, SportsTeam,
@@ -94,6 +94,7 @@ impl Guide {
         home.set_clock(self.now.to_utc());
         home.set_channels(read.channels);
         if let Some(events) = read.events {
+            sport_art::prepare(&events);
             home.set_events(read.generation, events);
         }
         // Without anything to show the app is on the Guide, and it stays there.
@@ -108,6 +109,7 @@ impl Guide {
         home.set_taste(self.catalog.taste());
         home.set_hidden_groups(self.screen.exclusions());
         home.set_clock(self.now.to_utc());
+        sport_art::prepare(&events);
         home.set_events(generation, events);
         if home.is_available() || home.taste().channels(1).is_empty() {
             self.home.closed |= !home.is_available();
