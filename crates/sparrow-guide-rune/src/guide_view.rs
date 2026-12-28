@@ -18,7 +18,7 @@ pub(crate) mod search_panel;
 mod setup;
 mod sources;
 mod sources_mark;
-mod sport_art;
+pub(crate) mod sport_art;
 mod text_field;
 pub(crate) mod timeline;
 
