@@ -130,6 +130,8 @@ struct Draft {
     key: String,
     sides: Option<[Side; 2]>,
     label: Option<String>,
+    /// The cup that a listing names, folded.
+    cup: Option<String>,
     age_group: Option<String>,
     /// The sport, for a race and for tennis from the guide.
     race: Option<&'static str>,
@@ -172,6 +174,7 @@ impl Draft {
             key: listing.key,
             sides: listing.sides,
             label: listing.label,
+            cup: listing.cup,
             groups: HashSet::new(),
             ways: Vec::new(),
             carriers: HashSet::new(),
@@ -401,6 +404,7 @@ impl ChannelCatalog {
                     let draft = &mut drafts[index];
                     draft.starts_at = draft.starts_at.max(listing.starts_at);
                     draft.label = draft.label.take().or(listing.label);
+                    draft.cup = draft.cup.take().or(listing.cup);
                 }
                 drafts[index].groups.insert(group_index as u32);
                 drafts[index].ways.push(way);
@@ -632,7 +636,11 @@ impl ChannelCatalog {
         let competition = match voted {
             _ if draft.race.is_some() => draft.race,
             Some(index) => Some(COMPETITIONS[index].name),
-            None => shared.filter(|league| !league.is_empty() && !twice),
+            // Two clubs of one league also meet in cups, such as those of their youth teams.
+            None => shared.filter(|league| {
+                let other_cup = draft.cup.as_ref().is_some_and(|cup| *cup != fold(league));
+                !league.is_empty() && !twice && !other_cup
+            }),
         };
         let draw = COMPETITIONS
             .iter()
@@ -640,8 +648,8 @@ impl ChannelCatalog {
             .map_or(0, |competition| competition.draw);
         let draw = draft.race.map_or(draw, |_| RACE_DRAW);
         let minutes = match teams[0].map(|team| team.league) {
-            Some("NHL" | "SHL" | "NBA") => 160,
             Some("NFL") => 200,
+            Some(league) if !is_football_league(league) => 160,
             Some(_) => 115,
             None => 120,
         };
@@ -714,5 +722,12 @@ fn reads(home: Option<&str>, name: &str) -> Option<u8> {
 
 /// A football team plays once a day at most. American games run past midnight.
 fn is_football(team: &&'static SportsTeam) -> bool {
-    !matches!(team.league, "NHL" | "NFL" | "NBA" | "SHL")
+    is_football_league(team.league)
+}
+
+fn is_football_league(league: &str) -> bool {
+    !matches!(
+        league,
+        "NHL" | "NFL" | "NBA" | "SHL" | "HockeyAllsvenskan" | "Liiga"
+    )
 }

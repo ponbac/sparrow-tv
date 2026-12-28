@@ -7,7 +7,7 @@ use super::ChannelSummary;
 pub struct SportsTeam {
     pub(crate) names: Vec<&'static str>,
     pub(crate) league: &'static str,
-    pub(crate) crest: Option<String>,
+    pub(crate) crest: String,
     pub(crate) colours: [u32; 2],
 }
 
@@ -17,9 +17,9 @@ impl SportsTeam {
         self.names[0]
     }
 
-    /// Where the crest is served, if there is one.
-    pub fn crest(&self) -> Option<&str> {
-        self.crest.as_deref()
+    /// Where the crest is served.
+    pub fn crest(&self) -> &str {
+        &self.crest
     }
 
     /// The home and away kit colours, as `0xRRGGBB`.

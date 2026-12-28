@@ -153,7 +153,7 @@ pub(crate) fn icons(home: &Home, form: FormFactor) -> Vec<&str> {
         .flat_map(|item| match item {
             HomeItem::Event(index) => {
                 let sides = home.events()[index].sides.iter().flatten();
-                sides.filter_map(|side| side.team?.crest()).collect()
+                sides.filter_map(|side| Some(side.team?.crest())).collect()
             }
             HomeItem::Channel(index) => {
                 let icon = home.channels()[index].channel.icon();
@@ -936,9 +936,9 @@ fn initials(l: Layout, side: &SportsSide, size: f32) -> El {
     )
 }
 
-/// The crest of a team that has one. It is empty until the image is there.
+/// The crest of a team that Home knows. It is empty until the image is there.
 fn crest(s: &Guide, l: Layout, side: &SportsSide, size: f32) -> Option<El> {
-    let image = s.icons.at(side.team?.crest()?);
+    let image = s.icons.at(side.team?.crest());
     let art = el().size(l.px(size), l.px(size));
     Some(match image {
         Some(image) => art.pixels_fit(&image.pixels, SurfaceFit::Fit),

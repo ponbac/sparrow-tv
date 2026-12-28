@@ -580,20 +580,48 @@ MLS	soccer/500-dark/9727	ffffff	12284c	Vancouver Whitecaps|Vancouver
 	countries/500-dark/usa	213065	d42339	United States|USA
 	countries/500-dark/uru	55b5e5	000080	Uruguay
 	countries/500-dark/uzb	ffffff	0072ce	Uzbekistan
-SHL		f2c200	101010	Brynäs IF|Brynäs
-SHL		00305f	ffd400	Djurgårdens IF|Djurgården
-SHL		00573f	c8102e	Frölunda HC|Frölunda
-SHL		006b3f	ffc72c	Färjestad BK|Färjestad
-SHL		0a2240	ffc600	HV71
-SHL		006b3c	ffd200	IF Björklöven|Björklöven
-SHL		0055a4	ffffff	Leksands IF|Leksand
-SHL		00205b	c8102e	Linköping HC|Linköping
-SHL		d7282f	ffc72c	Luleå HF|Luleå
-SHL		c8102e	101820	Malmö Redhawks
-SHL		c8102e	00843d	MoDo Hockey|MoDo
-SHL		00693e	ffffff	Rögle BK|Rögle
-SHL		ffb81c	101010	Skellefteå AIK|Skellefteå
-SHL		c8102e	ffffff	Timrå IK|Timrå
-SHL		00539b	f58220	Växjö Lakers
-SHL		c8102e	101010	Örebro HK|Örebro Hockey|Örebro
-SHL		101010	ffd100	AIK Hockey
+SHL	badge/n7ngcn1700826181	f2c200	101010	Brynäs IF|Brynäs
+SHL	badge/eoxtmh1644937914	00305f	ffd400	Djurgårdens IF|Djurgården
+SHL	badge/1zbgup1656774483	00573f	c8102e	Frölunda HC|Frölunda
+SHL	badge/svvxxu1421610693	006b3f	ffc72c	Färjestad BK|Färjestad
+SHL	badge/k10ji41663411948	0a2240	ffc600	HV71|HV 71
+SHL	badge/0yuhv71700826189	006b3c	ffd200	IF Björklöven|Björklöven
+SHL	badge/330nt41783580950	00205b	c8102e	Linköping HC|Linköping
+SHL	badge/5l7gw41644937943	d7282f	ffc72c	Luleå HF|Luleå
+SHL	badge/j8gnby1644937928	c8102e	101820	Malmö Redhawks|Malmö Red Hawks
+SHL	badge/5b0pij1644937975	00693e	ffffff	Rögle BK|Rögle
+SHL	badge/rvqqtq1421696143	ffb81c	101010	Skellefteå AIK|Skellefteå
+SHL	badge/48lnn71624589534	c8102e	ffffff	Timrå IK|Timrå
+SHL	badge/5q04mx1644937962	00539b	f58220	Växjö Lakers
+SHL	badge/wqtspp1422389481	c8102e	101010	Örebro HK|Örebro Hockey|Örebro
+HockeyAllsvenskan	badge/yg6wx11571572525	101010	ffd100	AIK Hockey|AIK
+HockeyAllsvenskan	badge/h2i61r1700826162	df041f	ffea00	Almtuna IS|Almtuna
+HockeyAllsvenskan	badge/k85ttj1700826172	002d74	ffffff	BIK Karlskoga|Karlskoga
+HockeyAllsvenskan	badge/g047d01571572694	003b81	ff142c	IK Oskarshamn|Oskarshamn
+HockeyAllsvenskan	badge/1oop2f1700826368	b90a0a	ffffff	Kalmar HC|Kalmar
+HockeyAllsvenskan	badge/ruij751571478402	0055a4	ffffff	Leksands IF|Leksand
+HockeyAllsvenskan	badge/wpvvyr1421609878	c8102e	00843d	MoDo Hockey|MoDo
+HockeyAllsvenskan	badge/3p58o01571572794	5a9822	ef2322	Mora IK|Mora
+HockeyAllsvenskan	badge/lxq87h1700826490	e93137	101010	Nybro Vikings|Nybro
+HockeyAllsvenskan	badge/5jkc0q1700826206	0064b0	f8db12	Södertälje SK|Södertälje
+HockeyAllsvenskan	badge/fu3agb1718712090	101010	c9a35a	Vimmerby HC|Vimmerby
+HockeyAllsvenskan	badge/gx7bzm1719659863	102039	fec700	Visby/Roma HK|Visby/Roma
+HockeyAllsvenskan	badge/5u1a2i1700826227	fdd200	101010	Västerås IK|VIK Västerås HK|VIK Västerås
+HockeyAllsvenskan	badge/hgrpy21700826197	006733	ffee00	Östersunds IK|Östersund
+Liiga	badge/3ktweu1615670043	e61e32	082868	HIFK
+Liiga	badge/4291v21615843616	d77f21	101010	HPK
+Liiga	badge/c6omqh1615670134	fdca00	101010	Ilves
+Liiga	badge/2hrpny1615901190	101010	ffffff	JYP
+Liiga	badge/d55kx01615576109	ee1c24	fff400	Jokerit
+Liiga	badge/alp8i31615845277	003172	fcf9e1	Jukurit
+Liiga	badge/60lpvs1615670221	9e1517	fbcc19	KalPa
+Liiga	badge/zighik1744201970	003da5	f3b301	Kiekko-Espoo|K-Espoo
+Liiga	badge/fbwm0n1615670466	e8762d	101010	KooKoo
+Liiga	badge/vd4yxz1615671162	101010	fce185	Kärpät
+Liiga	badge/dwta4b1630267680	003da5	fbdd00	Lukko|Lukko Rauma
+Liiga	badge/dv3nvi1615670617	02113a	89c6eb	Pelicans
+Liiga	badge/ti4o4d1615844188	fee400	101010	SaiPa
+Liiga	badge/l3l2nt1615670942	c8102e	101010	Vaasan Sport|Sport
+Liiga	badge/fb4gwa1615670833	231f20	ffffff	TPS|TPS Turku
+Liiga	badge/zlgguo1615670725	042077	f3680e	Tappara
+Liiga	badge/wdlopg1615669899	e61e23	101010	Ässät

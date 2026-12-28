@@ -8,6 +8,8 @@ use super::text::{fold, is_generic, significant};
 
 /// Some of the originals are 4096 pixels wide.
 const CRESTS: &str = "https://a.espncdn.com/combiner/i?w=256&h=256&img=/i/teamlogos/";
+/// Serves the paths that start with "badge/", of the hockey teams that ESPN does not have.
+const BADGES: &str = "https://r2.thesportsdb.com/images/media/team/";
 
 struct Table {
     teams: Vec<SportsTeam>,
@@ -37,7 +39,10 @@ fn team(line: &'static str) -> SportsTeam {
     SportsTeam {
         names: column().split('|').collect(),
         league,
-        crest: (!crest.is_empty()).then(|| format!("{CRESTS}{crest}.png")),
+        crest: match crest.starts_with("badge/") {
+            true => format!("{BADGES}{crest}.png"),
+            false => format!("{CRESTS}{crest}.png"),
+        },
         colours,
     }
 }
@@ -108,7 +113,7 @@ mod tests {
                 "{listed}"
             );
         }
-        for other in ["THW Kiel", "Kalmar HC", "Västerås IK"] {
+        for other in ["THW Kiel", "Kalmar HK", "Västerås HC"] {
             assert!(named(other).is_empty(), "{other}");
         }
     }
