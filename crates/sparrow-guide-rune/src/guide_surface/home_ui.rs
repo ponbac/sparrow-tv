@@ -2,15 +2,16 @@
 //! what the viewer watches.
 
 use super::{home_visit::HomeVisits, playback_ui::Stage, *};
-use crate::guide_view::home;
+use crate::guide_view::{home, layout::PocketClass};
 use sparrow_core::{
-    CatalogAccess, CatalogGeneration, ChannelId, PageLimit, PageRequest, ScheduleQuery, SportsEvent,
+    CatalogAccess, CatalogGeneration, ChannelId, PageLimit, PageRequest, ScheduleQuery,
+    SportsEvent, SportsTeam,
 };
 use sparrow_installed_catalog::ChosenFrom;
+use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
     guide_screen::ScreenKey,
-    home::{Home, HomeAction, HomeChannel, HomeFocus, HomeIntent, HomeTab},
-    now_focus::Direction,
+    home::{Home, HomeAction, HomeCell, HomeChannel, HomeFocus, HomeIntent, HomeShape, HomeTab},
 };
 use tokio::sync::oneshot;
 
@@ -23,8 +24,8 @@ pub(crate) struct HomeUi {
     pub state: Home,
     /// The viewer went to the Guide.
     closed: bool,
-    /// Whether the layout has room for Home.
-    placed: bool,
+    /// What the layout has room for, while Home is open.
+    placed: Option<HomeShape>,
     read: Option<AbortOnDrop>,
     /// The Channel that plays, and for how many minutes in a row.
     watching: Option<(ChannelId, u32)>,
@@ -32,10 +33,10 @@ pub(crate) struct HomeUi {
 }
 
 pub(crate) struct HomeRead {
-    generation: CatalogGeneration,
+    pub(super) generation: CatalogGeneration,
     /// Only for a new catalog. They stay the same until the next one.
-    events: Option<Vec<SportsEvent>>,
-    channels: Vec<HomeChannel>,
+    pub(super) events: Option<Vec<SportsEvent>>,
+    pub(super) channels: Vec<HomeChannel>,
 }
 
 impl HomeUi {
@@ -156,7 +157,8 @@ impl Guide {
 
     pub(super) fn taste_saved(&mut self) -> bool {
         self.home.state.set_taste(self.catalog.taste());
-        self.home_open()
+        // The player shows the teams of its match too.
+        self.home_open() || self.home.state.playing_event().is_some()
     }
 
     /// Goes to Home, or from Home to the Guide.
@@ -164,6 +166,7 @@ impl Guide {
         self.home.closed = !open;
         self.playback.dock_focus = false;
         self.hover = None;
+        self.home.state.close();
         if open {
             let home = &mut self.home.state;
             home.set_hidden_groups(self.screen.exclusions());
@@ -178,20 +181,66 @@ impl Guide {
         self.reveal_home(tx);
     }
 
-    /// Lays out again when Home came or went. The docked picture moves with it.
+    /// The front page, or over the picture one line of cards. Upright phones keep the
+    /// picture above the page.
+    fn home_shape(&self) -> Option<HomeShape> {
+        self.home_open().then(|| {
+            let pocket = self.layout.pocket();
+            let upright = pocket.is_some_and(|p| p.class == PocketClass::Portrait);
+            if self.playback.shown().is_some() && !upright {
+                HomeShape::Over
+            } else {
+                HomeShape::Page {
+                    columns: home::columns(self.layout),
+                }
+            }
+        })
+    }
+
+    /// Home lies over the picture.
+    pub(crate) fn home_over_picture(&self) -> bool {
+        self.home_open() && self.home.state.shape() == HomeShape::Over
+    }
+
+    /// Lays out again when Home came, went or changed its shape. The picture moves with it.
     pub(super) fn place_home(&mut self, tx: &mut Tx) {
-        if self.home.placed != self.home_open() {
+        if self.home.placed != self.home_shape() {
             let l = self.layout;
             self.resize((l.px(l.width), l.px(l.height)), tx);
         }
     }
 
     pub(super) fn place_home_dock(&mut self) {
-        self.home.placed = self.home_open();
-        if self.home.placed
-            && let Some(dock) = home::dock(self.layout)
-        {
-            self.layout.geometry.m.dock = dock;
+        self.home.placed = self.home_shape();
+        if let Some(shape) = self.home.placed {
+            self.home.state.set_shape(shape);
+            if shape == HomeShape::Over {
+                self.layout.geometry.m.dock = home::dock(self.layout);
+            }
+        }
+    }
+
+    /// Home follows what plays, and the focus follows Home. `choice` had the focus in the
+    /// player before anything changed.
+    pub(super) fn follow_playback(
+        &mut self,
+        was_fullscreen: bool,
+        choice: Option<HomeAction>,
+        tx: &mut Tx,
+    ) {
+        let shown = self.playback.shown();
+        let playing = shown.map_or_else(Vec::new, |target| target.channels().cloned().collect());
+        self.home.state.set_playing(playing);
+        self.restore_player_choice(choice);
+        self.place_home(tx);
+        if !self.home_open() || was_fullscreen == self.fullscreen() {
+            return;
+        }
+        if was_fullscreen {
+            self.home.state.reset();
+            self.reveal_home(tx);
+        } else if self.home.state.playing_event().is_some() {
+            self.show_player_choices(tx.clock());
         }
     }
 
@@ -199,13 +248,7 @@ impl Guide {
         match key {
             ScreenKey::Arrow(direction) => {
                 self.icons.navigate();
-                let on_action = matches!(self.home.state.focus(), HomeFocus::Action(_));
-                if !self.home.state.move_focus(direction)
-                    && on_action
-                    && direction == Direction::Right
-                {
-                    self.playback.dock_focus = self.playback.state.selected.is_some();
-                }
+                self.home.state.move_focus(direction);
                 self.reveal_home(tx);
             }
             ScreenKey::Activate => self.activate_home(tx),
@@ -213,61 +256,89 @@ impl Guide {
         self.sync(tx.clock());
     }
 
-    /// The first press on a card selects it, and the next one plays it.
+    /// Whether Back had something to do on Home. Over the picture it goes to the front page.
+    pub(super) fn leave_home_part(&mut self) -> bool {
+        self.home.state.close()
+            || self.home_over_picture() && self.external_playback_intent(Command::Stop)
+    }
+
+    /// A press does what OK does with the focus there.
     pub(crate) fn press_home(&mut self, focus: HomeFocus, tx: &mut Tx) {
         self.layout.focus_visible = false;
-        self.playback.dock_focus = false;
-        let home = &mut self.home.state;
-        let selects = match focus {
-            HomeFocus::Card(row, index) => home.item(row, index) != home.selected(),
-            _ => false,
-        };
-        home.set_focus(focus);
-        if selects {
-            tx.scroll_to_y("home-page", 0.);
-        } else {
-            self.activate_home(tx);
-        }
+        self.home.state.set_focus(focus);
+        self.activate_home(tx);
         self.sync(tx.clock());
     }
 
     fn activate_home(&mut self, tx: &mut Tx) {
-        match self.home.state.activate() {
+        let intent = self.home.state.activate();
+        match intent {
             HomeIntent::None => self.reveal_home(tx),
             HomeIntent::Open(HomeTab::Home) => {}
             HomeIntent::Open(HomeTab::Guide) => self.show_home(false, tx),
             HomeIntent::Open(HomeTab::Search) => self.open_search(tx),
             HomeIntent::Open(HomeTab::Sources) => self.open_sources(),
-            HomeIntent::Act(HomeAction::Watch { channel, .. }) => {
-                self.note_home_choice(&channel, tx);
-                self.watch(channel);
+            HomeIntent::Watch { item, channel } => {
+                self.note_home_choice(item, &channel, tx);
+                self.watch_from_home(channel);
             }
-            HomeIntent::Act(HomeAction::Follow { team, followed }) => {
-                self.await_taste(self.catalog.follow_team(team.name(), !followed));
+            HomeIntent::AlreadyPlaying => {
+                // Leaving for fullscreen would cancel a step to another Channel.
+                if let Some(next) = self.playback.state.pending_zap.clone() {
+                    self.tune_channel(next.channel, ChosenFrom::Home);
+                } else if !self.fullscreen() && !self.portrait(self.layout.profile) {
+                    self.toggle_fullscreen();
+                }
+                self.show_watch();
             }
+            HomeIntent::Follow { team, followed } => self.follow_team(team, !followed),
         }
     }
 
-    fn watch(&mut self, channel: ChannelId) {
-        let selected = self.playback.state.selected.as_ref();
-        if selected.is_none_or(|playing| playing.channel != channel) {
-            self.tune_channel(channel, ChosenFrom::Home);
-        } else if !self.portrait(self.layout.profile) {
-            self.toggle_fullscreen();
+    /// Another Channel for the match that plays, or one of its teams.
+    pub(super) fn choose_for_match(&mut self, choice: usize) {
+        match self.home.state.choose(choice) {
+            HomeIntent::Watch { channel, .. } => self.watch_from_home(channel),
+            HomeIntent::AlreadyPlaying => self.playback.conceal(),
+            HomeIntent::Follow { team, followed } => self.follow_team(team, !followed),
+            HomeIntent::None | HomeIntent::Open(_) => {}
         }
+    }
+
+    fn watch_from_home(&mut self, channel: ChannelId) {
+        self.tune_channel(channel, ChosenFrom::Home);
         self.show_watch();
     }
 
-    fn reveal_home(&self, tx: &mut Tx) {
-        match self.home.state.focus() {
-            HomeFocus::Card(row, index) => {
-                tx.scroll_into_view(home::row_key(row));
-                tx.scroll_into_view_in(home::row_key(row), home::card_key(row, index));
+    fn follow_team(&self, team: &SportsTeam, follow: bool) {
+        self.await_taste(self.catalog.follow_team(team.name(), follow));
+    }
+
+    /// Where the focus is on Home, and what is around it. New data can move it.
+    pub(super) fn home_place(&self) -> Option<(HomeFocus, Option<HomeCell>, Vec<HomeAction>)> {
+        let home = &self.home.state;
+        let focus = home.focus();
+        let cell = match focus {
+            HomeFocus::Card(item) => home.cell(item).cloned(),
+            _ => None,
+        };
+        let choices = home.opened().map(|event| home.choices(event));
+        self.home_open()
+            .then_some((focus, cell, choices.unwrap_or_default()))
+    }
+
+    pub(super) fn reveal_home(&self, tx: &mut Tx) {
+        let state = &self.home.state;
+        let page = !self.home_over_picture();
+        match state.focus() {
+            HomeFocus::Choice(index) => home::reveal_choice("home-choices", index, tx),
+            HomeFocus::Card(item)
+                if !page || !state.cell(item).is_some_and(|c| state.is_at_top(c)) =>
+            {
+                tx.scroll_into_view(home::card_key(state, item));
             }
-            _ => {
-                tx.scroll_to_y("home-page", 0.);
-                tx.scroll_to_y("home-rows", 0.);
-            }
+            _ if page => tx.scroll_to_y("home-page", 0.),
+            _ => {}
         }
     }
 }

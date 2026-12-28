@@ -1,7 +1,8 @@
 use super::*;
 use sparrow_guide_session::icons::TUNE_RING as RING;
 static ARC: LazyLock<Pixels> = LazyLock::new(|| icons::mask(RING, 192));
-pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
+/// Its mark is in the middle of the part that is `clear`, from the top.
+pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32, clear: f32) -> El {
     // Follow the size on screen: the field stays up while the player grows and shrinks.
     let (d, scale, size) = if h >= 540. {
         (196., 3.2, 28.)
@@ -27,6 +28,7 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32) -> El {
         .key("tuning")
         .instant_changes()
         .center()
+        .pb(l.px(h - clear))
         .transition(Transition::asymmetric(
             Transition::identity(),
             Transition::opacity(),

@@ -33,8 +33,15 @@ pub(super) fn render(s: &Guide, station: &Station) -> El {
         } else {
             w as f32 / h as f32
         };
-        let bounds = corner::bounds(l, aspect, p.dial);
-        layer = layer.child(corner::island(l, s, station, bounds));
+        let event = s.home.state.playing_event().filter(|_| !p.dial);
+        let bounds = match event {
+            Some(_) => match_line::bounds(l),
+            None => corner::bounds(l, aspect, p.dial),
+        };
+        layer = layer.child(match event {
+            Some(event) => match_line::render(l, s, event),
+            None => corner::island(l, s, station, bounds),
+        });
         if let Some(menu) = p.menu {
             layer = layer.child(corner::menu(l, p, menu, bounds));
         }

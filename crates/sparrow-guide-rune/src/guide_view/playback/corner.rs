@@ -107,48 +107,67 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
             );
         }
     } else {
-        for c in p.actions() {
-            let focused = (l.focus_visible && p.control == Some(c))
-                || (c == Control::More && p.menu.is_some());
-            let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
-            let (name, icon) = match c {
-                Control::Restart => ("Retry", &RESTART),
-                Control::Transport if stage == Stage::Playing => ("Pause", &PAUSE),
-                Control::Transport => ("Resume", &PLAY),
-                _ => ("More", &MORE),
-            };
+        for control in p.actions() {
             let size = if small { 76. } else { 92. };
-            let mut button = row()
-                .key(format!("player-{name}"))
-                .role("button")
-                .label(name)
-                .center()
-                .fill(Color::srgb(if focused { ACCENT } else { CELL_ELAPSED }))
-                .pressable()
-                .on_press(move |s: &mut Guide, tx: &mut Tx| {
-                    s.layout.focus_visible = false;
-                    s.playback.menu = None;
-                    s.activate_player(c, tx);
-                })
-                .child(l.icon(icon, 34., ink));
-            if !focused {
-                button = button.control_hover();
-            }
-            button = if c == Control::Restart && !small {
-                button
-                    .h(l.px(88.))
-                    .px(l.px(22.))
-                    .gap(l.px(12.))
-                    .radius(l.px(16.))
-                    .child(l.text(name, SAIRA, 30., 34., 600.).color(ink))
-            } else {
-                button.size(l.px(size), l.px(size)).radius(l.px(size / 2.))
-            };
-            line = line.child(button);
+            line = line.child(action_button(l, p, control, size, small));
         }
     }
     panel.child(line)
 }
+
+/// Pause, Retry or More.
+pub(super) fn action_button(l: Layout, p: &PlaybackUi, c: Control, size: f32, small: bool) -> El {
+    let focused =
+        (l.focus_visible && p.control == Some(c)) || (c == Control::More && p.menu.is_some());
+    let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
+    let (name, icon) = match c {
+        Control::Restart => ("Retry", &RESTART),
+        Control::Transport if p.stage() == Stage::Playing => ("Pause", &PAUSE),
+        Control::Transport => ("Resume", &PLAY),
+        _ => ("More", &MORE),
+    };
+    let mut button = row()
+        .key(format!("player-{name}"))
+        .role("button")
+        .label(name)
+        .center()
+        .fill(Color::srgb(if focused { ACCENT } else { CELL_ELAPSED }))
+        .pressable()
+        .on_press(move |s: &mut Guide, tx: &mut Tx| {
+            s.layout.focus_visible = false;
+            s.playback.menu = None;
+            s.activate_player(c, tx);
+        })
+        .child(l.icon(icon, 34., ink));
+    if !focused {
+        button = button.control_hover();
+    }
+    if c == Control::Restart && !small {
+        button
+            .h(l.px(size - 4.))
+            .px(l.px(22.))
+            .gap(l.px(12.))
+            .radius(l.px(16.))
+            .child(l.text(name, SAIRA, 30., 34., 600.).color(ink))
+    } else {
+        button.size(l.px(size), l.px(size)).radius(l.px(size / 2.))
+    }
+}
+
+/// That the sound is off, or a volume that the viewer has changed.
+pub(super) fn volume(l: Layout, p: &PlaybackUi, small: bool) -> Option<El> {
+    if p.state.controls.muted {
+        return Some(l.icon(&MUTED, 26., Color::srgb(ACCENT)));
+    }
+    let percent = |volume: f32| (100. * volume).round() as u8;
+    let volume = percent(p.volume());
+    let changed = volume != percent(TvPlaybackControls::default().volume);
+    (!small && changed).then(|| {
+        l.text(format!("{volume}%"), SAIRA, 26., 32., 500.)
+            .color(Color::srgba(DIM))
+    })
+}
+
 fn identity(s: &Guide, station: &Station, small: bool) -> El {
     let l = s.layout;
     let p = &s.playback;
@@ -180,16 +199,7 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
         .truncate()
         .color(dim),
     );
-    let percent = |volume: f32| (100. * volume).round() as u8;
-    let volume = percent(p.volume());
-    if p.state.controls.muted {
-        secondary = secondary.child(l.icon(&MUTED, 26., Color::srgb(ACCENT)));
-    } else if !small && volume != percent(TvPlaybackControls::default().volume) {
-        secondary = secondary.child(
-            l.text(format!("{volume}%"), SAIRA, 26., 32., 500.)
-                .color(dim),
-        );
-    }
+    secondary = secondary.children(volume(l, p, small));
     if feedback.is_none() {
         if !small && let Some(left) = &station.remaining {
             secondary = secondary.child(l.text(left, SAIRA, 26., 32., 500.).color(dim));

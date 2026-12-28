@@ -4,7 +4,11 @@ use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use sparrow_core::GuideSearchScope;
 use sparrow_guide_session::search_flow::SearchFocus;
-use sparrow_tv_guide::{PageStatus, guide_screen::ScreenFocus, home::HomeFocus};
+use sparrow_tv_guide::{
+    PageStatus,
+    guide_screen::ScreenFocus,
+    home::{HomeFocus, HomeItem},
+};
 use std::fmt::Write;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -335,6 +339,9 @@ mod player {
     }
     fn click(rt: &mut Runtime<Guide>, key: &str) {
         let (x, y) = rt.find(key).unwrap();
+        press(rt, [x, y]);
+    }
+    fn press(rt: &mut Runtime<Guide>, [x, y]: [f32; 2]) {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -752,6 +759,281 @@ mod player {
         key(&mut rt, Key::Escape);
         assert!(rt.state.playback.menu.is_none());
         assert!(rt.state.fullscreen());
+    }
+
+    /// Two matches are on, and the first one plays.
+    fn matches() -> (Runtime<Guide>, tempfile::TempDir, [TvTuneTarget; 2]) {
+        let other = match_on_now().replace("Harbour Town ‧ Barcelona", "Coast ‧ Sevilla");
+        let (rt, dir) = television_with(&[match_on_now(), other]);
+        let events = rt.state.home.state.events();
+        let targets = [0, 1].map(|index| {
+            let channel = &events[index].ways[0].channel;
+            TvTuneTarget::new(channel.id().clone(), channel.number())
+        });
+        (rt, dir, targets)
+    }
+
+    #[test]
+    fn a_match_has_its_channels_and_teams_in_the_bar_of_the_player() {
+        use super::super::playback_ui::Control;
+        let (mut rt, _dir, [first, _]) = matches();
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(0)));
+        assert!(rt.state.playback.visible && rt.find("home-choice-0").is_some());
+
+        key(&mut rt, Key::Right);
+        key(&mut rt, Key::Enter);
+        wait_until(&mut rt, |s| !s.home.state.taste().teams.is_empty());
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
+
+        // The Channel that plays already has nothing more to do.
+        key(&mut rt, Key::Left);
+        key(&mut rt, Key::Enter);
+        assert!(!rt.state.playback.visible);
+
+        let failed = Phase::Failed {
+            failure: TvPlaybackFailure::PlayerUnavailable,
+            can_restart: true,
+        };
+        state.phase = failed;
+        publish(&mut rt, &state);
+        assert!(rt.state.playback.visible);
+        assert_eq!(rt.state.playback.control, Some(Control::Restart));
+        key(&mut rt, Key::Left);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
+
+        // It can be tried again as soon as it fills the screen.
+        for full in [false, true] {
+            state.controls.fullscreen = full;
+            publish(&mut rt, &state);
+        }
+        assert_eq!(rt.state.playback.control, Some(Control::Restart));
+    }
+
+    #[test]
+    fn home_lies_over_the_picture_that_goes_on() {
+        use sparrow_installed_playback::tv::TvRecoveryFrame;
+        let (mut rt, _dir, [first, _]) = matches();
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        rt.state.picture_sample(Arc::new(TvRecoveryFrame {
+            width: 4,
+            height: 3,
+            bgra: vec![180; 48],
+        }));
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        assert!(rt.state.home_over_picture());
+        assert!(rt.state.playback.flight.is_none());
+        // The words below a card belong to it.
+        rt.settle_all();
+        let [x, y, w, h] = rt.presented("home-Live-1").unwrap().0;
+        press(&mut rt, [x + w / 2., y + h - 4.]);
+        let second = HomeFocus::Card(rt.state.home.state.cells()[1].item);
+        assert_eq!(rt.state.home.state.focus(), second);
+    }
+
+    const LONG: &str = "A Channel with a name that needs a lot of room";
+
+    /// A new catalog has one more Channel for the first match, and names both of them.
+    fn more_channels(rt: &mut Runtime<Guide>, name: &str) {
+        let home = &rt.state.home.state;
+        let mut events = home.events().to_vec();
+        let mut more = events.last().unwrap().ways.clone();
+        more.extend(events[0].ways.clone());
+        for way in &mut more {
+            way.label = name.into();
+            way.dedicated = true;
+        }
+        more.dedup_by(|a, b| a.channel.id() == b.channel.id());
+        events[0].ways = more;
+        new_catalog(rt, events);
+    }
+
+    fn new_catalog(rt: &mut Runtime<Guide>, events: Vec<sparrow_core::SportsEvent>) {
+        let read = home_ui::HomeRead {
+            generation: rt.state.home.state.generation().unwrap(),
+            events: Some(events),
+            channels: Vec::new(),
+        };
+        rt.state.sender.send(Message::Home(read));
+        rt.frame(0.);
+    }
+
+    #[test]
+    fn a_choice_in_the_bar_keeps_the_focus_in_a_new_catalog() {
+        use super::super::playback_ui::Control;
+        let (mut rt, _dir, [first, _]) = matches();
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        key(&mut rt, Key::Right);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
+
+        more_channels(&mut rt, LONG);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(2)));
+    }
+
+    /// The choice that has the focus must be inside the row that it scrolls in.
+    fn assert_in_view(rt: &mut Runtime<Guide>, strip: &str, index: usize) {
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+        rt.settle_all();
+        let [left, _, room, _] = rt.presented(strip).unwrap().0;
+        let [x, _, w, _] = rt.presented(&format!("home-choice-{index}")).unwrap().0;
+        assert!(
+            left <= x + 0.5 && x + w <= left + room + 0.5,
+            "{index} from {x} to {} in {left} to {}",
+            x + w,
+            left + room
+        );
+    }
+
+    #[test]
+    fn the_choice_with_the_focus_stays_in_view_when_there_is_less_room() {
+        use super::super::playback_ui::Control;
+        let (mut rt, _dir, [first, _]) = matches();
+        rt.state.form = FormFactor::Desktop;
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        more_channels(&mut rt, "Short");
+        for _ in 0..2 {
+            key(&mut rt, Key::Right);
+        }
+        let last = Some(Control::Choice(2));
+        assert_eq!(rt.state.playback.control, last);
+        resize(&mut rt, (500., 800.));
+        assert_in_view(&mut rt, "player-choices", 2);
+        more_channels(&mut rt, LONG);
+        assert_in_view(&mut rt, "player-choices", 2);
+        for (k, index) in [
+            (Key::Left, 1),
+            (Key::Left, 0),
+            (Key::Right, 1),
+            (Key::Right, 2),
+        ] {
+            key(&mut rt, k);
+            assert_in_view(&mut rt, "player-choices", index);
+        }
+        // Two Channels change places, so everything is as wide as it was.
+        key(&mut rt, Key::Left);
+        key(&mut rt, Key::Left);
+        assert_in_view(&mut rt, "player-choices", 0);
+        let mut events = rt.state.home.state.events().to_vec();
+        events[0].ways.reverse();
+        new_catalog(&mut rt, events);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
+        assert_in_view(&mut rt, "player-choices", 1);
+        key(&mut rt, Key::Right);
+        // The button to pause takes some of the room.
+        for phase in [Phase::Starting, Phase::Playing] {
+            state.phase = phase;
+            publish(&mut rt, &state);
+            assert_eq!(rt.state.playback.control, last);
+            assert_in_view(&mut rt, "player-choices", 2);
+        }
+    }
+
+    #[test]
+    fn a_choice_for_a_later_match_stays_in_view_in_a_narrow_window() {
+        let later = match_since(TimeDelta::minutes(-4));
+        let other = later.replace("Harbour Town ‧ Barcelona", "Coast ‧ Sevilla");
+        let (mut rt, _dir) = television_with(&[later, other]);
+        rt.state.form = FormFactor::Desktop;
+        more_channels(&mut rt, LONG);
+        key(&mut rt, Key::Enter);
+        for _ in 0..2 {
+            key(&mut rt, Key::Right);
+        }
+        assert_eq!(rt.state.home.state.focus(), HomeFocus::Choice(2));
+        assert_in_view(&mut rt, "home-choices", 2);
+        resize(&mut rt, (500., 800.));
+        assert_in_view(&mut rt, "home-choices", 2);
+
+        // A pointer can look at the others.
+        let x = |rt: &Runtime<Guide>| rt.presented("home-choice-2").unwrap().0;
+        let [before, y, ..] = x(&rt);
+        rt.pointer_move(250., y + 10.);
+        rt.wheel_event(rune::WheelEvent::new(200., 0.).at(250., y + 10.));
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        assert!(x(&rt)[0] > before + 100., "{before} to {}", x(&rt)[0]);
+    }
+
+    #[test]
+    fn home_lies_over_the_picture_in_a_low_window_too() {
+        let (mut rt, _dir, [first, _]) = matches();
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (800., 360.));
+        let mut state = snapshot(&rt, false);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        assert!(rt.state.home_over_picture());
+        assert_eq!(rt.presented("picture").unwrap().0[3], 360.);
+        assert!(rt.find("player-Pause").is_none());
+        // An upright phone has the picture above the page.
+        resize(&mut rt, (412., 915.));
+        assert!(!rt.state.home_over_picture());
+        assert!(rt.find("home-page").is_some());
+    }
+
+    #[test]
+    fn a_large_item_below_the_first_scrolls_into_view() {
+        let (mut rt, _dir, _) = matches();
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (800., 360.));
+        key(&mut rt, Key::Down);
+        rt.settle_all();
+        let [_, y, _, h] = rt.presented("home-Live-1").unwrap().0;
+        assert!(0. <= y && y + h <= 360., "from {y} to {}", y + h);
+        key(&mut rt, Key::Up);
+        rt.settle_all();
+        assert!(rt.presented("home-tabs").unwrap().0[1] >= 0.);
+    }
+
+    #[test]
+    fn the_bar_of_a_match_goes_away_under_a_pointer_on_the_picture() {
+        let (mut rt, _dir, [first, _]) = matches();
+        rt.state.form = FormFactor::Desktop;
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        state.controls.volume = 0.8;
+        publish(&mut rt, &state);
+        let mut rest_at = |y: f32| {
+            rt.pointer_move(SIZE.0 / 2., y);
+            rt.frame(0.);
+            assert!(rt.state.playback.visible);
+            let mut texts = rt.elements().into_iter().filter_map(|el| el.text);
+            assert!(texts.any(|text| text == "80%"));
+            rt.frame(5.);
+            rt.frame(5.);
+            rt.state.playback.visible
+        };
+        assert!(!rest_at(SIZE.1 * 0.4));
+        assert!(rest_at(SIZE.1 - 60.));
+    }
+
+    #[test]
+    fn home_goes_to_the_match_that_a_channel_step_is_about_to_play() {
+        let (mut rt, _dir, [first, second]) = matches();
+        let mut state = snapshot(&rt, true);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        state.pending_zap = Some(second);
+        state.controls.fullscreen = false;
+        publish(&mut rt, &state);
+        let focus = HomeFocus::Card(HomeItem::Event(1));
+        assert_eq!(rt.state.home.state.focus(), focus);
+        // Fullscreen would cancel the step.
+        let tunes = rt.state.playback.tune_revision;
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.playback.tune_revision > tunes);
     }
 
     #[test]
@@ -2732,14 +3014,6 @@ fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
     assert!(on_home());
     assert!(rt.find("home-Live-0").is_some() && rt.find("card-0").is_none());
 
-    // Follow the second side, the only one that Home knows.
-    key(&mut rt, Key::Right);
-    key(&mut rt, Key::Enter);
-    wait_until(&mut rt, |s| !s.home.state.taste().teams.is_empty());
-    let teams = &rt.state.home.state.taste().teams;
-    assert!(teams.contains("Barcelona"));
-
-    key(&mut rt, Key::Left);
     let tunes = rt.state.playback.tune_revision;
     key(&mut rt, Key::Enter);
     assert!(rt.state.playback.tune_revision > tunes);
@@ -2800,12 +3074,12 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     }
     let started = Local::now() - TimeDelta::minutes(20);
     let (time, day) = (started.format("%H:%M"), started.format("%d/%m"));
-    let matches: Vec<_> = ('A'..='L')
+    let matches: Vec<_> = ('A'..='Z')
         .map(|team| format!("{time} Harbour {team} ‧ Coast {team} Arena SE {day}"))
         .collect();
     let (mut rt, directory) = television_with(&matches);
 
-    // The first match ends, so one more comes into view at the right.
+    // The first match ends, so one more comes into view at the bottom.
     act(&mut rt, |_, _| {});
     rt.frame(3.);
     act(&mut rt, |s, _| {
@@ -2819,9 +3093,8 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
 
     act(&mut rt, |s, tx| s.show_home(true, tx));
     rt.frame(1.);
-    key(&mut rt, Key::Down);
-    for _ in 0..7 {
-        key(&mut rt, Key::Right);
+    for _ in 0..6 {
+        key(&mut rt, Key::Down);
     }
     key(&mut rt, Key::Enter);
     // Search is over Home before two seconds have gone.
@@ -2841,14 +3114,18 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     // As when the app quits.
     rt.update(|s, tx| s.end_home_visit(tx));
 
+    // The page has room for three cards and three rows of four.
+    let first = "A0 B1 C2 D3 E4 F5 G6 H7 I8 J9 K10 L11 M12 N13 O14 P14";
+    let later = "B0 C1 D2 E3 F4 G5 H6 I7 J8 K9 L10 M11 N12 O13 P14";
+    let scrolled = format!("{later} Q15 R16 S17 T18 U19");
     let visit = |seconds, shown: &str, chosen: &str| (seconds, shown.into(), chosen.into());
     assert_eq!(
         home_visits(&rt, &directory),
         [
-            visit(4, "A0 B1 C2 D3 E4 F5 G5", ""),
-            visit(1, "B0 C1 D2 E3 F4 G5 H6 I7", "I"),
-            visit(3, "B0 C1 D2 E3 F4 G5", ""),
-            visit(5, "B0 C1 D2 E3 F4 G5", ""),
+            visit(4, first, ""),
+            visit(1, &scrolled, "T"),
+            visit(3, later, ""),
+            visit(5, later, ""),
         ]
     );
 }
@@ -2888,10 +3165,11 @@ fn a_visit_to_home_goes_on_in_another_layout_and_after_a_choice() {
     rt.frame(11. * 60.);
     wait_until(&mut rt, |s| title(s).as_deref() != Some("On air"));
     rt.update(|s, tx| {
-        s.press_home(HomeFocus::Action(0), tx);
+        let card = HomeItem::Channel(0);
+        s.press_home(HomeFocus::Card(card), tx);
         // An event can offer more than one Channel to choose.
-        s.note_home_choice(&other, tx);
-        s.note_home_choice(&other, tx);
+        s.note_home_choice(card, &other, tx);
+        s.note_home_choice(card, &other, tx);
     });
     rt.frame(60.);
     rt.update(|s, tx| s.end_home_visit(tx));

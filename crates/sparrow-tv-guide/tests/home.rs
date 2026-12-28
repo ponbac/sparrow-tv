@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use sparrow_tv_guide::{
-    home::{Home, HomeAction, HomeFocus, HomeIntent, HomeItem, HomeRow, HomeTab, Taste},
+    home::{
+        Home, HomeAction, HomeFocus, HomeIntent, HomeItem, HomeRow, HomeSection, HomeShape,
+        HomeTab, Taste,
+    },
     now_focus::Direction::{Down, Left, Right, Up},
 };
 
@@ -57,6 +60,53 @@ fn row(home: &Home, row: HomeRow) -> Vec<&str> {
         .collect()
 }
 
+/// A playlist with one Channel for each service and event.
+fn listed(events: &[(&str, &[&str])]) -> String {
+    let mut catalog = "#EXTM3U\n".to_owned();
+    for (event, services) in events {
+        for service in *services {
+            catalog += &format!(
+                "#EXTINF:-1 group-title=\"{service}\",{event} {service} 19/12\nhttps://fixture.invalid/{}.ts\n",
+                catalog.len()
+            );
+        }
+    }
+    catalog
+}
+
+fn event(home: &Home, title: &str) -> usize {
+    let mut events = home.events().iter();
+    events.position(|event| event.title == title).unwrap()
+}
+
+fn card(home: &Home, title: &str) -> HomeFocus {
+    HomeFocus::Card(HomeItem::Event(event(home, title)))
+}
+
+fn focused(home: &Home) -> &str {
+    match home.focus() {
+        HomeFocus::Card(item) => title(home, Some(item)),
+        other => panic!("a card, not {other:?}"),
+    }
+}
+
+/// The names of the Channels to choose from.
+fn services(home: &Home, title: &str) -> Vec<String> {
+    let label = |action| match action {
+        HomeAction::Watch { label, .. } => Some(label),
+        HomeAction::Follow { .. } => None,
+    };
+    let choices = home.choices(event(home, title));
+    choices.into_iter().filter_map(label).collect()
+}
+
+/// Lets a Channel for this event play, the best one first.
+fn play(home: &mut Home, title: &str, way: usize) {
+    let way = &home.events()[event(home, title)].ways[way];
+    let channel = way.channel.id().clone();
+    home.set_playing(vec![channel]);
+}
+
 fn follow(team: &str) -> Taste {
     Taste {
         teams: HashSet::from([team.to_owned()]),
@@ -68,7 +118,7 @@ fn follow(team: &str) -> Taste {
 async fn home_opens_on_the_match_that_most_people_or_this_viewer_would_watch() {
     let mut home = home_at("20:30").await;
     assert_eq!(title(&home, home.selected()), "Liverpool ‧ Chelsea");
-    assert_eq!(home.focus(), HomeFocus::Action(0));
+    assert_eq!(focused(&home), "Liverpool ‧ Chelsea");
     let later = ["Barcelona ‧ Sevilla", "Inter ‧ Roma"];
     assert_eq!(row(&home, HomeRow::Later), later);
 
@@ -258,91 +308,351 @@ async fn earlier_viewing_lifts_the_same_teams_and_competitions() {
     assert_eq!(row(&home, HomeRow::Live)[0], "Dortmund ‧ Leverkusen");
 }
 
+const SERVICES: [&str; 3] = ["Arena SE", "Kampen SE", "Extra SE"];
+
+/// Football at these times.
+fn matches(times: &[&str]) -> String {
+    const CLUBS: [&str; 16] = [
+        "Arsenal",
+        "Chelsea",
+        "Liverpool",
+        "Everton",
+        "Fulham",
+        "Inter",
+        "Juventus",
+        "Roma",
+        "Lazio",
+        "Napoli",
+        "Milan",
+        "Torino",
+        "Dortmund",
+        "Leipzig",
+        "Barcelona",
+        "Sevilla",
+    ];
+    let names = times.iter().enumerate().map(|(index, time)| {
+        let away = CLUBS[(index + index / 16 + 1) % 16];
+        format!("{time} {} ‧ {away}", CLUBS[index % 16])
+    });
+    let names: Vec<_> = names.collect();
+    let events: Vec<_> = names.iter().map(|name| (&**name, &SERVICES[..])).collect();
+    listed(&events)
+}
+
+/// Every item that the arrow keys lead to.
+fn reached(home: &mut Home) -> HashSet<HomeItem> {
+    let mut found = HashSet::new();
+    let mut next = vec![home.focus()];
+    while let Some(focus) = next.pop() {
+        let HomeFocus::Card(item) = focus else {
+            continue;
+        };
+        if found.insert(item) {
+            for direction in [Up, Down, Left, Right] {
+                home.set_focus(focus);
+                home.move_focus(direction);
+                next.push(home.focus());
+            }
+        }
+    }
+    found
+}
+
 #[tokio::test]
-async fn the_remote_reaches_everything_and_a_later_match_offers_its_services_first() {
+async fn every_item_has_one_place_and_the_arrows_reach_it() {
+    let morning = ["15:00", "18:30"];
+    let evening = [
+        "14:00", "14:30", "13:30", "13:45", "15:00", "15:30", "17:30", "18:00", "20:00", "21:00",
+    ];
+    let mut busy = vec!["14:00"; 20];
+    busy.extend(["15:00"; 12]);
+    for times in [&morning[..], &evening, &busy] {
+        let mut home = home_with(&matches(times), "14:40").await;
+        for shape in [
+            HomeShape::Page { columns: 3 },
+            HomeShape::Page { columns: 2 },
+            HomeShape::Page { columns: 1 },
+            HomeShape::Over,
+        ] {
+            home.set_shape(shape);
+            let items: HashSet<_> = home.cells().iter().map(|cell| cell.item).collect();
+            let count = home.len(HomeRow::Live) + home.len(HomeRow::Later);
+            assert_eq!((items.len(), home.cells().len()), (count, count));
+            if shape == HomeShape::Over {
+                // Nothing plays, so nothing has the focus yet.
+                home.set_focus(HomeFocus::Card(home.cells()[0].item));
+            }
+            assert_eq!(reached(&mut home), items, "{shape:?} with {count}");
+            for (index, a) in home.cells().iter().enumerate() {
+                for b in &home.cells()[..index] {
+                    let apart = a.x.end <= b.x.start
+                        || b.x.end <= a.x.start
+                        || a.y.end <= b.y.start
+                        || b.y.end <= a.y.start;
+                    assert!(apart, "{a:?} and {b:?}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_remote_moves_by_what_is_in_view() {
     let mut home = home_at("20:30").await;
     assert!(home.move_focus(Up));
     assert_eq!(home.focus(), HomeFocus::Tab(HomeTab::Home));
     assert!(!home.move_focus(Left) && !home.move_focus(Up));
     assert!(home.move_focus(Right));
     assert_eq!(home.activate(), HomeIntent::Open(HomeTab::Guide));
+    home.move_focus(Down);
+    assert_eq!(focused(&home), "Liverpool ‧ Chelsea");
 
-    home.move_focus(Down);
-    home.move_focus(Down);
+    // The lead with two others beside it, and below them what is on, then tonight.
+    let sections = home.shelves()[0].iter().map(|block| block.section);
+    assert!(sections.eq([HomeSection::Now, HomeSection::Tonight]));
+    let side = [&home.cells()[1], &home.cells()[2]].map(|cell| cell.item);
     home.move_focus(Right);
-    assert_eq!(home.focus(), HomeFocus::Card(HomeRow::Live, 1));
-    let selected = home.selected();
-    assert_eq!(selected, home.item(HomeRow::Live, 1));
-    assert!(matches!(
-        home.activate(),
-        HomeIntent::Act(HomeAction::Watch { .. })
-    ));
-
+    assert_eq!(home.focus(), HomeFocus::Card(side[0]));
     home.move_focus(Down);
-    assert_eq!(home.focus(), HomeFocus::Card(HomeRow::Later, 0));
+    assert_eq!(home.focus(), HomeFocus::Card(side[1]));
+    home.move_focus(Left);
+    assert_eq!(focused(&home), "Liverpool ‧ Chelsea");
+    home.move_focus(Down);
+    let below = home.shelves()[0][0].items[0];
+    assert_eq!(home.focus(), HomeFocus::Card(below));
+    // The large match is not the one that the viewer walked to.
+    assert_eq!(title(&home, home.selected()), "Liverpool ‧ Chelsea");
+    assert!(!home.move_focus(Down));
+}
+
+#[tokio::test]
+async fn a_live_match_plays_and_a_later_one_opens_its_choices() {
+    let mut home = home_at("20:30").await;
+    home.set_focus(card(&home, "Dortmund ‧ Leverkusen"));
+    let live = &home.events()[event(&home, "Dortmund ‧ Leverkusen")];
+    let watch = HomeIntent::Watch {
+        item: HomeItem::Event(event(&home, "Dortmund ‧ Leverkusen")),
+        channel: live.ways[0].channel.id().clone(),
+    };
+    assert_eq!(home.activate(), watch);
+
+    let later = card(&home, "Barcelona ‧ Sevilla");
+    home.set_focus(later);
     assert_eq!(home.activate(), HomeIntent::None);
-    assert_eq!(home.focus(), HomeFocus::Action(0));
-    assert_eq!(title(&home, home.selected()), "Barcelona ‧ Sevilla");
+    assert_eq!(home.opened(), Some(event(&home, "Barcelona ‧ Sevilla")));
+    // Its only Channel is made for the match, so there is just a team to follow.
+    assert_eq!(home.focus(), HomeFocus::Choice(0));
+    assert!(matches!(home.activate(), HomeIntent::Follow { .. }));
+    assert!(!home.move_focus(Down) && !home.move_focus(Up));
+    assert!(home.close() && !home.close());
+    assert_eq!(home.focus(), later);
+}
 
-    home.move_focus(Down);
-    // The row remembers its card.
-    assert_eq!(home.focus(), HomeFocus::Card(HomeRow::Live, 1));
-    assert_eq!(home.selected(), selected);
+#[tokio::test]
+async fn channels_made_for_a_match_open_ten_minutes_before_it() {
+    let mut home = home_with(
+        &listed(&[("21:00 Barcelona ‧ Sevilla", &SERVICES)]),
+        "20:30",
+    )
+    .await;
+    let mut events = home.events().to_vec();
+    // One ordinary Channel after two that are made for the match.
+    events[0].ways[2].dedicated = false;
+    home.set_events(home.generation().unwrap(), events);
+    let match_ = "Barcelona ‧ Sevilla";
+    let opens = |home: &Home| home.opens(&home.events()[0]);
+
+    home.set_clock(clock("20:49").to_utc());
+    assert_eq!(services(&home, match_).len(), 1);
+    assert_eq!(opens(&home), Some(clock("20:50").to_utc()));
+
+    // The focus stays on the team when Channels appear in front of it.
+    home.set_focus(card(&home, match_));
+    home.activate();
+    home.move_focus(Right);
+    let action = |home: &Home| match home.focus() {
+        HomeFocus::Choice(index) => home.choices(0).swap_remove(index),
+        other => panic!("a choice, not {other:?}"),
+    };
+    let team = action(&home);
+    assert!(matches!(team, HomeAction::Follow { .. }));
+    for time in ["20:50", "21:00"] {
+        home.set_clock(clock(time).to_utc());
+        assert_eq!(services(&home, match_).len(), 3);
+        assert_eq!(opens(&home), None);
+        assert_eq!(action(&home), team);
+    }
+
+    home.set_clock(clock("23:30").to_utc());
+    assert_eq!(home.opened(), None);
+}
+
+#[tokio::test]
+async fn a_match_with_many_channels_still_offers_an_ordinary_one() {
+    let names = ["A1 SE", "B2 SE", "C3 SE", "D4 SE", "E5 SE", "F6 SE"];
+    let catalog = listed(&[("20:00 Barcelona ‧ Sevilla", &names)]);
+    let mut home = home_with(&catalog, "20:30").await;
+    let mut events = home.events().to_vec();
+    events[0].ways[5].dedicated = false;
+    home.set_events(home.generation().unwrap(), events);
+    let label = |home: &Home, way: usize| home.events()[0].ways[way].label.clone();
+    let expected = [0, 1, 2, 5].map(|way| label(&home, way));
+    assert_eq!(services(&home, "Barcelona ‧ Sevilla"), expected);
+    // What plays is among them once, whatever it is.
+    for way in 0..6 {
+        play(&mut home, "Barcelona ‧ Sevilla", way);
+        let mut expected = expected.to_vec();
+        if !expected.contains(&label(&home, way)) {
+            expected.push(label(&home, way));
+        }
+        assert_eq!(services(&home, "Barcelona ‧ Sevilla"), expected);
+        assert_eq!(marked(&home), [label(&home, way)]);
+    }
+}
+
+/// The Channels of the first event that are marked as playing.
+fn marked(home: &Home) -> Vec<String> {
+    let label = |action| match action {
+        HomeAction::Watch {
+            label,
+            playing: true,
+            ..
+        } => Some(label),
+        _ => None,
+    };
+    home.choices(0).into_iter().filter_map(label).collect()
+}
+
+#[tokio::test]
+async fn another_quality_of_what_plays_is_still_a_choice() {
+    let catalog = listed(&[("20:00 Barcelona ‧ Sevilla", &["Arena SE", "Kampen SE"])]);
+    let mut home = home_with(&catalog, "20:30").await;
+    let ways = home.events()[0].ways.clone();
+    let [first, second] = [0, 1].map(|way| ways[way].channel.id().clone());
+    // Both are the same Channel, and the second one plays.
+    home.set_playing(vec![second.clone(), first.clone()]);
+    assert_eq!(marked(&home), [ways[1].label.clone()]);
+    assert_eq!(home.choose(1), HomeIntent::AlreadyPlaying);
+    assert!(matches!(home.choose(0), HomeIntent::Watch { channel, .. } if channel == first));
+    home.set_playing(vec![first, second]);
+    assert_eq!(marked(&home), [ways[0].label.clone()]);
+}
+
+#[tokio::test]
+async fn home_knows_which_match_plays() {
+    let mut home = home_at("20:30").await;
+    home.set_shape(HomeShape::Over);
+    play(&mut home, "Liverpool ‧ Chelsea", 1);
+    assert_eq!(
+        home.playing_item(),
+        Some(HomeItem::Event(event(&home, "Liverpool ‧ Chelsea")))
+    );
+    assert_eq!(focused(&home), "Liverpool ‧ Chelsea");
+    assert_eq!(home.activate(), HomeIntent::AlreadyPlaying);
+    assert_eq!(home.choose(1), HomeIntent::AlreadyPlaying);
+    assert!(matches!(home.choose(0), HomeIntent::Watch { .. }));
+
+    // The focus stays on another card when what plays changes.
+    home.move_focus(Right);
+    let other = home.focus();
+    play(&mut home, "Dortmund ‧ Leverkusen", 0);
+    assert_eq!(home.focus(), other);
+    home.reset();
+    assert_eq!(focused(&home), "Dortmund ‧ Leverkusen");
+
+    // A Channel without a match gets a card of its own.
+    let known = home.events()[0].ways[0].channel.id().as_str();
+    let end = if known.ends_with('0') { "1" } else { "0" };
+    let unknown = format!("{}{end}", &known[..known.len() - 1]);
+    let unknown = sparrow_core::ChannelId::parse(&unknown).unwrap();
+    home.set_playing(vec![unknown]);
+    home.reset();
+    assert_eq!(home.focus(), HomeFocus::Card(HomeItem::Playing));
+    assert_eq!(home.activate(), HomeIntent::AlreadyPlaying);
+    assert_eq!(home.find(HomeItem::Playing), None);
+}
+
+#[tokio::test]
+async fn an_ordinary_channel_shows_a_match_only_while_it_is_on() {
+    let catalog = listed(&[
+        ("19:00 Dortmund ‧ Leverkusen", &["Arena SE"]),
+        ("22:00 Barcelona ‧ Sevilla", &["Kampen SE"]),
+    ]);
+    let mut home = home_with(&catalog, "20:00").await;
+    let mut events = home.events().to_vec();
+    let (now, later) = (
+        event(&home, "Dortmund ‧ Leverkusen"),
+        event(&home, "Barcelona ‧ Sevilla"),
+    );
+    events[later].ways[0].dedicated = false;
+    events[now].ways = events[later].ways.clone();
+    home.set_events(home.generation().unwrap(), events);
+
+    home.set_focus(HomeFocus::Card(HomeItem::Event(later)));
+    home.activate();
+    let HomeIntent::Watch { item, channel } = home.activate() else {
+        panic!("the ordinary Channel is open at any time");
+    };
+    assert_eq!(item, HomeItem::Event(later));
+    home.set_playing(vec![channel]);
+    assert_eq!(home.playing_event(), Some(now));
+    home.set_clock(clock("21:45").to_utc());
+    assert_eq!(home.playing_event(), None);
+    home.set_clock(clock("22:00").to_utc());
+    assert_eq!(home.playing_event(), Some(later));
 }
 
 #[tokio::test]
 async fn a_match_that_starts_keeps_the_focus_and_one_that_ends_goes_away() {
     let mut home = home_at("20:50").await;
-    home.set_focus(HomeFocus::Card(HomeRow::Later, 0));
+    home.set_focus(card(&home, "Barcelona ‧ Sevilla"));
+    let top: Vec<_> = home.cells()[..3].iter().map(|cell| cell.item).collect();
 
     home.set_clock(clock("21:00").to_utc());
-    let HomeFocus::Card(HomeRow::Live, index) = home.focus() else {
-        panic!("still on the card, not {:?}", home.focus())
-    };
-    let focused = home.item(HomeRow::Live, index);
-    assert_eq!(title(&home, focused), "Barcelona ‧ Sevilla");
-    assert_eq!(home.selected(), focused);
+    assert_eq!(focused(&home), "Barcelona ‧ Sevilla");
+    assert!(row(&home, HomeRow::Live).contains(&"Barcelona ‧ Sevilla"));
     assert!(!row(&home, HomeRow::Live).contains(&"Dortmund ‧ Leverkusen"));
+    // What is large stays large while the viewer looks around.
+    let ended = HomeItem::Event(event(&home, "Dortmund ‧ Leverkusen"));
+    let kept: Vec<_> = top.into_iter().filter(|&item| item != ended).collect();
+    let now: Vec<_> = home.cells()[..3].iter().map(|cell| cell.item).collect();
+    assert_eq!(now[..kept.len()], kept);
 
     // Nothing on Home leads to a match that is over.
-    home.set_focus(HomeFocus::Action(0));
     home.set_clock(clock("23:30").to_utc());
     assert_eq!(title(&home, home.selected()), "Inter ‧ Roma");
+    assert_eq!(focused(&home), "Inter ‧ Roma");
 
     home.set_clock(clock("21:00").to_utc() + TimeDelta::days(1));
     assert!(!home.is_available());
 }
 
 #[tokio::test]
-async fn a_new_catalog_leaves_the_focus_on_the_same_action() {
+async fn a_new_catalog_leaves_everything_where_it_was() {
     let mut home = home_at("20:30").await;
-    let action = |home: &Home| match home.focus() {
-        HomeFocus::Action(index) => home.actions().swap_remove(index),
-        other => panic!("an action, not {other:?}"),
+    home.set_focus(card(&home, "Inter ‧ Roma"));
+    home.activate();
+    let titles = |home: &Home| -> Vec<String> {
+        let cells = home.cells().iter();
+        cells
+            .map(|cell| title(home, Some(cell.item)).to_owned())
+            .collect()
     };
-    home.set_focus(HomeFocus::Action(2));
-    let focused = action(&home);
-    assert!(matches!(focused, HomeAction::Follow { .. }));
-
+    let before = titles(&home);
     let mut events = home.events().to_vec();
-    for event in &mut events {
-        event.ways.truncate(1);
-    }
+    events.reverse();
     home.set_events(home.generation().unwrap(), events);
-    assert_eq!(action(&home), focused);
+    assert_eq!(titles(&home), before);
+    assert_eq!(home.opened(), Some(event(&home, "Inter ‧ Roma")));
+    home.close();
+    assert_eq!(focused(&home), "Inter ‧ Roma");
 }
 
 #[tokio::test]
 async fn services_in_hidden_groups_come_last() {
     let mut home = home_at("20:30").await;
-    let services = |home: &Home| -> Vec<String> {
-        let label = |action| match action {
-            HomeAction::Watch { label, .. } => Some(label),
-            HomeAction::Follow { .. } => None,
-        };
-        home.actions().into_iter().filter_map(label).collect()
-    };
-    assert_eq!(services(&home), ["Arena SE", "Kampen SE"]);
+    let match_ = "Liverpool ‧ Chelsea";
+    assert_eq!(services(&home, match_), ["Arena SE", "Kampen SE"]);
     home.set_hidden_groups(&HashSet::from(["Arena SE".to_owned()]));
-    assert_eq!(services(&home), ["Kampen SE", "Arena SE"]);
+    assert_eq!(services(&home, match_), ["Kampen SE", "Arena SE"]);
 }

@@ -133,6 +133,13 @@ impl TvTuneTarget {
         self.channel == other.channel || variants.any(|variant| variant.channel == other.channel)
     }
 
+    /// The Channel in this quality, then in the others.
+    pub fn channels(&self) -> impl Iterator<Item = &ChannelId> {
+        let variants = self.variants.iter().map(|variant| &variant.channel);
+        let others = variants.filter(|channel| **channel != self.channel);
+        std::iter::once(&self.channel).chain(others)
+    }
+
     /// The same Channel Number at its next lower quality, if it has one.
     fn lowered(&self) -> Option<Self> {
         let quality = self.quality?;
