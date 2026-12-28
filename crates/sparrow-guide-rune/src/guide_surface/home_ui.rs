@@ -24,12 +24,14 @@ pub(crate) struct HomeUi {
     pub state: Home,
     /// The viewer went to the Guide.
     closed: bool,
-    /// What the layout has room for, while Home is open.
-    placed: Option<HomeShape>,
+    /// What the layout has room for, and where the picture goes there, while Home is open.
+    placed: Option<(HomeShape, [f32; 4])>,
     read: Option<AbortOnDrop>,
     /// The Channel that plays, and for how many minutes in a row.
     watching: Option<(ChannelId, u32)>,
     pub visits: HomeVisits,
+    /// The viewer has gone from Home to fullscreen since the app started.
+    pub knows_fullscreen: bool,
 }
 
 pub(crate) struct HomeRead {
@@ -181,17 +183,19 @@ impl Guide {
         self.reveal_home(tx);
     }
 
-    /// The front page, or over the picture one line of cards. Upright phones keep the
-    /// picture above the page.
+    /// The front page, where a wide window has a stage for the picture. In others the
+    /// picture has one line of cards over it, but upright phones keep it above the page.
     fn home_shape(&self) -> Option<HomeShape> {
         self.home_open().then(|| {
             let pocket = self.layout.pocket();
             let upright = pocket.is_some_and(|p| p.class == PocketClass::Portrait);
-            if self.playback.shown().is_some() && !upright {
+            let stage = home::has_stage(self.layout);
+            if self.playback.shown().is_some() && !upright && !stage {
                 HomeShape::Over
             } else {
                 HomeShape::Page {
                     columns: home::columns(self.layout),
+                    stage,
                 }
             }
         })
@@ -202,22 +206,35 @@ impl Guide {
         self.home_open() && self.home.state.shape() == HomeShape::Over
     }
 
+    /// The picture plays inside the front page.
+    pub(crate) fn home_staged(&self) -> bool {
+        self.home_open() && self.home.state.staged().is_some()
+    }
+
+    fn home_dock(&self, shape: HomeShape) -> [f32; 4] {
+        match shape {
+            HomeShape::Over => home::dock(self.layout),
+            HomeShape::Page { stage: true, .. } => home::stage(self.layout, &self.home.state),
+            HomeShape::Page { stage: false, .. } => self.layout.m.dock,
+        }
+    }
+
     /// Lays out again when Home came, went or changed its shape. The picture moves with it.
     pub(super) fn place_home(&mut self, tx: &mut Tx) {
-        if self.home.placed != self.home_shape() {
+        let shape = self.home_shape();
+        if self.home.placed != shape.map(|shape| (shape, self.home_dock(shape))) {
             let l = self.layout;
             self.resize((l.px(l.width), l.px(l.height)), tx);
         }
     }
 
     pub(super) fn place_home_dock(&mut self) {
-        self.home.placed = self.home_shape();
-        if let Some(shape) = self.home.placed {
+        let shape = self.home_shape();
+        if let Some(shape) = shape {
             self.home.state.set_shape(shape);
-            if shape == HomeShape::Over {
-                self.layout.geometry.m.dock = home::dock(self.layout);
-            }
+            self.layout.geometry.m.dock = self.home_dock(shape);
         }
+        self.home.placed = shape.map(|shape| (shape, self.layout.m.dock));
     }
 
     /// Home follows what plays, and the focus follows Home. `choice` had the focus in the
@@ -230,17 +247,29 @@ impl Guide {
     ) {
         let shown = self.playback.shown();
         let playing = shown.map_or_else(Vec::new, |target| target.channels().cloned().collect());
+        let large = self.home.state.selected();
         self.home.state.set_playing(playing);
+        if self.home_open() && large != self.home.state.selected() {
+            self.reconcile_icons();
+        }
         self.restore_player_choice(choice);
         self.place_home(tx);
         if !self.home_open() || was_fullscreen == self.fullscreen() {
             return;
         }
         if was_fullscreen {
-            self.home.state.reset();
-            self.reveal_home(tx);
-        } else if self.home.state.playing_event().is_some() {
-            self.show_player_choices(tx.clock());
+            if self.home_staged() {
+                // The large card is always in view, so the lists stay where they are.
+                self.home.state.return_to_stage();
+            } else {
+                self.home.state.reset();
+                self.reveal_home(tx);
+            }
+        } else {
+            self.home.knows_fullscreen = true;
+            if self.home.state.playing_event().is_some() {
+                self.show_player_choices(tx.clock());
+            }
         }
     }
 
@@ -256,10 +285,17 @@ impl Guide {
         self.sync(tx.clock());
     }
 
-    /// Whether Back had something to do on Home. Over the picture it goes to the front page.
-    pub(super) fn leave_home_part(&mut self) -> bool {
-        self.home.state.close()
-            || self.home_over_picture() && self.external_playback_intent(Command::Stop)
+    /// Whether Back had something to do on Home. It goes to the picture first, and from
+    /// there it stops what plays.
+    pub(super) fn leave_home_part(&mut self, tx: &mut Tx) -> bool {
+        let home = &mut self.home.state;
+        if home.close() || home.return_to_stage() {
+            self.layout.focus_visible = true;
+            self.reveal_home(tx);
+            return true;
+        }
+        (self.home_over_picture() || self.home_staged())
+            && self.external_playback_intent(Command::Stop)
     }
 
     /// A press does what OK does with the focus there.
@@ -283,11 +319,14 @@ impl Guide {
                 self.watch_from_home(channel);
             }
             HomeIntent::AlreadyPlaying => {
-                // Leaving for fullscreen would cancel a step to another Channel.
-                if let Some(next) = self.playback.state.pending_zap.clone() {
-                    self.tune_channel(next.channel, ChosenFrom::Home);
-                } else if !self.fullscreen() && !self.portrait(self.layout.profile) {
-                    self.toggle_fullscreen();
+                if !self.fullscreen() && !self.portrait(self.layout.profile) {
+                    // Fullscreen alone would cancel a step to another Channel.
+                    match self.playback.state.pending_zap.clone() {
+                        Some(next) => self.tune_in_fullscreen(next.channel, ChosenFrom::Home),
+                        None => {
+                            self.toggle_fullscreen();
+                        }
+                    }
                 }
                 self.show_watch();
             }
@@ -322,7 +361,10 @@ impl Guide {
             HomeFocus::Card(item) => home.cell(item).cloned(),
             _ => None,
         };
-        let choices = home.opened().map(|event| home.choices(event));
+        let choices = match focus {
+            HomeFocus::Choice(_) => home.offered().map(|event| home.choices(event)),
+            _ => None,
+        };
         self.home_open()
             .then_some((focus, cell, choices.unwrap_or_default()))
     }
@@ -331,7 +373,11 @@ impl Guide {
         let state = &self.home.state;
         let page = !self.home_over_picture();
         match state.focus() {
-            HomeFocus::Choice(index) => home::reveal_choice("home-choices", index, tx),
+            HomeFocus::Choice(index) => {
+                let sheet = state.opened().is_some();
+                let choices = if sheet { home::SHEET } else { home::BESIDE };
+                home::reveal_choice(choices, index, tx);
+            }
             HomeFocus::Card(item)
                 if !page || !state.cell(item).is_some_and(|c| state.is_at_top(c)) =>
             {

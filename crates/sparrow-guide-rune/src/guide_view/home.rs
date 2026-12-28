@@ -1,5 +1,6 @@
-//! Home: the best match drawn large, above lists with everything else to watch. While
-//! something plays, one line of cards over the picture.
+//! Home: the best match drawn large, above lists with everything else to watch. What
+//! plays does so inside the large card. In a window without room for that, one line of
+//! cards lies over the picture.
 
 use super::{
     band::duration,
@@ -9,7 +10,10 @@ use super::{
 };
 use crate::guide_surface::{home_visit::HomeSpot, playback_ui::Stage};
 use chrono::TimeDelta;
-use rune::{Color, ScrollSpec, SurfaceFit, Tx, col, el, row};
+use rune::{
+    Anim, Beat, Color, Curve, Easing, ScrollSpec, Sequence, SurfaceFit, Transition, Tx, col, el,
+    row,
+};
 use sparrow_core::{ChannelIcon, SportsEvent, SportsSide};
 use sparrow_guide_session::{FormFactor, playback::channel_title};
 use sparrow_tv_guide::{
@@ -24,7 +28,28 @@ use sparrow_tv_guide::{
 const GAP: f32 = 24.;
 const LINE: f32 = 80.;
 const HEADING: f32 = 48.;
-const RADIUS: f32 = 16.;
+pub(super) const RADIUS: f32 = 16.;
+/// Above the large items.
+const HEAD: f32 = BAND_TOP + TOOLBAR_HEIGHT + 20.;
+/// The least that is beside the picture in the large card.
+const STRIP: f32 = 226.;
+/// The choices beside the picture, and those in the sheet, as each scrolls.
+pub(crate) const BESIDE: &str = "home-beside";
+pub(crate) const SHEET: &str = "home-choices";
+/// A page this high has room for the lists below what plays.
+const STAGE_HEIGHT: f32 = 740.;
+/// Words come and go faster than the tile they are on moves, so they don't lie on others.
+const WORDS: [Curve; 2] = [
+    Curve::tween(0.3, Easing::EASE_IN),
+    Curve::tween(0.12, Easing::EASE_OUT),
+];
+/// The art of what plays goes when the picture is there, and comes back after it.
+const HIDDEN: [Curve; 2] = [
+    Curve::tween(0.24, Easing::EASE_OUT),
+    Curve::tween(0.24, Easing::EASE_IN),
+];
+/// Two items trade places in about the time the picture takes to fullscreen.
+const TRADE: Spring = Spring::smooth(0.36, 0.);
 /// A card over the picture.
 const CARD: [f32; 2] = [322., 181.];
 /// The art in a list.
@@ -79,6 +104,29 @@ pub(crate) fn dock(l: Layout) -> [f32; 4] {
     [(l.width - width) / 2., 0., width, width * 9. / 16.]
 }
 
+/// Whether the large card has room for what plays.
+pub(crate) fn has_stage(l: Layout) -> bool {
+    columns(l) >= 3 && canvas(l).height >= STAGE_HEIGHT
+}
+
+/// Where the picture plays inside the large card.
+pub(crate) fn stage(l: Layout, home: &Home) -> [f32; 4] {
+    let g = canvas(l);
+    let Some(lead) = home.cells().first() else {
+        return l.m.dock;
+    };
+    let [x, y, w, h] = picture(Grid::new(g, home).place(lead));
+    let scale = g.unit / l.unit;
+    [g.origin[0] + x, g.origin[1] + y, w, h].map(|length| length * scale)
+}
+
+/// The picture in its true shape, at the right of the card it plays in.
+fn picture([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let width = (h * 16. / 9.).min(w - STRIP).floor();
+    let height = (width * 9. / 16.).round();
+    [x + w - width, y + (h - height) / 2., width, height]
+}
+
 /// The images Home shows, those closest to the focus first.
 pub(crate) fn icons(home: &Home, form: FormFactor) -> Vec<&str> {
     let focus = match home.focus() {
@@ -93,6 +141,8 @@ pub(crate) fn icons(home: &Home, form: FormFactor) -> Vec<&str> {
         cells.sort_by_key(|cell| away(cell));
     }
     if form == FormFactor::Television {
+        // The large ones are always in view.
+        cells.sort_by_key(|cell| !home.is_at_top(cell));
         cells.truncate(NEAR);
     }
     let opened = home.opened().map(HomeItem::Event);
@@ -118,15 +168,153 @@ pub(crate) fn icons(home: &Home, form: FormFactor) -> Vec<&str> {
 pub(super) fn render(s: &Guide) -> El {
     let l = s.layout;
     let layer = match s.home.state.shape() {
-        HomeShape::Page { columns } => page(s, columns),
+        HomeShape::Page { stage: true, .. } => staged_page(s),
+        HomeShape::Page { stage: false, .. } => page(s),
         HomeShape::Over => over(s),
     };
-    let opened = s.home.state.opened().map(|event| choices_sheet(s, event));
-    let l = l.rect(0., 0., l.width, l.height);
-    l.child(layer).children(opened)
+    l.rect(0., 0., l.width, l.height).child(layer)
 }
 
-fn page(s: &Guide, columns: usize) -> El {
+/// What lies over the picture too: the ring of the focus around the large items, and the
+/// choices for a match that has not started.
+pub(super) fn front(s: &Guide, reduced_motion: bool) -> El {
+    let l = s.layout;
+    let home = &s.home.state;
+    let mut front = super::stage("home-focus").motion(TRADE);
+    if home.shape().has_stage()
+        && let Some(HomeFocus::Card(item)) = shown_focus(s)
+        && let Some(cell) = home.cell(item).filter(|cell| home.is_at_top(cell))
+    {
+        let g = canvas(l);
+        let card = Grid::new(g, home).place(cell);
+        let plays = home.staged() == Some(item);
+        let place = if plays { picture(card) } else { card };
+        front = front
+            .child(
+                g.place(ring(g, place).key(format!("ring-{}", identity(s, item))))
+                    .inert(),
+            )
+            .children(hint(s, g, place, reduced_motion).filter(|_| plays));
+    }
+    let front = front.children(home.opened().map(|event| choices_sheet(s, event)));
+    el().key("home-front")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .child(front)
+}
+
+/// The ring of the focus. The dark line keeps the bright one apart from every kit.
+fn ring(l: Layout, [x, y, w, h]: [f32; 4]) -> El {
+    let line = |inset: f32, line: f32, colour: Color| {
+        l.rect(inset, inset, w - 2. * inset, h - 2. * inset)
+            .radius(l.px(RADIUS - inset))
+            .border(l.px(line), colour)
+    };
+    l.rect(x, y, w, h)
+        .transition(Transition::identity())
+        .child(line(6., 4., Color::srgb(INK)))
+        .child(line(0., 6., Color::srgb(ACCENT)))
+}
+
+/// Says what OK does next, until the viewer has done it once.
+fn hint(s: &Guide, l: Layout, [x, y, w, _]: [f32; 4], reduced_motion: bool) -> Option<El> {
+    const SHOWN: &[Beat] = &[
+        Beat::new(0.).opacity(0.),
+        Beat::new(0.6).opacity(0.),
+        Beat::new(0.9).opacity(1.).easing(Easing::EASE_OUT),
+        Beat::new(4.9).opacity(1.),
+        Beat::new(5.4).opacity(0.).easing(Easing::EASE_OUT),
+    ];
+    let new = s.form == FormFactor::Television && !s.home.knows_fullscreen;
+    (new && s.playback.stage() == Stage::Playing).then(|| {
+        let badge = badge(l)
+            .key("home-hint")
+            .child(badge_text(l, "OK for fullscreen".into()));
+        l.rect(x + 24., y + 24., w - 48., 36.)
+            .justify_end()
+            .inert()
+            .child(if reduced_motion {
+                badge
+            } else {
+                badge.sequence(Sequence::new(SHOWN))
+            })
+    })
+}
+
+/// What an item is, also when it gets another number.
+fn identity(s: &Guide, item: HomeItem) -> String {
+    let home = &s.home.state;
+    match item {
+        HomeItem::Event(index) => {
+            let event = &home.events()[index];
+            format!("{}-{}", event.starts_at.timestamp(), event.title)
+        }
+        HomeItem::Channel(index) => home.channels()[index].channel.id().as_str().to_owned(),
+        HomeItem::Playing => "playing".into(),
+    }
+}
+
+trait AtOnce {
+    /// Comes and goes without a fade.
+    fn at_once(self) -> Self;
+}
+impl AtOnce for El {
+    fn at_once(self) -> Self {
+        self.transition(Transition::identity())
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
+    }
+}
+
+/// The page that plays the largest item. Only its lists scroll.
+fn staged_page(s: &Guide) -> El {
+    let l = s.layout;
+    let g = canvas(l);
+    let home = &s.home.state;
+    let grid = Grid::new(g, home);
+    let mut large = super::stage("home-top").motion(TRADE);
+    let mut below = HEAD;
+    let top = home.cells().iter().take_while(|cell| cell.shelf == 0);
+    for (index, cell) in top.enumerate() {
+        let [x, y, w, h] = grid.place(cell);
+        below = below.max(y + h);
+        // The large one is above the one that it trades places with.
+        let size = if index == 0 {
+            Size::Large
+        } else {
+            Size::Medium
+        };
+        let tile = tile(s, g, cell.item, [w, h], size).at_once();
+        let tile = tile.absolute(g.px(x), g.px(y));
+        large = large.child(
+            el().key(format!("place-{}", identity(s, cell.item)))
+                .absolute(0., 0.)
+                .paint_order((index == 0).into())
+                // One that takes the place of another has its body at once. Only what is
+                // on it fades in, so two never show through each other.
+                .at_once()
+                .child(tile),
+        );
+    }
+    let below = below + 4.;
+    let lists = scrolling()
+        .scroll_margin(g.px(HEADING))
+        .scroll_edge_fade(g.px(22.))
+        .child(el().h(g.px(22.)))
+        .children(shelves(s, g, grid))
+        .child(el().h(g.px(BAND_TOP)));
+    background(s).child(
+        g.place(
+            el().w_full()
+                .h_full()
+                .child(g.rect(0., below, g.width, g.height - below).child(lists))
+                .child(toolbar(s, g).absolute(0., 0.))
+                .child(large),
+        ),
+    )
+}
+
+fn page(s: &Guide) -> El {
     let l = s.layout;
     let home = &s.home.state;
     let docked = s.playback.shown().is_some();
@@ -135,19 +323,7 @@ fn page(s: &Guide, columns: usize) -> El {
     } else {
         canvas(l)
     };
-    let gap = if columns == 1 { 14. } else { GAP };
-    let gutter = gutter(g);
-    let grid = Grid {
-        columns: home.grid() as f32,
-        width: g.width - 2. * gutter,
-        line: match columns {
-            // The lists below keep room for four lines on a television.
-            3.. => ((g.height * 0.515 - GAP) / 2.).clamp(190., 266.),
-            2 => 250.,
-            _ => 120.,
-        },
-        gap,
-    };
+    let grid = Grid::new(g, home);
     let top = home.cells().iter().take_while(|cell| cell.shelf == 0);
     let height = top.clone().map(|cell| cell.y.end).max().unwrap_or(0) as f32;
     let top = top.enumerate().map(|(index, cell)| {
@@ -157,82 +333,116 @@ fn page(s: &Guide, columns: usize) -> El {
         } else {
             Size::Medium
         };
-        tile(s, g, cell.item, [w, h], size).absolute(g.px(gutter + x), g.px(y))
+        tile(s, g, cell.item, [w, h], size).absolute(g.px(x), g.px(y - HEAD))
     });
-    let content = col()
-        .key("home-page")
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
+    let content = scrolling()
         .scroll_margin(g.px(BAND_TOP))
+        .child(toolbar(s, g))
         .child(
             el().w_full()
-                .h(g.px(BAND_TOP + TOOLBAR_HEIGHT + 20.))
-                .px(g.px(gutter))
-                .pt(g.px(BAND_TOP - 8.))
-                .child(tabs(s, g)),
-        )
-        .child(
-            el().w_full()
-                .h(g.px(height * (grid.line + gap) - gap + 26.))
+                .h(g.px(height * (grid.line + grid.gap) - grid.gap + 26.))
                 .children(top),
         )
-        .children(home.shelves().iter().map(|blocks| {
-            let blocks = blocks.iter().map(|block| list(s, g, grid, block));
-            row()
-                .w_full()
-                .px(g.px(gutter))
-                .pb(g.px(22.))
-                .gap(g.px(gap))
-                .items_start()
-                .children(blocks)
-        }))
+        .children(shelves(s, g, grid))
         .child(el().h(g.px(BAND_TOP)));
+    background(s).child(g.place(content))
+}
+
+fn background(s: &Guide) -> El {
+    let l = s.layout;
     l.rect(0., 0., l.width, l.height)
-        .fill(Color::srgb(INK))
         .on_backdrop_press(|_: &mut Guide| {})
         .child(glow(s, l))
-        .child(g.place(content))
+}
+
+fn toolbar(s: &Guide, l: Layout) -> El {
+    el().w_full()
+        .h(l.px(HEAD))
+        .px(l.px(gutter(l)))
+        .pt(l.px(BAND_TOP - 8.))
+        .child(tabs(s, l))
+}
+
+fn scrolling() -> El {
+    col().key("home-page").w_full().h_full().scroll(ScrollSpec {
+        stick_bottom: false,
+    })
+}
+
+fn shelves(s: &Guide, l: Layout, grid: Grid) -> impl Iterator<Item = El> {
+    s.home.state.shelves().iter().map(move |blocks| {
+        let blocks = blocks.iter().map(|block| list(s, l, grid, block));
+        row()
+            .w_full()
+            .px(l.px(gutter(l)))
+            .pb(l.px(22.))
+            .gap(l.px(grid.gap))
+            .items_start()
+            .children(blocks)
+    })
 }
 
 /// The columns and lines that [`Home::cells`] counts in.
 #[derive(Clone, Copy)]
 struct Grid {
     columns: f32,
+    left: f32,
     width: f32,
     line: f32,
     gap: f32,
 }
 
 impl Grid {
+    fn new(l: Layout, home: &Home) -> Self {
+        let columns = match home.shape() {
+            HomeShape::Page { columns, .. } => columns,
+            HomeShape::Over => 1,
+        };
+        let left = gutter(l);
+        Self {
+            columns: home.grid() as f32,
+            left,
+            width: l.width - 2. * left,
+            line: match columns {
+                // The lists below keep room for four lines on a television.
+                3.. => ((l.height * 0.515 - GAP) / 2.).clamp(190., 266.),
+                2 => 250.,
+                _ => 120.,
+            },
+            gap: if columns == 1 { 14. } else { GAP },
+        }
+    }
+
     fn across(self, columns: usize) -> f32 {
         let column = (self.width - (self.columns - 1.) * self.gap) / self.columns;
         columns as f32 * (column + self.gap) - self.gap
     }
 
+    /// Where an item is on the page.
     fn place(self, cell: &HomeCell) -> [f32; 4] {
         let down = |lines: usize| lines as f32 * (self.line + self.gap);
         [
-            self.across(cell.x.start) + self.gap,
-            down(cell.y.start),
+            self.left + self.across(cell.x.start) + self.gap,
+            HEAD + down(cell.y.start),
             self.across(cell.x.len()),
             down(cell.y.len()) - self.gap,
         ]
     }
 }
 
-/// The colours of the largest item, behind the whole page.
+/// The colours of the largest item, behind the whole page. They are opaque, because a
+/// television takes long to draw a part of the window more than once.
 fn glow(s: &Guide, l: Layout) -> El {
-    let fill = l.rect(0., 0., l.width, l.height).opacity(0.28);
-    match s.home.state.selected() {
-        Some(item) => {
-            let [first, second] = colours(s, item);
-            fill.linear_gradient(1.9, [(0., first), (1., second)])
-        }
-        None => fill,
-    }
+    super::stage("home-glow").children(s.home.state.selected().map(|item| {
+        let [first, second] = colours(s, item).map(|colour| blend(colour, 0.72));
+        l.rect(0., 0., l.width, l.height)
+            .key(identity(s, item))
+            .linear_gradient(1.9, [(0., first), (1., second)])
+            .transition_motion(
+                Curve::tween(0.36, Easing::EASE_OUT),
+                Curve::tween(0.36, Easing::EASE_IN),
+            )
+    }))
 }
 
 fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock) -> El {
@@ -334,7 +544,7 @@ fn tabs(s: &Guide, l: Layout) -> El {
     bar
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Size {
     Large,
     Medium,
@@ -397,38 +607,43 @@ fn tile(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> E
     }
 }
 
-/// With the ring of the focus.
+/// With the ring of the focus, unless [`front`] draws it.
 fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El {
-    let ink = Color::srgb(INK);
-    let mut art = art(s, l, item, [w, h], size)
+    let focused = shown_focus(s) == Some(HomeFocus::Card(item));
+    let plays = s.home.state.staged() == Some(item);
+    // A tile that changes its size keeps the parts that have the same name.
+    let mut tile = el()
+        .at_once()
+        .size(l.px(w), l.px(h))
         .radius(l.px(RADIUS))
-        .clip_rounded(l.px(RADIUS));
-    let fill = || el().absolute(0., 0.).w_full().h_full();
+        .clip_rounded(l.px(RADIUS))
+        // It is a whole tile also before its art is in view.
+        .fill(blend(colours(s, item)[0], 0.8));
+    if plays {
+        let width = picture([0., 0., w, h])[0];
+        let field = l.rect(0., 0., width, h).fill(colours(s, item)[0]);
+        let field = field.key("beside").transition_motion(HIDDEN[0], HIDDEN[1]);
+        tile = tile.child(shades(field, size, w, width));
+    }
+    // A television draws too slowly beside a video to also draw what the picture hides.
+    let hidden = plays && playback::pictured(s);
+    if !hidden {
+        let art = art(s, l, item, [w, h], size).key("art");
+        let art = art.transition_motion(HIDDEN[0], HIDDEN[1]);
+        tile = tile.child(shades(art, size, w, w));
+    }
     // Only a wide one has the crests beside the words.
     let wide = w > 700.;
-    if size == Size::Large && wide {
-        art = art.child(fill().linear_gradient(
-            std::f32::consts::FRAC_PI_2,
-            [
-                (0., ink.alpha(0.9)),
-                (0.46, ink.alpha(0.5)),
-                (0.74, ink.alpha(0.)),
-            ],
-        ));
-    }
-    if size != Size::Card {
-        art = art.child(fill().linear_gradient(
-            std::f32::consts::PI,
-            [(0.35, ink.alpha(0.)), (1., ink.alpha(0.88))],
-        ));
-    }
-    let focused = shown_focus(s) == Some(HomeFocus::Card(item));
     let (name, below) = names(s, item);
     let words = match size {
+        Size::Large if plays => beside_picture(s, l, item, [w, h]),
         Size::Large => {
             let width = w * if wide { 0.62 } else { 1. } - 60.;
             let room = (h * if wide { 0.5 } else { 0.4 }).min(240.);
             col()
+                .key("words-large")
+                .transition_motion(WORDS[0], WORDS[1])
+                .instant_changes()
                 .absolute(l.px(if wide { 40. } else { 24. }), 0.)
                 .h_full()
                 .justify_end()
@@ -438,6 +653,9 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
                 .child(big_name(s, l, item, width, room))
         }
         Size::Medium => col()
+            .key("words-medium")
+            .transition_motion(WORDS[0], WORDS[1])
+            .instant_changes()
             .absolute(l.px(24.), 0.)
             .w(l.px(w - 48.))
             .h_full()
@@ -462,28 +680,58 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
             ),
         Size::Card => col(),
     };
-    let status = (size != Size::Large).then(|| status(s, l, item)).flatten();
-    art = art
+    let progress = progress(s, l, item, [w, h], if focused { 10. } else { 0. });
+    // The art is in view until the picture is there. The words beside it say the rest.
+    let (left, tagged) = if plays {
+        (picture([0., 0., w, h])[0], true)
+    } else {
+        (0., size != Size::Large)
+    };
+    let status = tagged.then(|| status(s, l, item)).flatten();
+    let tags = l
+        .rect(left + 16., 16., w - left - 32., 36.)
+        .key("tags")
+        .transition_motion(HIDDEN[0], HIDDEN[1])
+        .justify_between()
+        .child(status.unwrap_or_else(el))
+        .children(marks(s, l, item));
+    tile = tile
         .child(words)
-        .children(progress(s, l, item, [w, h], if focused { 10. } else { 0. }))
-        .child(
-            l.rect(16., 16., w - 32., 36.)
-                .justify_between()
-                .child(status.unwrap_or_else(el))
-                .children(marks(s, l, item)),
-        );
-    if focused {
-        let ring = |inset: f32, line: f32, colour: Color| {
-            l.rect(inset, inset, w - 2. * inset, h - 2. * inset)
-                .radius(l.px(RADIUS - inset))
-                .border(l.px(line), colour)
-        };
-        // The dark line keeps the bright one apart from every kit.
-        art = art
-            .child(ring(6., 4., ink))
-            .child(ring(0., 6., Color::srgb(ACCENT)));
+        .children(progress.filter(|_| !plays))
+        .children((!hidden).then_some(tags));
+    if focused && !s.home.state.shape().has_stage() {
+        tile = tile.child(ring(l, [0., 0., w, h]));
     }
-    art
+    tile
+}
+
+/// Darkens the art of a tile where its words are. `shown` is how much of its width is drawn.
+fn shades(art: El, size: Size, width: f32, shown: f32) -> El {
+    if size == Size::Card {
+        return art;
+    }
+    let ink = Color::srgb(INK);
+    let shade = |name: &str| el().key(name).absolute(0., 0.).w_full().h_full();
+    let side = (size == Size::Large && width > 700.).then(|| {
+        let stops = if shown < width {
+            vec![
+                (0., ink.alpha(0.9)),
+                (1., ink.alpha(0.9 - 0.87 * shown / width)),
+            ]
+        } else {
+            vec![
+                (0., ink.alpha(0.9)),
+                (0.46, ink.alpha(0.5)),
+                (0.74, ink.alpha(0.)),
+            ]
+        };
+        shade("shade-side").linear_gradient(std::f32::consts::FRAC_PI_2, stops)
+    });
+    art.children(side)
+        .child(shade("shade-below").linear_gradient(
+            std::f32::consts::PI,
+            [(0.35, ink.alpha(0.)), (1., ink.alpha(0.88))],
+        ))
 }
 
 fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32) -> El {
@@ -617,26 +865,48 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
             });
         }
     };
-    let field = |seam| split(field, event_colours(event), seam);
+    let field = |seam| match size {
+        Size::Card => split(field, event_colours(event), seam),
+        // They meet elsewhere in the other size, so one fades into the other.
+        Size::Large | Size::Medium => field.fill(event_colours(event)[0]).child(
+            split(
+                el().key(format!("field-{size:?}")).absolute(0., 0.),
+                event_colours(event),
+                seam,
+            )
+            .w_full()
+            .h_full()
+            .transition_motion(
+                Curve::tween(0.2, Easing::EASE_OUT),
+                Curve::tween(0.1, Easing::EASE_OUT),
+            ),
+        ),
+    };
     let Some(sides) = &event.sides else {
-        let field = field(0.5);
-        return match sport_art::of(event) {
-            Some(drawing) => field.pixels_fit(drawing, SurfaceFit::Fill),
-            None => field,
-        };
+        return field(0.5).children(sport_art::of(event).map(|drawing| {
+            let drawn = el().key("drawing").absolute(0., 0.).w_full().h_full();
+            drawn.pixels_fit(drawing, SurfaceFit::Fill)
+        }));
     };
     // Each crest lies on the colour of its own side.
     let seam = seam([w, h], [w * (across[0] + across[1]) / 2., h * middle]);
-    field(seam).children(sides.iter().zip(across).map(|(side, x)| {
-        let art = crest(s, l, side, crest_size).unwrap_or_else(|| initials(l, side, crest_size));
-        let art = if small {
-            art
-        } else {
-            let depth = [crest_size / 30., crest_size / 14.].map(|size| l.px(size));
-            art.drop_shadow(0., depth[0], depth[1], Color::BLACK.alpha(0.45))
-        };
-        centred(art, x, [crest_size, crest_size])
-    }))
+    field(seam).children(
+        sides
+            .iter()
+            .zip(across)
+            .enumerate()
+            .map(|(index, (side, x))| {
+                let art =
+                    crest(s, l, side, crest_size).unwrap_or_else(|| initials(l, side, crest_size));
+                let art = if small {
+                    art
+                } else {
+                    let depth = [crest_size / 30., crest_size / 14.].map(|size| l.px(size));
+                    art.drop_shadow(0., depth[0], depth[1], Color::BLACK.alpha(0.45))
+                };
+                centred(art, x, [crest_size, crest_size]).key(format!("crest-{index}"))
+            }),
+    )
 }
 
 fn colours(s: &Guide, item: HomeItem) -> [Color; 2] {
@@ -688,8 +958,8 @@ fn status(s: &Guide, l: Layout, item: HomeItem) -> Option<El> {
     };
     Some(
         badge(l)
-            .children(on.map(|on| dot(l, on.colour)))
-            .child(badge_text(l, text)),
+            .children(on.map(|on| dot(l, on.colour).key("dot")))
+            .child(badge_text(l, text).key("text")),
     )
 }
 
@@ -809,6 +1079,7 @@ fn progress(
         let thick = if height < 100. { 5. } else { 8. };
         let bar = |width: f32| el().absolute(0., 0.).size(l.px(width), l.px(thick));
         l.rect(inset, height - thick - inset, width, thick)
+            .key("progress")
             .fill(Color::BLACK.alpha(0.45))
             .child(bar(width * (gone / whole).clamp(0., 1.)).fill(Color::srgb(TALLY)))
     })
@@ -979,6 +1250,158 @@ fn over(s: &Guide) -> El {
     shade.child(g.place(page))
 }
 
+/// What is left of the picture in the large card: the match, its Channels and its teams.
+fn beside_picture(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2]) -> El {
+    const LINE: f32 = 46.;
+    let home = &s.home.state;
+    let [width, ..] = picture([0., 0., w, h]);
+    let inner = width - 36.;
+    let dim = Color::srgba(DIM);
+    let line = |text: &str, size: f32| title_line(l, text, size).w_full().truncate();
+    let event = match item {
+        HomeItem::Event(index) => Some(index),
+        _ => None,
+    };
+    let sides = event.and_then(|event| home.events()[event].sides.as_ref());
+    let head =
+        match sides {
+            Some(sides) => {
+                let crests = sides
+                    .iter()
+                    .map(|side| crest(s, l, side, 48.).unwrap_or_else(|| initials(l, side, 48.)));
+                col()
+                    .child(row().gap(l.px(14.)).pb(l.px(12.)).children(crests))
+                    .children(sides.iter().map(|side| {
+                        line(&side.name, title_size(&side.name, inner).clamp(24., 30.))
+                    }))
+            }
+            None => {
+                let name = names(s, item).0;
+                let longest = name.split(' ').max_by_key(|word| word.chars().count());
+                let size = title_size(longest.unwrap_or_default(), inner).clamp(24., 30.);
+                title_line(l, &name, size).w_full().max_lines(3)
+            }
+        };
+    // What else it does is on the picture, or on the art before there is one.
+    let on = on(s, item).filter(|_| s.playback.stage() == Stage::Paused);
+    let said = match (&on, item) {
+        (Some(on), _) => on.word.to_owned(),
+        (None, HomeItem::Event(index)) => when(s, &home.events()[index]),
+        (None, _) => names(s, item).1,
+    };
+    let said = row()
+        .center_y()
+        .gap(l.px(9.))
+        .children(on.map(|on| dot(l, on.colour).key("dot")))
+        .child(
+            l.text(said, SAIRA, 22., 28., 500.)
+                .key("said")
+                .color(dim)
+                .truncate()
+                .shrink(),
+        );
+    let focus = match shown_focus(s) {
+        Some(HomeFocus::Choice(index)) if home.opened().is_none() => Some(index),
+        _ => None,
+    };
+    let actions = event.map(|event| home.choices(event)).unwrap_or_default();
+    let watch = |action: &HomeAction| matches!(action, HomeAction::Watch { .. });
+    let ways = actions.iter().filter(|action| watch(action)).count();
+    let mut lines = col().w_full();
+    for (index, action) in actions.into_iter().enumerate() {
+        if index == ways && ways > 0 {
+            let line = el().w_full().h(l.px(1.)).fill(Color::srgb(TEXT).alpha(0.2));
+            lines = lines.child(el().w_full().px(l.px(18.)).py(l.px(8.)).child(line));
+        }
+        let focused = focus == Some(index);
+        let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
+        let choice = row()
+            .key(format!("home-choice-{index}"))
+            .role("button")
+            .w_full()
+            .h(l.px(LINE))
+            .px(l.px(10.))
+            .gap(l.px(10.))
+            .center_y()
+            .radius(l.px(10.))
+            .pressable()
+            .on_press(move |s: &mut Guide, tx: &mut Tx| {
+                s.press_home(HomeFocus::Choice(index), tx);
+            });
+        let choice = if focused {
+            choice.fill(Color::srgb(ACCENT))
+        } else {
+            choice.control_hover()
+        };
+        let label = |text: &str| {
+            l.text(text, SAIRA, 23., 30., 600.)
+                .color(ink)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+        };
+        let mark = |mark: Option<El>| el().size(l.px(20.), l.px(20.)).center().children(mark);
+        lines = lines.child(match action {
+            HomeAction::Watch {
+                label: name,
+                uhd,
+                playing,
+                ..
+            } => {
+                let colour = Color::srgb(if focused { ON_ACCENT } else { TALLY });
+                choice
+                    .child(mark(playing.then(|| dot(l, colour))))
+                    .child(label(&name))
+                    .children(uhd.then(|| {
+                        l.text("4K", SAIRA, 17., 22., 700.)
+                            .px(l.px(6.))
+                            .radius(l.px(5.))
+                            .fill(ink.alpha(0.18))
+                            .color(ink)
+                    }))
+            }
+            HomeAction::Follow { team, followed } => {
+                let (star, tint) = match followed {
+                    true if focused => (&icons::STAR_FILLED, ink),
+                    true => (&icons::STAR_FILLED, Color::srgb(STAR)),
+                    false => (&icons::STAR, ink),
+                };
+                choice
+                    .child(mark(Some(l.icon(star, 20., tint))))
+                    .child(label(team.name()))
+            }
+        });
+    }
+    let strip = el()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_margin(l.px(LINE / 2.));
+    let lines = choice_strip(BESIDE, strip, focus, lines);
+    col()
+        .key("words-beside")
+        .transition_motion(WORDS[0], WORDS[1])
+        .instant_changes()
+        .absolute(0., 0.)
+        .w(l.px(width))
+        .h_full()
+        .pt(l.px(18.))
+        .pb(l.px(12.))
+        .gap(l.px(10.))
+        .child(
+            col()
+                .w_full()
+                .px(l.px(18.))
+                .gap(l.px(6.))
+                .child(head)
+                .child(said),
+        )
+        .child(el().w_full().grow(1.).min_h(0.).px(l.px(8.)).child(lines))
+}
+
 /// The choices for a match that has not started.
 fn choices_sheet(s: &Guide, event: usize) -> El {
     let l = s.layout;
@@ -1020,7 +1443,7 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
         )
         .child(
             choice_strip(
-                "home-choices",
+                SHEET,
                 strip(g),
                 focus,
                 choices(s, g, event, focus, press)

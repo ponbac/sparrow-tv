@@ -55,7 +55,7 @@ impl Guide {
                     return true;
                 }
                 if self.home_open() {
-                    return self.leave_home_part();
+                    return self.leave_home_part(tx);
                 }
                 if self.hour_focus.take().is_some() {
                     return true;

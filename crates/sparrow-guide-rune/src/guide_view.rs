@@ -144,7 +144,7 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
         || searching
         || cx.is_reduced_motion()
         || s.screen.group_chooser().is_some();
-    let [grown, _] = s.playback.growth.shown(cx.is_reduced_motion());
+    let [grown, chrome] = s.playback.growth.shown(cx.is_reduced_motion());
     let uncovered = (1. - grown * 1.45).max(0.);
     let mut root = rune::el()
         .key("guide")
@@ -241,6 +241,10 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     } else {
         playback::render(content.child(guide), s, cx.is_reduced_motion())
     };
+    if home && !s.fullscreen() {
+        // It comes back when the picture is in its place.
+        content = content.child(home::front(s, cx.is_reduced_motion()).opacity(chrome));
+    }
     if s.source.sheet.is_some() || searching {
         content = content.inert();
     }

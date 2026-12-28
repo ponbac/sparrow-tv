@@ -92,8 +92,17 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let screen = [0., 0., l.width, l.height];
     let [x, y, w, h] = std::array::from_fn(|i| l.m.dock[i] + (screen[i] - l.m.dock[i]) * grown);
     let over = s.home_over_picture();
-    let radius = if over { 0. } else { picture_radius(l) };
+    let staged = s.home_staged();
+    let radius = if over {
+        0.
+    } else if staged {
+        home::RADIUS
+    } else {
+        picture_radius(l)
+    };
     let pic_r = l.px(radius * (1. - grown));
+    // Inside the card on Home, its art is in view until there is a picture.
+    let in_card = staged && grown == 0.;
     let mut picture = l
         .rect(x, y, w, h)
         .key("picture")
@@ -102,22 +111,11 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     if pic_r > 0. {
         picture = picture.clip_rounded(pic_r);
     }
-    let retained = s.picture.is_none()
-        && p.state.first_picture.is_some()
-        && p.state.pending_zap.is_none()
-        && matches!(
-            p.state.phase,
-            sparrow_installed_playback::tv::TvPlaybackPhase::Starting
-                | sparrow_installed_playback::tv::TvPlaybackPhase::ReplacingAudio
-        );
+    let retained = retained(s);
     let casting = p.cast.holds_playback();
     if casting {
         picture = picture.child(cast::card(l, p, w));
-    } else if let Some(still) = p
-        .recovery
-        .as_ref()
-        .filter(|_| p.state.pending_zap.is_none())
-    {
+    } else if let Some(still) = recovery(s) {
         picture = picture.fill(Color::srgb(INK)).child(
             el().w_full()
                 .h_full()
@@ -139,10 +137,11 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     }
     let field = !retained
         && !casting
-        && matches!(
-            p.stage(),
-            Stage::Tuning | Stage::Reconnecting | Stage::Stopping | Stage::Failed
-        );
+        && match p.stage() {
+            Stage::Tuning | Stage::Stopping => !in_card,
+            Stage::Reconnecting | Stage::Failed => true,
+            Stage::Playing | Stage::Paused => false,
+        };
     // The picture is a hole in the Guide, so the field has to fade from on top of it.
     let mut cover = l.rect(x, y, w, h).key("tuning-cover").animated_changes();
     if pic_r > 0. {
@@ -155,14 +154,27 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     }
     if grown == 0.
         && !over
+        && !staged
         && !reduced_motion
         && !casting
         && let Some(lock) = tune::lock(l, p)
     {
         root = root.child(lock);
     }
-    root = root.child(picture).child(cover);
-    if chrome > 0. && !over {
+    if staged {
+        if in_card {
+            // A picture that stops is gone at once.
+            let comes = Transition::asymmetric(Transition::opacity(), Transition::identity());
+            picture = picture
+                .transition(comes)
+                .transition_motion(Curve::tween(0.24, Easing::EASE_OUT), Anim::INSTANT);
+        }
+        root = root.children((pictured(s) || !in_card).then_some(picture));
+    } else {
+        root = root.child(picture);
+    }
+    root = root.child(cover);
+    if chrome > 0. && !over && !staged {
         let mut dock_chrome = el().key("dock-chrome").absolute(0., 0.).w_full().h_full();
         if chrome < 1. {
             dock_chrome = dock_chrome.opacity(chrome);
@@ -200,6 +212,30 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
         controls = controls.child(fullscreen::render(s, &station));
     }
     root.child(controls)
+}
+/// The last picture, while the stream reconnects. Not on the way to another Channel.
+fn recovery(s: &Guide) -> Option<&Pixels> {
+    let p = &s.playback;
+    p.recovery
+        .as_ref()
+        .filter(|_| p.state.pending_zap.is_none())
+}
+/// Whether the last picture stays while the player starts again.
+fn retained(s: &Guide) -> bool {
+    use sparrow_installed_playback::tv::TvPlaybackPhase::{ReplacingAudio, Starting};
+    let state = &s.playback.state;
+    s.picture.is_none()
+        && state.first_picture.is_some()
+        && state.pending_zap.is_none()
+        && matches!(state.phase, Starting | ReplacingAudio)
+}
+/// Whether a picture, or something in its place, hides what is behind it.
+pub(super) fn pictured(s: &Guide) -> bool {
+    let p = &s.playback;
+    p.cast.holds_playback()
+        || recovery(s).is_some()
+        || retained(s)
+        || matches!(p.stage(), Stage::Playing | Stage::Paused)
 }
 /// The docked picture's corners. Outside compact Pocket, the stripe above it and the
 /// caption under it make one player, so only the caption's bottom corners round.

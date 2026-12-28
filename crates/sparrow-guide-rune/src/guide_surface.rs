@@ -358,7 +358,12 @@ impl Guide {
         layout.focus_visible = self.layout.focus_visible;
         let profile_changed = profile != self.layout.profile;
         self.layout = layout;
+        let place = |s: &Self| (s.home_over_picture(), s.home.state.focus());
+        let was = place(self);
         self.place_home_dock();
+        if was != place(self) {
+            self.reveal_home(tx);
+        }
         if layout.time_chips() {
             self.screen
                 .leave_timeline(self.now.to_utc(), *self.now.offset());
@@ -545,7 +550,8 @@ impl Guide {
         if self.layout.focus_visible && player_choices != self.player_choices() {
             self.reveal_player_choice(tx);
         }
-        if self.layout.focus_visible && home_place != self.home_place() {
+        // After fullscreen the picture is in view already, and the lists stay.
+        if self.layout.focus_visible && !was_fullscreen && home_place != self.home_place() {
             self.reveal_home(tx);
         }
         changed |= self.poll_band(clock, tx);

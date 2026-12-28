@@ -162,21 +162,30 @@ pub enum HomeItem {
 pub enum HomeFocus {
     Tab(HomeTab),
     Card(HomeItem),
-    /// One of the [`Home::choices`] for [`Home::opened`].
+    /// One of the [`Home::choices`] for [`Home::offered`].
     Choice(usize),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HomeShape {
-    /// The front page, for when nothing plays.
-    Page { columns: usize },
+    /// The front page. With a `stage`, the largest item plays in its place there.
+    Page { columns: usize, stage: bool },
     /// One line of cards over the picture.
     Over,
 }
 
+impl HomeShape {
+    pub fn has_stage(self) -> bool {
+        matches!(self, Self::Page { stage: true, .. })
+    }
+}
+
 impl Default for HomeShape {
     fn default() -> Self {
-        Self::Page { columns: 3 }
+        Self::Page {
+            columns: 3,
+            stage: false,
+        }
     }
 }
 
@@ -254,7 +263,8 @@ pub enum HomeIntent {
     },
 }
 
-/// The choices for an event that has not started, over the front page or the picture.
+/// The choices for an event with the focus on one of them: beside the picture for the
+/// event on the stage, and otherwise in a sheet for one that has not started.
 #[derive(Clone, Copy)]
 struct Opened {
     event: usize,
@@ -288,6 +298,8 @@ pub struct Home {
     opened: Option<Opened>,
     /// The viewer has moved, so new data must not move the focus or the large items.
     touched: bool,
+    /// The viewer chose something to play and has not moved since.
+    follows_playing: bool,
 }
 
 impl Home {
@@ -360,9 +372,45 @@ impl Home {
         self.cells.iter().find(|cell| cell.item == item)
     }
 
-    /// The event with its choices open.
+    /// The event with its choices open in a sheet.
     pub fn opened(&self) -> Option<usize> {
-        self.opened.map(|opened| opened.event)
+        let event = self.opened?.event;
+        (self.staged_event() != Some(event)).then_some(event)
+    }
+
+    /// The event that has the choices that can have the focus.
+    pub fn offered(&self) -> Option<usize> {
+        self.opened().or(self.staged_event())
+    }
+
+    /// What plays inside the front page. It is always the largest item.
+    pub fn staged(&self) -> Option<HomeItem> {
+        self.shape.has_stage().then(|| self.playing_item())?
+    }
+
+    fn staged_event(&self) -> Option<usize> {
+        self.staged().and(self.playing_event)
+    }
+
+    /// Whether the focus had to move to what plays inside the front page.
+    pub fn return_to_stage(&mut self) -> bool {
+        let staged = self.staged().map(HomeFocus::Card);
+        let away = staged.filter(|&staged| staged != self.focus());
+        if let Some(staged) = away {
+            self.set_focus(staged);
+        }
+        away.is_some()
+    }
+
+    /// The focus goes to what is about to play, unless the viewer moves first.
+    pub fn follow_playing(&mut self) {
+        self.follows_playing = true;
+    }
+
+    /// Which of the [`Self::choices`] for an event is the Channel that plays.
+    pub fn playing_choice(&self, event: usize) -> Option<usize> {
+        let playing = |choice: &_| matches!(choice, HomeAction::Watch { playing: true, .. });
+        self.choices(event).iter().position(playing)
     }
 
     /// Whether there was something to close.
@@ -482,7 +530,12 @@ impl Home {
         let event = |index: Option<usize>| index.map(HomeItem::Event);
         let top = self.top.iter().map(|&item| identity(self, item));
         let top: Vec<_> = top.collect();
-        let others = [self.card, event(self.opened()), event(self.chosen)];
+        let opened = self.opened.map(|opened| opened.event);
+        let beside_picture = opened.is_some() && opened == self.staged_event();
+        let staged = self.staged().is_some();
+        // The picture, or the choices beside it.
+        let on_picture = staged && self.tab.is_none() && self.card == self.staged();
+        let others = [self.card, event(opened), event(self.chosen)];
         let others = others.map(|item| item.map(|item| identity(self, item)));
         let choice = self.opened.and_then(|opened| {
             let choices = self.choices(opened.event);
@@ -497,7 +550,12 @@ impl Home {
             let mut items = events.chain(channels).chain([HomeItem::Playing]);
             items.find(|&item| identity(home, item) == *wanted)
         };
-        self.top = top.iter().filter_map(|item| find(self, item)).collect();
+        // What plays keeps its place also when its event is gone.
+        let top = top.iter().enumerate().filter_map(|(index, item)| {
+            let vacant = (staged && index == 0).then_some(HomeItem::Playing);
+            find(self, item).or(vacant)
+        });
+        self.top = top.collect();
         let [card, opened, chosen] = others.map(|item| find(self, &item?));
         let index = |item| match item {
             Some(HomeItem::Event(index)) => Some(index),
@@ -505,11 +563,20 @@ impl Home {
         };
         self.card = card;
         self.chosen = index(chosen);
-        self.opened = index(opened)
-            .filter(|&event| self.now < self.events[event].ends_at)
-            .map(|event| Opened { event, choice: 0 });
+        self.opened = index(opened).map(|event| Opened { event, choice: 0 });
         self.arrange();
-        if let (Some(event), Some(choice)) = (self.opened(), choice) {
+        if on_picture && self.staged().is_some() {
+            self.card = self.staged();
+        }
+        // The choices beside the picture leave with it. They do not become a sheet.
+        self.opened = self.opened.filter(|opened| {
+            if beside_picture {
+                self.staged_event() == Some(opened.event)
+            } else {
+                self.now < self.events[opened.event].ends_at
+            }
+        });
+        if let (Some(Opened { event, .. }), Some(choice)) = (self.opened, choice) {
             let choices = self.choices(event);
             let same = choices.iter().position(|other| other.is_same(&choice));
             self.opened = Some(Opened {
@@ -548,6 +615,11 @@ impl Home {
     pub fn set_playing(&mut self, channels: Vec<ChannelId>) {
         if self.playing != channels {
             self.change(|home| home.playing = channels);
+            let playing = self.playing_item();
+            if self.follows_playing && playing.is_some_and(|item| self.cell(item).is_some()) {
+                self.tab = None;
+                self.card = playing;
+            }
         }
     }
 
@@ -555,18 +627,18 @@ impl Home {
         if self.shape == shape {
             return;
         }
-        let other = (self.shape == HomeShape::Over) != (shape == HomeShape::Over);
-        self.shape = shape;
-        if other {
-            self.reset();
+        if (self.shape == HomeShape::Over) == (shape == HomeShape::Over) {
+            self.change(|home| home.shape = shape);
         } else {
-            self.arrange();
+            self.shape = shape;
+            self.reset();
         }
     }
 
     /// Goes back to the best event, or to what plays, as when Home opens.
     pub fn reset(&mut self) {
         self.touched = false;
+        self.follows_playing = false;
         self.opened = None;
         self.arrange();
     }
@@ -664,20 +736,30 @@ impl Home {
         let first: Vec<_> = first
             .chain((0..self.channels.len()).map(HomeItem::Channel))
             .collect();
-        if self.touched {
-            self.top.retain(|item| first.contains(item));
-        } else {
+        self.playing_event = self.resolve_playing();
+        let staged = self.staged();
+        if !self.touched {
             self.top.clear();
         }
+        // What plays trades places with the largest item, which goes back to its list
+        // if that is where the other one was.
+        if let Some(staged) = staged {
+            match self.top.iter().position(|&item| item == staged) {
+                Some(index) => self.top.swap(0, index),
+                None if self.top.is_empty() => self.top.push(staged),
+                None => self.top[0] = staged,
+            }
+        }
+        let stays = |item: &HomeItem| first.contains(item) || staged == Some(*item);
+        self.top.retain(stays);
         for item in first {
             if self.top.len() < TOP && !self.top.contains(&item) {
                 self.top.push(item);
             }
         }
 
-        self.playing_event = self.resolve_playing();
         match self.shape {
-            HomeShape::Page { columns } => self.place(columns),
+            HomeShape::Page { columns, .. } => self.place(columns),
             HomeShape::Over => self.line_up(),
         }
         let shown = self.card.is_some_and(|card| self.cell(card).is_some());
@@ -860,17 +942,21 @@ impl Home {
     fn neighbour(&self, direction: Direction) -> Option<HomeFocus> {
         use Direction::{Down, Left, Right, Up};
         let step = |index: usize, count: usize| match direction {
-            Left => index.checked_sub(1),
+            Left | Up => index.checked_sub(1),
             _ => Some(index + 1).filter(|&next| next < count),
         };
         match self.focus() {
-            HomeFocus::Choice(index) => match direction {
-                Up | Down => None,
-                Left | Right => {
-                    let count = self.choices(self.opened()?).len();
-                    step(index, count).map(HomeFocus::Choice)
+            HomeFocus::Choice(index) => {
+                let count = self.choices(self.offered()?).len();
+                let next = step(index, count).map(HomeFocus::Choice);
+                match (self.opened(), direction) {
+                    (Some(_), Left | Right) => next,
+                    (Some(_), Up | Down) | (None, Left) => None,
+                    // Beside the picture they are below each other.
+                    (None, Up | Down) => next.or_else(|| self.beyond(self.staged()?, direction)),
+                    (None, Right) => self.staged().map(HomeFocus::Card),
                 }
-            },
+            }
             HomeFocus::Tab(tab) => match direction {
                 Up => None,
                 Down => self.selected().map(HomeFocus::Card),
@@ -880,48 +966,72 @@ impl Home {
                 }
             },
             HomeFocus::Card(item) => {
-                let from = self.cell(item)?;
-                let next = self.cells.iter().filter_map(|to| {
-                    let distance = match direction {
-                        Up => from.y.start.checked_sub(to.y.end),
-                        Down => to.y.start.checked_sub(from.y.end),
-                        Left => from.x.start.checked_sub(to.x.end),
-                        Right => to.x.start.checked_sub(from.x.end),
-                    }?;
-                    let same_shelf = from.shelf == to.shelf;
-                    let aside = match direction {
-                        Left | Right if !same_shelf => return None,
-                        Left | Right => from.y.start.abs_diff(to.y.start),
-                        Up | Down => from.x.start.abs_diff(to.x.start),
-                    };
-                    let in_line = from.x.start < to.x.end && to.x.start < from.x.end;
-                    // The end of a short column is above the next shelf, not beside a
-                    // longer column.
-                    let strays = matches!(direction, Up | Down) && !in_line;
-                    (!strays || !same_shelf).then_some(((strays, distance, aside), to.item))
-                });
-                let next = next.min_by_key(|(key, _)| *key);
-                let next = next.map(|(_, item)| HomeFocus::Card(item));
-                next.or((direction == Up).then_some(HomeFocus::Tab(HomeTab::Home)))
+                if direction == Left
+                    && self.staged() == Some(item)
+                    && let Some(event) = self.staged_event()
+                {
+                    let choice = self.playing_choice(event).unwrap_or_default();
+                    return Some(HomeFocus::Choice(choice));
+                }
+                self.beyond(item, direction)
             }
         }
     }
 
+    /// The closest item in a direction, or the tabs above them all.
+    fn beyond(&self, item: HomeItem, direction: Direction) -> Option<HomeFocus> {
+        use Direction::{Down, Left, Right, Up};
+        let from = self.cell(item)?;
+        let next = self.cells.iter().filter_map(|to| {
+            let distance = match direction {
+                Up => from.y.start.checked_sub(to.y.end),
+                Down => to.y.start.checked_sub(from.y.end),
+                Left => from.x.start.checked_sub(to.x.end),
+                Right => to.x.start.checked_sub(from.x.end),
+            }?;
+            let same_shelf = from.shelf == to.shelf;
+            let aside = match direction {
+                Left | Right if !same_shelf => return None,
+                Left | Right => from.y.start.abs_diff(to.y.start),
+                Up | Down => from.x.start.abs_diff(to.x.start),
+            };
+            let in_line = from.x.start < to.x.end && to.x.start < from.x.end;
+            // The end of a short column is above the next shelf, not beside a
+            // longer column.
+            let strays = matches!(direction, Up | Down) && !in_line;
+            (!strays || !same_shelf).then_some(((strays, distance, aside), to.item))
+        });
+        let next = next.min_by_key(|(key, _)| *key);
+        let next = next.map(|(_, item)| HomeFocus::Card(item));
+        next.or((direction == Up).then_some(HomeFocus::Tab(HomeTab::Home)))
+    }
+
     pub fn set_focus(&mut self, focus: HomeFocus) {
         match focus {
-            HomeFocus::Tab(tab) => self.tab = Some(tab),
+            HomeFocus::Tab(tab) => {
+                self.opened = None;
+                self.tab = Some(tab);
+            }
             HomeFocus::Card(item) if self.cell(item).is_some() => {
+                self.opened = None;
                 self.tab = None;
                 self.card = Some(item);
             }
             HomeFocus::Card(_) => return,
             HomeFocus::Choice(choice) => {
-                if let Some(opened) = &mut self.opened {
-                    opened.choice = choice;
+                let Some(event) = self.offered() else {
+                    return;
+                };
+                if self.opened().is_none() {
+                    // Back goes from there to the picture.
+                    self.tab = None;
+                    self.card = self.staged();
                 }
+                self.opened = Some(Opened { event, choice });
             }
         }
         self.touched = true;
+        self.follows_playing = false;
     }
 
     /// What is on plays. An event that has not started shows what it offers.
@@ -929,14 +1039,17 @@ impl Home {
         match self.focus() {
             HomeFocus::Tab(tab) => HomeIntent::Open(tab),
             HomeFocus::Choice(choice) => {
-                let Some(event) = self.opened() else {
+                let Some(event) = self.offered() else {
                     return HomeIntent::None;
                 };
+                let sheet = self.opened().is_some();
                 let intent = self.take(event, choice);
-                if matches!(
+                let plays = matches!(
                     intent,
                     HomeIntent::Watch { .. } | HomeIntent::AlreadyPlaying
-                ) {
+                );
+                // Beside the picture the viewer may want to try the next one too.
+                if sheet && plays {
                     self.close();
                 }
                 intent

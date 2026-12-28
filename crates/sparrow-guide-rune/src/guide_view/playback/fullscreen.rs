@@ -2,11 +2,13 @@ use super::*;
 pub(super) fn render(s: &Guide, station: &Station) -> El {
     let l = s.layout;
     let p = &s.playback;
+    // The line of a match lies where Home has its lists, so it makes way for them.
+    let leaves = if s.home_staged() { 0.12 } else { 0.3 };
     let mut layer = l
         .rect(0., 0., l.width, l.height)
         .key("player-fullscreen")
         .transition(Transition::opacity())
-        .transition_motion(Anim::INSTANT, Curve::tween(0.3, Easing::EASE_OUT))
+        .transition_motion(Anim::INSTANT, Curve::tween(leaves, Easing::EASE_OUT))
         .on_pointer_move_local(|s: &mut Guide, event, tx| {
             s.layout.focus_visible = false;
             tx.set_cursor(None);
