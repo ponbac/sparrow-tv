@@ -314,15 +314,17 @@ impl Guide {
         self.await_taste(self.catalog.follow_team(team.name(), follow));
     }
 
-    /// Where the focus is on Home. New data can move it.
-    pub(super) fn home_place(&self) -> Option<(HomeFocus, Option<HomeCell>)> {
+    /// Where the focus is on Home, and what is around it. New data can move it.
+    pub(super) fn home_place(&self) -> Option<(HomeFocus, Option<HomeCell>, Vec<HomeAction>)> {
         let home = &self.home.state;
         let focus = home.focus();
         let cell = match focus {
             HomeFocus::Card(item) => home.cell(item).cloned(),
             _ => None,
         };
-        self.home_open().then_some((focus, cell))
+        let choices = home.opened().map(|event| home.choices(event));
+        self.home_open()
+            .then_some((focus, cell, choices.unwrap_or_default()))
     }
 
     pub(super) fn reveal_home(&self, tx: &mut Tx) {

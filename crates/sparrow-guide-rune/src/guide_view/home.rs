@@ -1118,17 +1118,16 @@ fn strip(l: Layout) -> El {
     el().w_full().scroll_x().scroll_margin(l.px(gutter(l)))
 }
 
-/// The [`choices`] in a row that scrolls. The one with the focus stays in view when the
-/// window, the names or the buttons beside them change.
+/// The [`choices`] in a row that scrolls. The one with the focus stays in view when there
+/// is less room. The surface reveals it when the choices change.
 pub(super) fn choice_strip(name: &'static str, strip: El, focus: Option<usize>, choices: El) -> El {
-    let strip = strip.key(name);
-    let Some(index) = focus else {
-        return strip.child(choices);
-    };
-    let reveal = move |_: &mut Guide, _, tx: &mut Tx| reveal_choice(name, index, tx);
-    strip
-        .on_layout_tx(reveal)
-        .child(choices.on_layout_tx(reveal))
+    let strip = strip.key(name).child(choices);
+    match focus {
+        Some(index) => {
+            strip.on_layout_tx(move |_: &mut Guide, _, tx| reveal_choice(name, index, tx))
+        }
+        None => strip,
+    }
 }
 
 const SLANT: f32 = 112. / 180. * std::f32::consts::PI;

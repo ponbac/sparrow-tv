@@ -554,13 +554,19 @@ impl Guide {
         }
     }
 
-    /// The choice with the focus, by what it is.
-    pub(super) fn player_choice(&self) -> Option<HomeAction> {
+    /// The choices when one of them has the focus, and which one.
+    pub(super) fn player_choices(&self) -> Option<(usize, Vec<HomeAction>)> {
         let Some(Control::Choice(index)) = self.playback.control else {
             return None;
         };
         let home = &self.home.state;
-        home.choices(home.playing_event()?).into_iter().nth(index)
+        Some((index, home.choices(home.playing_event()?)))
+    }
+
+    pub(super) fn reveal_player_choice(&self, tx: &mut Tx) {
+        if let Some(Control::Choice(index)) = self.playback.control {
+            home::reveal_choice("player-choices", index, tx);
+        }
     }
 
     pub(super) fn restore_player_choice(&mut self, choice: Option<HomeAction>) {
@@ -944,9 +950,7 @@ impl Guide {
             p.control = first;
         }
         p.arm(clock);
-        if let Some(Control::Choice(index)) = p.control {
-            home::reveal_choice("player-choices", index, tx);
-        }
+        self.reveal_player_choice(tx);
         true
     }
     pub(crate) fn pick_player(&mut self, index: usize, activate: bool, tx: &mut Tx) {

@@ -850,8 +850,12 @@ mod player {
         }
         more.dedup_by(|a, b| a.channel.id() == b.channel.id());
         events[0].ways = more;
+        new_catalog(rt, events);
+    }
+
+    fn new_catalog(rt: &mut Runtime<Guide>, events: Vec<sparrow_core::SportsEvent>) {
         let read = home_ui::HomeRead {
-            generation: home.generation().unwrap(),
+            generation: rt.state.home.state.generation().unwrap(),
             events: Some(events),
             channels: Vec::new(),
         };
@@ -916,6 +920,16 @@ mod player {
             key(&mut rt, k);
             assert_in_view(&mut rt, "player-choices", index);
         }
+        // Two Channels change places, so everything is as wide as it was.
+        key(&mut rt, Key::Left);
+        key(&mut rt, Key::Left);
+        assert_in_view(&mut rt, "player-choices", 0);
+        let mut events = rt.state.home.state.events().to_vec();
+        events[0].ways.reverse();
+        new_catalog(&mut rt, events);
+        assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
+        assert_in_view(&mut rt, "player-choices", 1);
+        key(&mut rt, Key::Right);
         // The button to pause takes some of the room.
         for phase in [Phase::Starting, Phase::Playing] {
             state.phase = phase;
@@ -940,6 +954,16 @@ mod player {
         assert_in_view(&mut rt, "home-choices", 2);
         resize(&mut rt, (500., 800.));
         assert_in_view(&mut rt, "home-choices", 2);
+
+        // A pointer can look at the others.
+        let x = |rt: &Runtime<Guide>| rt.presented("home-choice-2").unwrap().0;
+        let [before, y, ..] = x(&rt);
+        rt.pointer_move(250., y + 10.);
+        rt.wheel_event(rune::WheelEvent::new(200., 0.).at(250., y + 10.));
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        assert!(x(&rt)[0] > before + 100., "{before} to {}", x(&rt)[0]);
     }
 
     #[test]
