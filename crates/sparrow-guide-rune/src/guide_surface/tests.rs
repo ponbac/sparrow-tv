@@ -2,12 +2,12 @@ use super::*;
 use crate::guide_view::groups::key as group_key;
 use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
-use sparrow_core::GuideSearchScope;
+use sparrow_core::{GuideSearchScope, Interest};
 use sparrow_guide_session::search_flow::SearchFocus;
 use sparrow_tv_guide::{
     PageStatus,
     guide_screen::ScreenFocus,
-    home::{HomeFocus, HomeItem, HomeTab, Interest},
+    home::{HomeFocus, HomeItem, HomeTab},
 };
 use std::fmt::Write;
 use tokio::{
@@ -3203,6 +3203,11 @@ fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
     assert!(on_home());
 }
 
+const ENTER: KeyEvent = KeyEvent {
+    key: Key::Enter,
+    mods: Mods::NONE,
+};
+
 /// Home on a television, with a match and golf on, and the focus on the Interests tab.
 fn at_interests() -> (Runtime<Guide>, tempfile::TempDir) {
     let started = Local::now() - TimeDelta::minutes(20);
@@ -3230,27 +3235,26 @@ fn largest(rt: &Runtime<Guide>) -> &str {
 /// The row with the focus on the Interests page, and what the viewer chose for it.
 fn chosen(rt: &Runtime<Guide>) -> (&str, Option<Interest>) {
     let row = rt.state.interests().unwrap().row();
-    (&row.name, row.interest(rt.state.home.state.taste()))
+    (row.name(), row.interest(rt.state.home.state.taste()))
 }
 
 #[test]
 fn a_choice_on_the_interests_page_changes_home_before_it_is_saved() {
     let (mut rt, _dir) = at_interests();
     key(&mut rt, Key::Enter);
-    assert_eq!(chosen(&rt), ("All football", None));
+    assert_eq!(chosen(&rt), ("Football", None));
     // Nothing below the page takes the keys.
     let tunes = rt.state.playback.tune_revision;
     key(&mut rt, Key::Enter);
     assert_eq!(chosen(&rt).1, Some(Interest::Follow));
     rt.update(|s, tx| {
-        let enter = KeyEvent {
-            key: Key::Enter,
-            mods: Mods::NONE,
-        };
-        assert!(s.interests_key(&enter, tx));
-        // Viewing that is saved in between knows nothing of the choice.
-        s.taste_saved();
+        assert!(s.interests_key(&ENTER, tx));
+        // What is saved after the first choice knows nothing of the second.
+        let save = s.catalog.watched(vec!["channel".into()], 5);
+        s.await_taste(save);
+        assert_eq!(s.home.unsaved, 3);
     });
+    wait_until(&mut rt, |s| s.home.unsaved < 3);
     assert_eq!(chosen(&rt).1, Some(Interest::Hide));
     assert_eq!(rt.state.playback.tune_revision, tunes);
 
@@ -3263,7 +3267,7 @@ fn a_choice_on_the_interests_page_changes_home_before_it_is_saved() {
     assert_eq!(home.focus(), HomeFocus::Tab(HomeTab::Interests));
 
     key(&mut rt, Key::Enter);
-    assert_eq!(chosen(&rt), ("All football", Some(Interest::Hide)));
+    assert_eq!(chosen(&rt), ("Football", Some(Interest::Hide)));
 }
 
 #[test]
@@ -3272,9 +3276,16 @@ fn a_choice_that_could_not_be_saved_is_taken_back() {
     key(&mut rt, Key::Enter);
     let pending = dir.path().join("private-v1/.guide-preferences.pending");
     std::fs::create_dir(&pending).unwrap();
-    key(&mut rt, Key::Enter);
+    rt.update(|s, tx| {
+        // Football is followed, then hidden.
+        for _ in 0..2 {
+            s.interests_key(&ENTER, tx);
+        }
+    });
+    assert_eq!(largest(&rt), "Golf: Harbour Open");
     wait_until(&mut rt, |s| s.home.unsaved == 0);
     assert_eq!(chosen(&rt).1, None);
+    assert_eq!(largest(&rt), "Real Madrid ‧ Barcelona");
     std::fs::remove_dir(&pending).unwrap();
     key(&mut rt, Key::Enter);
     wait_until(&mut rt, |s| s.home.unsaved == 0);
@@ -3307,6 +3318,13 @@ fn the_tabs_and_search_work_from_the_interests_page() {
     key(&mut rt, Key::Enter);
     key(&mut rt, Key::Up);
     assert!(rt.state.interests().unwrap().on_tabs());
+    // As when the app comes back: the best card of Home is not what the keys are on.
+    rt.state.home.state.reset();
+    let tunes = rt.state.playback.tune_revision;
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.playback.tune_revision, tunes);
+    assert!(!rt.state.interests().unwrap().on_tabs());
+    key(&mut rt, Key::Up);
     key(&mut rt, Key::Left);
     key(&mut rt, Key::Enter);
     assert!(rt.state.search.flow.is_open());
@@ -3319,6 +3337,18 @@ fn the_tabs_and_search_work_from_the_interests_page() {
     assert!(!rt.state.home_open());
     rt.update(|s, tx| s.show_home(true, tx));
     assert!(rt.state.interests().is_none(), "Home opens on its own page");
+}
+
+#[test]
+fn a_search_result_that_plays_leaves_the_interests_page() {
+    let (mut rt, _dir) = at_interests();
+    key(&mut rt, Key::Enter);
+    search(&mut rt, "Harbour");
+    let tunes = rt.state.playback.tune_revision;
+    let result = search_row(&rt, 0);
+    rt.update(|s, tx| s.search_action(result, tx));
+    assert!(rt.state.playback.tune_revision > tunes);
+    assert!(rt.state.home_open() && rt.state.interests().is_none());
 }
 
 #[test]

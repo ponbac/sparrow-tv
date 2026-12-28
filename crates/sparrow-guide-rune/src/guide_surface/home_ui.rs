@@ -30,7 +30,7 @@ pub(crate) struct HomeUi {
     read: Option<AbortOnDrop>,
     /// The page over Home where the viewer says what to see there.
     pub(super) interests: Option<Interests>,
-    /// The choices of the viewer that are being saved.
+    /// The parts of the taste that are being saved.
     pub(super) unsaved: usize,
     /// The Channel that plays, and for how many minutes in a row.
     watching: Option<(ChannelId, u32)>,
@@ -155,19 +155,39 @@ impl Guide {
         self.home.watching = Some((channel, minutes));
     }
 
-    fn await_taste(&self, save: Option<oneshot::Receiver<bool>>) {
+    /// Until all of it is saved, what is saved is older than what Home shows.
+    pub(super) fn await_taste(&mut self, save: Option<oneshot::Receiver<bool>>) {
         if let Some(saved) = save {
+            self.home.unsaved += 1;
             self.deliver(async move {
                 saved.await.ok();
                 Some(Message::TasteSaved)
             });
+        } else {
+            self.read_taste();
         }
     }
 
     pub(super) fn taste_saved(&mut self) -> bool {
+        self.home.unsaved -= 1;
         self.read_taste();
         // The player shows the teams of its match too.
         self.home_open() || self.home.state.playing_event().is_some()
+    }
+
+    /// Takes what is saved. After a choice that could not be saved, that is the one
+    /// before it, and the large cards go back with it.
+    fn read_taste(&mut self) {
+        if self.home.unsaved > 0 {
+            return;
+        }
+        let saved = self.catalog.taste();
+        let home = &mut self.home.state;
+        if self.home.interests.is_some() || home.taste().interests != saved.interests {
+            home.prefer(saved);
+        } else {
+            home.set_taste(saved);
+        }
     }
 
     /// Goes to Home, or from Home to the Guide.
@@ -360,7 +380,7 @@ impl Guide {
 
     fn follow_team(&mut self, team: &SportsTeam, follow: bool) {
         let save = self.catalog.follow_team(team.name(), follow);
-        self.await_choice(save);
+        self.await_taste(save);
     }
 
     /// Where the focus is on Home, and what is around it. New data can move it.

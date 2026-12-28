@@ -13,7 +13,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use sparrow_core::{ChannelQuality, SearchTerm};
+use sparrow_core::{ChannelQuality, Interest, SearchTerm};
 use tokio::sync::{Mutex, watch};
 
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
         ConfigurationStoreError, activate_private_file, ensure_private_directory,
         open_private_directory, read_private_file, sync_private_directory,
     },
-    taste::{HomeTaste, Interest},
+    taste::HomeTaste,
 };
 
 const PREFERENCES_FILE: &str = "guide-preferences.json";
@@ -765,11 +765,13 @@ mod tests {
         save(follow("Harbour United", true)).unwrap();
         save(follow("Rovers", true)).unwrap();
         save(follow("Rovers", false)).unwrap();
-        save(GuidePreferenceWrite::SetInterest {
-            key: "sport/Golf".into(),
-            interest: Some(Interest::Hide),
-        })
-        .unwrap();
+        let interest = |key: &str, interest| GuidePreferenceWrite::SetInterest {
+            key: key.into(),
+            interest,
+        };
+        save(interest("sport/Golf", Some(Interest::Hide))).unwrap();
+        save(interest("sport/Darts", Some(Interest::Follow))).unwrap();
+        save(interest("sport/Darts", None)).unwrap();
         save(GuidePreferenceWrite::Watched {
             keys: vec!["channel/1".into()],
             minutes: 5,

@@ -149,8 +149,6 @@ pub(crate) enum Message {
     Home(home_ui::HomeRead),
     /// What the viewer follows or watches changed, or could not be saved.
     TasteSaved,
-    /// What the viewer follows or hides on Home.
-    ChoiceSaved,
     Source(u64, source_flow::SourceResult),
     Tune(Tune),
     Host(host::Event),
@@ -674,7 +672,6 @@ impl Guide {
                 PageUpdate::Applied
             }
             Message::TasteSaved => return self.taste_saved(),
-            Message::ChoiceSaved => return self.choice_saved(),
             Message::Source(session, result) => {
                 if !self.source_result(session, result) {
                     return false;

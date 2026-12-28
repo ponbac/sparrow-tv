@@ -34,16 +34,16 @@ const WORDS: [(Sport, &[&str]); 23] = [
     (Sport::Cycling, &["cyclo cross", "cyclocross", " cykel", "sykkel", " cycling", "tour de france"]),
     (Sport::Fighting, &[" ufc ", " boxing ", " boksing", " boxning", "oktagon", "cage warriors"]),
     (Sport::AmericanFootball, &[" nfl ", "redzone", "super bowl", "american football", "amerikansk fot"]),
+    (Sport::Floorball, &["innebandy", "floorball", "salibandy", " f liiga "]),
     (Sport::IceHockey, &[
         "ishockey", "ice hockey", "eishockey", "jaakiekko", "hockeyettan", "hockeyallsvenskan", "svensk hockey",
-        " nhl ", " shl ", " khl ", "liiga ",
+        " nhl ", " shl ", " khl ", " liiga ",
     ]),
-    (Sport::Basketball, &["basket", " nba ", " wnba "]),
+    (Sport::Basketball, &["basket", "korisliiga", " nba ", " wnba "]),
     (Sport::Handball, &["handball", "handboll", "handbold", "handbal ", "rukomet"]),
-    (Sport::Floorball, &["innebandy", "floorball"]),
     (Sport::Bandy, &[" bandy"]),
     (Sport::Volleyball, &["volleyb"]),
-    (Sport::Football, &["fotball", "fotboll", "fodbold", " football ", "fussball", " soccer"]),
+    (Sport::Football, &["fotball", "veikkausliiga", "fotboll", "fodbold", " football ", "fussball", " soccer"]),
 ];
 
 /// It has a race that is like those of another sport.
@@ -92,6 +92,9 @@ mod tests {
             ),
             ("NHL magazine", Some(Sport::IceHockey)),
             ("Ishockey: SM-liiga", Some(Sport::IceHockey)),
+            ("Innebandy F-liiga", Some(Sport::Floorball)),
+            ("Veikkausliiga", Some(Sport::Football)),
+            ("Korisliiga", Some(Sport::Basketball)),
             ("Rukomet - Liga", Some(Sport::Handball)),
             // Nordic combined is no cross-country race, and these say too little.
             ("Nordisk kombination (D) Längd 5km", None),
@@ -101,6 +104,13 @@ mod tests {
             ("Utfordring", None),
         ] {
             assert_eq!(mentioned(&fold(text)), sport, "{text}");
+        }
+    }
+
+    #[test]
+    fn every_sport_is_found_by_its_saved_name() {
+        for (sport, _) in WORDS {
+            assert_eq!(Sport::from_name(sport.name()), Some(sport));
         }
     }
 }

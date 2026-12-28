@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
+use crate::domain::Sport;
+
 use super::text::{fold, mentions};
 
 /// Broadcasts of one race start at most this far apart. A sport has one race at a time.
@@ -19,10 +21,10 @@ const LOOP_GAP: TimeDelta = TimeDelta::minutes(10);
 /// Each sport by how listings and Programme Guides write it, folded.
 #[rustfmt::skip]
 const SPORTS: [(&str, &[&str]); 2] = [
-    ("Biathlon", &[
+    (Sport::Biathlon.name(), &[
         "skidskytte", "skiskyting", "skiskydning", "biathlon", "biatlon", "ampumahiihto", "ampumahiihdon",
     ]),
-    ("Cross-country skiing", &[
+    (Sport::CrossCountry.name(), &[
         "langd", "langdskidor", "langdakning", "langdskidakning", "langrenn", "langrend", "langlauf",
         "langlaufen", "maastohiihto", "maastohiihdon", "cross country skiing", "biegi narciarskie",
         "esqui de fondo", "sci di fondo", "ski de fond", "tour de ski",

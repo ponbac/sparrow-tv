@@ -15,12 +15,12 @@ use sparrow_channel_icons::disk::DiskCache;
 use sparrow_core::{
     BackgroundRefreshCancel, BackgroundRefreshResult, BootstrapDiagnostics, CatalogAccess,
     CatalogGeneration, CatalogStatus, ChannelGroupView, CoreError, CoreEvent, CoreScheduleIntent,
-    GuideWindowChannel, GuideWindowQuery, InputField, LifecycleSignal, Page, PageRequest,
+    GuideWindowChannel, GuideWindowQuery, InputField, Interest, LifecycleSignal, Page, PageRequest,
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState, SportsEvent,
 };
 use sparrow_installed_catalog::{
-    GuidePreferenceChange, GuidePreferenceWrite, HomeLine, InstalledCatalog,
-    Interest as SavedInterest, SavedSourceLocations, SourceConfigurationUpdate,
+    GuidePreferenceChange, GuidePreferenceWrite, HomeLine, InstalledCatalog, SavedSourceLocations,
+    SourceConfigurationUpdate,
 };
 use sparrow_installed_playback::tv::{TvPlaybackCommand, TvPlaybackRunner};
 
@@ -31,7 +31,7 @@ use crate::{
 };
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
-use sparrow_tv_guide::home::{Interest, Taste};
+use sparrow_tv_guide::home::{Taste, Topic};
 use sparrow_tv_guide::preview::{PreviewProgramme, select_programme};
 use sparrow_tv_guide::search::{SearchCompletion, SearchRead};
 use tokio::{
@@ -773,13 +773,7 @@ impl Catalog {
             teams: home.teams().map(str::to_owned).collect(),
             interests: home
                 .interests()
-                .map(|(key, interest)| {
-                    let interest = match interest {
-                        SavedInterest::Follow => Interest::Follow,
-                        SavedInterest::Hide => Interest::Hide,
-                    };
-                    (key.to_owned(), interest)
-                })
+                .filter_map(|(key, interest)| Some((Topic::from_key(key)?, interest)))
                 .collect(),
             minutes: home
                 .habits(today())
@@ -796,17 +790,13 @@ impl Catalog {
         })
     }
 
-    /// What to show on Home of the sport or league with this key. Completes like
-    /// [`Self::follow_team`].
+    /// Completes like [`Self::follow_team`].
     pub fn set_interest(
         &self,
-        key: String,
+        topic: &Topic,
         interest: Option<Interest>,
     ) -> Option<oneshot::Receiver<bool>> {
-        let interest = interest.map(|interest| match interest {
-            Interest::Follow => SavedInterest::Follow,
-            Interest::Hide => SavedInterest::Hide,
-        });
+        let key = topic.key();
         self.save_preference(GuidePreferenceWrite::SetInterest { key, interest })
     }
 

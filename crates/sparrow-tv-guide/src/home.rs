@@ -2,6 +2,7 @@
 //! viewer watches most. The best ones are the largest.
 
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{HashMap, HashSet},
     ops::Range,
@@ -9,8 +10,8 @@ use std::{
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Timelike, Utc};
 use sparrow_core::{
-    CatalogGeneration, ChannelId, ChannelSummary, ProgrammeSummary, Sport, SportsEvent, SportsTeam,
-    SportsWay,
+    CatalogGeneration, ChannelId, ChannelSummary, Interest, ProgrammeSummary, Sport, SportsEvent,
+    SportsTeam, SportsWay,
 };
 
 use crate::now_focus::Direction;
@@ -52,32 +53,50 @@ const MAX_HABIT: f32 = 8.;
 pub struct Taste {
     /// By [`SportsTeam::name`].
     pub teams: HashSet<String>,
-    /// What the viewer wants to see of a sport or a league, by [`Topic::key`].
-    pub interests: HashMap<String, Interest>,
+    pub interests: HashMap<Topic, Interest>,
     /// Minutes watched by [`Home::habits`] key, where older ones count for less.
     pub minutes: HashMap<String, f32>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Interest {
-    Follow,
-    Hide,
-}
-
 /// What a viewer can follow or hide, other than a team.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Topic {
     Sport(Sport),
     /// Handball has a Champions League too.
-    League(Sport, &'static str),
+    League(Sport, Cow<'static, str>),
 }
 
 impl Topic {
     /// Identifies it in saved preferences.
-    pub fn key(self) -> String {
+    pub fn key(&self) -> String {
         match self {
             Self::Sport(sport) => format!("sport/{}", sport.name()),
             Self::League(sport, league) => format!("league/{}/{league}", sport.name()),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        let (kind, rest) = key.split_once('/')?;
+        if kind == "sport" {
+            return Sport::from_name(rest).map(Self::Sport);
+        }
+        let (sport, league) = rest.split_once('/')?;
+        Some(Self::League(
+            Sport::from_name(sport)?,
+            league.to_owned().into(),
+        ))
+    }
+
+    pub fn sport(&self) -> Sport {
+        match self {
+            Self::Sport(sport) | Self::League(sport, _) => *sport,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Sport(sport) => sport.name(),
+            Self::League(_, league) => league,
         }
     }
 
@@ -86,7 +105,7 @@ impl Topic {
         let of_teams = event.sides.is_some() && !event.other_squad;
         let league = event.competition.filter(|_| of_teams);
         let league = event.sport.zip(league);
-        let league = league.map(|(sport, league)| Self::League(sport, league));
+        let league = league.map(|(sport, league)| Self::League(sport, league.into()));
         league.into_iter().chain(event.sport.map(Self::Sport))
     }
 }
@@ -144,7 +163,10 @@ impl Taste {
 
     /// The closest choice counts: that for a league goes before that for its sport.
     fn interest(&self, event: &SportsEvent) -> Option<(Topic, Interest)> {
-        Topic::of(event).find_map(|topic| Some((topic, *self.interests.get(&topic.key())?)))
+        Topic::of(event).find_map(|topic| {
+            let interest = *self.interests.get(&topic)?;
+            Some((topic, interest))
+        })
     }
 
     fn habit(&self, key: &str) -> f32 {
@@ -741,11 +763,14 @@ impl Home {
         event.competition == Some("Tennis") && self.events.iter().any(before)
     }
 
-    /// The events until the morning, with those that the viewer has hidden.
+    /// What is on and what starts before the morning, with what the viewer has hidden.
+    /// It can be further ahead than Home shows.
     pub(crate) fn today(&self) -> impl Iterator<Item = &SportsEvent> {
-        self.offered_events()
-            .filter(|&index| self.section(HomeItem::Event(index)) != HomeSection::Tomorrow)
-            .map(|index| &self.events[index])
+        self.events.iter().filter(|event| {
+            let start = HomeSection::by(event.starts_at, self.now);
+            let later = event.starts_at > self.now && start != HomeSection::Tomorrow;
+            self.is_live(event) || later && !self.goes_on(event)
+        })
     }
 
     fn arrange(&mut self) {
@@ -785,7 +810,7 @@ impl Home {
         // Some services stream whole rounds of small leagues. The Guide has them all.
         let minor = |&index: &usize| {
             let event = &self.events[index];
-            let most = match (interests[index], &event.sides) {
+            let most = match (&interests[index], &event.sides) {
                 // A followed sport has small leagues too.
                 (Some((Topic::Sport(_), Interest::Follow)), Some(_)) => ONE_SERVICE,
                 (Some((_, Interest::Follow)), _) => return false,
@@ -987,10 +1012,7 @@ impl Home {
     pub fn section(&self, item: HomeItem) -> HomeSection {
         match item {
             HomeItem::Event(index) if self.is_live(&self.events[index]) => HomeSection::Now,
-            HomeItem::Event(index) => {
-                let local = |at: DateTime<Utc>| at.with_timezone(&Local).naive_local();
-                HomeSection::at(local(self.events[index].starts_at), local(self.now))
-            }
+            HomeItem::Event(index) => HomeSection::by(self.events[index].starts_at, self.now),
             HomeItem::Channel(_) | HomeItem::Playing => HomeSection::Channels,
         }
     }
@@ -1226,6 +1248,11 @@ impl Home {
 }
 
 impl HomeSection {
+    fn by(start: DateTime<Utc>, now: DateTime<Utc>) -> Self {
+        let local = |at: DateTime<Utc>| at.with_timezone(&Local).naive_local();
+        Self::at(local(start), local(now))
+    }
+
     /// Both in local time, each with the offset of its own day.
     fn at(start: NaiveDateTime, now: NaiveDateTime) -> Self {
         // An evening goes on past midnight.

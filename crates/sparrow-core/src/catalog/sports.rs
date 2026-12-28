@@ -113,7 +113,7 @@ fn age_group(cup: &str) -> Option<&str> {
     })
 }
 
-/// What the cup in a listing tells.
+/// What the cup or the label in a listing tells.
 fn cup(name: &str) -> Option<usize> {
     if age_group(name).is_some() {
         COMPETITIONS.iter().position(|known| known.name == "Youth")
@@ -432,7 +432,8 @@ impl ChannelCatalog {
                     label: listing.service.clone(),
                     listings: count,
                 };
-                let cup = listing.cup.as_deref().and_then(cup);
+                let said = [&listing.cup, &listing.label];
+                let cup = said.into_iter().flatten().find_map(|said| cup(said));
                 let index = drafts
                     .iter()
                     .position(|draft| draft.is(&listing))
@@ -648,8 +649,15 @@ impl ChannelCatalog {
     }
 
     fn tell_sport(&self, draft: &mut Draft) {
-        let listed = [Some(&draft.key), draft.label.as_ref(), draft.cup.as_ref()];
-        let listed = listed.into_iter().flatten().cloned();
+        let labels = [&draft.label, &draft.cup].into_iter().flatten().cloned();
+        // The name of a club in our table is about no sport: "AFC Wimbledon", "Le Mans".
+        let names: Vec<_> = match &draft.sides {
+            Some(sides) => {
+                let unknown = sides.iter().filter(|side| side.teams.is_empty());
+                unknown.map(|side| fold(&side.name)).collect()
+            }
+            None => vec![draft.key.clone()],
+        };
         let sorted = |found: &HashSet<u32>| {
             let mut found: Vec<_> = found.iter().map(|&index| index as usize).collect();
             found.sort_unstable();
@@ -657,13 +665,18 @@ impl ChannelCatalog {
         };
         let groups = sorted(&draft.groups).into_iter();
         let groups = groups.map(|group| fold(self.flat.group_name(group)));
-        let mut said: Vec<_> = listed.chain(groups).collect();
-        if draft.sides.is_some() {
-            draft.league = said.iter().find_map(|text| sport::league(text));
-        }
+        let mut said: Vec<_> = if draft.sides.is_some() {
+            labels.chain(groups).chain(names).collect()
+        } else {
+            names.into_iter().chain(labels).chain(groups).collect()
+        };
+        let league = said.iter().find_map(|text| sport::league(text));
         let carriers = sorted(&draft.carriers).into_iter();
         said.extend(carriers.map(|index| fold(self.flat.matched_programme_title(index))));
         let sport = said.iter().find_map(|text| sport::mentioned(text));
+        // Finnish floorball has a league of that name too.
+        let is_match = sport == Some(Sport::IceHockey) && draft.sides.is_some();
+        draft.league = league.filter(|_| is_match);
         draft.set_sport(sport);
     }
 
@@ -703,30 +716,22 @@ impl ChannelCatalog {
         }
         .or(draft.league);
         let sport = draft.sport.or_else(|| match teams {
-            _ if draft.race.is_some() => [Sport::Biathlon, Sport::CrossCountry, Sport::Tennis]
-                .into_iter()
-                .find(|sport| draft.race == Some(sport.name())),
+            _ if draft.race.is_some() => draft.race.and_then(Sport::from_name),
             // One of them alone can share its name with a club in another sport.
             [Some(a), Some(b)] if !draft.is_ambiguous() => {
                 a.sport().filter(|sport| b.sport() == Some(*sport))
             }
-            // Of the competitions in our table, these alone are not only in football.
-            _ => {
-                let others = ["Women", "Youth", "NHL", "NFL", "NBA"];
-                let competition = voted.map(|index| COMPETITIONS[index].name);
-                let football = competition.is_some_and(|name| !others.contains(&name));
-                football.then_some(Sport::Football)
-            }
+            _ => voted.and_then(|index| Sport::of_league(COMPETITIONS[index].name)),
         });
         let draw = COMPETITIONS
             .iter()
             .find(|known| Some(known.name) == competition)
             .map_or(0, |competition| competition.draw);
         let draw = draft.race.map_or(draw, |_| RACE_DRAW);
-        let minutes = match teams[0].map(|team| team.league) {
-            Some("NFL") => 200,
-            Some(league) if !is_football_league(league) => 160,
-            Some(_) => 115,
+        let minutes = match teams[0] {
+            Some(team) if team.sport() == Some(Sport::AmericanFootball) => 200,
+            Some(team) if is_football(&team) => 115,
+            Some(_) => 160,
             None => 120,
         };
         let listed = draft.groups.len() as u32;
@@ -799,12 +804,5 @@ fn reads(home: Option<&str>, name: &str) -> Option<u8> {
 
 /// A football team plays once a day at most. American games run past midnight.
 fn is_football(team: &&'static SportsTeam) -> bool {
-    is_football_league(team.league)
-}
-
-fn is_football_league(league: &str) -> bool {
-    !matches!(
-        league,
-        "NHL" | "NFL" | "NBA" | "SHL" | "HockeyAllsvenskan" | "Liiga"
-    )
+    team.sport().is_none_or(|sport| sport == Sport::Football)
 }

@@ -632,6 +632,40 @@ async fn the_sport_that_a_listing_names_decides_which_club_and_league_it_is() {
 }
 
 #[tokio::test]
+async fn what_a_listing_says_counts_more_than_the_names_of_the_clubs() {
+    let listings = [
+        "13:00 Football: AFC Wimbledon ‧ Barnsley Arena SE 19/12",
+        "14:00 Fotboll: Le Mans ‧ Lens Arena SE 19/12",
+        "15:00 WSL: Arsenal ‧ Chelsea Arena SE 19/12",
+        "16:00 U18: Liverpool ‧ Everton Arena SE 19/12",
+        "17:00 FA Cup: Fulham ‧ Brentford Arena SE 19/12",
+        "18:00 Veikkausliiga: HJK ‧ KuPS Arena SE 19/12",
+        "19:00 F-liiga: Classic ‧ Happee Arena SE 19/12",
+        "20:00 Korisliiga: Honka ‧ Seagulls Arena SE 19/12",
+    ];
+    let listings = listings.map(|name| ("Arena Play SE", name));
+    let events = events(SATURDAY, &listings, &[]).await;
+
+    let found = events
+        .iter()
+        .map(|event| (event.sport, event.competition, event.other_squad));
+    use sparrow_core::Sport::*;
+    assert_eq!(
+        found.collect::<Vec<_>>(),
+        [
+            (Some(Football), Some("League One"), false),
+            (Some(Football), Some("Ligue 1"), false),
+            (Some(Football), Some("Women’s Super League"), true),
+            (Some(Football), Some("Youth"), true),
+            (Some(Football), Some("FA Cup"), false),
+            (Some(Football), None, false),
+            (Some(Floorball), None, false),
+            (Some(Basketball), None, false),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_club_keeps_the_letters_that_look_like_a_country() {
     let events = events(
         SATURDAY,

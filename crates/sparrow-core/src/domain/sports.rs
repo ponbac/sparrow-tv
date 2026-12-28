@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 use super::ChannelSummary;
 
@@ -30,6 +31,48 @@ pub enum Sport {
 }
 
 impl Sport {
+    const ALL: [Self; 23] = [
+        Self::Alpine,
+        Self::AmericanFootball,
+        Self::Bandy,
+        Self::Basketball,
+        Self::Biathlon,
+        Self::CrossCountry,
+        Self::Cycling,
+        Self::Darts,
+        Self::Fighting,
+        Self::Floorball,
+        Self::Football,
+        Self::Freestyle,
+        Self::Golf,
+        Self::Handball,
+        Self::HorseRacing,
+        Self::IceHockey,
+        Self::Motorsport,
+        Self::Powerboat,
+        Self::Shooting,
+        Self::SkiJumping,
+        Self::Sliding,
+        Self::Tennis,
+        Self::Volleyball,
+    ];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|sport| sport.name() == name)
+    }
+
+    /// The sport of a league or a cup in our tables. Those that are in several sports
+    /// have none.
+    pub(crate) fn of_league(league: &str) -> Option<Self> {
+        match league {
+            "" | "Women" | "Youth" => None,
+            "NFL" => Some(Self::AmericanFootball),
+            "NBA" => Some(Self::Basketball),
+            "NHL" | "SHL" | "HockeyAllsvenskan" | "Hockeyettan" | "Liiga" => Some(Self::IceHockey),
+            _ => Some(Self::Football),
+        }
+    }
+
     /// Also identifies the sport in saved preferences.
     pub const fn name(self) -> &'static str {
         match self {
@@ -60,6 +103,14 @@ impl Sport {
     }
 }
 
+/// What a viewer wants to see of a sport, a league or a team.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Interest {
+    Follow,
+    Hide,
+}
+
 /// A club or national team that Home can draw.
 #[derive(Debug)]
 pub struct SportsTeam {
@@ -77,13 +128,7 @@ impl SportsTeam {
 
     /// `None` for one without a league: a country has teams in several sports.
     pub(crate) fn sport(&self) -> Option<Sport> {
-        match self.league {
-            "" => None,
-            "NFL" => Some(Sport::AmericanFootball),
-            "NBA" => Some(Sport::Basketball),
-            "NHL" | "SHL" | "HockeyAllsvenskan" | "Liiga" => Some(Sport::IceHockey),
-            _ => Some(Sport::Football),
-        }
+        Sport::of_league(self.league)
     }
 
     /// Its league is in our table for the crests, not because many people watch it.

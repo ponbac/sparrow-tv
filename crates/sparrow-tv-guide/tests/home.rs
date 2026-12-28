@@ -4,10 +4,11 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use sparrow_core::ChannelId;
+use sparrow_core::Interest;
 use sparrow_tv_guide::{
     home::{
         Home, HomeAction, HomeFocus, HomeIntent, HomeItem, HomeRow, HomeSection, HomeShape,
-        HomeTab, Interest, Taste,
+        HomeTab, Taste, Topic,
     },
     now_focus::Direction::{Down, Left, Right, Up},
 };
@@ -958,7 +959,7 @@ async fn hockey_night() -> Home {
 fn interests(choices: &[(&str, Interest)]) -> Taste {
     let interests = choices
         .iter()
-        .map(|&(key, choice)| (key.to_owned(), choice));
+        .map(|&(key, choice)| (Topic::from_key(key).unwrap(), choice));
     Taste {
         interests: interests.collect(),
         ..Taste::default()

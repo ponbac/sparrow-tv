@@ -1,8 +1,9 @@
 mod support;
 
 use chrono::DateTime;
+use sparrow_core::Interest;
 use sparrow_tv_guide::{
-    home::{Home, Interest, Taste},
+    home::{Home, Taste, Topic},
     interests::{EventsToday, InterestSection, Interests},
     now_focus::Direction::{Down, Left, Right, Up},
 };
@@ -18,12 +19,18 @@ https://fixture.invalid/3.ts
 https://fixture.invalid/4.ts
 #EXTINF:-1 group-title=\"Arena SE\",09:00 Luleå ‧ Frölunda Arena SE 20/12
 https://fixture.invalid/5.ts
+#EXTINF:-1 group-title=\"Arena SE\",02:00 Buffalo ‧ Detroit Arena SE 20/12
+https://fixture.invalid/6.ts
 ";
 
 async fn home(taste: Taste) -> Home {
+    home_at(taste, "2026-12-19T18:00:00+01:00").await
+}
+
+async fn home_at(taste: Taste, now: &str) -> Home {
     let fixture = support::open(CATALOG.into(), None).await;
     let core = fixture.core();
-    let now = DateTime::parse_from_rfc3339("2026-12-19T18:00:00+01:00").unwrap();
+    let now = DateTime::parse_from_rfc3339(now).unwrap();
     let generation = core.status().generation().unwrap();
     let mut home = Home::default();
     home.set_taste(taste);
@@ -36,7 +43,9 @@ fn taste(teams: &[&str], interests: &[(&str, Interest)]) -> Taste {
     let interests = interests.iter();
     Taste {
         teams: teams.iter().map(|&team| team.to_owned()).collect(),
-        interests: interests.map(|&(key, i)| (key.to_owned(), i)).collect(),
+        interests: interests
+            .map(|&(key, i)| (Topic::from_key(key).unwrap(), i))
+            .collect(),
         ..Taste::default()
     }
 }
@@ -46,7 +55,7 @@ fn rows(page: &Interests, home: &Home, section: InterestSection) -> Vec<(String,
     let today = EventsToday::new(home);
     let (_, rows) = page.sections().find(|(s, _)| *s == section).unwrap();
     let rows = rows.iter();
-    rows.map(|row| (row.name.clone(), row.events_today(&today)))
+    rows.map(|row| (row.name().to_owned(), row.events_today(&today)))
         .collect()
 }
 
@@ -69,7 +78,7 @@ async fn the_page_lists_the_known_what_is_on_today_and_what_was_chosen() {
         expected.map(|(n, c)| (n.to_owned(), c))
     );
     let hockey = rows(InterestSection::IceHockey);
-    assert_eq!(hockey[0], ("All ice hockey".into(), 2));
+    assert_eq!(hockey[0], ("Ice hockey".into(), 3));
     assert!(hockey.contains(&("Liiga".into(), 1)) && hockey.contains(&("SHL".into(), 1)));
     let football = rows(InterestSection::Football);
     assert!(
@@ -92,20 +101,29 @@ async fn ok_goes_through_the_choices_and_a_team_stays_listed() {
         page.row().interest(home.taste())
     };
     assert_eq!(press(&page), None);
-    assert_eq!(page.row().name, "Barcelona");
+    assert_eq!(page.row().name(), "Barcelona");
     assert_eq!(press(&page), Some(Interest::Follow));
 
     page.move_focus(Right, false);
-    assert_eq!(page.row().name, "All football");
+    assert_eq!(page.row().name(), "Football");
     assert_eq!(press(&page), Some(Interest::Follow));
     assert_eq!(press(&page), Some(Interest::Hide));
-    // Its leagues go with it, until one has a choice of its own.
+    // Its leagues go with it.
     page.move_focus(Down, false);
-    let hidden_with = |page: &Interests, home: &Home| {
-        let sport = page.row().hidden_with(home.taste());
-        sport.map(str::to_owned)
-    };
-    assert_eq!(hidden_with(&page, &home).as_deref(), Some("Football"));
+    assert_eq!(press(&page), Some(Interest::Follow));
+    page.move_focus(Up, false);
+    assert_eq!(press(&page), None);
+}
+
+#[tokio::test]
+async fn the_page_counts_the_events_until_the_morning_and_not_only_what_home_shows() {
+    let day = "2026-12-19T07:00:00+01:00";
+    let home = home_at(Taste::default(), day).await;
+    let page = Interests::new(&home);
+    let hockey = rows(&page, &home, InterestSection::IceHockey);
+    // A match late at night is of this day, and one of the next morning is not.
+    assert!(hockey.contains(&("NHL".into(), 1)), "{hockey:?}");
+    assert_eq!(hockey[0], ("Ice hockey".into(), 3));
 }
 
 #[tokio::test]
@@ -113,14 +131,14 @@ async fn arrows_reach_every_row_in_columns_and_below_each_other() {
     let home = home(Taste::default()).await;
     let mut page = Interests::new(&home);
     // Without a team that section has nothing to go to.
-    assert_eq!(page.row().name, "All football");
+    assert_eq!(page.row().name(), "Football");
     assert!(!page.move_focus(Left, false) && !page.move_focus(Up, false));
     while page.move_focus(Down, false) {}
     let last = page.place();
     assert_eq!(last.0, InterestSection::Football as usize);
     // The next column can be shorter.
     page.move_focus(Right, false);
-    assert_eq!(page.row().name, "NHL");
+    assert_eq!(page.row().name(), "NHL");
     assert!(page.move_focus(Right, false) && !page.move_focus(Right, false));
 
     page.set_place((InterestSection::Football as usize, 0));

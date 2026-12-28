@@ -1,12 +1,12 @@
 //! The page where a viewer says which sports, leagues and teams Home puts first or
 //! leaves out.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
-use sparrow_core::Sport;
+use sparrow_core::{Interest, Sport};
 
 use crate::{
-    home::{Home, Interest, Taste, Topic, own_teams},
+    home::{Home, Taste, Topic, own_teams},
     now_focus::Direction,
 };
 
@@ -32,13 +32,13 @@ pub enum InterestSection {
 impl InterestSection {
     pub const ALL: [Self; 4] = [Self::Teams, Self::Football, Self::IceHockey, Self::Others];
 
-    fn of(sport: &str) -> Self {
-        if sport == Sport::Football.name() {
-            Self::Football
-        } else if sport == Sport::IceHockey.name() {
-            Self::IceHockey
-        } else {
-            Self::Others
+    /// Only of football and ice hockey does Home tell the leagues apart.
+    fn of(topic: &Topic) -> Option<Self> {
+        match (topic.sport(), topic) {
+            (Sport::Football, _) => Some(Self::Football),
+            (Sport::IceHockey, _) => Some(Self::IceHockey),
+            (_, Topic::Sport(_)) => Some(Self::Others),
+            (_, Topic::League(..)) => None,
         }
     }
 
@@ -52,98 +52,54 @@ impl InterestSection {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Kind {
-    Team,
-    Sport,
-    League,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InterestRow {
-    kind: Kind,
-    /// The name of a team, or a [`Topic::key`].
-    key: String,
-    pub name: String,
+/// The name of a team, or a sport or a league.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum InterestRow {
+    Team(String),
+    Topic(Topic),
 }
 
 impl InterestRow {
-    fn team(name: &str) -> Self {
-        Self {
-            kind: Kind::Team,
-            key: name.into(),
-            name: name.into(),
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Team(name) => name,
+            Self::Topic(topic) => topic.name(),
         }
-    }
-
-    fn topic(topic: Topic) -> Self {
-        let (kind, name) = match topic {
-            Topic::Sport(sport @ (Sport::Football | Sport::IceHockey)) => {
-                (Kind::Sport, format!("All {}", sport.name().to_lowercase()))
-            }
-            Topic::Sport(sport) => (Kind::Sport, sport.name().into()),
-            Topic::League(_, league) => (Kind::League, league.into()),
-        };
-        let key = topic.key();
-        Self { kind, key, name }
-    }
-
-    /// By its key. Only of football and ice hockey does Home tell the leagues apart.
-    fn from_key(key: &str) -> Option<(InterestSection, Self)> {
-        let (kind, sport, name) = match key.split_once('/')? {
-            ("sport", sport) => (Kind::Sport, sport, sport),
-            ("league", league) => {
-                let (sport, league) = league.split_once('/')?;
-                (Kind::League, sport, league)
-            }
-            _ => return None,
-        };
-        let section = InterestSection::of(sport);
-        if kind == Kind::League && section == InterestSection::Others {
-            return None;
-        }
-        let row = Self {
-            kind,
-            key: key.into(),
-            name: name.into(),
-        };
-        Some((section, row))
-    }
-
-    pub fn is_team(&self) -> bool {
-        self.kind == Kind::Team
     }
 
     pub fn interest(&self, taste: &Taste) -> Option<Interest> {
-        match self.kind {
-            Kind::Team => taste.teams.contains(&self.key).then_some(Interest::Follow),
-            _ => taste.interests.get(&self.key).copied(),
+        match self {
+            Self::Team(name) => taste.teams.contains(name).then_some(Interest::Follow),
+            Self::Topic(topic) => taste.interests.get(topic).copied(),
         }
     }
 
-    /// The hidden sport that a league without a choice of its own goes with.
-    pub fn hidden_with<'a>(&'a self, taste: &Taste) -> Option<&'a str> {
-        let (sport, _) = self.key.strip_prefix("league/")?.split_once('/')?;
-        let hidden = taste.interests.get(&format!("sport/{sport}")) == Some(&Interest::Hide);
-        (hidden && self.interest(taste).is_none()).then_some(sport)
+    /// The sport of a league, when the viewer hides that sport.
+    pub fn hidden_sport(&self, taste: &Taste) -> Option<Sport> {
+        let Self::Topic(topic @ Topic::League(..)) = self else {
+            return None;
+        };
+        let sport = topic.sport();
+        let hidden = taste.interests.get(&Topic::Sport(sport)) == Some(&Interest::Hide);
+        hidden.then_some(sport)
     }
 
     pub fn events_today(&self, today: &EventsToday) -> usize {
-        today.0.get(&self.key).copied().unwrap_or_default()
+        today.0.get(self).copied().unwrap_or_default()
     }
 }
 
-/// How many events Home could show until the morning, by [`InterestRow::key`].
-pub struct EventsToday(BTreeMap<String, usize>);
+/// How many events there are until the morning.
+pub struct EventsToday(HashMap<InterestRow, usize>);
 
 impl EventsToday {
     pub fn new(home: &Home) -> Self {
-        let mut events = BTreeMap::new();
+        let mut events = HashMap::new();
         for event in home.today() {
-            let topics = Topic::of(event).map(Topic::key);
-            let teams = own_teams(event).map(|team| team.name().to_owned());
-            for key in topics.chain(teams) {
-                *events.entry(key).or_default() += 1;
+            let topics = Topic::of(event).map(InterestRow::Topic);
+            let teams = own_teams(event).map(|team| InterestRow::Team(team.name().into()));
+            for row in topics.chain(teams) {
+                *events.entry(row).or_default() += 1;
             }
         }
         Self(events)
@@ -158,7 +114,7 @@ pub enum InterestChange {
         follow: bool,
     },
     Topic {
-        key: String,
+        topic: Topic,
         interest: Option<Interest>,
     },
 }
@@ -172,10 +128,10 @@ impl InterestChange {
             Self::Team { name, .. } => {
                 taste.teams.remove(name);
             }
-            Self::Topic { key, interest } => {
+            Self::Topic { topic, interest } => {
                 match interest {
-                    Some(interest) => taste.interests.insert(key.clone(), *interest),
-                    None => taste.interests.remove(key),
+                    Some(interest) => taste.interests.insert(topic.clone(), *interest),
+                    None => taste.interests.remove(topic),
                 };
             }
         }
@@ -196,37 +152,33 @@ pub struct Interests {
 impl Interests {
     pub fn new(home: &Home) -> Self {
         let taste = home.taste();
-        let mut teams: Vec<_> = taste
-            .teams
-            .iter()
-            .map(|name| InterestRow::team(name))
-            .collect();
-        teams.sort_by(|a, b| a.name.cmp(&b.name));
-        let league = |sport| move |&league: &&'static str| Topic::League(sport, league);
-        let football = FOOTBALL.iter().map(league(Sport::Football));
-        let ice_hockey = ICE_HOCKEY.iter().map(league(Sport::IceHockey));
-        let known = [Topic::Sport(Sport::Football)]
-            .into_iter()
-            .chain(football)
-            .chain([Topic::Sport(Sport::IceHockey)])
-            .chain(ice_hockey)
-            .chain(OTHERS.map(Topic::Sport));
-        let mut saved: Vec<_> = taste.interests.keys().collect();
-        saved.sort();
+        let mut teams: Vec<_> = taste.teams.iter().cloned().collect();
+        teams.sort();
+        let league = |sport| move |&league: &&'static str| Topic::League(sport, league.into());
+        let known = [
+            Topic::Sport(Sport::Football),
+            Topic::Sport(Sport::IceHockey),
+        ]
+        .into_iter()
+        .chain(FOOTBALL.iter().map(league(Sport::Football)))
+        .chain(ICE_HOCKEY.iter().map(league(Sport::IceHockey)))
+        .chain(OTHERS.map(Topic::Sport));
+        let today = EventsToday::new(home).0.into_keys();
+        let today = today.filter_map(|row| match row {
+            InterestRow::Topic(topic) => Some(topic),
+            InterestRow::Team(_) => None,
+        });
+        let mut others: Vec<_> = today.chain(taste.interests.keys().cloned()).collect();
+        others.sort_by(|a, b| a.name().cmp(b.name()));
 
+        let teams = teams.into_iter().map(InterestRow::Team).collect();
         let mut page = Self {
             sections: [teams, Vec::new(), Vec::new(), Vec::new()],
             row: (0, 0),
             on_tabs: false,
         };
-        for topic in known {
-            let (Topic::Sport(sport) | Topic::League(sport, _)) = topic;
-            page.add(InterestSection::of(sport.name()), InterestRow::topic(topic));
-        }
-        for key in EventsToday::new(home).0.keys().chain(saved) {
-            if let Some((section, row)) = InterestRow::from_key(key) {
-                page.add(section, row);
-            }
+        for topic in known.chain(others) {
+            page.add(topic);
         }
         page.row.0 = page
             .sections
@@ -236,9 +188,13 @@ impl Interests {
         page
     }
 
-    fn add(&mut self, section: InterestSection, row: InterestRow) {
+    fn add(&mut self, topic: Topic) {
+        let Some(section) = InterestSection::of(&topic) else {
+            return;
+        };
         let rows = &mut self.sections[section as usize];
-        if rows.iter().all(|other| other.key != row.key) {
+        let row = InterestRow::Topic(topic);
+        if !rows.contains(&row) {
             rows.push(row);
         }
     }
@@ -304,18 +260,18 @@ impl Interests {
     pub fn activate(&self, taste: &Taste) -> InterestChange {
         let row = self.row();
         let interest = row.interest(taste);
-        if row.is_team() {
-            return InterestChange::Team {
-                name: row.key.clone(),
+        match row {
+            InterestRow::Team(name) => InterestChange::Team {
+                name: name.clone(),
                 follow: interest.is_none(),
-            };
-        }
-        InterestChange::Topic {
-            key: row.key.clone(),
-            interest: match interest {
-                None => Some(Interest::Follow),
-                Some(Interest::Follow) => Some(Interest::Hide),
-                Some(Interest::Hide) => None,
+            },
+            InterestRow::Topic(topic) => InterestChange::Topic {
+                topic: topic.clone(),
+                interest: match interest {
+                    None => Some(Interest::Follow),
+                    Some(Interest::Follow) => Some(Interest::Hide),
+                    Some(Interest::Hide) => None,
+                },
             },
         }
     }

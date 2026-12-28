@@ -2,9 +2,10 @@
 
 use super::{home, layout::BAND_TOP, *};
 use rune::{Color, ScrollSpec, Tx, col, el, row};
+use sparrow_core::{Interest, Sport};
 use sparrow_guide_session::FormFactor;
 use sparrow_tv_guide::{
-    home::Interest,
+    home::Topic,
     interests::{EventsToday, InterestPlace, InterestRow, InterestSection, Interests},
 };
 
@@ -140,7 +141,7 @@ fn line(
 ) -> El {
     let taste = s.home.state.taste();
     let interest = interest_row.interest(taste);
-    let with_sport = interest_row.hidden_with(taste).is_some();
+    let with_sport = interest.is_none() && interest_row.hidden_sport(taste).is_some();
     let focused = s.layout.focus_visible && !page.on_tabs() && page.place() == place;
     let hidden = interest == Some(Interest::Hide);
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
@@ -154,9 +155,14 @@ fn line(
         None if with_sport => (None, "hidden with its sport"),
         None => (None, "not chosen"),
     };
-    let name = &interest_row.name;
+    let name = match interest_row {
+        InterestRow::Topic(Topic::Sport(sport @ (Sport::Football | Sport::IceHockey))) => {
+            &format!("All {}", sport.name().to_lowercase())
+        }
+        row => row.name(),
+    };
     let mut text = l
-        .text(name.as_str(), SAIRA, 24., 32., 600.)
+        .text(name, SAIRA, 24., 32., 600.)
         .color(if hidden || with_sport { quiet } else { ink })
         .grow(1.)
         .shrink()
@@ -200,28 +206,38 @@ fn explained(s: &Guide, row: &InterestRow) -> String {
         // It is about the row that was pressed last.
         (false, _) => "Press again",
     };
-    let name = row.name.strip_prefix("All ").unwrap_or(&row.name);
+    let name = match row {
+        InterestRow::Topic(Topic::Sport(sport)) => &sport.name().to_lowercase(),
+        row => row.name(),
+    };
     let taste = s.home.state.taste();
-    if let Some(sport) = row.hidden_with(taste) {
-        let sport = sport.to_lowercase();
-        return format!(
-            "Home leaves out all {sport}, and {name} with it. {press} to follow {name}."
-        );
+    let interest = row.interest(taste);
+    if let InterestRow::Team(_) = row {
+        return match interest {
+            None => format!("{name} is not followed. {press} to follow it again."),
+            Some(_) => {
+                format!("The matches of {name} come first on Home. {press} to stop following.")
+            }
+        };
     }
-    match row.interest(taste) {
-        None if row.is_team() => format!("{name} is not followed. {press} to follow it again."),
-        Some(_) if row.is_team() => {
-            format!("The matches of {name} come first on Home. {press} to stop following.")
+    let sport = row.hidden_sport(taste);
+    let sport = sport.map(|sport| sport.name().to_lowercase());
+    match (interest, sport) {
+        (None, Some(sport)) => {
+            format!("Home leaves out {sport}, and {name} with it. {press} to follow {name}.")
         }
-        None if !s.layout.focus_visible => {
+        (None, None) if !s.layout.focus_visible => {
             "Press a sport or a league to follow it, and again to hide it.".into()
         }
-        None => format!("Home shows the biggest events in {name}. {press} to follow it."),
-        Some(Interest::Follow) => {
+        (None, None) => format!("Home shows the biggest events in {name}. {press} to follow it."),
+        (Some(Interest::Follow), _) => {
             format!("Home shows more of {name}, and puts it higher. {press} to hide it.")
         }
-        Some(Interest::Hide) => format!(
-            "Home leaves out {name}, except for your teams. The Guide and Search still have it. {press} to bring it back."
+        (Some(Interest::Hide), Some(sport)) => format!(
+            "Home leaves out {name}, except for what you follow. {press} to treat it like the rest of {sport}."
+        ),
+        (Some(Interest::Hide), None) => format!(
+            "Home leaves out {name}, except for what you follow. The Guide and Search still have it. {press} to bring it back."
         ),
     }
 }

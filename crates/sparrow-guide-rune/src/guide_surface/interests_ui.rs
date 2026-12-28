@@ -8,7 +8,6 @@ use sparrow_tv_guide::{
     interests::{InterestChange, InterestPlace, Interests},
     now_focus::Direction,
 };
-use tokio::sync::oneshot;
 
 impl Guide {
     pub(crate) fn interests(&self) -> Option<&Interests> {
@@ -36,7 +35,7 @@ impl Guide {
 
     pub(super) fn interests_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = &event.mods;
-        if mods.cmd || mods.ctrl || mods.alt || mods.logo || self.interests().is_none() {
+        if mods.cmd || mods.ctrl || mods.alt || mods.logo {
             return false;
         }
         let direction = match event.key {
@@ -59,6 +58,12 @@ impl Guide {
         };
         self.layout.focus_visible = true;
         self.hover = None;
+        // Home can go back to its best event while the page is over it.
+        if page.on_tabs() && !matches!(self.home.state.focus(), HomeFocus::Tab(_)) {
+            self.home
+                .state
+                .set_focus(HomeFocus::Tab(HomeTab::Interests));
+        }
         match direction {
             None if page.on_tabs() => self.activate_home(tx),
             None => self.choose_interest(),
@@ -104,34 +109,10 @@ impl Guide {
         self.home.state.prefer(taste);
         let save = match change {
             InterestChange::Team { name, follow } => self.catalog.follow_team(&name, follow),
-            InterestChange::Topic { key, interest } => self.catalog.set_interest(key, interest),
+            InterestChange::Topic { topic, interest } => {
+                self.catalog.set_interest(&topic, interest)
+            }
         };
-        self.await_choice(save);
-    }
-
-    /// Until every choice is saved, the saved ones are older than what Home shows.
-    pub(super) fn await_choice(&mut self, save: Option<oneshot::Receiver<bool>>) {
-        if let Some(saved) = save {
-            self.home.unsaved += 1;
-            self.deliver(async move {
-                saved.await.ok();
-                Some(Message::ChoiceSaved)
-            });
-        } else {
-            self.read_taste();
-        }
-    }
-
-    pub(super) fn choice_saved(&mut self) -> bool {
-        self.home.unsaved -= 1;
-        self.taste_saved()
-    }
-
-    /// Takes what is saved. After a choice that could not be saved, that is the one
-    /// before it.
-    pub(super) fn read_taste(&mut self) {
-        if self.home.unsaved == 0 {
-            self.home.state.set_taste(self.catalog.taste());
-        }
+        self.await_taste(save);
     }
 }
