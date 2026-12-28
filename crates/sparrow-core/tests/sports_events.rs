@@ -539,3 +539,60 @@ async fn a_club_keeps_the_letters_that_look_like_a_country() {
     assert_eq!(events[0].title, "Frankfurt ‧ Hamburger SV");
     assert_eq!(events[0].competition, Some("Bundesliga"));
 }
+
+#[tokio::test]
+async fn live_tennis_comes_from_the_guide_and_old_matches_do_not() {
+    let events = events(
+        "2027-01-20T09:00:00+01:00",
+        &[
+            // Something else, which tells that the viewer is Swedish.
+            ("Arena Play SE", "20:00 Arsenal ‧ Chelsea Arena SE 20/01"),
+            ("Sport", "Racket SE"),
+            ("Sport", "Kanal 1 NO"),
+            ("Sport", "DE: Alpen 1"),
+        ],
+        &[
+            (
+                "Racket SE",
+                "202701201000-13",
+                "Tennis: Australian Open 2027",
+                "Tredje dagen i Melbourne.",
+            ),
+            ("Kanal 1 NO", "202701200955-13", "Australian Open", ""),
+            (
+                "DE: Alpen 1",
+                "202701201000-13",
+                "Tennis: Australian Open",
+                "",
+            ),
+            // The same evening, when it is night in Melbourne.
+            (
+                "Racket SE",
+                "202701201800-21",
+                "Tennis: Australian Open 2027",
+                "",
+            ),
+            ("Kanal 1 NO", "202701201800-21", "Australian Open", ""),
+        ],
+    )
+    .await;
+
+    let tennis: Vec<_> = events
+        .iter()
+        .filter(|event| event.sides.is_none())
+        .collect();
+    let [day] = &tennis[..] else {
+        panic!("one session, not {tennis:?}")
+    };
+    assert_eq!(day.title, "Australian Open");
+    assert_eq!(day.competition, Some("Tennis"));
+    assert_eq!(
+        day.description.as_deref(),
+        Some("Tredje dagen i Melbourne.")
+    );
+    assert_eq!(day.starts_at.to_rfc3339(), "2027-01-20T09:00:00+00:00");
+    assert_eq!(day.ends_at.to_rfc3339(), "2027-01-20T12:59:00+00:00");
+    assert_eq!(labels(day), ["Racket SE", "Kanal 1 NO", "DE: Alpen 1"]);
+    // Less than the ten of a World Cup race.
+    assert_eq!(day.appeal, 6);
+}

@@ -69,7 +69,8 @@ pub(super) fn guide_sport(title: &str) -> Option<&'static str> {
     possible.then(|| sport(&fold(title))).flatten()
 }
 
-/// One Programme about a race on one ordinary Channel.
+/// One Programme about a race on one ordinary Channel. For tennis, `sport` is the
+/// tournament.
 #[derive(Clone)]
 pub(super) struct Airing {
     pub sport: &'static str,
@@ -136,7 +137,7 @@ pub(super) fn live<'a>(
 }
 
 /// Who runs a Channel, as far as its name tells: "eurosport" for "DE: EUROSPORT 1 HD".
-fn network(channel: &str) -> String {
+pub(super) fn network(channel: &str) -> String {
     let name = match channel.split_once(':') {
         Some((country, name)) if country.trim().len() <= 3 => name,
         _ => channel,

@@ -600,7 +600,19 @@ impl Home {
         };
         let live = |&index: &usize| self.is_live(&self.events[index]);
         let ahead = |index: usize| self.events[index].starts_at - self.now;
-        let later = |&index: &usize| TimeDelta::zero() < ahead(index) && ahead(index) <= LOOK_AHEAD;
+        // A day of tennis has a part for each Channel that shows it best. They are one
+        // event to the viewer, so the next part waits until the one before it ends.
+        let goes_on = |index: usize| {
+            let event = &self.events[index];
+            let before = |other: &SportsEvent| {
+                other.ends_at == event.starts_at && other.title == event.title
+            };
+            event.competition == Some("Tennis") && self.events.iter().any(before)
+        };
+        let later = |&index: &usize| {
+            let ahead = ahead(index);
+            TimeDelta::zero() < ahead && ahead <= LOOK_AHEAD && !goes_on(index)
+        };
         // Some services stream dozens of youth matches a day. The Guide has them all.
         let minor = |&index: &usize| {
             let event = &self.events[index];
