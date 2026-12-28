@@ -231,7 +231,7 @@ impl Guide {
         let shown = self.playback.shown();
         let playing = shown.map_or_else(Vec::new, |target| target.channels().cloned().collect());
         self.home.state.set_playing(playing);
-        self.restore_player_choice(choice, tx);
+        self.restore_player_choice(choice);
         self.place_home(tx);
         if !self.home_open() || was_fullscreen == self.fullscreen() {
             return;
@@ -240,7 +240,7 @@ impl Guide {
             self.home.state.reset();
             self.reveal_home(tx);
         } else if self.home.state.playing_event().is_some() {
-            self.show_player_choices(tx);
+            self.show_player_choices(tx.clock());
         }
     }
 

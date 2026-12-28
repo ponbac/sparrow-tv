@@ -547,18 +547,10 @@ impl Guide {
     }
 
     /// Shows the bar when Home goes to fullscreen.
-    pub(super) fn show_player_choices(&mut self, tx: &mut Tx) {
-        self.playback.reveal(tx.clock());
+    pub(super) fn show_player_choices(&mut self, clock: f64) {
+        self.playback.reveal(clock);
         if self.form == FormFactor::Television {
             self.playback.control = self.first_control();
-            self.reveal_player_choice(tx);
-        }
-    }
-
-    /// The choices can be wider than the window.
-    fn reveal_player_choice(&self, tx: &mut Tx) {
-        if let Some(Control::Choice(index)) = self.playback.control {
-            home::reveal_choice("player-choices", index, tx);
         }
     }
 
@@ -571,9 +563,8 @@ impl Guide {
         home.choices(home.playing_event()?).into_iter().nth(index)
     }
 
-    pub(super) fn restore_player_choice(&mut self, choice: Option<HomeAction>, tx: &mut Tx) {
-        let before = self.playback.control;
-        if !matches!(before, Some(Control::Choice(_))) {
+    pub(super) fn restore_player_choice(&mut self, choice: Option<HomeAction>) {
+        if !matches!(self.playback.control, Some(Control::Choice(_))) {
             return;
         }
         let home = &self.home.state;
@@ -583,9 +574,6 @@ impl Guide {
             choices.position(|other| other.is_same(&choice))
         });
         self.playback.control = same.map(Control::Choice).or_else(|| self.first_control());
-        if self.playback.control != before {
-            self.reveal_player_choice(tx);
-        }
     }
 
     pub(super) fn viewports(&self, scale: f32) {
@@ -956,7 +944,9 @@ impl Guide {
             p.control = first;
         }
         p.arm(clock);
-        self.reveal_player_choice(tx);
+        if let Some(Control::Choice(index)) = p.control {
+            home::reveal_choice("player-choices", index, tx);
+        }
         true
     }
     pub(crate) fn pick_player(&mut self, index: usize, activate: bool, tx: &mut Tx) {

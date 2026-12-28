@@ -74,13 +74,9 @@ pub(super) fn render(l: Layout, s: &Guide, event: usize) -> El {
         s.activate_player(Control::Choice(index), tx);
     };
     // The choices scroll beside the buttons when the window is narrow.
-    let choices = el()
-        .key("player-choices")
-        .grow(1.)
-        .min_w(0.)
-        .scroll_x()
-        .scroll_margin(l.px(40.))
-        .child(home::choices(s, l, event, focus, press));
+    let strip = el().grow(1.).min_w(0.).scroll_x().scroll_margin(l.px(40.));
+    let choices = home::choices(s, l, event, focus, press);
+    let choices = home::choice_strip("player-choices", strip, focus, choices);
     let buttons = p.actions().into_iter();
     let buttons = buttons.map(|control| action_button(l, p, control, BUTTON, w < 1000.));
     // The pointer holds the bar while it is over what can be read or pressed.

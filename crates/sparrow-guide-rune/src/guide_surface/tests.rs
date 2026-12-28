@@ -836,14 +836,16 @@ mod player {
         assert_eq!(rt.state.home.state.focus(), second);
     }
 
-    /// A new catalog has one more Channel for the first match, and long names for both.
-    fn more_channels(rt: &mut Runtime<Guide>) {
+    const LONG: &str = "A Channel with a name that needs a lot of room";
+
+    /// A new catalog has one more Channel for the first match, and names both of them.
+    fn more_channels(rt: &mut Runtime<Guide>, name: &str) {
         let home = &rt.state.home.state;
         let mut events = home.events().to_vec();
-        let mut more = events[1].ways.clone();
+        let mut more = events.last().unwrap().ways.clone();
         more.extend(events[0].ways.clone());
         for way in &mut more {
-            way.label = "A Channel with a name that needs a lot of room".into();
+            way.label = name.into();
             way.dedicated = true;
         }
         more.dedup_by(|a, b| a.channel.id() == b.channel.id());
@@ -867,41 +869,77 @@ mod player {
         key(&mut rt, Key::Right);
         assert_eq!(rt.state.playback.control, Some(Control::Choice(1)));
 
-        more_channels(&mut rt);
+        more_channels(&mut rt, LONG);
         assert_eq!(rt.state.playback.control, Some(Control::Choice(2)));
     }
 
+    /// The choice that has the focus must be inside the row that it scrolls in.
+    fn assert_in_view(rt: &mut Runtime<Guide>, strip: &str, index: usize) {
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+        rt.settle_all();
+        let [left, _, room, _] = rt.presented(strip).unwrap().0;
+        let [x, _, w, _] = rt.presented(&format!("home-choice-{index}")).unwrap().0;
+        assert!(
+            left <= x + 0.5 && x + w <= left + room + 0.5,
+            "{index} from {x} to {} in {left} to {}",
+            x + w,
+            left + room
+        );
+    }
+
     #[test]
-    fn a_choice_with_the_focus_is_in_view_in_a_narrow_window() {
+    fn the_choice_with_the_focus_stays_in_view_when_there_is_less_room() {
         use super::super::playback_ui::Control;
         let (mut rt, _dir, [first, _]) = matches();
         rt.state.form = FormFactor::Desktop;
-        resize(&mut rt, (500., 800.));
         let mut state = snapshot(&rt, true);
         state.selected = Some(first);
         publish(&mut rt, &state);
-        more_channels(&mut rt);
-        let inside = |rt: &mut Runtime<Guide>, times: usize, k: Key| {
-            for _ in 0..times {
-                key(rt, k.clone());
-            }
-            rt.settle_all();
-            let Some(Control::Choice(index)) = rt.state.playback.control else {
-                panic!("a choice has the focus");
-            };
-            let [x, _, w, _] = rt.presented(&format!("home-choice-{index}")).unwrap().0;
-            let [left, _, room, _] = rt.presented("player-choices").unwrap().0;
-            assert!(
-                left <= x + 0.5 && x + w <= left + room + 0.5,
-                "{index} from {x} to {} in {left} to {}",
-                x + w,
-                left + room
-            );
-            index
-        };
-        assert_eq!(inside(&mut rt, 1, Key::Right), 1);
-        assert_eq!(inside(&mut rt, 1, Key::Right), 2);
-        assert_eq!(inside(&mut rt, 2, Key::Left), 0);
+        more_channels(&mut rt, "Short");
+        for _ in 0..2 {
+            key(&mut rt, Key::Right);
+        }
+        let last = Some(Control::Choice(2));
+        assert_eq!(rt.state.playback.control, last);
+        resize(&mut rt, (500., 800.));
+        assert_in_view(&mut rt, "player-choices", 2);
+        more_channels(&mut rt, LONG);
+        assert_in_view(&mut rt, "player-choices", 2);
+        for (k, index) in [
+            (Key::Left, 1),
+            (Key::Left, 0),
+            (Key::Right, 1),
+            (Key::Right, 2),
+        ] {
+            key(&mut rt, k);
+            assert_in_view(&mut rt, "player-choices", index);
+        }
+        // The button to pause takes some of the room.
+        for phase in [Phase::Starting, Phase::Playing] {
+            state.phase = phase;
+            publish(&mut rt, &state);
+            assert_eq!(rt.state.playback.control, last);
+            assert_in_view(&mut rt, "player-choices", 2);
+        }
+    }
+
+    #[test]
+    fn a_choice_for_a_later_match_stays_in_view_in_a_narrow_window() {
+        let later = match_since(TimeDelta::minutes(-4));
+        let other = later.replace("Harbour Town ‧ Barcelona", "Coast ‧ Sevilla");
+        let (mut rt, _dir) = television_with(&[later, other]);
+        rt.state.form = FormFactor::Desktop;
+        more_channels(&mut rt, LONG);
+        key(&mut rt, Key::Enter);
+        for _ in 0..2 {
+            key(&mut rt, Key::Right);
+        }
+        assert_eq!(rt.state.home.state.focus(), HomeFocus::Choice(2));
+        assert_in_view(&mut rt, "home-choices", 2);
+        resize(&mut rt, (500., 800.));
+        assert_in_view(&mut rt, "home-choices", 2);
     }
 
     #[test]

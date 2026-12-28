@@ -970,8 +970,11 @@ fn over(s: &Guide) -> El {
         )
         .children(described)
         .child(
-            g.rect(0., cards - 44., g.width, 302.)
-                .child(strip(g, row().gap(g.px(18.)).children(line)).key("home-line")),
+            g.rect(0., cards - 44., g.width, 302.).child(
+                strip(g)
+                    .key("home-line")
+                    .child(row().gap(g.px(18.)).px(g.px(gutter)).children(line)),
+            ),
         );
     shade.child(g.place(page))
 }
@@ -1015,9 +1018,18 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
                 .max_lines(2)
                 .max_w(g.px(g.width - 2. * gutter)),
         )
-        .child(strip(g, choices(s, g, event, focus, press).children(opens)).mt(g.px(8.)));
+        .child(
+            choice_strip(
+                "home-choices",
+                strip(g),
+                focus,
+                choices(s, g, event, focus, press)
+                    .children(opens)
+                    .px(g.px(gutter)),
+            )
+            .mt(g.px(8.)),
+        );
     l.rect(0., 0., l.width, l.height)
-        .key("home-choices")
         .linear_gradient(
             std::f32::consts::PI,
             [
@@ -1102,10 +1114,21 @@ pub(super) fn choices(
 }
 
 /// A row that scrolls sideways from edge to edge.
-fn strip(l: Layout, items: El) -> El {
-    let gutter = l.px(gutter(l));
-    let strip = el().w_full().scroll_x().scroll_margin(gutter);
-    strip.child(items.px(gutter))
+fn strip(l: Layout) -> El {
+    el().w_full().scroll_x().scroll_margin(l.px(gutter(l)))
+}
+
+/// The [`choices`] in a row that scrolls. The one with the focus stays in view when the
+/// window, the names or the buttons beside them change.
+pub(super) fn choice_strip(name: &'static str, strip: El, focus: Option<usize>, choices: El) -> El {
+    let strip = strip.key(name);
+    let Some(index) = focus else {
+        return strip.child(choices);
+    };
+    let reveal = move |_: &mut Guide, _, tx: &mut Tx| reveal_choice(name, index, tx);
+    strip
+        .on_layout_tx(reveal)
+        .child(choices.on_layout_tx(reveal))
 }
 
 const SLANT: f32 = 112. / 180. * std::f32::consts::PI;
