@@ -3210,17 +3210,20 @@ const ENTER: KeyEvent = KeyEvent {
 
 /// Home on a television, with a match and golf on, and the focus on the Interests tab.
 fn at_interests() -> (Runtime<Guide>, tempfile::TempDir) {
+    at_interests_with(&["Real Madrid ‧ Barcelona", "Golf: Harbour Open"])
+}
+
+/// The first event leads Home.
+fn at_interests_with(events: &[&str]) -> (Runtime<Guide>, tempfile::TempDir) {
     let started = Local::now() - TimeDelta::minutes(20);
     let (time, day) = (started.format("%H:%M"), started.format("%d/%m"));
-    let listing = |event: &str| format!("{time} {event} Arena SE {day}");
-    let (mut rt, dir) = television_with(&[
-        listing("Real Madrid ‧ Barcelona"),
-        listing("Golf: Harbour Open"),
-    ]);
+    let listing = |event: &&str| format!("{time} {event} Arena SE {day}");
+    let listings: Vec<_> = events.iter().map(listing).collect();
+    let (mut rt, dir) = television_with(&listings);
     for k in [Key::Up, Key::Right, Key::Right, Key::Right] {
         key(&mut rt, k);
     }
-    assert_eq!(largest(&rt), "Real Madrid ‧ Barcelona");
+    assert_eq!(largest(&rt), events[0]);
     (rt, dir)
 }
 
@@ -3293,6 +3296,29 @@ fn a_choice_that_could_not_be_saved_is_taken_back() {
     key(&mut rt, Key::Enter);
     wait_until(&mut rt, |s| s.home.unsaved == 0);
     assert_eq!(chosen(&rt).1, Some(Interest::Follow));
+}
+
+#[test]
+fn a_team_that_could_not_be_let_go_leads_home_again() {
+    let (mut rt, dir) = at_interests_with(&["Real Madrid ‧ Barcelona", "Tappara ‧ HIFK"]);
+    let saved = rt.state.catalog.follow_team("Tappara", true);
+    assert!(saved.unwrap().blocking_recv().unwrap());
+    rt.update(|s, tx| s.show_home(false, tx));
+    rt.state.home_catalog();
+    rt.update(|s, tx| s.show_home(true, tx));
+    // Home keeps its large cards once the viewer has moved.
+    key(&mut rt, Key::Up);
+    assert_eq!(largest(&rt), "Tappara ‧ HIFK");
+    let pending = dir.path().join("private-v1/.guide-preferences.pending");
+    std::fs::create_dir(&pending).unwrap();
+    rt.update(|s, tx| {
+        s.open_interests(tx);
+        s.interests_key(&ENTER, tx);
+        s.close_interests(tx);
+    });
+    assert_eq!(largest(&rt), "Real Madrid ‧ Barcelona");
+    wait_until(&mut rt, |s| s.home.unsaved == 0);
+    assert_eq!(largest(&rt), "Tappara ‧ HIFK");
 }
 
 #[test]
