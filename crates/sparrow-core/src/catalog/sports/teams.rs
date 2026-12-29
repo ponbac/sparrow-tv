@@ -43,6 +43,18 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
     }
 });
 
+impl SportsTeam {
+    /// Resolve a saved preference by its unique name, even on days the team is off.
+    pub fn from_saved_name(name: &str) -> Option<&'static Self> {
+        TABLE
+            .by_name
+            .get(&key(name))?
+            .iter()
+            .map(|&index| &TABLE.teams[index])
+            .find(|team| team.name() == name)
+    }
+}
+
 fn team(line: &'static str) -> SportsTeam {
     let mut columns = line.split('\t');
     let mut column = || columns.next().expect("teams.py writes five columns");
@@ -193,6 +205,10 @@ mod tests {
     fn saved_preferences_can_identify_a_team_by_its_first_name() {
         let names: HashSet<_> = TABLE.teams.iter().map(|team| team.name()).collect();
         assert_eq!(names.len(), TABLE.teams.len());
+        for team in &TABLE.teams {
+            let saved = super::SportsTeam::from_saved_name(team.name()).unwrap();
+            assert!(std::ptr::eq(team, saved));
+        }
     }
 
     #[test]

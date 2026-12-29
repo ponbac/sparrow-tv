@@ -434,7 +434,7 @@ fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
         );
     }
     bar.child(sources)
-        .child(minute::clock(s, l))
+        .child(minute::clock(s, l, 30.))
         .instant_changes()
 }
 pub(super) fn duration(minutes: i64) -> String {

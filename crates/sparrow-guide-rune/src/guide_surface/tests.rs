@@ -1003,8 +1003,9 @@ mod player {
 
     #[test]
     fn what_plays_stays_in_place_while_the_lists_below_it_scroll() {
+        // Mix live and upcoming events so the ranked lists exceed the viewport.
         let names = (0..24).map(|i| {
-            let since = TimeDelta::minutes(if i < 3 { 20 } else { -60 });
+            let since = TimeDelta::minutes(if i < 15 { 20 } else { -60 });
             match_since(since).replace("Harbour Town", &format!("Harbour {i}"))
         });
         let (mut rt, _dir) = television_with(&names.collect::<Vec<_>>());
@@ -1023,6 +1024,7 @@ mod player {
         let [_, y, _, h] = bounds(&mut rt, &line);
         assert!(picture[1] + picture[3] < y && y + h <= SIZE.1, "{y} {h}");
         assert_eq!(bounds(&mut rt, "picture"), picture);
+        assert!(rt.scroll_offset_f64("home-page").unwrap().1 > 0.);
         // Nor do the lists move for a press on the picture or its Channel, or after
         // fullscreen.
         for part in ["picture", "home-choice-0"] {
@@ -1191,6 +1193,75 @@ mod player {
             publish(&mut rt, &state);
             assert_eq!(rt.state.playback.control, last);
             assert_in_view(&mut rt, "player-choices", 2);
+        }
+    }
+
+    #[test]
+    fn only_a_press_outside_the_match_sheet_dismisses_it() {
+        let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
+        key(&mut rt, Key::Enter);
+        let [x, y, w, _] = bounds(&mut rt, "home-choices");
+        press(&mut rt, [x + w / 2., y - 40.]);
+        assert!(rt.state.home.state.opened().is_some());
+        press(&mut rt, [x + w / 2., 10.]);
+        assert!(rt.state.home.state.opened().is_none());
+    }
+
+    #[test]
+    fn the_watch_label_leaves_room_for_the_channel_number() {
+        let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
+        let widths = ["V Sport Premium 1", "V Sport Premium 12"].map(|name| {
+            more_channels(&mut rt, name);
+            key(&mut rt, Key::Enter);
+            let width = bounds(&mut rt, "home-choice-0")[2];
+            key(&mut rt, Key::Escape);
+            width
+        });
+        assert!(
+            widths[1] > widths[0],
+            "both numbers truncated at {widths:?}"
+        );
+    }
+
+    #[test]
+    fn hiding_everything_still_explains_the_empty_list_below_playback() {
+        use sparrow_tv_guide::home::Topic;
+        let (mut rt, _dir) = at_interests();
+        let state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        rt.update(|s, tx| s.open_interests(tx));
+        let mut taste = rt.state.home.state.taste().clone();
+        for sport in [sparrow_core::Sport::Football, sparrow_core::Sport::Golf] {
+            taste.interests.insert(Topic::Sport(sport), Interest::Hide);
+        }
+        rt.state.home.state.prefer(taste);
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.home.state.staged().is_some());
+        assert!(rt.find("home-open-interests").is_none());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref()
+            == Some("Today’s events are hidden. Open Interests to show them.")));
+    }
+
+    #[test]
+    fn the_channel_opening_time_stays_in_view_as_choices_scroll() {
+        let later = match_since(TimeDelta::minutes(-60));
+        let other = later.replace("Harbour Town ‧ Barcelona", "Coast ‧ Sevilla");
+        let (mut rt, _dir) = television_with(&[later, other]);
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (360., 780.));
+        more_channels(&mut rt, LONG);
+        let mut events = rt.state.home.state.events().to_vec();
+        events[0].ways[1].dedicated = true;
+        new_catalog(&mut rt, events);
+        key(&mut rt, Key::Enter);
+        for index in 0..=1 {
+            assert_in_view(&mut rt, "home-choices", index);
+            let [x, _, w, _] = bounds(&mut rt, "home-opens");
+            assert!(
+                0. <= x && x + w <= 360.,
+                "opening time at {x} with width {w}"
+            );
+            key(&mut rt, Key::Right);
         }
     }
 
@@ -3422,8 +3493,20 @@ fn hiding_everything_leaves_home_open_and_says_why() {
     key(&mut rt, Key::Enter);
     key(&mut rt, Key::Escape);
     assert!(rt.state.home_open());
-    let mut texts = rt.elements().into_iter().filter_map(|el| el.text);
-    assert!(texts.any(|text| text.starts_with("You have hidden everything")));
+    assert!(rt.find("home-open-interests").is_some());
+    let sports: Vec<_> = rt.state.home.state.offered_sports().collect();
+    assert_eq!(sports.len(), 2);
+    assert!(sports.contains(&sparrow_core::Sport::Football));
+    assert!(sports.contains(&sparrow_core::Sport::Golf));
+    assert_eq!(rt.state.home.state.focus(), HomeFocus::ShowInterests);
+    key(&mut rt, Key::Up);
+    assert_eq!(rt.state.home.state.focus(), HomeFocus::Tab(HomeTab::Home));
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.interests().is_some());
+    key(&mut rt, Key::Escape);
+    click(&mut rt, "home-open-interests");
+    assert!(rt.state.interests().is_some());
 }
 
 #[test]
@@ -3463,6 +3546,47 @@ fn a_search_result_that_plays_leaves_the_interests_page() {
     rt.update(|s, tx| s.search_action(result, tx));
     assert!(rt.state.playback.tune_revision > tunes);
     assert!(rt.state.home_open() && rt.state.interests().is_none());
+}
+
+#[test]
+fn scrolling_one_interests_column_keeps_the_others_in_place() {
+    let (mut rt, _dir) = at_interests();
+    resize(&mut rt, (1920., 480.));
+    key(&mut rt, Key::Enter);
+    rt.settle_all();
+    let hockey = rt.presented("interest-2-0").unwrap().0;
+    let [_, start, _, height] = rt.presented("interests-football").unwrap().0;
+    for _ in 0..5 {
+        key(&mut rt, Key::Down);
+    }
+    rt.settle_all();
+    // The penultimate row must clear the fade. At the end the fade disappears.
+    let [_, y, _, h] = rt.presented("interest-1-5").unwrap().0;
+    assert!(y + h + 16. <= start + height + 1.);
+    key(&mut rt, Key::Down);
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("interests-football").unwrap().1 > 0.);
+    assert_eq!(chosen(&rt).0, "Allsvenskan");
+    let [_, y, _, h] = rt.presented("interest-1-6").unwrap().0;
+    assert!(start <= y && y + h <= start + height + 1.);
+    assert_eq!(rt.presented("interest-2-0").unwrap().0, hockey);
+}
+
+#[test]
+fn the_focused_interest_stays_visible_when_columns_stack() {
+    let (mut rt, _dir) = at_interests();
+    rt.state.form = FormFactor::Desktop;
+    resize(&mut rt, (1366., 768.));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.interests().unwrap().place(), (2, 0));
+    resize(&mut rt, (900., 520.));
+    let [_, start, _, height] = rt.presented("interests-list").unwrap().0;
+    let [_, y, _, h] = rt.presented("interest-2-0").unwrap().0;
+    assert!(
+        start <= y && y + h <= start + height + 1.,
+        "row {y} in {start} + {height}"
+    );
 }
 
 #[test]
@@ -3592,10 +3716,10 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     // As when the app quits.
     rt.update(|s, tx| s.end_home_visit(tx));
 
-    // The page has room for three cards and three rows of four.
-    let first = "A0 B1 C2 D3 E4 F5 G6 H7 I8 J9 K10 L11 M12 N13 O14 P14";
-    let later = "B0 C1 D2 E3 F4 G5 H6 I7 J8 K9 L10 M11 N12 O13 P14";
-    let scrolled = format!("{later} Q15 R16 S17 T18 U19");
+    // The page has room for three cards and five rows of three.
+    let first = "A0 B1 C2 D3 E4 F5 G6 H7 I8 J9 K10 L11 M12 N13 O14 P15 Q16 R17 S17";
+    let later = "B0 C1 D2 E3 F4 G5 H6 I7 J8 K9 L10 M11 N12 O13 P14 Q15 R16 S17";
+    let scrolled = format!("{later} T18 U19");
     let visit = |seconds, shown: &str, chosen: &str| (seconds, shown.into(), chosen.into());
     assert_eq!(
         home_visits(&rt, &directory),

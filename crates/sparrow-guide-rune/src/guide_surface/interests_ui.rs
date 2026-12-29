@@ -1,7 +1,7 @@
 //! The Interests page over Home: its keys, and how its choices are saved.
 
 use super::*;
-use crate::guide_view::interests::{LIST, row_key, stacked};
+use crate::guide_view::interests::{row_key, stacked};
 use rune::{Key, KeyEvent};
 use sparrow_tv_guide::{
     home::{HomeFocus, HomeTab},
@@ -28,6 +28,7 @@ impl Guide {
 
     pub(super) fn close_interests(&mut self, tx: &mut Tx) {
         if self.home.interests.take().is_some() {
+            self.home.state.set_focus(HomeFocus::ShowInterests);
             tx.instant();
             self.reveal_home(tx);
         }
@@ -78,11 +79,7 @@ impl Guide {
                         .state
                         .set_focus(HomeFocus::Tab(HomeTab::Interests));
                 }
-                match page.place() {
-                    // With the heading above it.
-                    (_, 0) if !stacked => tx.scroll_to_y(LIST, 0.),
-                    place => tx.scroll_into_view(row_key(place)),
-                }
+                tx.scroll_into_view(row_key(page.place()));
             }
         }
         self.sync(tx.clock());

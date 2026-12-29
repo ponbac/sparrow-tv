@@ -50,7 +50,7 @@ macro_rules! art {
 
 /// Without a sport, the first one with a hint that fits.
 #[rustfmt::skip]
-static ARTS: [Art; 22] = [
+static ARTS: [Art; 23] = [
     art!("darts", Darts, []),
     art!("biathlon", Biathlon, []),
     art!("freestyle", Freestyle, []),
@@ -72,6 +72,7 @@ static ARTS: [Art; 22] = [
     art!("ice_hockey", IceHockey, ["hockey", " hc "]),
     art!("basketball", Basketball, []),
     art!("handball", Handball, []),
+    art!("floorball", Floorball, []),
     art!("football", Football, [
         "football", "futsal", "goalshow", "uecl", "premier league", "champions league", "generation xg",
     ]),
@@ -99,6 +100,10 @@ fn drawing(sport: Option<Sport>, title: &str, competition: &str) -> &'static Dra
 fn drawing_of(event: &SportsEvent) -> &'static Drawing {
     let competition = event.competition.unwrap_or_default();
     drawing(event.sport, &event.title, competition)
+}
+
+pub(super) fn thumbnail(sport: Sport) -> &'static Pixels {
+    &drawing(Some(sport), "", "").line
 }
 
 pub(super) fn of(event: &SportsEvent, small: bool) -> &'static Pixels {

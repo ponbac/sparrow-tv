@@ -234,6 +234,8 @@ pub enum HomeItem {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum HomeFocus {
+    /// The shortcut to Interests when every event is hidden.
+    ShowInterests,
     Tab(HomeTab),
     Card(HomeItem),
     /// One of the [`Home::choices`] for [`Home::offered`].
@@ -394,6 +396,11 @@ impl Home {
         HomeRow::ALL.iter().all(|&row| self.len(row) == 0)
     }
 
+    /// With a picture on stage, the lists can be empty but the focus stays on the picture.
+    pub fn shows_interests_button(&self) -> bool {
+        self.hides && self.cells.is_empty()
+    }
+
     pub fn events(&self) -> &[SportsEvent] {
         &self.events
     }
@@ -423,6 +430,7 @@ impl Home {
         match (self.opened, self.tab, self.card) {
             (Some(opened), ..) => HomeFocus::Choice(opened.choice),
             (_, None, Some(card)) => HomeFocus::Card(card),
+            (_, None, None) if self.shows_interests_button() => HomeFocus::ShowInterests,
             (_, tab, _) => HomeFocus::Tab(tab.unwrap_or(HomeTab::Home)),
         }
     }
@@ -742,6 +750,14 @@ impl Home {
         let known = event.sides.is_some() || event.competition.is_some();
         let weight = if known || carried { 1. } else { 0.5 };
         event.appeal as f32 * weight + habit
+    }
+
+    /// Sports to illustrate the empty page even when every match is hidden.
+    pub fn offered_sports(&self) -> impl Iterator<Item = Sport> + '_ {
+        let mut seen = HashSet::new();
+        self.offered_events()
+            .filter_map(|index| self.events[index].sport)
+            .filter(move |&sport| seen.insert(sport))
     }
 
     /// What is on or starts before long, whether or not the viewer wants to see it.
@@ -1088,6 +1104,7 @@ impl Home {
             _ => Some(index + 1).filter(|&next| next < count),
         };
         match self.focus() {
+            HomeFocus::ShowInterests => (direction == Up).then_some(HomeFocus::Tab(HomeTab::Home)),
             HomeFocus::Choice(index) => {
                 let count = self.choices(self.offered()?).len();
                 let next = step(index, count).map(HomeFocus::Choice);
@@ -1101,6 +1118,7 @@ impl Home {
             }
             HomeFocus::Tab(tab) => match direction {
                 Up => None,
+                Down if self.shows_interests_button() => Some(HomeFocus::ShowInterests),
                 Down => self.selected().map(HomeFocus::Card),
                 Left | Right => {
                     let index = HomeTab::ALL.iter().position(|&other| other == tab)?;
@@ -1152,6 +1170,11 @@ impl Home {
 
     pub fn set_focus(&mut self, focus: HomeFocus) {
         match focus {
+            HomeFocus::ShowInterests if !self.shows_interests_button() => return,
+            HomeFocus::ShowInterests => {
+                self.tab = None;
+                self.opened = None;
+            }
             HomeFocus::Tab(tab) => {
                 self.opened = None;
                 self.tab = Some(tab);
@@ -1181,6 +1204,7 @@ impl Home {
     /// What is on plays. An event that has not started shows what it offers.
     pub fn activate(&mut self) -> HomeIntent {
         match self.focus() {
+            HomeFocus::ShowInterests => HomeIntent::Open(HomeTab::Interests),
             HomeFocus::Tab(tab) => HomeIntent::Open(tab),
             HomeFocus::Choice(choice) => {
                 let Some(event) = self.offered() else {
@@ -1288,7 +1312,15 @@ fn shelves(
             items,
         };
         match shelves.last_mut() {
-            Some(shelf) if used(shelf) + block.columns <= columns => shelf.push(block),
+            // A short section beside a long one leaves a hole when its last row scrolls away.
+            Some(shelf)
+                if used(shelf) + block.columns <= columns
+                    && shelf
+                        .iter()
+                        .all(|other| other.lines().abs_diff(block.lines()) <= 1) =>
+            {
+                shelf.push(block)
+            }
             _ => shelves.push(vec![block]),
         }
     }
