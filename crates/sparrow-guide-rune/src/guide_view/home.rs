@@ -655,7 +655,7 @@ fn tabs(s: &Guide, l: Layout) -> El {
     }
     // On an upright phone the tabs need all of the width.
     if l.width > 700. {
-        bar = bar.child(el().pl(l.px(14.)).child(minute::clock_at_size(s, l, 24.)));
+        bar = bar.child(el().pl(l.px(14.)).child(minute::clock(s, l, 24.)));
     }
     bar
 }
