@@ -117,10 +117,10 @@ pub(super) fn all_in(text: &str) -> Vec<Vec<&'static SportsTeam>> {
 }
 
 /// The first two teams of one league in what [`all_in`] finds. Two cities can have teams
-/// in several, and then the league that the text names counts.
+/// in several, and then the league that the text `is_about` counts.
 pub(super) fn of_one_league(
     named: &[Vec<&'static SportsTeam>],
-    says: impl Fn(&str) -> bool,
+    is_about: impl Fn(&str) -> bool,
 ) -> Option<[&'static SportsTeam; 2]> {
     let pairs = named.iter().enumerate().flat_map(|(index, home)| {
         let others = named[index + 1..].iter();
@@ -138,7 +138,7 @@ pub(super) fn of_one_league(
             let shared: Vec<_> = shared.collect();
             let said = shared
                 .iter()
-                .find(|[a, _]| shared.len() > 1 && says(a.league));
+                .find(|[a, _]| shared.len() > 1 && is_about(a.league));
             said.or(shared.first()).copied()
         })
 }

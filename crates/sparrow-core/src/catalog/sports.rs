@@ -646,12 +646,16 @@ impl ChannelCatalog {
                 .iter()
                 .any(|text| mentions(&fold(text), &league))
         };
+        let is_about = |league: &str| {
+            let sport = Sport::of_league(league);
+            says(league) || sport.is_some() && sport::mentioned(&fold(title)) == sport
+        };
         let in_title = teams::all_in(title);
-        if let Some(teams) = teams::of_one_league(&in_title, says) {
+        if let Some(teams) = teams::of_one_league(&in_title, is_about) {
             return Some(Subject::Match(teams));
         }
         let described = teams::all_in(description);
-        let teams = teams::of_one_league(&described, says).or_else(|| {
+        let teams = teams::of_one_league(&described, is_about).or_else(|| {
             let teams = european_match(&in_title).or_else(|| european_match(&described))?;
             EUROPEAN.iter().any(|cup| says(cup)).then_some(teams)
         });

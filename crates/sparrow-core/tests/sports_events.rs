@@ -849,6 +849,12 @@ async fn the_guide_writes_two_teams_in_ways_that_can_mean_others() {
         programmes.push((channel, "202612201800-19", "Paris Saint-Germain - Lens", ""));
         // They play hockey too.
         programmes.push((channel, "202612202100-22", "NBA: Boston - Chicago", ""));
+        programmes.push((
+            channel,
+            "202612202200-23",
+            "Basketball: Dallas - Detroit",
+            "",
+        ));
     }
     let events = events(SATURDAY, &channels, &programmes).await;
 
@@ -857,6 +863,7 @@ async fn the_guide_writes_two_teams_in_ways_that_can_mean_others() {
         ("15:00", "Deportivo ‧ Alavés"),
         ("18:00", "Paris Saint-Germain ‧ Lens"),
         ("21:00", "Boston Celtics ‧ Chicago Bulls"),
+        ("22:00", "Dallas Mavericks ‧ Detroit Pistons"),
     ];
     assert_eq!(
         next_day(&events),
