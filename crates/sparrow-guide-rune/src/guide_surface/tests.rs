@@ -756,6 +756,87 @@ mod player {
         assert!(rt.state.fullscreen());
     }
 
+    #[test]
+    fn media_controls_show_what_play_and_pause_would_do() {
+        use rune::MediaPlaybackState as State;
+        let (mut rt, _dir) = phone();
+        assert_eq!(rt.state.media_state(true), State::Stopped);
+        let mut state = snapshot(&rt, false);
+        let failure = TvPlaybackFailure::StreamInterrupted;
+        let failed = |can_restart| Phase::Failed {
+            failure,
+            can_restart,
+        };
+        // Resuming is Starting. The bar still says that it is paused then.
+        for (phase, shown) in [
+            (Phase::Starting, State::Buffering),
+            (failed(true), State::Paused),
+            (failed(false), State::Stopped),
+            (Phase::Playing, State::Playing),
+        ] {
+            state.phase = phase;
+            publish(&mut rt, &state);
+            assert_eq!(rt.state.media_state(true), shown, "{phase:?}");
+        }
+
+        // Android hides the window before the Catalog hears about it.
+        assert_eq!(rt.state.media_state(false), State::Stopped);
+        rt.state.form = FormFactor::Desktop;
+        assert_eq!(rt.state.media_state(false), State::Playing);
+
+        rt.state.playback.cast.state.link = CastLink::Connecting(CastDevice {
+            id: "tv".into(),
+            name: "Living room".into(),
+        });
+        assert_eq!(rt.state.media_state(true), State::Stopped);
+    }
+
+    #[test]
+    fn media_controls_name_the_channel_and_what_is_on() {
+        let names = |rt: &Runtime<Guide>| {
+            let playing = rt.state.now_playing()?;
+            Some((playing.title?, playing.artist))
+        };
+        let (mut rt, _dir) = television();
+        let mut state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        wait_until(&mut rt, |s| s.playback.shown_subject().is_some());
+        let on_air = ("On air".into(), Some("Channel 1".into()));
+        assert_eq!(names(&rt), Some(on_air));
+
+        let quiet = rt.state.screen.families()[1].variants()[0].channel().id();
+        state.selected = Some(TvTuneTarget::new(quiet.clone(), 2));
+        rt.state.playback_update(state, 0.);
+        assert_eq!(
+            names(&rt),
+            None,
+            "the old name stays until the new one loads"
+        );
+        wait_until(&mut rt, |s| s.playback.shown_subject().is_some());
+        assert_eq!(names(&rt), Some(("Channel 2".into(), None)));
+
+        let (mut rt, _dir, [first, _]) = matches();
+        let mut state = snapshot(&rt, false);
+        state.selected = Some(first);
+        publish(&mut rt, &state);
+        let (title, channel) = names(&rt).unwrap();
+        assert_eq!(title, "Harbour Town – Barcelona");
+        assert!(channel.is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_key_works_while_searching() {
+        use sparrow_desktop_host::{DesktopPlayback, DesktopScreenWake};
+        let host = DesktopPlayback::new(Arc::new(DesktopScreenWake::default()));
+        let (mut rt, _dir) = open_with(Some(Arc::new(host)));
+        key(&mut rt, Key::Text("/".into()));
+        assert!(rt.state.search.flow.is_open());
+        let revision = rt.state.playback.tune_revision;
+        key(&mut rt, Key::Media(rune::MediaKey::Stop));
+        assert_ne!(rt.state.playback.tune_revision, revision);
+    }
+
     /// Two matches are on, and the first one plays.
     fn matches() -> (Runtime<Guide>, tempfile::TempDir, [TvTuneTarget; 2]) {
         let other = match_on_now().replace("Harbour Town ‧ Barcelona", "Coast ‧ Sevilla");

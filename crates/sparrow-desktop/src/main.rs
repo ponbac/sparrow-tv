@@ -81,6 +81,8 @@ fn run() -> Result<(), &'static str> {
     .with_ambient(ambient.clone());
     if options.headless() {
         guide.prepare_snapshot()?;
+    } else {
+        guide.enable_media_controls();
     }
     let relaunch = Arc::default();
     let (ui, mut intents) = mpsc::channel(8);
