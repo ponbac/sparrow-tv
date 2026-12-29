@@ -732,6 +732,7 @@ async fn what_a_listing_says_counts_more_than_the_names_of_the_clubs() {
         "20:00 Korisliiga: Honka ‧ Seagulls Arena SE 19/12",
         "22:00 [Premier League] U21: Arsenal ‧ Chelsea Arena SE 19/12",
         "23:00 Ice Hockey World Championship: Sverige ‧ Finland Arena SE 19/12",
+        "23:55 OKTAGON 100: Berg vs Dahl Arena SE 19/12",
     ];
     let listings = listings.map(|name| ("Arena Play SE", name));
     let events = events(
@@ -763,8 +764,12 @@ async fn what_a_listing_says_counts_more_than_the_names_of_the_clubs() {
             (Some(Basketball), None, false),
             (Some(Football), Some("Youth"), true),
             (Some(IceHockey), None, false),
+            (Some(Fighting), None, false),
         ]
     );
+    let occasions = [2, 5, 10].map(|index| events[index].occasion());
+    let expected = ["Women’s Super League", "Veikkausliiga", "OKTAGON 100"];
+    assert_eq!(occasions, expected.map(Some));
 }
 
 #[tokio::test]

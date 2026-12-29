@@ -134,7 +134,7 @@ impl SportsTeam {
         Sport::of_league(self.league)
     }
 
-    pub(crate) fn is_country(&self) -> bool {
+    pub fn is_country(&self) -> bool {
         self.crest.contains("/countries/")
     }
 
@@ -202,6 +202,8 @@ pub struct SportsEvent {
     pub title: String,
     pub sides: Option<[SportsSide; 2]>,
     pub competition: Option<&'static str>,
+    /// What a listing says before the match, such as "OKTAGON 100".
+    pub(crate) label: Option<String>,
     /// Only when it is clear which one.
     pub sport: Option<Sport>,
     /// Another squad of these clubs plays, such as the women's team, as far as
@@ -217,6 +219,11 @@ pub struct SportsEvent {
 }
 
 impl SportsEvent {
+    /// The competition, or else what a listing calls the occasion.
+    pub fn occasion(&self) -> Option<&str> {
+        self.competition.or(self.label.as_deref())
+    }
+
     pub fn is_live(&self, now: DateTime<Utc>) -> bool {
         self.starts_at <= now && now < self.ends_at
     }
