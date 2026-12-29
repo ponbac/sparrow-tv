@@ -27,10 +27,11 @@ use sparrow_tv_guide::{
 
 /// The space between the large items, and between the columns.
 pub(super) const GAP: f32 = 24.;
-const LINE: f32 = 80.;
+const LINE: f32 = 86.;
 /// Below this width a secondary feature can wrap to two lines.
 const WRAP_TITLE: f32 = 440.;
 const HEADING: f32 = 48.;
+const AFTER_HEADING: f32 = 8.;
 pub(super) const RADIUS: f32 = 16.;
 const TAB: f32 = 48.;
 /// Above the large items.
@@ -300,12 +301,12 @@ fn staged_page(s: &Guide) -> El {
                 .child(tile),
         );
     }
-    let below = below + 16.;
+    let below = below + GAP;
     let lists = scrolling()
         .scroll_margin(g.px(HEADING))
-        .scroll_fade(list_fade(g, 28.))
+        .scroll_fade(list_fade(g, 26.))
         .children(all_hidden(s, g))
-        .children(shelves(s, g, grid));
+        .children(shelves(s, g, grid, g.height - below));
     background(s).child(
         g.place(
             el().w_full()
@@ -338,17 +339,27 @@ fn page(s: &Guide) -> El {
         };
         tile(s, g, cell.item, [w, h], size).absolute(g.px(x), g.px(y - HEAD))
     });
+    let pinned = g.compact_pocket() && g.height >= 700.;
+    let inset = if pinned { HEAD + 8. } else { 0. };
     let content = scrolling()
         .scroll_margin(g.px(HEADING))
         .scroll_fade(list_fade(g, LINE / 2.))
-        .child(toolbar(s, g))
+        .children((!pinned).then(|| toolbar(s, g)))
         .child(
             el().w_full()
                 .h(g.px(height * (grid.line + grid.gap) - grid.gap + 26.))
                 .children(top),
         )
         .children(all_hidden(s, g))
-        .children(shelves(s, g, grid));
+        .children(shelves(s, g, grid, g.height - inset));
+    let content = if pinned {
+        el().w_full()
+            .h_full()
+            .child(toolbar(s, g))
+            .child(g.rect(0., inset, g.width, g.height - inset).child(content))
+    } else {
+        content
+    };
     background(s).child(g.place(content))
 }
 
@@ -374,7 +385,7 @@ pub(super) fn toolbar(s: &Guide, l: Layout) -> El {
 /// Keep the fade beneath a pinned heading inside the first row’s top padding.
 fn list_fade(l: Layout, bottom: f32) -> ScrollFade {
     let edge = |width| ScrollFade::strength(l.px(width)).stops(&[(0.65, 0.)]);
-    edge(16.).below_sticky().with_end(edge(bottom))
+    edge(30.).below_sticky().with_end(edge(bottom))
 }
 
 fn scrolling() -> El {
@@ -468,14 +479,49 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
     )
 }
 
-fn shelves(s: &Guide, l: Layout, grid: Grid) -> impl Iterator<Item = El> {
-    s.home.state.shelves().iter().map(move |blocks| {
+fn shelves(s: &Guide, l: Layout, grid: Grid, height: f32) -> impl Iterator<Item = El> {
+    let shelves = s.home.state.shelves();
+    const BETWEEN: f32 = 16.;
+    // Let a short upcoming schedule use the remaining height. At the end of
+    // the list this keeps a stranded live heading out of the way.
+    let future = shelves.iter().rev().take_while(|blocks| {
+        blocks.iter().all(|block| {
+            matches!(
+                block.section,
+                HomeSection::Today | HomeSection::Tonight | HomeSection::Tomorrow
+            )
+        })
+    });
+    let (mut groups, mut rows) = (0, 0);
+    for blocks in future {
+        groups += 1;
+        rows += blocks
+            .iter()
+            .map(|b| b.items.len().div_ceil(b.columns))
+            .max()
+            .unwrap_or(0);
+    }
+    let room = height - gutter(l) + BETWEEN - groups as f32 * (HEADING + AFTER_HEADING + BETWEEN);
+    let regular = if l.compact_pocket() { 90. } else { LINE };
+    let roomy = (room / rows.max(1) as f32).clamp(regular, 108.);
+    shelves.iter().enumerate().map(move |(i, blocks)| {
+        let line = if i >= shelves.len() - groups {
+            roomy
+        } else {
+            regular
+        };
         let alone = blocks.len() == 1;
-        let blocks = blocks.iter().map(|block| list(s, l, grid, block, alone));
+        let blocks = blocks
+            .iter()
+            .map(|block| list(s, l, grid, block, alone, line));
         row()
             .w_full()
             .px(l.px(gutter(l)))
-            .pb(l.px(22.))
+            .pb(l.px(if i + 1 == shelves.len() {
+                gutter(l)
+            } else {
+                BETWEEN
+            }))
             .gap(l.px(grid.gap))
             .items_start()
             .children(blocks)
@@ -504,10 +550,14 @@ impl Grid {
             left,
             width: l.width - 2. * left,
             line: match columns {
-                // Leave five full rows below the feature at 1080p.
-                3.. => ((l.height * 0.49 - GAP) / 2.).clamp(190., 252.),
+                // Leave room for six live rows at 1080p. The picture keeps
+                // the same bounds when playback starts.
+                3.. => {
+                    let schedule = HEADING + AFTER_HEADING + 6. * LINE;
+                    ((l.height - HEAD - schedule - 3. * GAP) / 2.).clamp(182., 236.)
+                }
                 2 => 250.,
-                _ => 120.,
+                _ => 106.,
             },
             gap: if columns == 1 { 14. } else { GAP },
         }
@@ -545,16 +595,18 @@ fn glow(s: &Guide, l: Layout) -> El {
     }))
 }
 
-fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, alone: bool) -> El {
+fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, alone: bool, height: f32) -> El {
     let name = heading(s, block.section);
-    let count = (block.section == HomeSection::Now).then(|| {
-        l.text(block.items.len().to_string(), SAIRA, 23., 30., 500.)
+    let count = (block.section != HomeSection::Channels).then(|| {
+        l.text(block.items.len().to_string(), SAIRA, 24., 30., 600.)
             .color(Color::srgba(DIM))
     });
     let width = grid.across(block.span);
     let each = (width - (block.columns - 1) as f32 * grid.gap) / block.columns as f32;
     let lines = block.items.chunks(block.columns).map(|items| {
-        let lines = items.iter().map(|&item| list_line(s, l, item, each));
+        let lines = items
+            .iter()
+            .map(|&item| list_line(s, l, item, each, height));
         row().gap(l.px(grid.gap)).children(lines)
     });
     // A lone section owns the whole heading even if its last row has just one event.
@@ -568,13 +620,14 @@ fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, alone: bool) -> El 
             row()
                 .w_full()
                 .h(l.px(HEADING))
+                .mb(l.px(AFTER_HEADING))
                 .px(l.px(18.))
                 .gap(l.px(12.))
                 .center_y()
                 .sticky_top(0.)
-                .fill(Color::srgb(CELL))
+                .fill(Color::srgb(CELL_ELAPSED))
                 .radius(l.px(12.))
-                .child(l.text(name, SAIRA, 27., 34., 650.))
+                .child(l.text(name, SAIRA_TITLE, 29., 34., 700.))
                 .children(count),
         )
         .children(lines)
@@ -613,6 +666,8 @@ fn shown_focus(s: &Guide) -> Option<HomeFocus> {
 
 fn tabs(s: &Guide, l: Layout) -> El {
     let compact = l.width < 900.;
+    let pocket = l.width <= 700.;
+    let height = if pocket { 66. } else { TAB };
     let page = s.interests();
     let open = match page {
         Some(_) => HomeTab::Interests,
@@ -621,19 +676,25 @@ fn tabs(s: &Guide, l: Layout) -> El {
     let focus = shown_focus(s).filter(|_| page.is_none_or(Interests::on_tabs));
     let mut bar = el()
         .w_full()
-        .h(l.px(TAB))
+        .h(l.px(height))
         .key("home-tabs")
         .center_y()
         .gap(l.px(if compact { 2. } else { 8. }));
     for tab in HomeTab::ALL {
         let active = focus == Some(HomeFocus::Tab(tab));
         let ink = Color::srgb(if active { ON_ACCENT } else { TEXT });
-        let mut button = el()
+        let layout = if pocket {
+            col().w(0.).grow(1.).gap(l.px(2.)).radius(l.px(14.))
+        } else {
+            row()
+                .px(l.px(if compact { 12. } else { 18. }))
+                .gap(l.px(8.))
+                .radius(l.px(TAB / 2.))
+        };
+        let mut button = layout
             .key(format!("home-tab-{tab:?}"))
-            .h(l.px(TAB))
-            .px(l.px(if compact { 12. } else { 18. }))
-            .gap(l.px(8.))
-            .radius(l.px(TAB / 2.))
+            .label(format!("{tab:?}"))
+            .h(l.px(height))
             .center()
             .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| s.press_home(HomeFocus::Tab(tab), tx));
@@ -644,10 +705,10 @@ fn tabs(s: &Guide, l: Layout) -> El {
         } else {
             button.control_hover()
         };
-        if tab == HomeTab::Interests {
+        if !pocket && tab == HomeTab::Interests {
             bar = bar.child(el().grow(1.));
         }
-        if !compact {
+        if !compact || pocket {
             let tint = if tab == open && !active {
                 Color::srgb(ACCENT)
             } else {
@@ -661,10 +722,23 @@ fn tabs(s: &Guide, l: Layout) -> El {
                 HomeTab::Sources => sources_mark::render(l, tint, s.band.refresh, true),
             });
         }
-        button = button.child(l.text(format!("{tab:?}"), SAIRA, 20., 28., 600.).color(ink));
+        let size = if !compact && s.form == FormFactor::Desktop {
+            22.
+        } else {
+            20.
+        };
+        button = button.child(
+            l.text(format!("{tab:?}"), SAIRA, size, 26., 600.)
+                .color(ink),
+        );
         if tab == HomeTab::Sources && s.update.shows_indicator() {
             let dot = Color::srgb(if active { ON_ACCENT } else { ACCENT });
-            button = button.child(el().size(l.px(9.), l.px(9.)).radius(l.px(4.5)).fill(dot));
+            let mark = el().size(l.px(9.), l.px(9.)).radius(l.px(4.5)).fill(dot);
+            button = button.child(if pocket {
+                mark.absolute(l.px(8.), l.px(8.))
+            } else {
+                mark
+            });
         }
         bar = bar.child(button);
     }
@@ -761,7 +835,7 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
     if !hidden {
         let art = art(s, l, item, [w, h], size).key("art");
         let art = art.transition_motion(HIDDEN[0], HIDDEN[1]);
-        tile = tile.child(shades(art, size, w, w));
+        tile = tile.child(art);
     }
     // Only a wide one has the crests beside the words.
     let wide = w > 700.;
@@ -769,8 +843,8 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
     let words = match size {
         Size::Large if plays => beside_picture(s, l, item, [w, h]),
         Size::Large => {
-            let width = w * if wide { 0.62 } else { 1. } - 60.;
-            let room = (h * if wide { 0.5 } else { 0.4 }).min(240.);
+            let width = if wide { w * 0.49 - 48. } else { w - 60. };
+            let room = (h * if wide { 0.54 } else { 0.4 }).min(240.);
             col()
                 .key("words-large")
                 .transition_motion(WORDS[0], WORDS[1])
@@ -778,9 +852,13 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
                 .absolute(l.px(if wide { 40. } else { 24. }), 0.)
                 .h_full()
                 .justify_end()
-                .pb(l.px(if wide { 42. } else { 26. }))
+                .pb(l.px(if wide {
+                    ((h - room - 48.) / 2.).max(28.)
+                } else {
+                    26.
+                }))
                 .gap(l.px(14.))
-                .child(status_line(s, l, item).max_w(l.px(width)))
+                .child(status_line(s, l, item).w(l.px(width)))
                 .child(big_name(s, l, item, width, room))
         }
         Size::Medium => col()
@@ -863,11 +941,11 @@ fn shades(art: El, size: Size, width: f32, shown: f32) -> El {
             std::f32::consts::PI,
             if size == Size::Medium {
                 // In a narrow card the title can wrap over the artwork.
-                let behind_title = if width <= WRAP_TITLE { 0.60 } else { 0.72 };
+                let behind_title = if width <= WRAP_TITLE { 0.57 } else { 0.64 };
                 [
-                    (0.32, ink.alpha(0.)),
-                    (behind_title, ink.alpha(0.68)),
-                    (1., ink.alpha(0.94)),
+                    (0.26, ink.alpha(0.)),
+                    (behind_title, ink.alpha(0.82)),
+                    (1., ink.alpha(0.97)),
                 ]
             } else {
                 [
@@ -879,10 +957,14 @@ fn shades(art: El, size: Size, width: f32, shown: f32) -> El {
         ))
 }
 
-fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32) -> El {
+fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> El {
     let focused = shown_focus(s) == Some(HomeFocus::Card(item));
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
-    let dim = Color::srgba(if focused { ON_ACCENT_DIM } else { DIM });
+    let dim = if focused {
+        Color::srgba(ON_ACCENT_DIM)
+    } else {
+        Color::srgb(TEXT).alpha(0.84)
+    };
     let (name, mut below) = names(s, item);
     // A line has no tag, so the more important things are said before the rest.
     if let Some(said) = said_first(s, item) {
@@ -894,7 +976,7 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32) -> El {
             let minutes = (s.now.to_utc() - event.starts_at).num_minutes();
             let time = |text: String| l.text(text, SAIRA, 26., 32., 600.).color(ink);
             Some(if s.home.state.is_live(event) {
-                let text = l.text(format!("{minutes}′"), SAIRA, 24., 32., 600.);
+                let text = l.text(elapsed(minutes), SAIRA, 23., 30., 600.);
                 let dot = dot(l, Color::srgb(TALLY));
                 row()
                     .center_y()
@@ -902,7 +984,14 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32) -> El {
                     .child(dot)
                     .child(text.color(ink))
             } else {
-                time(clock_time(event.starts_at))
+                let start = event.starts_at.with_timezone(&Local);
+                let overnight = start.date_naive() != s.now.date_naive() && start.hour() < 5;
+                col()
+                    .children(overnight.then(|| {
+                        l.text(start.format("%a").to_string(), SAIRA, 20., 24., 550.)
+                            .color(dim)
+                    }))
+                    .child(time(clock_time(event.starts_at)))
             })
         }
         _ => None,
@@ -910,14 +999,17 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32) -> El {
     let marked = matches!(item, HomeItem::Event(index)
         if s.home.state.follows(&s.home.state.events()[index]));
     let star = marked.then(|| {
-        let tint = if focused { ink } else { Color::srgb(STAR) };
-        l.icon(&icons::STAR_FILLED, 22., tint)
+        l.rect(THUMBNAIL[0] - 18., -6., 26., 26.)
+            .center()
+            .radius(l.px(13.))
+            .fill(Color::srgb(INK))
+            .child(l.icon(&icons::STAR_FILLED, 18., Color::srgb(STAR)))
     });
     let line = pressed(s, item)
         .w(l.px(width))
-        .h(l.px(LINE))
+        .h(l.px(height))
         .px(l.px(18.))
-        .gap(l.px(16.))
+        .gap(l.px(14.))
         .center_y()
         .radius(l.px(14.));
     let line = if focused {
@@ -925,31 +1017,33 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32) -> El {
     } else {
         line.control_hover()
     };
-    line.children(time.map(|time| time.w(l.px(82.))))
+    let [w, h] = THUMBNAIL;
+    let title = l
+        .text(&name, SAIRA_TITLE, 27., 28., 700.)
+        .w_full()
+        .max_lines(2)
+        .color(ink);
+    // Keep an opponent together when there is room on a line of its own.
+    let title = match name.rsplit_once(" – ") {
+        Some((_, away)) if away.chars().count() as f32 * 16. <= width - 280. => {
+            title.no_wrap_range(name.len() - away.len()..name.len())
+        }
+        _ => title,
+    };
+    let thumb = art(s, l, item, THUMBNAIL, Size::Card)
+        .radius(l.px(9.))
+        .clip_rounded(l.px(9.))
+        .children(progress(s, l, item, THUMBNAIL, 0.));
+    line.children(time.map(|time| time.w(l.px(104.))))
+        .child(el().size(l.px(w), l.px(h)).child(thumb).children(star))
         .child(
-            art(s, l, item, THUMBNAIL, Size::Card)
-                .radius(l.px(9.))
-                .clip_rounded(l.px(9.))
-                .children(progress(s, l, item, THUMBNAIL, 0.)),
+            col().grow(1.).min_w(0.).child(title).child(
+                l.text(below, SAIRA, 23., 26., 550.)
+                    .w_full()
+                    .truncate()
+                    .color(dim),
+            ),
         )
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .child(
-                    l.text(name, SAIRA_TITLE, 28., 33., 700.)
-                        .w_full()
-                        .truncate()
-                        .color(ink),
-                )
-                .child(
-                    l.text(below, SAIRA, 22., 26., 500.)
-                        .w_full()
-                        .truncate()
-                        .color(dim),
-                ),
-        )
-        .children(star)
 }
 
 /// The crests on their colours, a drawing of the sport, or the logo of a Channel.
@@ -959,20 +1053,23 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
     let home = &s.home.state;
     let across = if size == Size::Large && w > 700. {
         [0.6, 0.85]
+    } else if size == Size::Medium && w > WRAP_TITLE {
+        [0.44, 0.75]
     } else {
         [0.27, 0.74]
     };
     // Names lie over the lower part of the large ones.
     let (middle, crest_size) = match size {
-        Size::Large if w > 700. => (0.45, (h * 0.5).min(270.)),
-        Size::Large => (0.22, h * 0.31),
+        Size::Large if w > 700. => (0.50, (h * 0.55).min(w * 0.22).min(270.)),
+        Size::Large => (0.23, h * 0.32),
+        Size::Medium if w > WRAP_TITLE => (0.28, (h - 102.).min(w * 0.18)),
         Size::Medium => {
             // Reserve the status badge above the crests and both text lines below.
-            let room = (h - 156.).max(40.);
-            ((60. + room / 2.) / h, room.min(w * 0.36))
+            let room = (h - 158.).max(42.);
+            ((58. + room / 2.) / h, room.min(w * 0.36))
         }
         Size::Card if small => (0.5, h * 0.82),
-        Size::Card => (0.58, h * 0.58),
+        Size::Card => (0.50, h * 0.65),
     };
     let centred = |art: El, x: f32, size: [f32; 2]| {
         let [left, top] = [w * x - size[0] / 2., h * middle - size[1] / 2.];
@@ -993,25 +1090,30 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
             } else {
                 0.5
             };
-            return field.child(match (icon, channel) {
-                (Some(icon), _) => {
-                    let size = [crest_size * 1.6, crest_size];
-                    let art = el().size(l.px(size[0]), l.px(size[1]));
-                    centred(art.pixels_fit(&icon.pixels, SurfaceFit::Fit), x, size)
-                }
-                (None, channel) => {
-                    let shown = s.playback.shown().map(|target| target.number);
-                    let number = channel.map(|channel| channel.number()).or(shown);
-                    let size = [w, crest_size];
-                    let number = number.map_or_else(String::new, |number| number.to_string());
-                    let text = l.text(number, SAIRA_NUMBER, crest_size * 0.7, crest_size, 400.);
-                    centred(
-                        el().size(l.px(w), l.px(crest_size)).center().child(text),
-                        x,
-                        size,
-                    )
-                }
-            });
+            return shades(
+                field.child(match (icon, channel) {
+                    (Some(icon), _) => {
+                        let size = [crest_size * 1.6, crest_size];
+                        let art = el().size(l.px(size[0]), l.px(size[1]));
+                        centred(art.pixels_fit(&icon.pixels, SurfaceFit::Fit), x, size)
+                    }
+                    (None, channel) => {
+                        let shown = s.playback.shown().map(|target| target.number);
+                        let number = channel.map(|channel| channel.number()).or(shown);
+                        let size = [w, crest_size];
+                        let number = number.map_or_else(String::new, |number| number.to_string());
+                        let text = l.text(number, SAIRA_NUMBER, crest_size * 0.7, crest_size, 400.);
+                        centred(
+                            el().size(l.px(w), l.px(crest_size)).center().child(text),
+                            x,
+                            size,
+                        )
+                    }
+                }),
+                size,
+                w,
+                w,
+            );
         }
     };
     let field = |seam| match size {
@@ -1031,29 +1133,45 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
             ),
         ),
     };
-    let Some(sides) = &event.sides else {
-        let drawing = el().key("drawing").absolute(0., 0.).w_full().h_full();
-        return field(0.5).child(drawing.pixels_fit(sport_art::of(event, small), SurfaceFit::Fill));
+    // A programme split at a dash can have two "sides" without being a match.
+    let sides = event
+        .sides
+        .as_ref()
+        .filter(|sides| event.sport.is_some() || sides.iter().any(|side| side.team.is_some()));
+    let Some(sides) = sides else {
+        // The dartboard is right-aligned on a transparent field. Keep the dart
+        // inside wide tiles, centre the board in list thumbnails.
+        let drawing = if event.sport == Some(sparrow_core::Sport::Darts) {
+            let width = h * 16. / 9.;
+            let x = if small {
+                w / 2. - width * 0.70
+            } else {
+                w - width
+            };
+            l.rect(x, 0., width, h)
+        } else {
+            el().absolute(0., 0.).w_full().h_full()
+        };
+        let drawing = drawing
+            .key("drawing")
+            .pixels_fit(sport_art::of(event, small), SurfaceFit::Fill);
+        return shades(field(0.5).child(drawing), size, w, w);
     };
     // Each crest lies on the colour of its own side.
     let seam = seam([w, h], [w * (across[0] + across[1]) / 2., h * middle]);
-    field(seam).children(
-        sides
-            .iter()
-            .zip(across)
-            .enumerate()
-            .map(|(index, (side, x))| {
-                let art =
-                    crest(s, l, side, crest_size).unwrap_or_else(|| initials(l, side, crest_size));
-                let art = if small {
-                    art
-                } else {
-                    let depth = [crest_size / 30., crest_size / 14.].map(|size| l.px(size));
-                    art.drop_shadow(0., depth[0], depth[1], Color::BLACK.alpha(0.45))
-                };
-                centred(art, x, [crest_size, crest_size]).key(format!("crest-{index}"))
-            }),
-    )
+    shades(field(seam), size, w, w).children(sides.iter().zip(across).enumerate().map(
+        |(index, (side, x))| {
+            let art =
+                crest(s, l, side, crest_size).unwrap_or_else(|| initials(l, side, crest_size));
+            let art = if small {
+                art
+            } else {
+                let depth = [crest_size / 30., crest_size / 14.].map(|size| l.px(size));
+                art.drop_shadow(0., depth[0], depth[1], Color::BLACK.alpha(0.45))
+            };
+            centred(art, x, [crest_size, crest_size]).key(format!("crest-{index}"))
+        },
+    ))
 }
 
 fn colours(s: &Guide, item: HomeItem) -> [Color; 2] {
@@ -1177,6 +1295,15 @@ fn is_ending(s: &Guide, event: &SportsEvent) -> bool {
     (event.ends_at - s.now.to_utc()).num_minutes() <= ENDING
 }
 
+/// Elapsed broadcast time, including pre-game coverage and breaks.
+fn elapsed(minutes: i64) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, _) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours}h"),
+        (hours, mins) => format!("{hours}h {mins}m"),
+    }
+}
+
 /// "40 min in", "Ending soon", or the time at which it starts. A match can go on after
 /// the end that the app guessed.
 fn when(s: &Guide, event: &SportsEvent) -> String {
@@ -1189,7 +1316,7 @@ fn when(s: &Guide, event: &SportsEvent) -> String {
     }
     match (now - event.starts_at).num_minutes() {
         ..3 => "Just started".into(),
-        minutes => format!("{} in", duration(minutes)),
+        minutes => format!("{} in", elapsed(minutes)),
     }
 }
 
@@ -1257,9 +1384,13 @@ fn progress(
 /// "● Live  Serie A  40 min in"
 pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
     let home = &s.home.state;
-    let strong = |text: &str| l.text(text, SAIRA, 28., 34., 650.);
-    let dim = |text: String| l.text(text, SAIRA, 28., 34., 500.).color(Color::srgba(DIM));
-    let note = |text: String| dim(text).truncate().shrink();
+    let strong = |text: &str| l.text(text, SAIRA, 28., 34., 650.).truncate().shrink();
+    let note = |text: String| {
+        l.text(text, SAIRA, 28., 34., 500.)
+            .color(Color::srgba(DIM))
+            .truncate()
+            .shrink()
+    };
     let line = row().center_y().h(l.px(34.)).gap(l.px(16.));
     let on = on(s, item);
     let line = match &on {
@@ -1278,12 +1409,17 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
             let mut when = when(s, event);
             if now < event.starts_at {
                 let minutes = minutes_left(event.starts_at, now);
-                when = format!("{when} · in {}", duration(minutes));
+                let today =
+                    event.starts_at.with_timezone(&Local).date_naive() == s.now.date_naive();
+                let day = if today && home.opened() == Some(index) && event.occasion().is_none() {
+                    "Today "
+                } else {
+                    ""
+                };
+                when = format!("{day}{when} · in {}", duration(minutes));
             }
-            // A listing can call it anything, and the time has to stay in view.
-            let occasion = event.occasion().map(strong);
-            line.children(occasion.map(|occasion| occasion.truncate().shrink()))
-                .child(dim(when))
+            line.children(event.occasion().map(strong))
+                .child(l.text(when, SAIRA, 28., 34., 500.).color(Color::srgba(DIM)))
         }
         HomeItem::Channel(index) => {
             let channel = &home.channels()[index];
@@ -1603,21 +1739,35 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
                 HomeAction::Watch { label, .. } => label.as_str(),
                 HomeAction::Follow { team, .. } => team.name(),
             };
-            (220. + 14. * name.chars().count() as f32).min(540.)
+            (180. + 14. * name.chars().count() as f32).min(540.)
         });
-        let room = (2. * gutter + widths.sum::<f32>()).clamp(820., 1620.);
+        let room = (2. * gutter + widths.sum::<f32>()).clamp(684., 1620.);
         (g.width - 2. * gutter).min(room)
     };
     let width = sheet_width - 2. * gutter - if compact { 0. } else { 248. };
     let size = title_size(name, width).clamp(36., 62.);
     let thumb =
         (!compact).then(|| art(s, g, item, [224., 126.], Size::Card).clip_rounded(g.px(RADIUS)));
+    let event_info = &s.home.state.events()[event];
+    let detail = event_info
+        .sport
+        .map(|sport| sport.name())
+        .filter(|name| Some(*name) != event_info.competition);
+    let context = detail.filter(|_| !compact).map(|name| {
+        g.text(name, SAIRA, 24., 30., 650.)
+            .color(Color::srgb(ACCENT))
+            .w_full()
+            .truncate()
+    });
     let sheet = col()
         .on_backdrop_press(|_: &mut Guide| {})
         .w(g.px(sheet_width))
         .radius(g.px(if compact { 0. } else { RADIUS }))
-        .mb(g.px(if compact { 0. } else { gutter }))
-        .fill(Color::srgb(PANEL))
+        .border(
+            g.px(if compact { 0. } else { 2. }),
+            Color::srgb(ACCENT).alpha(0.26),
+        )
+        .fill(Color::srgb(CELL))
         .py(g.px(if compact { 20. } else { 36. }))
         .gap(g.px(14.))
         .child(
@@ -1631,8 +1781,9 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
                     col()
                         .w(g.px(width))
                         .gap(g.px(8.))
-                        .child(status_line(s, g, item))
+                        .children(context)
                         .child(title_line(g, name, size).max_lines(2).w_full())
+                        .child(status_line(s, g, item).w_full())
                         .children(opens),
                 ),
         )
@@ -1643,30 +1794,51 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
                 focus,
                 choices(s, g, event, focus, press).px(g.px(gutter)),
             )
-            .mt(g.px(8.)),
+            .mt(g.px(16.)),
         );
     l.rect(0., 0., l.width, l.height)
         .linear_gradient(
             std::f32::consts::PI,
-            [
-                (0., ink.alpha(0.76)),
-                (0.4, ink.alpha(0.8)),
-                (0.7, ink.alpha(0.96)),
-                (1., ink),
-            ],
+            [(0., ink.alpha(0.86)), (1., ink.alpha(0.94))],
         )
         .on_backdrop_press(|s: &mut Guide| {
             s.home.state.close();
         })
-        .child(
-            g.place(
-                col()
-                    .w_full()
-                    .h_full()
-                    .justify_end()
-                    .child(row().w_full().justify_center().child(sheet)),
-            ),
-        )
+        .child(g.place({
+            let panel = col().w_full().h_full();
+            let panel = if compact {
+                panel.justify_end()
+            } else {
+                panel.justify_center()
+            };
+            let back = (!compact).then(|| {
+                let key = if s.form == FormFactor::Television {
+                    "Back"
+                } else {
+                    "Esc"
+                };
+                row()
+                    .key("home-close-choices")
+                    .role("button")
+                    .label("Back")
+                    .center_y()
+                    .gap(g.px(8.))
+                    .px(g.px(18.))
+                    .py(g.px(8.))
+                    .radius(g.px(24.))
+                    .control_hover()
+                    .mt(g.px(12.))
+                    .pressable()
+                    .on_press(|s: &mut Guide, _: &mut Tx| {
+                        s.home.state.close();
+                    })
+                    .child(g.icon(&icons::CHEVRON_LEFT, 24., Color::srgba(DIM)))
+                    .child(g.text(key, SAIRA, 23., 30., 600.).color(Color::srgba(DIM)))
+            });
+            panel
+                .child(row().w_full().justify_center().child(sheet))
+                .child(row().w_full().justify_center().children(back))
+        }))
 }
 
 /// The Channels for a match, then its teams with a star for those that are followed.
@@ -1691,7 +1863,7 @@ pub(super) fn choices(
     let ways = actions.iter().filter(|action| channels(action)).count();
     let mut line = row().center_y().gap(l.px(12.));
     for (index, action) in actions.into_iter().enumerate() {
-        if index == ways && ways > 0 {
+        if !sheet && index == ways && ways > 0 {
             let line_between = el().size(l.px(2.), l.px(36.)).mx(l.px(6.));
             line = line.child(line_between.fill(Color::srgb(TEXT).alpha(0.22)));
         }
@@ -1869,9 +2041,9 @@ fn shirts(side: &SportsSide) -> [Lch; 2] {
     };
     let mut shirts = team.colours().map(Lch::of);
     shirts.sort_by_key(|shirt| match shirt {
-        // Yellow teams have yellow crests, which are lost on it.
-        shirt if shirt.is_yellow() => 2,
-        Lch(_, chroma, _) if *chroma < 0.06 => 1,
+        // Use the coloured shirt over white or black, with darker amber behind gold crests.
+        Lch(_, chroma, _) if *chroma < 0.06 => 2,
+        shirt if shirt.is_yellow() => 1,
         _ => 0,
     });
     shirts.map(Lch::shade)
@@ -1948,7 +2120,7 @@ impl Lch {
         }
         if self.is_yellow() {
             // Amber. A greener yellow turns to olive.
-            return Self(lightness.clamp(0.55, 0.66), chroma.min(0.17), hue.min(82.));
+            return Self(lightness.clamp(0.43, 0.50), chroma.min(0.13), hue.min(72.));
         }
         Self(lightness.clamp(0.3, 0.45), chroma.min(0.17), hue)
     }

@@ -1197,13 +1197,17 @@ mod player {
     }
 
     #[test]
-    fn only_a_press_outside_the_match_sheet_dismisses_it() {
+    fn the_backdrop_and_back_button_dismiss_the_match_sheet() {
         let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
         key(&mut rt, Key::Enter);
         let [x, y, w, _] = bounds(&mut rt, "home-choices");
         press(&mut rt, [x + w / 2., y - 40.]);
         assert!(rt.state.home.state.opened().is_some());
         press(&mut rt, [x + w / 2., 10.]);
+        assert!(rt.state.home.state.opened().is_none());
+
+        key(&mut rt, Key::Enter);
+        click(&mut rt, "home-close-choices");
         assert!(rt.state.home.state.opened().is_none());
     }
 
@@ -3311,12 +3315,16 @@ fn television() -> (Runtime<Guide>, tempfile::TempDir) {
 }
 
 fn television_with(extra: &[String]) -> (Runtime<Guide>, tempfile::TempDir) {
+    television_at(extra, SIZE)
+}
+
+fn television_at(extra: &[String], size: (f32, f32)) -> (Runtime<Guide>, tempfile::TempDir) {
     let (first, dir) = seeded_with(None, extra);
     let catalog = Arc::clone(&first.catalog);
     drop(first);
-    let mut guide = Guide::for_host(catalog, None, SIZE, HOST, FormFactor::Television);
+    let mut guide = Guide::for_host(catalog, None, size, HOST, FormFactor::Television);
     guide.prepare_snapshot().unwrap();
-    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    let mut rt = guide.app().headless_runtime(size, Env::default());
     rt.frame(0.);
     rt.settle_all();
     (rt, dir)
@@ -3681,6 +3689,17 @@ fn home_visits(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<(u64, 
 }
 
 #[test]
+fn a_full_hd_home_shows_the_sixth_live_row_before_scrolling() {
+    let matches: Vec<_> = ('A'..='T')
+        .map(|team| match_on_now().replace("Harbour Town", &format!("Harbour {team}")))
+        .collect();
+    let (rt, _dir) = television_at(&matches, (1920., 1080.));
+    let [_, y, _, h] = rt.presented("home-Live-19").unwrap().0;
+    assert!(y > 0. && y + h <= 1080., "last row from {y} to {}", y + h);
+    assert_eq!(rt.scroll_offset_f64("home-page").unwrap().1, 0.);
+}
+
+#[test]
 fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     fn act(rt: &mut Runtime<Guide>, act: impl FnOnce(&mut Guide, &mut Tx)) {
         rt.update(act);
@@ -3693,7 +3712,8 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     let matches: Vec<_> = ('A'..='Z')
         .map(|team| format!("{time} Harbour {team} ‧ Coast {team} Arena SE {day}"))
         .collect();
-    let (mut rt, directory) = television_with(&matches);
+    // Keep the sixth row below the fold until the viewer scrolls.
+    let (mut rt, directory) = television_at(&matches, (1920., 970.));
     rt.window_focus(true);
 
     // The first match ends, so one more comes into view at the bottom.
