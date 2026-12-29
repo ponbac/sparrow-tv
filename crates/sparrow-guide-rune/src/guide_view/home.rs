@@ -56,7 +56,6 @@ const HIDDEN: [Curve; 2] = [
 const TRADE: Spring = Spring::smooth(0.36, 0.);
 /// A card over the picture.
 const CARD: [f32; 2] = [322., 181.];
-/// The art in a list.
 const LIST_INSET: f32 = 16.;
 const CHIP_HEIGHT: f32 = 60.;
 pub(super) const STAR: u32 = 0xffd76a;
@@ -1185,7 +1184,7 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
             (start > now).then(|| {
                 let minutes = minutes_left(start, now);
                 l.text(
-                    format!("Starts in {}", duration(minutes)),
+                    format!("Starts in {}", short_duration(minutes)),
                     SAIRA,
                     24.,
                     30.,
@@ -1478,7 +1477,7 @@ fn is_ending(s: &Guide, event: &SportsEvent) -> bool {
 }
 
 /// Compact units keep even long broadcasts in the schedule’s time column.
-fn duration(minutes: i64) -> String {
+fn short_duration(minutes: i64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, _) => format!("{minutes} min"),
         (hours, 0) => format!("{hours}h"),
@@ -1502,7 +1501,7 @@ fn when(s: &Guide, event: &SportsEvent) -> String {
 fn elapsed(minutes: i64) -> String {
     match minutes {
         ..3 => "Just started".into(),
-        minutes => format!("{} in", duration(minutes)),
+        minutes => format!("{} in", short_duration(minutes)),
     }
 }
 
@@ -1606,7 +1605,7 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
             let mut when = when(s, event);
             if now < event.starts_at && event.occasion().is_none() {
                 let minutes = minutes_left(event.starts_at, now);
-                when = format!("{when} · in {}", duration(minutes));
+                when = format!("{when} · in {}", short_duration(minutes));
             }
             // Let the occasion yield space before the time.
             line.children(event.occasion().map(strong)).child(
@@ -1901,7 +1900,7 @@ fn match_time(s: &Guide, event: &SportsEvent) -> String {
     let today = event.starts_at.with_timezone(&Local).date_naive() == s.now.date_naive();
     let day = if today { "Today " } else { "" };
     let minutes = minutes_left(event.starts_at, s.now.to_utc());
-    format!("{day}{} · in {}", start(s, event), duration(minutes))
+    format!("{day}{} · in {}", start(s, event), short_duration(minutes))
 }
 
 /// The choices for a match that has not started.
@@ -2208,7 +2207,7 @@ fn start(s: &Guide, event: &SportsEvent) -> String {
 fn left(s: &Guide, channel: &HomeChannel) -> Option<String> {
     let programme = channel.programme.as_ref()?;
     let minutes = minutes_left(programme.ends_at(), s.now.to_utc());
-    Some(format!("{} left", duration(minutes)))
+    Some(format!("{} left", short_duration(minutes)))
 }
 
 pub(crate) fn event_name(event: &SportsEvent) -> String {
