@@ -32,10 +32,16 @@ pub(crate) struct IconImage {
 
 /// Crests printed entirely in dark ink need a light ground. Check once at load time.
 fn dark_only(rgba: &[u8]) -> bool {
-    rgba.as_chunks::<4>()
-        .0
-        .iter()
-        .all(|&[r, g, b, a]| a < 128 || u16::from(r) + 2 * u16::from(g) + u16::from(b) < 4 * 150)
+    let mut visible = false;
+    for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
+        if a >= 128 {
+            if u16::from(r) + 2 * u16::from(g) + u16::from(b) >= 4 * 150 {
+                return false;
+            }
+            visible = true;
+        }
+    }
+    visible
 }
 
 impl IconImage {
@@ -197,6 +203,7 @@ impl ChannelIcons {
 
 #[test]
 fn transparent_padding_does_not_lighten_a_dark_crest() {
+    assert!(!dark_only(&[0, 0, 0, 0]));
     assert!(dark_only(&[255, 255, 255, 0, 27, 86, 164, 255]));
     assert!(!dark_only(&[255, 255, 255, 255, 27, 86, 164, 255]));
 }

@@ -1197,6 +1197,75 @@ mod player {
     }
 
     #[test]
+    fn only_a_press_outside_the_match_sheet_dismisses_it() {
+        let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
+        key(&mut rt, Key::Enter);
+        let [x, y, w, _] = bounds(&mut rt, "home-choices");
+        press(&mut rt, [x + w / 2., y - 40.]);
+        assert!(rt.state.home.state.opened().is_some());
+        press(&mut rt, [x + w / 2., 10.]);
+        assert!(rt.state.home.state.opened().is_none());
+    }
+
+    #[test]
+    fn the_watch_label_leaves_room_for_the_channel_number() {
+        let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
+        let widths = ["V Sport Premium 1", "V Sport Premium 12"].map(|name| {
+            more_channels(&mut rt, name);
+            key(&mut rt, Key::Enter);
+            let width = bounds(&mut rt, "home-choice-0")[2];
+            key(&mut rt, Key::Escape);
+            width
+        });
+        assert!(
+            widths[1] > widths[0],
+            "both numbers truncated at {widths:?}"
+        );
+    }
+
+    #[test]
+    fn hiding_everything_still_explains_the_empty_list_below_playback() {
+        use sparrow_tv_guide::home::Topic;
+        let (mut rt, _dir) = at_interests();
+        let state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        rt.update(|s, tx| s.open_interests(tx));
+        let mut taste = rt.state.home.state.taste().clone();
+        for sport in [sparrow_core::Sport::Football, sparrow_core::Sport::Golf] {
+            taste.interests.insert(Topic::Sport(sport), Interest::Hide);
+        }
+        rt.state.home.state.prefer(taste);
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.home.state.staged().is_some());
+        assert!(rt.find("home-open-interests").is_none());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref()
+            == Some("Today’s events are hidden. Open Interests to show them.")));
+    }
+
+    #[test]
+    fn the_channel_opening_time_stays_in_view_as_choices_scroll() {
+        let later = match_since(TimeDelta::minutes(-60));
+        let other = later.replace("Harbour Town ‧ Barcelona", "Coast ‧ Sevilla");
+        let (mut rt, _dir) = television_with(&[later, other]);
+        rt.state.form = FormFactor::Handheld;
+        resize(&mut rt, (360., 780.));
+        more_channels(&mut rt, LONG);
+        let mut events = rt.state.home.state.events().to_vec();
+        events[0].ways[1].dedicated = true;
+        new_catalog(&mut rt, events);
+        key(&mut rt, Key::Enter);
+        for index in 0..=1 {
+            assert_in_view(&mut rt, "home-choices", index);
+            let [x, _, w, _] = bounds(&mut rt, "home-opens");
+            assert!(
+                0. <= x && x + w <= 360.,
+                "opening time at {x} with width {w}"
+            );
+            key(&mut rt, Key::Right);
+        }
+    }
+
+    #[test]
     fn a_choice_for_a_later_match_stays_in_view_in_a_narrow_window() {
         let later = match_since(TimeDelta::minutes(-4));
         let other = later.replace("Harbour Town ‧ Barcelona", "Coast ‧ Sevilla");
@@ -3496,6 +3565,23 @@ fn scrolling_one_interests_column_keeps_the_others_in_place() {
     let [_, y, _, h] = rt.presented("interest-1-6").unwrap().0;
     assert!(start <= y && y + h <= start + height + 1.);
     assert_eq!(rt.presented("interest-2-0").unwrap().0, hockey);
+}
+
+#[test]
+fn the_focused_interest_stays_visible_when_columns_stack() {
+    let (mut rt, _dir) = at_interests();
+    rt.state.form = FormFactor::Desktop;
+    resize(&mut rt, (1366., 768.));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.interests().unwrap().place(), (2, 0));
+    resize(&mut rt, (900., 520.));
+    let [_, start, _, height] = rt.presented("interests-list").unwrap().0;
+    let [_, y, _, h] = rt.presented("interest-2-0").unwrap().0;
+    assert!(
+        start <= y && y + h <= start + height + 1.,
+        "row {y} in {start} + {height}"
+    );
 }
 
 #[test]

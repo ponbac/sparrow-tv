@@ -28,7 +28,7 @@ impl Guide {
 
     pub(super) fn close_interests(&mut self, tx: &mut Tx) {
         if self.home.interests.take().is_some() {
-            if self.home.state.is_empty() {
+            if self.home.state.shows_interests_button() {
                 self.home.state.set_focus(HomeFocus::ShowInterests);
             }
             tx.instant();

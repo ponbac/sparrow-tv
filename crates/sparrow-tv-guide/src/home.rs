@@ -396,6 +396,11 @@ impl Home {
         HomeRow::ALL.iter().all(|&row| self.len(row) == 0)
     }
 
+    /// With a picture on stage, the lists can be empty but the focus stays on the picture.
+    pub fn shows_interests_button(&self) -> bool {
+        self.hides && self.cells.is_empty()
+    }
+
     pub fn events(&self) -> &[SportsEvent] {
         &self.events
     }
@@ -425,7 +430,7 @@ impl Home {
         match (self.opened, self.tab, self.card) {
             (Some(opened), ..) => HomeFocus::Choice(opened.choice),
             (_, None, Some(card)) => HomeFocus::Card(card),
-            (_, None, None) if self.hides => HomeFocus::ShowInterests,
+            (_, None, None) if self.shows_interests_button() => HomeFocus::ShowInterests,
             (_, tab, _) => HomeFocus::Tab(tab.unwrap_or(HomeTab::Home)),
         }
     }
@@ -1113,7 +1118,7 @@ impl Home {
             }
             HomeFocus::Tab(tab) => match direction {
                 Up => None,
-                Down if self.hides && self.cells.is_empty() => Some(HomeFocus::ShowInterests),
+                Down if self.shows_interests_button() => Some(HomeFocus::ShowInterests),
                 Down => self.selected().map(HomeFocus::Card),
                 Left | Right => {
                     let index = HomeTab::ALL.iter().position(|&other| other == tab)?;
@@ -1165,7 +1170,7 @@ impl Home {
 
     pub fn set_focus(&mut self, focus: HomeFocus) {
         match focus {
-            HomeFocus::ShowInterests if !self.hides || !self.cells.is_empty() => return,
+            HomeFocus::ShowInterests if !self.shows_interests_button() => return,
             HomeFocus::ShowInterests => {
                 self.tab = None;
                 self.opened = None;

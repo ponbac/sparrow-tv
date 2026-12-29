@@ -45,7 +45,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
     let foot = FOOTER[usize::from(single)];
     let height = (g.height - top - foot).max(0.);
     let sections = if single {
-        scrolling(col(), g, "interests-list")
+        scrolling(col(), g, "interests-list").scroll_margin(g.px(HEADING))
     } else {
         row().items_start()
     };
@@ -89,7 +89,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
                 InterestSection::Teams => "interests-teams",
                 InterestSection::Football => "interests-football",
                 InterestSection::IceHockey => "interests-hockey",
-                InterestSection::Others => "interests-list",
+                InterestSection::Others => "interests-others",
             };
             group = group.w(g.px((width - 3. * home::GAP) / 4.));
             group
@@ -148,7 +148,6 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
 fn scrolling(list: El, l: Layout, key: &'static str) -> El {
     list.key(key)
         .scroll(ScrollSpec::default())
-        .scroll_margin(l.px(HEADING))
         .scroll_fade(ScrollFade::strength(l.px(16.)).below_sticky())
 }
 
@@ -166,7 +165,7 @@ fn heading(l: Layout, section: InterestSection, populated: bool) -> El {
         .px(l.px(INSET))
         .gap(l.px(12.))
         .fill(Color::srgb(CELL_ELAPSED))
-        .radius(l.px(12.))
+        .radius(l.px(home::RADIUS))
         .child(el().size(l.px(36.), l.px(36.)).center().child(mark))
         .child(l.text(section.name(), SAIRA, 26., 34., 650.).grow(1.))
         .children(populated.then(|| {
@@ -231,9 +230,11 @@ fn line(
         text = text.strike(0, name.len(), None);
     }
     let art = match interest_row {
-        InterestRow::Team(_) => {
-            team_crest(interest_row).map(|crest| home::team_badge(l, s.icons.at(crest), 36.))
-        }
+        InterestRow::Team(_) => Some(home::team_badge(
+            l,
+            team_crest(interest_row).and_then(|crest| s.icons.at(crest)),
+            36.,
+        )),
         InterestRow::Topic(Topic::Sport(sport)) if place.0 == InterestSection::Others as usize => {
             Some(sport_badge(l, *sport))
         }
