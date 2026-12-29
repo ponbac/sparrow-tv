@@ -197,6 +197,8 @@ pub enum TvPlaybackCommand {
     },
     Pause,
     Resume,
+    /// Undoes a Pause or Resume that was sent just before it.
+    TogglePause,
     Restart,
     Stop,
     StopConfirmed(oneshot::Sender<Result<(), TvPlaybackFailure>>),

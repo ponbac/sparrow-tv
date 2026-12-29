@@ -77,6 +77,7 @@ fn open_guide() {
             guide.on_picture_in_picture(move || activity::enter_picture_in_picture(id));
         }
     }
+    guide.enable_media_controls();
     guide.on_install_prompt(move |eligible| updater::set_prompt_eligible(id, eligible));
     // Publish the route atomically with the initial snapshot so a completed download
     // cannot land between reading the updater and subscribing the new Activity.

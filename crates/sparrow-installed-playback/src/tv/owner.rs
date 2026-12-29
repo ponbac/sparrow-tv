@@ -317,14 +317,14 @@ impl Owner {
                 }
             }
             Command::Pause => self.pause(TvPauseCause::User).await,
-            Command::Resume => match self.snapshot.phase {
-                Phase::Paused(_) => self.ready_to_resume(),
-                // A lock screen or a remote only knows how to play.
-                Phase::Failed {
-                    can_restart: true, ..
-                } => self.restart().await,
-                _ => {}
-            },
+            Command::Resume => {
+                self.resume().await;
+            }
+            Command::TogglePause => {
+                if !self.resume().await {
+                    self.pause(TvPauseCause::User).await;
+                }
+            }
             Command::Restart => self.restart().await,
             command @ (Command::Stop | Command::StopConfirmed(_)) => {
                 self.cancel_zap();
@@ -668,6 +668,19 @@ impl Owner {
             return;
         }
         self.snapshot.phase = Phase::Paused(cause);
+    }
+
+    /// Returns whether there was anything to resume.
+    async fn resume(&mut self) -> bool {
+        match self.snapshot.phase {
+            Phase::Paused(_) => self.ready_to_resume(),
+            // A lock screen or a remote only knows how to play.
+            Phase::Failed {
+                can_restart: true, ..
+            } => self.restart().await,
+            _ => return false,
+        }
+        true
     }
 
     /// A Channel that starts to sound here when the TV stops would surprise

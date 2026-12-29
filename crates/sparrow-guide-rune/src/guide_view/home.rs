@@ -1634,7 +1634,7 @@ fn left(s: &Guide, channel: &HomeChannel) -> Option<String> {
     Some(format!("{} left", duration(minutes)))
 }
 
-pub(super) fn event_name(event: &SportsEvent) -> String {
+pub(crate) fn event_name(event: &SportsEvent) -> String {
     match &event.sides {
         Some([a, b]) => format!("{} – {}", a.name, b.name),
         None => event.title.clone(),

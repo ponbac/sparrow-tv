@@ -204,6 +204,10 @@ impl PlaybackUi {
         }
     }
 
+    pub(super) fn loads_subject(&self) -> bool {
+        self.subject_task.is_some()
+    }
+
     pub fn shown_number(&self, target: &TvTuneTarget) -> u32 {
         self.subject_for(target)
             .map_or(target.number, |subject| subject.family.number())
@@ -470,6 +474,23 @@ impl Guide {
     pub(crate) fn fullscreen(&self) -> bool {
         self.playback.fullscreen()
     }
+    /// The Channel that plays, and its Programme or match.
+    pub(crate) fn playing_names(&self) -> (Option<&str>, Option<Cow<'_, str>>) {
+        let subject = self.playback.station();
+        let home = &self.home.state;
+        // A Channel that the playlist made for a match is named after all that it knows
+        // about the match.
+        let channel = home
+            .playing_way()
+            .map(|way| &*way.label)
+            .or(subject.map(|subject| &*subject.title));
+        let event = home
+            .playing_event()
+            .map(|event| home::event_name(&home.events()[event]).into());
+        let programme = subject.and_then(|subject| subject.current(self.now.to_utc()));
+        let programme = event.or(programme.map(|slot| slot.title().into()));
+        (channel, programme)
+    }
     pub(crate) fn player_cursor_idle(&self) -> bool {
         self.playback.cursor_idle
     }
@@ -488,11 +509,7 @@ impl Guide {
             })
     }
     pub(crate) fn toggle_pause(&self) -> bool {
-        self.send_playback(match self.playback.state.phase {
-            TvPlaybackPhase::Playing => Command::Pause,
-            TvPlaybackPhase::Paused(_) => Command::Resume,
-            _ => return false,
-        })
+        self.playback.state.selected.is_some() && self.send_playback(Command::TogglePause)
     }
     pub(crate) fn toggle_mute(&self) -> bool {
         self.playback.state.selected.is_some() && self.send_playback(Command::ToggleMute)

@@ -67,18 +67,13 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let subject = p.station();
     let now = s.now.to_utc();
     let programme = subject.and_then(|sub| sub.current(now));
-    // A Channel that the playlist made for a match is named after all that it knows
-    // about the match.
-    let home = &s.home.state;
-    let event = home
-        .playing_event()
-        .map(|event| home::event_name(&home.events()[event]));
-    let way = home.playing_way();
+    let (channel, title) = s.playing_names();
+    let event = s.home.state.playing_event();
     let station = Station {
         identity: subject.map_or(target.number, |s| s.family.number()),
         number: p.shown_number(target),
-        name: way.map_or_else(|| subject.map_or("", |sub| &*sub.title), |way| &way.label),
-        programme: event.as_deref().or(programme.map(|slot| slot.title())),
+        name: channel.unwrap_or_default(),
+        programme: title.as_deref(),
         remaining: programme.filter(|_| event.is_none()).map(|slot| {
             format!(
                 "{} min left",

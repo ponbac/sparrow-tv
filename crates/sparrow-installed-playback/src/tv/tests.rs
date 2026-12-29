@@ -574,6 +574,20 @@ async fn an_unsupported_channel_plays_its_lower_variant_and_then_fails() {
 }
 
 #[tokio::test]
+async fn a_second_toggle_undoes_the_first() {
+    let (_, mut owner) = setup();
+    visible(&mut owner, 1).await;
+    tune(&mut owner, target(1)).await;
+    owner.command(Command::TogglePause).await;
+    assert_eq!(owner.snapshot.phase, Phase::Paused(TvPauseCause::User));
+    owner.command(Command::TogglePause).await;
+    // The Channel has not started again when the next press comes.
+    assert_eq!(owner.snapshot.phase, Phase::Starting);
+    owner.command(Command::TogglePause).await;
+    assert_eq!(owner.snapshot.phase, Phase::Paused(TvPauseCause::User));
+}
+
+#[tokio::test]
 async fn initial_timeouts_walk_every_lower_variant_before_the_finite_recovery_budget() {
     let (fixture, mut owner) = setup();
     visible(&mut owner, 1).await;

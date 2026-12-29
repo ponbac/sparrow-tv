@@ -36,6 +36,7 @@ pub(crate) mod home_visit;
 pub(crate) mod host;
 mod input;
 mod interests_ui;
+mod media_controls;
 pub(crate) mod playback_ui;
 mod pocket_ui;
 mod search_ui;
@@ -90,6 +91,7 @@ pub struct Guide {
     playback_updates: Option<AbortOnDrop>,
     pocket: pocket_ui::Pocket,
     host: host::Host,
+    media: media_controls::MediaControls,
 }
 
 /// Work to do at a time on Rune's clock. Clearing it cancels the work.
@@ -156,6 +158,7 @@ pub(crate) enum Message {
     Cast(u64, Box<sparrow_installed_playback::tv::CastState>),
     Subject(Box<playback_ui::SubjectResult>),
     Zap(playback_ui::Zap),
+    MediaSession(rune::MediaSession),
 }
 
 #[derive(Clone)]
@@ -234,6 +237,7 @@ impl Guide {
             playback_updates: None,
             pocket: Default::default(),
             host: Default::default(),
+            media: Default::default(),
         };
         state.observe();
         state
@@ -249,6 +253,7 @@ impl Guide {
             }),
             poll: Some(|s: &mut Guide, clock, tx| {
                 let changed = s.poll(clock, tx);
+                s.sync_media_controls(tx);
                 s.note_home(tx);
                 changed
             }),
@@ -693,6 +698,10 @@ impl Guide {
             Message::Subject(result) => return self.apply_subject(*result, clock),
             Message::Zap(zap) => {
                 self.finish_zap(zap);
+                return false;
+            }
+            Message::MediaSession(session) => {
+                self.media.session = Some(session);
                 return false;
             }
         };
