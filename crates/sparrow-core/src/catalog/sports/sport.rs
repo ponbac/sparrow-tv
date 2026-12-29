@@ -31,7 +31,7 @@ const WORDS: [(Sport, &[&str]); 23] = [
         "formula 1", "formel 1", " f1 ", "motogp", "nascar", "indycar", "speedway", "motocross",
         "motorsport", "le mans",
     ]),
-    (Sport::Cycling, &["cyclo cross", "cyclocross", " cykel", "sykkel", " cycling", "tour de france"]),
+    (Sport::Cycling, &["cyclo cross", "cyclocross", "cyklecross", " cykel", "sykkel", " cycling", "tour de france"]),
     (Sport::Fighting, &[" ufc ", " boxing ", " boksing", " boxning", "oktagon", "cage warriors"]),
     (Sport::AmericanFootball, &[" nfl ", "redzone", "super bowl", "american football", "amerikansk fot"]),
     (Sport::Floorball, &["innebandy", "floorball", "salibandy", " f liiga "]),
