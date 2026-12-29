@@ -263,6 +263,7 @@ impl Guide {
             if !focused {
                 tx.set_cursor(None);
             }
+            s.note_home(tx);
         })
         .on_visibility(|s, _, tx| {
             s.note_home(tx);
