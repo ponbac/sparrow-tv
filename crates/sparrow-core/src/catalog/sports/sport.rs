@@ -6,12 +6,16 @@ use crate::domain::Sport;
 /// Folded parts of a text. A space is the start or the end of a word. The first sport
 /// that fits counts, so "Premier League Darts" is no football.
 #[rustfmt::skip]
-const WORDS: [(Sport, &[&str]); 23] = [
+const WORDS: [(Sport, &[&str]); 24] = [
     (Sport::Darts, &[" darts", " dart "]),
     (Sport::Biathlon, &["biathlon", "biatlon", "skidskytte", "skiskyt"]),
     (Sport::CrossCountry, &[
         "cross country ski", "langrenn", "langrend", " langd ", "langdskid", "langdakning", "langlauf",
         "tour de ski", "ski classics",
+    ]),
+    (Sport::Athletics, &[
+        "friidrott", "friidrett", " atletik", "leichtathlet", "yleisurheil", "lekkoatlet", "atletismo",
+        "athletisme", "world athletics", "track and field", "diamond league",
     ]),
     (Sport::Freestyle, &[
         "snowboard", "halfpipe", "slopestyle", " big air ", "skicross", "ski cross", "freestyle",
@@ -90,6 +94,8 @@ mod tests {
                 "Sprint Race F1H2O World Championship",
                 Some(Sport::Powerboat),
             ),
+            ("Friidrotts-VM: Dag 2", Some(Sport::Athletics)),
+            ("Athletics vs. Yankees", None),
             ("NHL magazine", Some(Sport::IceHockey)),
             ("Ishockey: SM-liiga", Some(Sport::IceHockey)),
             ("Innebandy F-liiga", Some(Sport::Floorball)),

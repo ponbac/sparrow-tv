@@ -1,4 +1,4 @@
-//! World Cup races. Playlists often leave them out, so they also come from the
+//! World Cup races and athletics. Playlists often leave them out, so they also come from the
 //! Programme Guide, which has far more replays of them than races.
 
 use std::collections::{HashMap, HashSet};
@@ -20,7 +20,13 @@ const LOOP_GAP: TimeDelta = TimeDelta::minutes(10);
 
 /// Each sport by how listings and Programme Guides write it, folded.
 #[rustfmt::skip]
-const SPORTS: [(&str, &[&str]); 2] = [
+const SPORTS: [(&str, &[&str]); 3] = [
+    // "Athletics" alone is a baseball team.
+    (Sport::Athletics.name(), &[
+        "friidrott", "friidrotts", "friidrett", "friidretts", "atletik", "leichtathletik", "yleisurheilu",
+        "yleisurheilun", "lekkoatletyka", "atletika", "atletismo", "athletisme", "world athletics",
+        "diamond league", "dijamantska liga",
+    ]),
     (Sport::Biathlon.name(), &[
         "skidskytte", "skiskyting", "skiskydning", "biathlon", "biatlon", "ampumahiihto", "ampumahiihdon",
     ]),
@@ -65,6 +71,12 @@ pub(super) fn guide_sport(title: &str) -> Option<&'static str> {
                 | b"ciar"
                 | b"fond"
                 | b" ski"
+                | b"riid"
+                | b"atle"
+                | b"athl"
+                | b"ylei"
+                | b"diam"
+                | b"dija"
         )
     };
     let possible = title.as_bytes().windows(4).any(part);
@@ -165,7 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_title_tells_a_race_from_other_programmes_about_skiing() {
+    fn a_title_tells_a_race_from_other_programmes() {
         for (title, expected) in [
             ("Skidskytte (D) Sprint", Some("Biathlon")),
             ("Längd (H) 10km", Some("Cross-country skiing")),
@@ -186,6 +198,18 @@ mod tests {
             ),
             ("Ampumahiihdon maailmancup", Some("Biathlon")),
             ("Skiskydning: Sprint (k), Annecy", Some("Biathlon")),
+            ("Friidrott: Diamond League Stockholm", Some("Athletics")),
+            ("Friidretts-VM", Some("Athletics")),
+            ("Atletik: VM i Beijing", Some("Athletics")),
+            ("Yleisurheilun MM-kisat", Some("Athletics")),
+            ("Leichtathletik-EM", Some("Athletics")),
+            ("Athlétisme : Championnats du monde", Some("Athletics")),
+            ("World Athletics Championships", Some("Athletics")),
+            ("Lekkoatletyka: Diamentowa Liga", Some("Athletics")),
+            ("Atletika: Dijamantska liga", Some("Athletics")),
+            ("Diamond League: Highlights", None),
+            ("Athletics vs. Yankees", None),
+            ("LaLiga: Athletic - Atlético Madrid", None),
             ("Nordisk kombination (H) Längd 10km", None),
             ("Skidskytte: Studio", None),
             ("Mitt liv som skidskytt", None),

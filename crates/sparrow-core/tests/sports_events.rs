@@ -441,6 +441,32 @@ async fn a_world_cup_race_that_no_playlist_lists_comes_from_the_guide() {
 }
 
 #[tokio::test]
+async fn an_athletics_meet_comes_from_the_guide_without_its_replay() {
+    let channels = ["Arena SE", "Kampen NO", "DE: Alpen 1"].map(|channel| ("Sport", channel));
+    let mut programmes = vec![
+        (
+            "Arena SE",
+            "202612192000-21",
+            "Friidrott: Diamond League",
+            "",
+        ),
+        ("Kampen NO", "202612192000-21", "Friidrett: Oslo", ""),
+        ("DE: Alpen 1", "202612192015-21", "Leichtathletik", ""),
+    ];
+    for (_, channel) in &channels[..2] {
+        programmes.push((channel, "202612201000-11", "Diamond League", ""));
+    }
+    let events = events(SATURDAY, &channels, &programmes).await;
+
+    let [meet] = &events[..] else {
+        panic!("one meet, not {events:?}")
+    };
+    assert_eq!(meet.title, "Friidrott: Diamond League");
+    assert_eq!(meet.sport, Some(sparrow_core::Sport::Athletics));
+    assert_eq!(meet.ways.len(), 3);
+}
+
+#[tokio::test]
 async fn a_race_that_is_listed_by_its_place_gets_the_title_of_the_guide() {
     let channels = [
         ("Arena Play DK", "13:20 Namur (k) Arena Play 19/12"),
