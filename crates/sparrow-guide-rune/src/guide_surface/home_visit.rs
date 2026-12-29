@@ -122,7 +122,10 @@ impl Guide {
 
     /// Begins, goes on with, or ends the visit to Home.
     pub(super) fn note_home(&mut self, tx: &Tx) {
-        let open = self.activation.is_some()
+        // Android draws no Home in picture-in-picture, but calls the window visible.
+        let in_front = self.form == FormFactor::Desktop || self.host.focused;
+        let open = in_front
+            && self.activation.is_some()
             && self.home_open()
             && !self.fullscreen()
             && !self.covered()

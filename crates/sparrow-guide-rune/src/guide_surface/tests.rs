@@ -3469,6 +3469,7 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
         .map(|team| format!("{time} Harbour {team} ‧ Coast {team} Arena SE {day}"))
         .collect();
     let (mut rt, directory) = television_with(&matches);
+    rt.window_focus(true);
 
     // The first match ends, so one more comes into view at the bottom.
     act(&mut rt, |_, _| {});
@@ -3502,6 +3503,11 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     rt.frame(100.);
     rt.set_live_visible(true);
     rt.frame(5.);
+    // As in picture-in-picture, where the window stays visible.
+    rt.window_focus(false);
+    rt.frame(100.);
+    rt.window_focus(true);
+    rt.frame(6.);
     // As when the app quits.
     rt.update(|s, tx| s.end_home_visit(tx));
 
@@ -3517,6 +3523,7 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
             visit(1, &scrolled, "T"),
             visit(3, later, ""),
             visit(5, later, ""),
+            visit(6, later, ""),
         ]
     );
 }
