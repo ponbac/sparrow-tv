@@ -408,9 +408,14 @@ impl Home {
     }
 
     pub fn hidden_sports(&self) -> impl Iterator<Item = (Sport, usize)> + '_ {
-        self.hidden_events
+        // The empty state has room for only the first three sports.
+        let mut sports: Vec<_> = self
+            .hidden_events
             .iter()
             .map(|(&sport, &count)| (sport, count))
+            .collect();
+        sports.sort_by_key(|(sport, count)| (Reverse(*count), sport.name()));
+        sports.into_iter()
     }
 
     pub fn events(&self) -> &[SportsEvent] {

@@ -115,7 +115,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
                 InterestSection::IceHockey => "interests-hockey",
                 InterestSection::Others => "interests-others",
             };
-            column(g, key, height, group.w(g.px(section_width)), header, body)
+            column(g, key, [section_width, height], group, header, body)
         }
     });
     let sections = sections
@@ -147,8 +147,21 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
             intro
                 .absolute(g.px(gutter), g.px(home::HEAD + 10.))
                 .w(g.px(width)),
-        )
-        .child(sections);
+        );
+    let content = if single {
+        // The list starts one gutter in. Centre the thumb in the opposite gutter.
+        let (sections, marker) = home::scroll_marker(
+            g,
+            "interests-list",
+            sections,
+            top,
+            EDGE,
+            g.width - gutter / 2.,
+        );
+        content.child(sections).child(marker)
+    } else {
+        content.child(sections)
+    };
     el().key("interests-page")
         .absolute(0., 0.)
         .w_full()
@@ -160,11 +173,19 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
 
 /// The scroll position comes from the viewport, including wheel movement
 /// and extra height from wrapped rows. The marker stays in the outer inset.
-fn column(g: Layout, key: &'static str, height: f32, group: El, header: El, body: El) -> El {
+fn column(
+    g: Layout,
+    key: &'static str,
+    [width, height]: [f32; 2],
+    group: El,
+    header: El,
+    body: El,
+) -> El {
     let list = scrolling(body, g, key).h(g.px((height - HEADING).max(0.)));
-    let (list, indicator) = home::scroll_marker(g, key, list, HEADING, EDGE, 13.);
+    let (list, indicator) = home::scroll_marker(g, key, list, HEADING, EDGE, width - 10.);
     group
-        .gradient(Color::srgb(CELL), Color::srgb(0x171628))
+        .w(g.px(width))
+        .gradient(Color::srgb(CELL), Color::srgb(PANEL))
         .child(header)
         .child(list)
         .child(indicator)
@@ -190,7 +211,7 @@ fn legend(s: &Guide, l: Layout, width: f32) -> El {
     };
     let caption = |text| {
         l.text(text, SAIRA, size, 32., 600.)
-            .color(Color::srgb(TEXT).alpha(0.9))
+            .color(Color::srgba(SECONDARY))
     };
     let states = [
         (&icons::STAR, Color::srgba(DIM), "Default"),
@@ -241,7 +262,7 @@ fn team_tip(l: Layout, empty: bool, single: bool) -> El {
     };
     col()
         .w_full()
-        .mt(l.px(12.))
+        .mt(if empty { 0. } else { l.px(EDGE) })
         .px(l.px(INSET))
         .py(l.px(20.))
         .radius(l.px(12.))
@@ -296,6 +317,7 @@ fn heading(
         .center_y()
         .pl(l.px(INSET))
         .pr(l.px(INSET + track))
+        .gap(l.px(8.))
         .linear_gradient(
             std::f32::consts::FRAC_PI_2,
             [(0., Color::srgb(tint)), (1., Color::srgb(CELL_ELAPSED))],
@@ -309,11 +331,13 @@ fn heading(
                 38.,
                 700.,
             )
-            .grow(1.),
+            .grow(1.)
+            .shrink()
+            .truncate(),
         )
         .children((count > 0).then(|| {
             l.text(
-                if width < 400. {
+                if width < 420. {
                     "Today"
                 } else {
                     "Events today"
@@ -345,6 +369,7 @@ fn line(
     let (icon, tint, state) = match interest {
         Some(Interest::Follow) => (&icons::STAR_FILLED, Color::srgb(home::STAR), "followed"),
         Some(Interest::Hide) => (&icons::HIDDEN, quiet, "hidden"),
+        None if matches!(item, InterestRow::Team(_)) => (&icons::STAR, quiet, "not followed"),
         None if inherited.is_some() => (&icons::HIDDEN, quiet, "hidden with its sport"),
         None => (&icons::STAR, quiet, "default"),
     };
@@ -418,10 +443,16 @@ fn line(
             .max_lines(2),
         )
         .children(hint.map(|text| {
-            l.text(text, SAIRA, 22., 26., 600.)
-                .color(quiet)
-                .w_full()
-                .max_lines(2)
+            l.text(
+                text,
+                if narrow { SAIRA_TITLE } else { SAIRA },
+                22.,
+                26.,
+                600.,
+            )
+            .color(quiet)
+            .w_full()
+            .max_lines(2)
         }));
     let mut mark = el()
         .size(l.px(36.), l.px(36.))
@@ -453,7 +484,7 @@ fn line(
         .child(mark)
         .child(
             row()
-                .w(l.px(if narrow { 30. } else { 38. }))
+                .min_w(l.px(if narrow { 30. } else { 38. }))
                 .justify_end()
                 .child(
                     l.text(today.to_string(), SAIRA, 24., 32., 600.)
@@ -462,7 +493,7 @@ fn line(
                         } else if hidden || today == 0 {
                             Color::srgba(MUTE)
                         } else {
-                            Color::srgb(TEXT).alpha(0.84)
+                            Color::srgba(SECONDARY)
                         }),
                 ),
         );

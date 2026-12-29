@@ -57,7 +57,7 @@ const TRADE: Spring = Spring::smooth(0.36, 0.);
 /// A card over the picture.
 const CARD: [f32; 2] = [322., 181.];
 /// The art in a list.
-const THUMBNAIL: [f32; 2] = [112., 60.];
+const LIST_INSET: f32 = 16.;
 const CHIP_HEIGHT: f32 = 60.;
 pub(super) const STAR: u32 = 0xffd76a;
 /// A match this close to the end that the app guesses is ending.
@@ -306,7 +306,8 @@ fn staged_page(s: &Guide) -> El {
         .scroll_fade(list_fade(g, 26.))
         .children(all_hidden(s, g))
         .children(shelves(s, g, grid, g.height - below));
-    let (lists, marker) = scroll_marker(g, "home-page", lists, below, 12., gutter(g) / 2.);
+    let (lists, marker) =
+        scroll_marker(g, "home-page", lists, below, 12., g.width - gutter(g) / 2.);
     background(s).child(
         g.place(
             el().w_full()
@@ -353,14 +354,20 @@ fn page(s: &Guide) -> El {
         )
         .children(all_hidden(s, g))
         .children(shelves(s, g, grid, g.height - inset));
-    let content = if pinned {
-        el().w_full()
-            .h_full()
-            .child(toolbar(s, g))
-            .child(g.rect(0., inset, g.width, g.height - inset).child(content))
-    } else {
-        content
-    };
+    let (content, marker) = scroll_marker(
+        g,
+        "home-page",
+        content,
+        inset,
+        12.,
+        g.width - gutter(g) / 2.,
+    );
+    let content = el()
+        .w_full()
+        .h_full()
+        .children(pinned.then(|| toolbar(s, g)))
+        .child(g.rect(0., inset, g.width, g.height - inset).child(content))
+        .child(marker);
     background(s).child(g.place(content))
 }
 
@@ -402,12 +409,13 @@ pub(super) fn scroll_marker(
     list: El,
     top: f32,
     inset: f32,
-    right: f32,
+    centre_x: f32,
 ) -> (El, El) {
     let bounds = rune::Live::new([0.; 4]);
     let indicator = el()
         .key(format!("{key}-position"))
         .absolute(0., 0.)
+        .inert()
         .live_rect(&bounds)
         .radius(g.px(3.))
         .fill(Color::srgb(ACCENT).alpha(0.74));
@@ -422,7 +430,7 @@ pub(super) fn scroll_marker(
         let length = (track * fraction).max(g.px(24.)).min(track);
         let progress = (pos.offset[1] / overflow).clamp(0., 1.);
         bounds.set([
-            pos.viewport[0] - g.px(right),
+            g.px(centre_x - 3.),
             g.px(top + inset) + progress * (track - length),
             g.px(6.),
             length,
@@ -538,7 +546,7 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
                     heading,
                     SAIRA_TITLE,
                     if l.width >= 900. { 60. } else { 36. },
-                    68.,
+                    if l.width >= 900. { 68. } else { 44. },
                     700.,
                 )
                 .align(rune::Align::Center)
@@ -564,7 +572,7 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
                 .align(rune::Align::Center)
                 .w_full()
                 .wrap()
-                .color(Color::srgb(TEXT).alpha(0.84)),
+                .color(Color::srgba(SECONDARY)),
             )
             .child(button.mt(l.px(12.))),
     )
@@ -586,16 +594,11 @@ fn shelves(s: &Guide, l: Layout, grid: Grid, height: f32) -> impl Iterator<Item 
     let (mut groups, mut rows) = (0, 0);
     for blocks in future {
         groups += 1;
-        rows += blocks
-            .iter()
-            .map(|b| b.items.len().div_ceil(b.columns))
-            .max()
-            .unwrap_or(0);
+        rows += blocks.iter().map(HomeBlock::lines).max().unwrap_or(0);
     }
     let room = height - gutter(l) + BETWEEN - groups as f32 * (HEADING + AFTER_HEADING + BETWEEN);
 
-    let roomy =
-        (room / rows.max(1) as f32).clamp(if l.compact_pocket() { 90. } else { LINE }, 116.);
+    let roomy = (room / rows.max(1) as f32).clamp(LINE, 116.);
     shelves.iter().enumerate().map(move |(i, blocks)| {
         let line = if i >= shelves.len() - groups {
             roomy
@@ -706,7 +709,7 @@ fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, height: f32) -> El 
                 .w_full()
                 .h(l.px(HEADING))
                 .mb(l.px(AFTER_HEADING))
-                .px(l.px(18.))
+                .px(l.px(LIST_INSET))
                 .gap(l.px(12.))
                 .center_y()
                 .sticky_top(0.)
@@ -939,7 +942,14 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
             let width = if wide { w * 0.49 - 48. } else { w - 60. };
             let room = (h * if wide { 0.49 } else { 0.4 }).min(240.);
             let words = if wide {
-                col().justify_center().pb(l.px(32.))
+                // Keep descenders clear of the remote prompt, including as focus moves.
+                col()
+                    .justify_center()
+                    .pb(l.px(if s.form == FormFactor::Television {
+                        56.
+                    } else {
+                        32.
+                    }))
             } else {
                 col().justify_end().pb(l.px(26.))
             };
@@ -977,7 +987,7 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
                 l.text(below, SAIRA, 24., 28., 500.)
                     .w_full()
                     .truncate()
-                    .color(Color::srgb(TEXT).alpha(0.86)),
+                    .color(Color::srgba(SECONDARY)),
             ),
         Size::Card | Size::Overlay => col(),
     };
@@ -1081,7 +1091,7 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
     let dim = if focused {
         Color::srgba(ON_ACCENT_DIM)
     } else {
-        Color::srgb(TEXT).alpha(0.9)
+        Color::srgba(SECONDARY)
     };
     let (name, mut below) = names(s, item);
     // A line has no tag, so the more important things are said before the rest.
@@ -1126,12 +1136,11 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
             if focused { ink } else { Color::srgb(STAR) },
         )
     });
-    const INSET: f32 = 16.;
     const GAP: f32 = 14.;
     let line = pressed(s, item)
         .w(l.px(width))
         .h(l.px(height))
-        .px(l.px(INSET))
+        .px(l.px(LIST_INSET))
         .gap(l.px(GAP))
         .center_y()
         .radius(l.px(14.));
@@ -1148,19 +1157,29 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
         .max_lines(2)
         .color(ink);
     // Keep an opponent together when there is room on a line of its own.
-    let text_width = width - 2. * (INSET + GAP) - TIME_WIDTH - THUMBNAIL[0];
+    let thumb = if width < 500. {
+        [72., 40.]
+    } else {
+        [112., 60.]
+    };
+    let countdown = width > 900. && !live;
+    let text_width = width
+        - 2. * (LIST_INSET + GAP)
+        - TIME_WIDTH
+        - thumb[0]
+        - if countdown { 240. + GAP } else { 0. };
     let title = match name.rsplit_once(" – ") {
         Some((_, away)) if away.chars().count() as f32 * 13. <= text_width => {
             title.no_wrap_range(name.len() - away.len()..name.len())
         }
         _ => title,
     };
-    let thumb = art(s, l, item, THUMBNAIL, Size::Card)
+    let thumb = art(s, l, item, thumb, Size::Card)
         .radius(l.px(9.))
         .clip_rounded(l.px(9.))
-        .children(progress(s, l, item, THUMBNAIL, 0.));
+        .children(progress(s, l, item, thumb, 0.));
     let countdown = match item {
-        HomeItem::Event(index) if width > 900. && !live => {
+        HomeItem::Event(index) if countdown => {
             let start = s.home.state.events()[index].starts_at;
             let now = s.now.to_utc();
             (start > now).then(|| {
@@ -1229,7 +1248,7 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
         }
         Size::Medium => {
             // Reserve the status badge above the crests and both text lines below.
-            let room = (h - 158.).max(42.);
+            let room = h - 58. - 108. - 6.;
             ((58. + room / 2.) / h, room.min(w * 0.36), halves)
         }
         // The overlay has a status badge at the top. The sheet preview does not.
@@ -1560,11 +1579,11 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
     let strong = |text: &str| l.text(text, SAIRA, size, 34., 650.).truncate().shrink();
     let note = |text: String| {
         l.text(text, SAIRA, size, 34., 500.)
-            .color(Color::srgb(TEXT).alpha(0.9))
+            .color(Color::srgba(SECONDARY))
             .truncate()
             .shrink()
     };
-    let line = row().center_y().h(l.px(34.)).gap(l.px(16.));
+    let line = row().center_y().h(l.px(36.)).gap(l.px(16.));
     let on = on(s, item);
     let line = match &on {
         Some(on) if !on.plays => line.child(
@@ -1592,7 +1611,7 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
             // Let the occasion yield space before the time.
             line.children(event.occasion().map(strong)).child(
                 l.text(when, SAIRA, size, 34., 500.)
-                    .color(Color::srgb(TEXT).alpha(0.9)),
+                    .color(Color::srgba(SECONDARY)),
             )
         }
         HomeItem::Channel(index) => {
@@ -1734,7 +1753,7 @@ fn beside_picture(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2]) -> El 
         HomeItem::Event(index) => Some(index),
         _ => None,
     };
-    let sides = event.and_then(|event| home.events()[event].sides.as_ref());
+    let sides = event.and_then(|event| sport_art::matchup(&home.events()[event]));
     let head =
         match sides {
             Some(sides) => {
@@ -1973,7 +1992,7 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
         .radius(g.px(if compact { 0. } else { RADIUS }))
         .border(
             g.px(if compact { 0. } else { 2. }),
-            Color::srgb(ACCENT).alpha(0.26),
+            Color::srgba(HOVER_EDGE),
         )
         .linear_gradient(
             std::f32::consts::FRAC_PI_2,
@@ -1997,7 +2016,7 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
                         .child(title_line(g, name, size).max_lines(2).w_full())
                         .child(
                             g.text(match_time(s, event_info), SAIRA, 28., 34., 500.)
-                                .color(Color::srgb(TEXT).alpha(0.9))
+                                .color(Color::srgba(SECONDARY))
                                 .w_full()
                                 .wrap(),
                         )

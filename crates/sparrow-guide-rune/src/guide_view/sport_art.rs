@@ -127,16 +127,16 @@ fn drawing_of(event: &SportsEvent) -> &'static Drawing {
     drawing(event.sport, &event.title, competition)
 }
 
+static BOARD: LazyLock<Pixels> = LazyLock::new(|| {
+    let square = include_str!("sport_art/darts.svg").replace("-58 0 384 216", "85 -45 280 280");
+    super::icons::mask(square.as_bytes(), LINE)
+});
+
 // Frame the athlete or equipment in the square, keeping the landscape aspect ratio.
 pub(super) fn badge(l: Layout, sport: Sport, edge: f32) -> El {
     // The landscape card crops the rim. Use the same drawing with the
     // board centred and the entire double ring visible on square badges.
     if sport == Sport::Darts {
-        static BOARD: LazyLock<Pixels> = LazyLock::new(|| {
-            let square =
-                include_str!("sport_art/darts.svg").replace("-58 0 384 216", "85 -45 280 280");
-            super::icons::mask(square.as_bytes(), LINE)
-        });
         return el()
             .size(l.px(edge), l.px(edge))
             .clip_rounded(l.px((edge / 4.).min(28.)))
@@ -203,6 +203,7 @@ mod tests {
 
     #[test]
     fn every_drawing_can_be_drawn() {
+        assert_eq!(BOARD.size(), (LINE, LINE));
         let drawings = ARTS.iter().map(|art| (art.sport, &art.drawing));
         for (sport, drawing) in drawings.chain([(None, &ANY), (None, &SNOOKER)]) {
             assert_eq!(drawing.card.size(), (CARD, CARD * 9 / 16), "{sport:?}");
