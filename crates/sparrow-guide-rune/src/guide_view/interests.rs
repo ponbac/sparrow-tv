@@ -51,7 +51,14 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
     let height = (g.height - top - home::GAP).max(0.);
     // Fit whole rows between the section header and the end of the scroll area.
     let room = height - HEADING - 2. * EDGE + ROW_GAP;
-    let pitch = if single { 78. } else { 90. };
+    // Narrow columns need room for two name lines and the focus hint.
+    let pitch = if single {
+        78.
+    } else if g.width < 1700. {
+        100.
+    } else {
+        90.
+    };
     let visible = (room / pitch).round().max(1.);
     let row_height = (room / visible).clamp(pitch - 4., pitch + 10.) - ROW_GAP;
     let section_width = if single {
@@ -86,7 +93,10 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
             .py(g.px(EDGE))
             .gap(g.px(ROW_GAP))
             .children(lines)
-            .children(teams.then(|| team_tip(g, rows.is_empty(), single)));
+            .children(
+                (teams && (single || rows.len() + 3 <= visible as usize || rows.is_empty()))
+                    .then(|| team_tip(g, rows.is_empty(), single)),
+            );
         let group = col().radius(g.px(home::RADIUS));
         let show_count =
             name == InterestSection::Others || (!single && rows.len() as f32 > visible);
@@ -161,10 +171,14 @@ fn column(g: Layout, key: &'static str, height: f32, group: El, header: El, body
 }
 
 fn legend(s: &Guide, l: Layout, width: f32) -> El {
-    let change = match s.form {
-        FormFactor::Handheld => "Tap to change",
-        FormFactor::Television => "OK to change",
-        FormFactor::Desktop => "Click to change",
+    let change = if width < 900. {
+        "Sports & leagues"
+    } else {
+        match s.form {
+            FormFactor::Handheld => "Tap a sport or league",
+            FormFactor::Television => "OK on a sport or league",
+            FormFactor::Desktop => "Click a sport or league",
+        }
     };
     let tight = width < 656.;
     let size = if tight {
@@ -208,7 +222,13 @@ fn legend(s: &Guide, l: Layout, width: f32) -> El {
 fn team_tip(l: Layout, empty: bool, single: bool) -> El {
     if single && !empty {
         return l
-            .text("Follow teams from a match on Home.", SAIRA, 23., 30., 550.)
+            .text(
+                "Star teams on Home. Select a team here to unfollow.",
+                SAIRA,
+                23.,
+                30.,
+                550.,
+            )
             .color(Color::srgba(DIM))
             .px(l.px(INSET - EDGE))
             .py(l.px(10.))
@@ -231,7 +251,7 @@ fn team_tip(l: Layout, empty: bool, single: bool) -> El {
         .child(l.text(title, SAIRA_TITLE, 30., 36., 700.).wrap())
         .child(
             l.text(
-                "Open a match on Home and choose Follow next to the team’s name.",
+                "Open a match on Home and select the star beside a team. Select it again to unfollow.",
                 SAIRA,
                 24.,
                 32.,

@@ -925,7 +925,8 @@ mod player {
     #[test]
     fn a_match_plays_in_the_large_card_and_a_second_press_fills_the_screen() {
         let (mut rt, _dir, [first, second]) = matches();
-        let card = bounds(&mut rt, "home-Live-0");
+        resize(&mut rt, (1920., 1080.));
+        let preview = bounds(&mut rt, "home-Live-0");
         let tune = tuned_with_ok(&mut rt);
         assert!(tune.target.channel == first.channel && !tune.fullscreen);
 
@@ -946,8 +947,12 @@ mod player {
         state.recovery_frame = None;
         state.phase = Phase::Playing;
         publish(&mut rt, &state);
-        assert_eq!(bounds(&mut rt, "home-Live-0"), card);
+        // Let the featured card expand around the picture.
+        rt.frame(1.);
+        let card = bounds(&mut rt, "home-Live-0");
+        assert!(card[3] > preview[3]);
         let [x, y, w, h] = bounds(&mut rt, "picture");
+        assert_eq!([w, h], [938., 528.]);
         assert_eq!([x + w, y, h], [card[0] + card[2], card[1], card[3]]);
         assert!((w / h - 16. / 9.).abs() < 0.01, "{w} x {h}");
         assert!(says(&rt, "OK for fullscreen"));
@@ -1244,6 +1249,34 @@ mod player {
         assert!(rt.find("home-open-interests").is_none());
         assert!(rt.elements().iter().any(|e| e.text.as_deref()
             == Some("Today’s events are hidden. Open Interests to show them.")));
+    }
+
+    #[test]
+    fn match_details_keep_the_kickoff_and_switch_to_live() {
+        let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
+        let mut events = rt.state.home.state.events().to_vec();
+        let event = &mut events[0];
+        event.competition = Some("Premier League");
+        let starts = rt.state.now.to_utc() + TimeDelta::minutes(833);
+        event.starts_at = starts;
+        event.ends_at = starts + TimeDelta::hours(2);
+        new_catalog(&mut rt, events);
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.home.state.opened().is_some());
+        assert!(says(&rt, "Premier League"));
+        let time = starts.with_timezone(&Local).format("%H:%M").to_string();
+        assert!(
+            rt.elements()
+                .iter()
+                .filter_map(|el| el.text.as_ref())
+                .any(|t| t.contains(&format!("{time} · in 13h 53m")))
+        );
+        rt.update(|s, _| {
+            s.now = starts.with_timezone(&Local).fixed_offset();
+            s.home.state.set_clock(starts);
+        });
+        rt.frame(0.);
+        assert!(says(&rt, "Live · Just started"));
     }
 
     #[test]
@@ -3533,6 +3566,11 @@ fn hiding_everything_leaves_home_open_and_says_why() {
     assert!(sports.contains(&(sparrow_core::Sport::Football, 1)));
     assert!(sports.contains(&(sparrow_core::Sport::Golf, 1)));
     assert_eq!(rt.state.home.state.focus(), HomeFocus::ShowInterests);
+    rt.state.form = FormFactor::Desktop;
+    resize(&mut rt, (720., 300.));
+    rt.settle_all();
+    let [_, top, _, height] = rt.presented("home-open-interests").unwrap().0;
+    assert!(top >= 0. && top + height <= 301., "button {top}+{height}");
     key(&mut rt, Key::Up);
     assert_eq!(rt.state.home.state.focus(), HomeFocus::Tab(HomeTab::Home));
     key(&mut rt, Key::Down);
@@ -3609,6 +3647,21 @@ fn scrolling_one_interests_column_keeps_the_others_in_place() {
     let [_, y, _, h] = rt.presented("interest-1-6").unwrap().0;
     assert!(start <= y && y + h <= start + height + 1.);
     assert_eq!(rt.presented("interest-2-0").unwrap().0, hockey);
+}
+
+#[test]
+fn entering_interests_in_a_short_window_reveals_the_first_setting() {
+    let (mut rt, _dir) = at_interests();
+    rt.state.form = FormFactor::Desktop;
+    resize(&mut rt, (720., 350.));
+    key(&mut rt, Key::Enter);
+    rt.settle_all();
+    let [_, start, _, height] = rt.presented("interests-list").unwrap().0;
+    let [_, y, _, h] = rt.presented("interest-1-0").unwrap().0;
+    assert!(
+        start <= y && y + h <= start + height + 1.,
+        "row {y}+{h} in {start}+{height}"
+    );
 }
 
 #[test]

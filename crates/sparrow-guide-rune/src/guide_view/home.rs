@@ -3,7 +3,6 @@
 //! cards lies over the picture.
 
 use super::{
-    band::duration,
     layout::{GUTTER, POCKET_GUTTER},
     playback::TALLY,
     sport_art, *,
@@ -603,10 +602,7 @@ fn shelves(s: &Guide, l: Layout, grid: Grid, height: f32) -> impl Iterator<Item 
         } else {
             LINE
         };
-        let alone = blocks.len() == 1;
-        let blocks = blocks
-            .iter()
-            .map(|block| list(s, l, grid, block, alone, line));
+        let blocks = blocks.iter().map(|block| list(s, l, grid, block, line));
         row()
             .w_full()
             .px(l.px(gutter(l)))
@@ -643,8 +639,9 @@ impl Grid {
             left,
             width: l.width - 2. * left,
             line: match columns {
-                // Leave room for six live rows at 1080p. The picture keeps
-                // the same bounds when playback starts.
+                // Keep the larger picture during playback. While browsing, leave
+                // room for six live rows at 1080p.
+                3.. if home.staged().is_some() => ((l.height * 0.49 - GAP) / 2.).clamp(190., 252.),
                 3.. => {
                     let schedule = HEADING + AFTER_HEADING + 6. * LINE;
                     ((l.height - HEAD - schedule - 3. * GAP) / 2.).clamp(161., 236.)
@@ -688,17 +685,13 @@ fn glow(s: &Guide, l: Layout) -> El {
     }))
 }
 
-fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, alone: bool, height: f32) -> El {
+fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, height: f32) -> El {
     let name = heading(s, block.section);
     let count = (block.section != HomeSection::Channels).then(|| {
         l.text(block.items.len().to_string(), SAIRA, 24., 30., 600.)
             .color(Color::srgba(DIM))
     });
-    let width = if alone {
-        grid.width
-    } else {
-        grid.across(block.span)
-    };
+    let width = grid.across(block.span);
     let each = (width - (block.columns - 1) as f32 * grid.gap) / block.columns as f32;
     let lines = block.items.chunks(block.columns).map(|items| {
         let lines = items
@@ -852,6 +845,7 @@ fn tabs(s: &Guide, l: Layout) -> El {
 enum Size {
     Large,
     Medium,
+    Overlay,
     Card,
 }
 
@@ -985,7 +979,7 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
                     .truncate()
                     .color(Color::srgb(TEXT).alpha(0.86)),
             ),
-        Size::Card => col(),
+        Size::Card | Size::Overlay => col(),
     };
     let progress = progress(s, l, item, [w, h], if focused { 10. } else { 0. });
     // The art is in view until the picture is there. The words beside it say the rest.
@@ -1034,7 +1028,7 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
 
 /// Darkens the art of a tile where its words are. `shown` is how much of its width is drawn.
 fn shades(art: El, size: Size, width: f32, shown: f32) -> El {
-    if size == Size::Card {
+    if matches!(size, Size::Card | Size::Overlay) {
         return art;
     }
     let ink = Color::srgb(INK);
@@ -1103,9 +1097,12 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
             let minutes = (s.now.to_utc() - event.starts_at).num_minutes();
             let time = |text: String| l.text(text, SAIRA, 26., 32., 600.).color(ink);
             Some(if live {
-                let size = if minutes >= 600 { 21. } else { 24. };
-                l.text(format!("{} in", elapsed(minutes)), SAIRA, size, 30., 600.)
-                    .color(ink)
+                let size = if !(3..600).contains(&minutes) {
+                    20.
+                } else {
+                    24.
+                };
+                l.text(elapsed(minutes), SAIRA, size, 30., 600.).color(ink)
             } else {
                 let start = event.starts_at.with_timezone(&Local);
                 let overnight = start.date_naive() != s.now.date_naive() && start.hour() < 5;
@@ -1213,9 +1210,11 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
     let field = el().size(l.px(w), l.px(h));
     let small = h < 100.;
     let home = &s.home.state;
+    // A short secondary tile puts the crests beside the status badge.
+    let beside_badge = size == Size::Medium && (w > WRAP_TITLE || h < 216.);
     let across = if size == Size::Large && w > 700. {
         [0.6, 0.85]
-    } else if size == Size::Medium && w > WRAP_TITLE {
+    } else if beside_badge {
         [0.44, 0.75]
     } else {
         [0.27, 0.74]
@@ -1224,12 +1223,17 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
     let (middle, crest_size) = match size {
         Size::Large if w > 700. => (0.50, (h * 0.55).min(w * 0.22).min(270.)),
         Size::Large => (0.205, h * 0.29),
-        Size::Medium if w > WRAP_TITLE => ((h - 84.) / (2. * h), (h - 102.).min(w * 0.18)),
+        Size::Medium if beside_badge => {
+            let room = h - if w > WRAP_TITLE { 90. } else { 108. };
+            (room / (2. * h), (room - 12.).min(w * 0.18))
+        }
         Size::Medium => {
             // Reserve the status badge above the crests and both text lines below.
             let room = (h - 158.).max(42.);
             ((58. + room / 2.) / h, room.min(w * 0.36))
         }
+        // The overlay has a status badge at the top. The sheet preview does not.
+        Size::Overlay => (0.60, h * 0.54),
         Size::Card if small => (0.5, h * 0.82),
         Size::Card => (0.50, h * 0.65),
     };
@@ -1279,7 +1283,7 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
         }
     };
     let field = |seam| match size {
-        Size::Card => split(field, event_colours(event), seam),
+        Size::Card | Size::Overlay => split(field, event_colours(event), seam),
         // They meet elsewhere in the other size, so one fades into the other.
         Size::Large | Size::Medium => field.fill(event_colours(event)[0]).child(
             split(
@@ -1295,12 +1299,7 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
             ),
         ),
     };
-    // A programme split at a dash can have two "sides" without being a match.
-    let sides = event
-        .sides
-        .as_ref()
-        .filter(|sides| event.sport.is_some() || sides.iter().any(|side| side.team.is_some()));
-    let Some(sides) = sides else {
+    let Some(sides) = sport_art::matchup(event) else {
         // The dartboard is right-aligned on a transparent field. Keep the dart
         // inside wide tiles, centre the board in list thumbnails.
         let drawing = if event.sport == Some(sparrow_core::Sport::Darts) {
@@ -1458,8 +1457,8 @@ fn is_ending(s: &Guide, event: &SportsEvent) -> bool {
     (event.ends_at - s.now.to_utc()).num_minutes() <= ENDING
 }
 
-/// Elapsed broadcast time, including pre-game coverage and breaks.
-fn elapsed(minutes: i64) -> String {
+/// Compact units keep even long broadcasts in the schedule’s time column.
+fn duration(minutes: i64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, _) => format!("{minutes} min"),
         (hours, 0) => format!("{hours}h"),
@@ -1477,9 +1476,13 @@ fn when(s: &Guide, event: &SportsEvent) -> String {
     if is_ending(s, event) {
         return ENDING_SOON.into();
     }
-    match (now - event.starts_at).num_minutes() {
+    elapsed((now - event.starts_at).num_minutes())
+}
+
+fn elapsed(minutes: i64) -> String {
+    match minutes {
         ..3 => "Just started".into(),
-        minutes => format!("{} in", elapsed(minutes)),
+        minutes => format!("{} in", duration(minutes)),
     }
 }
 
@@ -1547,9 +1550,14 @@ fn progress(
 /// "● Live  Serie A  40 min in"
 pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
     let home = &s.home.state;
-    let strong = |text: &str| l.text(text, SAIRA, 28., 34., 650.).truncate().shrink();
+    let size = if (1400.0..1600.).contains(&l.width) {
+        24.
+    } else {
+        28.
+    };
+    let strong = |text: &str| l.text(text, SAIRA, size, 34., 650.).truncate().shrink();
     let note = |text: String| {
-        l.text(text, SAIRA, 28., 34., 500.)
+        l.text(text, SAIRA, size, 34., 500.)
             .color(Color::srgb(TEXT).alpha(0.9))
             .truncate()
             .shrink()
@@ -1575,19 +1583,15 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
             let event = &home.events()[index];
             let now = s.now.to_utc();
             let mut when = when(s, event);
-            if now < event.starts_at {
+            if now < event.starts_at && event.occasion().is_none() {
                 let minutes = minutes_left(event.starts_at, now);
-                let today =
-                    event.starts_at.with_timezone(&Local).date_naive() == s.now.date_naive();
-                let day = if today && home.opened() == Some(index) && event.occasion().is_none() {
-                    "Today "
-                } else {
-                    ""
-                };
-                when = format!("{day}{when} · in {}", duration(minutes));
+                when = format!("{when} · in {}", duration(minutes));
             }
-            line.children(event.occasion().map(strong))
-                .child(l.text(when, SAIRA, 28., 34., 500.).color(Color::srgba(DIM)))
+            // Let the occasion yield space before the time.
+            line.children(event.occasion().map(strong)).child(
+                l.text(when, SAIRA, size, 34., 500.)
+                    .color(Color::srgb(TEXT).alpha(0.9)),
+            )
         }
         HomeItem::Channel(index) => {
             let channel = &home.channels()[index];
@@ -1685,7 +1689,7 @@ fn over(s: &Guide) -> El {
                 pressed(s, cell.item).w_full().child(
                     col()
                         .w_full()
-                        .child(tile_art(s, g, cell.item, CARD, Size::Card))
+                        .child(tile_art(s, g, cell.item, CARD, Size::Overlay))
                         .child(
                             g.text(name, SAIRA_TITLE, 28., 34., 700.)
                                 .mt(g.px(10.))
@@ -1868,6 +1872,17 @@ fn beside_picture(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2]) -> El 
         .child(el().w_full().grow(1.).min_h(0.).px(l.px(8.)).child(lines))
 }
 
+fn match_time(s: &Guide, event: &SportsEvent) -> String {
+    // The sheet can stay open through kickoff.
+    if s.now.to_utc() >= event.starts_at {
+        return format!("Live · {}", when(s, event));
+    }
+    let today = event.starts_at.with_timezone(&Local).date_naive() == s.now.date_naive();
+    let day = if today { "Today " } else { "" };
+    let minutes = minutes_left(event.starts_at, s.now.to_utc());
+    format!("{day}{} · in {}", start(s, event), duration(minutes))
+}
+
 /// The choices for a match that has not started.
 fn choices_sheet(s: &Guide, event: usize) -> El {
     let l = s.layout;
@@ -1918,10 +1933,9 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
         (!compact).then(|| art(s, g, item, [224., 126.], Size::Card).clip_rounded(g.px(RADIUS)));
     let event_info = &s.home.state.events()[event];
     let detail = event_info
-        .sport
-        .map(|sport| sport.name())
-        .filter(|name| Some(*name) != event_info.competition);
-    let context = detail.filter(|_| !compact).map(|name| {
+        .occasion()
+        .or_else(|| event_info.sport.map(|sport| sport.name()));
+    let context = detail.map(|name| {
         g.text(name, SAIRA, 24., 30., 650.)
             .color(Color::srgb(ACCENT))
             .w_full()
@@ -1979,7 +1993,12 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
                         .gap(g.px(8.))
                         .children(context)
                         .child(title_line(g, name, size).max_lines(2).w_full())
-                        .child(status_line(s, g, item).w_full())
+                        .child(
+                            g.text(match_time(s, event_info), SAIRA, 28., 34., 500.)
+                                .color(Color::srgb(TEXT).alpha(0.9))
+                                .w_full()
+                                .wrap(),
+                        )
                         .children(opens),
                 ),
         )

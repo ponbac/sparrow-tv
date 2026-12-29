@@ -418,6 +418,7 @@ impl Guide {
             {
                 tx.scroll_into_view(home::card_key(state, item));
             }
+            HomeFocus::ShowInterests => tx.scroll_into_view("home-open-interests"),
             _ if page => tx.scroll_to_y("home-page", 0.),
             _ => {}
         }

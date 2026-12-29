@@ -513,6 +513,20 @@ fn page(columns: usize) -> HomeShape {
 }
 
 #[tokio::test]
+async fn down_from_the_right_feature_visits_a_full_width_live_row() {
+    let events = matches(&[
+        "14:00", "14:00", "14:00", "14:00", "18:00", "18:30", "19:00",
+    ]);
+    let mut home = home_with(&events, "14:40").await;
+    home.set_shape(page(3));
+    let live = home.shelves()[0][0].items[0];
+    assert_eq!(home.shelves()[0][0].items.len(), 1);
+    home.set_focus(HomeFocus::Card(home.cells()[2].item));
+    assert!(home.move_focus(Down));
+    assert_eq!(home.focus(), HomeFocus::Card(live));
+}
+
+#[tokio::test]
 async fn every_item_has_one_place_and_the_arrows_reach_it() {
     let morning = ["15:00", "18:30"];
     let evening = [

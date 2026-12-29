@@ -1003,17 +1003,18 @@ impl Home {
         for (shelf, blocks) in self.shelves.iter().enumerate() {
             let mut left = 0;
             for block in blocks {
+                let edge = |column| left + column * block.span / block.columns;
                 for (index, &item) in block.items.iter().enumerate() {
-                    let x = (left + index % block.columns) * unit;
+                    let column = index % block.columns;
                     let y = line + index / block.columns;
                     self.cells.push(HomeCell {
                         item,
                         shelf: shelf + 1,
-                        x: x..x + unit,
+                        x: edge(column)..edge(column + 1),
                         y: y..y + 1,
                     });
                 }
-                left += block.columns;
+                left += block.span;
             }
             line += blocks.iter().map(HomeBlock::lines).max().unwrap_or(0);
         }
@@ -1349,8 +1350,10 @@ fn shelves(
                 block.columns += 1;
             }
         }
+        // A section on its own fills the row, including when it has just one event.
+        let alone = shelf.len() == 1;
         for block in shelf {
-            block.span = block.columns * unit;
+            block.span = if alone { columns } else { block.columns } * unit;
         }
     }
     shelves

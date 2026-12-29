@@ -2,7 +2,7 @@
 
 use super::{El, Layout};
 use rune::{Color, Pixels, el};
-use sparrow_core::{Sport, SportsEvent};
+use sparrow_core::{Sport, SportsEvent, SportsSide};
 use std::sync::LazyLock;
 
 /// The largest that Rune uploads without a buffer of its own.
@@ -169,6 +169,14 @@ pub(super) fn badge(l: Layout, sport: Sport, edge: f32) -> El {
         )
 }
 
+/// A dash can split a programme title into two unrecognised sides.
+pub(super) fn matchup(event: &SportsEvent) -> Option<&[SportsSide; 2]> {
+    event
+        .sides
+        .as_ref()
+        .filter(|sides| event.sport.is_some() || sides.iter().any(|side| side.team.is_some()))
+}
+
 pub(super) fn of(event: &SportsEvent, small: bool) -> &'static Pixels {
     let drawing = drawing_of(event);
     if small { &drawing.line } else { &drawing.card }
@@ -177,7 +185,7 @@ pub(super) fn of(event: &SportsEvent, small: bool) -> &'static Pixels {
 /// Draws what these events need ahead of time, the small ones first. One that is shown
 /// before its turn is drawn at once.
 pub(crate) fn prepare(events: &[SportsEvent]) {
-    let events = events.iter().filter(|event| event.sides.is_none());
+    let events = events.iter().filter(|event| matchup(event).is_none());
     let drawings: Vec<_> = events.map(drawing_of).collect();
     std::thread::spawn(move || {
         for drawing in &drawings {
