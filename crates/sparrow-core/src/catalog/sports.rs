@@ -546,14 +546,14 @@ impl ChannelCatalog {
     /// Adds the matches and the darts after `listed_until`, when the playlist ends. A match
     /// that it lists is only shown again after that.
     fn add_upcoming(&self, drafts: &mut Vec<Draft>, listed_until: DateTime<Utc>) {
-        let events = upcoming::live(self.showings()).into_iter();
-        for event in events.filter(|event| event.starts_at > listed_until) {
+        for event in upcoming::live(self.showings()) {
+            let is_new = event.starts_at > listed_until;
             let draft = match event.subject {
                 Subject::Match(teams) => {
                     let [home, away] = teams.map(SportsTeam::name);
                     let sides = [Side::new(home), Side::new(away)];
                     let mut listed = drafts.iter().filter_map(|draft| draft.sides.as_ref());
-                    if listed.any(|listed| same_sides(&sides, listed)) {
+                    if !is_new || listed.any(|listed| same_sides(&sides, listed)) {
                         continue;
                     }
                     Draft {
@@ -572,6 +572,9 @@ impl ChannelCatalog {
                     if let Some(listed) = drafts.iter_mut().find(same) {
                         listed.airings.extend(event.programmes);
                         listed.ends_at = listed.ends_at.max(ends_at);
+                        continue;
+                    }
+                    if !is_new {
                         continue;
                     }
                     Draft {
@@ -596,27 +599,23 @@ impl ChannelCatalog {
             if length >= upcoming::SHORTEST
                 && let Some(subject) = self.subject(index, starts_at, length)
             {
-                found.insert(index as u32, (subject, starts_at, None::<String>));
+                found.insert(index as u32, (subject, starts_at));
             }
         }
-        for entry in self.flat.schedule_entries() {
-            if let Some((.., shown_by)) = found.get_mut(&entry.matched_prog_index.get()) {
-                // One guide for several Channels is one broadcaster, whatever their names.
-                let network = network(self.flat.channel_name(entry.channel_index.get() as usize));
-                if shown_by.as_ref().is_none_or(|other| network < *other) {
-                    *shown_by = Some(network);
-                }
-            }
-        }
-        let showing = |(programme, (subject, starts_at, network))| {
+        let entries = self.flat.schedule_entries().iter();
+        let showings = entries.filter_map(|entry| {
+            let programme = entry.matched_prog_index.get();
+            // One guide for several Channels is one broadcaster, whatever their names.
+            let (subject, starts_at) = found.remove(&programme)?;
+            let network = network(self.flat.channel_name(entry.channel_index.get() as usize));
             Some(Showing {
                 subject,
                 starts_at,
                 programme,
-                network: network?,
+                network,
             })
-        };
-        found.into_iter().filter_map(showing).collect()
+        });
+        showings.collect()
     }
 
     /// What a Programme is about, if Home can take it from the guide alone.
@@ -880,13 +879,16 @@ impl ChannelCatalog {
             }),
         }
         .or(draft.league);
-        let sport = draft.sport.or_else(|| match teams {
-            _ if draft.race.is_some() => draft.race.and_then(Sport::from_name),
+        let of_teams = match teams {
             // One of them alone can share its name with a club in another sport.
             [Some(a), Some(b)] if !draft.is_ambiguous() => {
                 a.sport().filter(|sport| b.sport() == Some(*sport))
             }
-            _ => voted.and_then(|index| Sport::of_league(COMPETITIONS[index].name)),
+            _ => None,
+        };
+        let sport = draft.sport.or_else(|| match draft.race {
+            Some(race) => Sport::from_name(race),
+            None => of_teams.or_else(|| Sport::of_league(COMPETITIONS[voted?].name)),
         });
         let draw = COMPETITIONS
             .iter()

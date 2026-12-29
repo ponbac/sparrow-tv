@@ -931,8 +931,13 @@ async fn world_darts_comes_from_the_guide_when_the_playlist_ends() {
     let own = ["Arena SE", "Kampen NO", "Sporten DK", "Viva FI", "Prima CZ"];
     let mut channels = vec![(
         "Arena Play SE",
-        "19:45 World Darts Championship Arena Play SE 19/12",
+        "20:00 World Darts Championship Arena Play SE 19/12",
     )];
+    // Later than the darts, and basketball between two football clubs.
+    channels.push((
+        "Arena Play SE",
+        "21:00 EuroLeague: Real Madrid - Olympiacos Arena Play SE 19/12",
+    ));
     channels.extend(own.map(|channel| ("Sport", channel)));
     channels.push(("Sport", "Delta NL@Arena SE"));
     let mut programmes = vec![
@@ -949,8 +954,8 @@ async fn world_darts_comes_from_the_guide_when_the_playlist_ends() {
         ("Prima CZ", "202612201345-17", "Darts", ""),
     ];
     for channel in &own[..4] {
-        // The playlist has this one, a quarter of an hour earlier.
-        programmes.push((channel, "202612192000-22", "Darts", ""));
+        // The playlist has this one too.
+        programmes.push((channel, "202612192015-22", "Darts", ""));
     }
     for channel in &own[..3] {
         // It is shown again, and one of them has two Channels.
@@ -958,16 +963,17 @@ async fn world_darts_comes_from_the_guide_when_the_playlist_ends() {
     }
     let events = events(SATURDAY, &channels, &programmes).await;
 
-    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events.len(), 3, "{events:?}");
     assert_eq!(
         next_day(&events),
         [("13:45".to_owned(), "World Darts Championship")]
     );
-    let [evening, darts] = &events[..] else {
+    let [evening, basketball, darts] = &events[..] else {
         unreachable!()
     };
     assert_eq!(evening.ways.len(), 6);
     assert_eq!(evening.ends_at.to_rfc3339(), "2026-12-19T21:59:00+00:00");
+    assert_ne!(basketball.sport, Some(sparrow_core::Sport::Football));
     assert_eq!(darts.ways.len(), 4);
     assert_eq!(darts.sport, Some(sparrow_core::Sport::Darts));
     assert_eq!(darts.ends_at.to_rfc3339(), "2026-12-20T16:59:00+00:00");

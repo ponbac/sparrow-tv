@@ -104,14 +104,11 @@ pub(super) fn all_in(text: &str) -> Vec<Vec<&'static SportsTeam>> {
         let name = (1..=longest).rev().find_map(|length| {
             let end = at + length;
             // "Inter - Milan" is a match, and "Inter Milan" is one of the two.
-            let is_match = |&middle: &usize| {
+            let is_match = |middle| {
                 dashes[middle] && named(at..middle).is_some() && named(middle..end).is_some()
             };
             let teams = named(at..end)?;
-            (at + 1..end)
-                .find(is_match)
-                .is_none()
-                .then_some((end, teams))
+            (!(at + 1..end).any(is_match)).then_some((end, teams))
         });
         at = name.map_or(at + 1, |(end, _)| end);
         found.extend(name.map(|(_, teams)| teams.iter().map(|&i| &TABLE.teams[i]).collect()));

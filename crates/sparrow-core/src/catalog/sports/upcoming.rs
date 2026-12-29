@@ -28,7 +28,7 @@ const SHORTEST_DARTS: TimeDelta = TimeDelta::hours(2);
 /// The sessions of one day are further apart.
 const DARTS_SESSION: TimeDelta = TimeDelta::hours(3);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Subject {
     Match([&'static SportsTeam; 2]),
     Darts,
@@ -72,7 +72,12 @@ pub(super) fn live(showings: Vec<Showing>) -> Vec<Upcoming> {
         showings.sort_by_key(|showing| (showing.starts_at, showing.programme));
         while let Some((networks, together)) = busiest(&showings) {
             let shown = &showings[together];
-            let subject = as_most_name_it(shown);
+            // Few broadcasters name the away team first.
+            let named = |subject: &Subject| shown.iter().filter(|s| s.subject == *subject).count();
+            let subjects = shown.iter().rev().map(|showing| showing.subject);
+            let Some(subject) = subjects.max_by_key(named) else {
+                break;
+            };
             let (enough, starts_at) = match subject {
                 Subject::Match([a, b]) => {
                     let enough = match a.league == b.league && !a.league.is_empty() {
@@ -103,18 +108,6 @@ pub(super) fn live(showings: Vec<Showing>) -> Vec<Upcoming> {
     }
     events.sort_by_key(|event| (event.starts_at, event.programmes[0]));
     events
-}
-
-/// Few broadcasters name the away team first.
-fn as_most_name_it(shown: &[Showing]) -> Subject {
-    let Subject::Match([a, b]) = shown[0].subject else {
-        return Subject::Darts;
-    };
-    let swapped = |showing: &&Showing| matches!(showing.subject, Subject::Match([home, _]) if home.name() == b.name());
-    match shown.iter().filter(swapped).count() * 2 > shown.len() {
-        true => Subject::Match([b, a]),
-        false => Subject::Match([a, b]),
-    }
 }
 
 /// The most broadcasters that start together, the first ones of those, and how many they
