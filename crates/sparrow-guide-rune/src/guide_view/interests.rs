@@ -45,7 +45,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
     let foot = FOOTER[usize::from(single)];
     let height = (g.height - top - foot).max(0.);
     let sections = if single {
-        scrolling(col(), g, "interests-list").scroll_margin(g.px(HEADING))
+        scrolling(col(), g, "interests-list")
     } else {
         row().items_start()
     };
@@ -146,9 +146,11 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
 }
 
 fn scrolling(list: El, l: Layout, key: &'static str) -> El {
+    let fade = l.px(16.);
     list.key(key)
         .scroll(ScrollSpec::default())
-        .scroll_fade(ScrollFade::strength(l.px(16.)).below_sticky())
+        .scroll_margin(fade)
+        .scroll_fade(ScrollFade::strength(fade).below_sticky())
 }
 
 fn heading(l: Layout, section: InterestSection, populated: bool) -> El {

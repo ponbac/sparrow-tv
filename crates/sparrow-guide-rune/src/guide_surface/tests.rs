@@ -3556,9 +3556,14 @@ fn scrolling_one_interests_column_keeps_the_others_in_place() {
     rt.settle_all();
     let hockey = rt.presented("interest-2-0").unwrap().0;
     let [_, start, _, height] = rt.presented("interests-football").unwrap().0;
-    for _ in 0..6 {
+    for _ in 0..5 {
         key(&mut rt, Key::Down);
     }
+    rt.settle_all();
+    // The penultimate row must clear the fade. At the end the fade disappears.
+    let [_, y, _, h] = rt.presented("interest-1-5").unwrap().0;
+    assert!(y + h + 16. <= start + height + 1.);
+    key(&mut rt, Key::Down);
     rt.settle_all();
     assert!(rt.scroll_offset_f64("interests-football").unwrap().1 > 0.);
     assert_eq!(chosen(&rt).0, "Allsvenskan");
