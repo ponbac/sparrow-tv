@@ -845,6 +845,8 @@ async fn the_guide_writes_two_teams_in_ways_that_can_mean_others() {
         ("Sporten DK", "202612201200-13", "Inter — Milan", ""),
     ];
     for (_, channel) in channels {
+        // Both clubs play football too.
+        programmes.push((channel, "202612201000-11", "Kalmar HC - AIK", ""));
         programmes.push((channel, "202612201500-16", "Deportivo-Alavés", ""));
         programmes.push((channel, "202612201800-19", "Paris Saint-Germain - Lens", ""));
         // They play hockey too.
@@ -859,6 +861,7 @@ async fn the_guide_writes_two_teams_in_ways_that_can_mean_others() {
     let events = events(SATURDAY, &channels, &programmes).await;
 
     let expected = [
+        ("10:00", "Kalmar HC ‧ AIK Hockey"),
         ("12:00", "Internazionale ‧ AC Milan"),
         ("15:00", "Deportivo ‧ Alavés"),
         ("18:00", "Paris Saint-Germain ‧ Lens"),

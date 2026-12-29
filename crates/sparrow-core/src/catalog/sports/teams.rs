@@ -77,8 +77,9 @@ pub(super) fn named(name: &str) -> Vec<&'static SportsTeam> {
 /// The teams that a text in lowercase names, in its order. One name can be several.
 pub(super) fn all_in(text: &str) -> Vec<Vec<&'static SportsTeam>> {
     let mut words = Vec::new();
-    // By word, whether a dash is before it.
+    // By word, whether a dash is before it, and the "HC" on its side of the dash.
     let mut dashes = Vec::new();
+    let mut kinds = vec![String::new()];
     let mut dash = false;
     for part in text.split_inclusive(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’') {
         let word = part.trim_end_matches(|c: char| !c.is_alphanumeric());
@@ -87,8 +88,14 @@ pub(super) fn all_in(text: &str) -> Vec<Vec<&'static SportsTeam>> {
                 true => Cow::Borrowed(word),
                 false => Cow::Owned(fold(word)),
             };
-            if !is_generic(&word) {
+            if is_generic(&word) {
+                // Before the first word after a dash, it belongs to that one.
+                let index = words.len() - usize::from(!dash && !words.is_empty());
+                kinds[index] += " ";
+                kinds[index] += &word;
+            } else {
                 words.push(word);
+                kinds.push(String::new());
                 dashes.push(dash);
                 dash = false;
             }
@@ -110,8 +117,16 @@ pub(super) fn all_in(text: &str) -> Vec<Vec<&'static SportsTeam>> {
             let teams = named(at..end)?;
             (!(at + 1..end).any(is_match)).then_some((end, teams))
         });
+        let from = at;
         at = name.map_or(at + 1, |(end, _)| end);
-        found.extend(name.map(|(_, teams)| teams.iter().map(|&i| &TABLE.teams[i]).collect()));
+        found.extend(name.map(|(end, teams)| {
+            let kind = kinds[from..end].concat();
+            let teams = teams.iter().map(|&index| &TABLE.teams[index]);
+            let key = words[from..end].join(" ");
+            teams
+                .filter(|team| !is_other_club(team, &kind, &key))
+                .collect()
+        }));
     }
     found
 }
@@ -150,6 +165,9 @@ fn is_other_club(team: &SportsTeam, name: &str, key_of_name: &str) -> bool {
         words.map(str::to_owned).collect()
     };
     let listed = kinds(name);
+    if listed.is_empty() {
+        return false;
+    }
     let same_name = team.names.iter().filter(|name| key(name) == key_of_name);
     let known: Vec<_> = same_name.flat_map(|name| kinds(&fold(name))).collect();
     // "AFC" is an "FC" too.
@@ -158,7 +176,7 @@ fn is_other_club(team: &SportsTeam, name: &str, key_of_name: &str) -> bool {
             .iter()
             .any(|b| a.ends_with(b.as_str()) || b.ends_with(a.as_str()))
     };
-    !listed.is_empty() && !known.is_empty() && !listed.iter().any(alike)
+    !known.is_empty() && !listed.iter().any(alike)
 }
 
 pub(super) fn is_league(name: &str) -> bool {
