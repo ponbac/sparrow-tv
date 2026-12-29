@@ -17,7 +17,7 @@ struct Drawing {
 }
 
 struct Art {
-    /// None for a programme about sports.
+    /// None for artwork matched only by title or competition.
     sport: Option<Sport>,
     /// Parts of a title or competition in lower case, for an event of which the sport is
     /// not known. They can be wrong, which costs nothing here.
@@ -85,6 +85,27 @@ static ARTS: [Art; 23] = [
 ];
 
 static ANY: Drawing = drawing!("arena");
+static SNOOKER: Drawing = drawing!("snooker");
+
+fn snooker(text: &str) -> bool {
+    // The Home Nations events share names with golf tournaments.
+    let mentions = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    text.contains("snooker")
+        || (!text.contains("golf")
+            && mentions(&[
+                "scottish open",
+                "english open",
+                "welsh open",
+                "northern ireland open",
+            ])
+            && mentions(&[
+                "semifinal",
+                "semi-final",
+                "quarterfinal",
+                "quarter-final",
+                "best of ",
+            ]))
+}
 
 fn drawing(sport: Option<Sport>, title: &str, competition: &str) -> &'static Drawing {
     let art = if sport.is_some() {
@@ -92,6 +113,9 @@ fn drawing(sport: Option<Sport>, title: &str, competition: &str) -> &'static Dra
     } else {
         // The spaces let a hint begin or end with one.
         let text = format!(" {title} {competition} ").to_lowercase();
+        if snooker(&text) {
+            return &SNOOKER;
+        }
         let fits = |art: &&Art| art.hints.iter().any(|hint| text.contains(hint));
         ARTS.iter().find(fits)
     };
@@ -110,7 +134,7 @@ pub(super) fn badge(l: Layout, sport: Sport, edge: f32) -> El {
     if sport == Sport::Darts {
         static BOARD: LazyLock<Pixels> = LazyLock::new(|| {
             let square =
-                include_str!("sport_art/darts.svg").replace("0 0 320 180", "85 -45 280 280");
+                include_str!("sport_art/darts.svg").replace("-58 0 384 216", "85 -45 280 280");
             super::icons::mask(square.as_bytes(), LINE)
         });
         return el()
@@ -172,7 +196,7 @@ mod tests {
     #[test]
     fn every_drawing_can_be_drawn() {
         let drawings = ARTS.iter().map(|art| (art.sport, &art.drawing));
-        for (sport, drawing) in drawings.chain([(None, &ANY)]) {
+        for (sport, drawing) in drawings.chain([(None, &ANY), (None, &SNOOKER)]) {
             assert_eq!(drawing.card.size(), (CARD, CARD * 9 / 16), "{sport:?}");
             assert_eq!(drawing.line.size(), (LINE, LINE * 9 / 16), "{sport:?}");
         }
@@ -212,6 +236,15 @@ mod tests {
                 of(Sport::CrossCountry),
             ),
             (None, "Hinzenbach", &ANY),
+            (None, "Scottish Open - Final Round", &ANY),
+            (None, "Golf: Scottish Open Semifinal", &ANY),
+            (None, "World Snooker Championship", &SNOOKER),
+            (
+                Some(Sport::Golf),
+                "Scottish Open Semifinal",
+                of(Sport::Golf),
+            ),
+            (None, "Welsh Open quarter-final", &SNOOKER),
         ] {
             assert!(std::ptr::eq(drawing(sport, title, ""), expected), "{title}");
         }
