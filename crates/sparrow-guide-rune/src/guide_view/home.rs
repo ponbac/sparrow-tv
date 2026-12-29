@@ -1212,30 +1212,30 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
     let home = &s.home.state;
     // A short secondary tile puts the crests beside the status badge.
     let beside_badge = size == Size::Medium && (w > WRAP_TITLE || h < 216.);
-    let across = if size == Size::Large && w > 700. {
-        [0.6, 0.85]
-    } else if beside_badge {
-        [0.44, 0.75]
-    } else {
-        [0.27, 0.74]
-    };
     // Names lie over the lower part of the large ones.
-    let (middle, crest_size) = match size {
-        Size::Large if w > 700. => (0.50, (h * 0.55).min(w * 0.22).min(270.)),
-        Size::Large => (0.205, h * 0.29),
+    let halves = [0.27, 0.74];
+    let (middle, crest_size, across) = match size {
+        Size::Large if w > 700. => (0.50, (h * 0.55).min(w * 0.22).min(270.), [0.6, 0.85]),
+        Size::Large => (0.205, h * 0.29, halves),
         Size::Medium if beside_badge => {
             let room = h - if w > WRAP_TITLE { 90. } else { 108. };
-            (room / (2. * h), (room - 12.).min(w * 0.18))
+            // Keep the padded “Tomorrow 12:51” and 4K + star badges clear,
+            // with a gap between the two crests even in the narrowest tile.
+            let (left, right) = (216., w - 104.);
+            let edge = (room - 12.).min(w * 0.18).min((right - left - 12.) / 2.);
+            let home = (w * 0.44).max(left + edge / 2.);
+            let away = (w * 0.75).min(right - edge / 2.);
+            (room / (2. * h), edge, [home / w, away / w])
         }
         Size::Medium => {
             // Reserve the status badge above the crests and both text lines below.
             let room = (h - 158.).max(42.);
-            ((58. + room / 2.) / h, room.min(w * 0.36))
+            ((58. + room / 2.) / h, room.min(w * 0.36), halves)
         }
         // The overlay has a status badge at the top. The sheet preview does not.
-        Size::Overlay => (0.60, h * 0.54),
-        Size::Card if small => (0.5, h * 0.82),
-        Size::Card => (0.50, h * 0.65),
+        Size::Overlay => (0.60, h * 0.54, halves),
+        Size::Card if small => (0.5, h * 0.82, halves),
+        Size::Card => (0.50, h * 0.65, halves),
     };
     let centred = |art: El, x: f32, size: [f32; 2]| {
         let [left, top] = [w * x - size[0] / 2., h * middle - size[1] / 2.];
@@ -1407,6 +1407,7 @@ fn status(s: &Guide, l: Layout, item: HomeItem) -> Option<El> {
     };
     Some(
         badge(l)
+            .key("status")
             .children(on.map(|on| dot(l, on.colour).key("dot")))
             .child(badge_text(l, text).key("text")),
     )
@@ -1497,6 +1498,7 @@ fn marks(s: &Guide, l: Layout, item: HomeItem) -> Option<El> {
     (uhd || followed).then(|| {
         let star = || l.icon(&icons::STAR_FILLED, 20., Color::srgb(STAR));
         badge(l)
+            .key("marks")
             .children(uhd.then(|| badge_text(l, "4K".into())))
             .children(followed.then(star))
     })

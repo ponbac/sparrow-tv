@@ -54,7 +54,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
     // Narrow columns need room for two name lines and the focus hint.
     let pitch = if single {
         78.
-    } else if g.width < 1700. {
+    } else if g.width < 1860. {
         100.
     } else {
         90.

@@ -1252,6 +1252,50 @@ mod player {
     }
 
     #[test]
+    fn short_feature_crests_fit_between_the_status_and_follow_badges() {
+        let teams = ["Barcelona", "Sevilla", "Real Madrid"];
+        let listings = teams.map(|name| match_on_now().replace("Barcelona", name));
+        let (mut rt, _dir) = television_with(&listings);
+        rt.state.form = FormFactor::Desktop;
+        let evening = rt.state.now.with_hour(21).unwrap();
+        rt.set_wall_time(evening.into());
+        rt.state.now = evening;
+        let mut events = rt.state.home.state.events().to_vec();
+        for event in &mut events {
+            event.starts_at = evening.to_utc() + TimeDelta::hours(16);
+            event.ends_at = event.starts_at + TimeDelta::hours(2);
+            event.ways[0].uhd = true;
+        }
+        new_catalog(&mut rt, events);
+        let mut taste = rt.state.home.state.taste().clone();
+        taste.teams.extend(teams.map(String::from));
+        rt.state.home.state.set_taste(taste);
+        resize(&mut rt, (930., 650.));
+        let [x, y, w, h] = bounds(&mut rt, "home-Later-1");
+        let elements = rt.elements();
+        let part = |key| {
+            elements
+                .iter()
+                .find(|e| {
+                    let [left, top, ..] = e.rect;
+                    e.key.as_deref() == Some(key)
+                        && (x..x + w).contains(&left)
+                        && (y..y + h).contains(&top)
+                })
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+        assert!(says(&rt, "4K"));
+        let home = &rt.state.home.state;
+        assert!(home.events().iter().all(|event| home.follows(event)));
+        let [status, a, b, marks] = ["status", "crest-0", "crest-1", "marks"].map(part);
+        assert!(
+            status[0] + status[2] <= a[0] && a[0] + a[2] <= b[0] && b[0] + b[2] <= marks[0],
+            "{status:?} {a:?} {b:?} {marks:?}"
+        );
+    }
+
+    #[test]
     fn match_details_keep_the_kickoff_and_switch_to_live() {
         let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
         let mut events = rt.state.home.state.events().to_vec();
