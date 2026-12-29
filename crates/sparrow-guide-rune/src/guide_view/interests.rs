@@ -17,6 +17,8 @@ const HEADING: f32 = 68.;
 const INSET: f32 = 20.;
 const EDGE: f32 = 12.;
 const ROW_GAP: f32 = 2.;
+/// Space beside each column for the scroll thumb, even when it appears after a resize.
+const TRACK: f32 = 12.;
 
 fn team_crest(row: &InterestRow) -> Option<&str> {
     let InterestRow::Team(name) = row else {
@@ -76,21 +78,19 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
             )
         });
         let teams = name == InterestSection::Teams;
+        let track = if single { 0. } else { TRACK };
         let body = col()
             .w_full()
-            .px(g.px(EDGE))
+            .pl(g.px(EDGE))
+            .pr(g.px(EDGE + track))
             .py(g.px(EDGE))
             .gap(g.px(ROW_GAP))
             .children(lines)
             .children(teams.then(|| team_tip(g, rows.is_empty(), single)));
         let group = col().radius(g.px(home::RADIUS));
-        let header = heading(
-            g,
-            name,
-            rows.len(),
-            section_width,
-            !single && rows.len() as f32 > visible,
-        );
+        let show_count =
+            name == InterestSection::Others || (!single && rows.len() as f32 > visible);
+        let header = heading(g, name, rows.len(), section_width, track, show_count);
         if single {
             group
                 .w_full()
@@ -171,7 +171,7 @@ fn column(g: Layout, key: &'static str, height: f32, group: El, header: El, body
             let length = (track * fraction).max(g.px(24.)).min(track);
             let progress = (pos.offset[1] / overflow).clamp(0., 1.);
             bounds.set([
-                pos.viewport[0] - g.px(9.),
+                pos.viewport[0] - g.px(13.),
                 g.px(HEADING + EDGE) + progress * (track - length),
                 g.px(6.),
                 length,
@@ -191,8 +191,15 @@ fn legend(s: &Guide, l: Layout, width: f32) -> El {
         FormFactor::Desktop => "Click to change",
     };
     let tight = width < 656.;
+    let size = if tight {
+        21.
+    } else if width >= 1500. {
+        26.
+    } else {
+        24.
+    };
     let caption = |text| {
-        l.text(text, SAIRA, if tight { 21. } else { 24. }, 30., 600.)
+        l.text(text, SAIRA, size, 32., 600.)
             .color(Color::srgb(TEXT).alpha(0.9))
     };
     let states = [
@@ -225,7 +232,7 @@ fn legend(s: &Guide, l: Layout, width: f32) -> El {
 fn team_tip(l: Layout, empty: bool, single: bool) -> El {
     if single && !empty {
         return l
-            .text("Follow teams from a match on Home.", SAIRA, 22., 30., 550.)
+            .text("Follow teams from a match on Home.", SAIRA, 23., 30., 550.)
             .color(Color::srgba(DIM))
             .px(l.px(INSET - EDGE))
             .py(l.px(10.))
@@ -238,19 +245,19 @@ fn team_tip(l: Layout, empty: bool, single: bool) -> El {
     };
     col()
         .w_full()
-        .mt(l.px(8.))
+        .mt(l.px(12.))
         .px(l.px(INSET))
         .py(l.px(20.))
         .radius(l.px(12.))
         .fill(Color::srgb(CELL_ELAPSED))
         .gap(l.px(8.))
         .children(empty.then(|| l.icon(&icons::STAR, 48., Color::srgb(home::STAR))))
-        .child(l.text(title, SAIRA, 26., 34., 650.).wrap())
+        .child(l.text(title, SAIRA_TITLE, 30., 36., 700.).wrap())
         .child(
             l.text(
                 "Open a match on Home and choose Follow next to the team’s name.",
                 SAIRA,
-                22.,
+                24.,
                 32.,
                 500.,
             )
@@ -261,15 +268,22 @@ fn team_tip(l: Layout, empty: bool, single: bool) -> El {
 }
 
 fn scrolling(list: El, l: Layout, key: &'static str) -> El {
-    let fade = l.px(28.);
+    let fade = l.px(if stacked(l) { 24. } else { 38. });
     list.key(key)
         .scroll(ScrollSpec::default())
         .scroll_margin(fade)
         .scroll_fade(ScrollFade::strength(fade).below_sticky())
 }
 
-fn heading(l: Layout, section: InterestSection, count: usize, width: f32, overflow: bool) -> El {
-    let title = if overflow {
+fn heading(
+    l: Layout,
+    section: InterestSection,
+    count: usize,
+    width: f32,
+    track: f32,
+    show_count: bool,
+) -> El {
+    let title = if show_count {
         format!("{} ({count})", section.name())
     } else {
         section.name().to_owned()
@@ -284,7 +298,8 @@ fn heading(l: Layout, section: InterestSection, count: usize, width: f32, overfl
         .w_full()
         .h(l.px(HEADING))
         .center_y()
-        .px(l.px(INSET))
+        .pl(l.px(INSET))
+        .pr(l.px(INSET + track))
         .linear_gradient(
             std::f32::consts::FRAC_PI_2,
             [(0., Color::srgb(tint)), (1., Color::srgb(CELL_ELAPSED))],
@@ -302,15 +317,15 @@ fn heading(l: Layout, section: InterestSection, count: usize, width: f32, overfl
         )
         .children((count > 0).then(|| {
             l.text(
-                if width < 360. {
+                if width < 400. {
                     "Today"
                 } else {
                     "Events today"
                 },
                 SAIRA,
-                21.,
-                28.,
-                550.,
+                23.,
+                30.,
+                600.,
             )
             .color(Color::srgba(DIM))
         }))
@@ -348,9 +363,8 @@ fn line(
         item.name()
     };
     let single = stacked(s.layout);
-    let team = matches!(item, InterestRow::Team(_));
     let narrow = !single && l.width < 1700.;
-    let size = if team && !single && !narrow { 56. } else { 40. };
+    let size = 40.;
     let art = match item {
         InterestRow::Team(_) => home::team_badge(
             l,
@@ -398,8 +412,8 @@ fn line(
             l.text(
                 name,
                 if narrow { SAIRA_TITLE } else { SAIRA },
-                25.,
-                27.,
+                if narrow { 25. } else { 26. },
+                30.,
                 if all { 750. } else { 600. },
             )
             .color(if hidden { quiet } else { ink })
@@ -408,7 +422,7 @@ fn line(
             .max_lines(2),
         )
         .children(hint.map(|text| {
-            l.text(text, SAIRA, 22., 24., 600.)
+            l.text(text, SAIRA, 22., 26., 600.)
                 .color(quiet)
                 .w_full()
                 .max_lines(2)
@@ -458,6 +472,9 @@ fn line(
         );
     if focused {
         line.fill(Color::srgb(ACCENT))
+    } else if all {
+        line.border_sides([0., 0., l.px(2.), 0.], Color::srgb(TEXT).alpha(0.20))
+            .control_hover()
     } else {
         line.control_hover()
     }

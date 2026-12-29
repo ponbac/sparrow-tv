@@ -430,26 +430,52 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
             ),
         );
     }
-    let width = ((l.width - 2. * gutter(l) - 40.) / 3.)
+    let width = ((l.width - 2. * gutter(l) - 48.) / 3.)
         .clamp(0., 200.)
         .min(l.height * 0.21);
     let heading = match s.home.state.hidden_events() {
         1 => "1 event is hidden".to_owned(),
         count => format!("{count} events are hidden"),
     };
-    let sports = s.home.state.offered_sports().take(3).map(|sport| {
+    let mut hidden = s.home.state.hidden_sports();
+    let sports = hidden.by_ref().take(3).map(|(sport, count)| {
+        let caption = if width < 160. {
+            count.to_string()
+        } else if count == 1 {
+            "1 event".into()
+        } else {
+            format!("{count} events")
+        };
         col()
             .w(l.px(width))
             .center()
             .gap(l.px(10.))
-            .child(sport_art::badge(l, sport, width))
+            .child(sport_art::badge(l, sport, width).opacity(0.75))
             .child(
-                l.text(sport.name(), SAIRA, 24., 30., 600.)
-                    .w_full()
-                    .align(rune::Align::Center)
-                    .wrap_anywhere(),
+                l.text(
+                    sport.name(),
+                    SAIRA,
+                    if width < 160. { 22. } else { 28. },
+                    32.,
+                    650.,
+                )
+                .w_full()
+                .align(rune::Align::Center)
+                .wrap_anywhere(),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(l.px(8.))
+                    .child(l.icon(&icons::HIDDEN, 24., Color::srgba(DIM)))
+                    .child(
+                        l.text(caption, SAIRA, 24., 30., 550.)
+                            .color(Color::srgba(DIM)),
+                    ),
             )
     });
+    let pictures = row().items_start().gap(l.px(24.)).children(sports);
+    let more = hidden.count();
     let focus = shown_focus(s) == Some(HomeFocus::ShowInterests);
     let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
     let button = action_chip(l)
@@ -471,22 +497,25 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
             .center()
             .gap(l.px(16.))
             .child(
-                row()
-                    .items_start()
-                    .gap(l.px(20.))
-                    .children(sports)
-                    .mb(l.px(12.)),
-            )
-            .child(
                 l.text(
                     heading,
                     SAIRA_TITLE,
-                    if l.width >= 900. { 52. } else { 36. },
-                    64.,
+                    if l.width >= 900. { 60. } else { 36. },
+                    68.,
                     700.,
                 )
+                .align(rune::Align::Center)
                 .wrap(),
             )
+            .child(pictures.mt(l.px(16.)).mb(l.px(16.)))
+            .children((more > 0).then(|| {
+                let text = if more == 1 {
+                    "And 1 more sport".into()
+                } else {
+                    format!("And {more} more sports")
+                };
+                l.text(text, SAIRA, 24., 30., 550.).color(Color::srgba(DIM))
+            }))
             .child(
                 l.text(
                     "Unhide a sport or league to see events on Home.",
@@ -528,7 +557,7 @@ fn shelves(s: &Guide, l: Layout, grid: Grid, height: f32) -> impl Iterator<Item 
     }
     let room = height - gutter(l) + BETWEEN - groups as f32 * (HEADING + AFTER_HEADING + BETWEEN);
     let regular = if l.compact_pocket() { 92. } else { LINE };
-    let roomy = (room / rows.max(1) as f32).clamp(regular, 108.);
+    let roomy = (room / rows.max(1) as f32).clamp(LINE, 108.);
     shelves.iter().enumerate().map(move |(i, blocks)| {
         let line = if i >= shelves.len() - groups {
             roomy

@@ -1,5 +1,5 @@
-//! League identifiers. National flags for domestic competitions and coloured
-//! monograms for leagues played across borders.
+//! League identifiers. National flags for domestic competitions and original
+//! emblems for leagues played across borders.
 use super::*;
 
 pub(super) fn badge(l: Layout, sport: Sport, league: &str) -> El {
@@ -11,13 +11,14 @@ pub(super) fn badge(l: Layout, sport: Sport, league: &str) -> El {
             .child(band(x, 0., 5., 24., color))
             .child(band(0., 9.5, 36., 5., color))
     };
-    let mark = |name, color| {
-        el().size(l.px(40.), l.px(32.))
-            .radius(l.px(8.))
-            .fill(Color::srgb(color))
-            .center()
-            .child(l.text(name, SAIRA_TITLE, 17., 22., 750.))
-    };
+    macro_rules! emblem {
+        ($name:literal) => {{
+            static ART: std::sync::LazyLock<rune::Pixels> = std::sync::LazyLock::new(|| {
+                icons::mask(include_bytes!(concat!($name, ".svg")), 120)
+            });
+            el().size(l.px(40.), l.px(40.)).pixels(&ART)
+        }};
+    }
     const WHITE: u32 = 0xffffff;
     match league {
         "Premier League" | "Championship" | "FA Cup" | "League Cup" => cross(15.5, WHITE, 0xcf142b),
@@ -43,11 +44,11 @@ pub(super) fn badge(l: Layout, sport: Sport, league: &str) -> El {
                 .child(band(0., 0., 12., 24., first))
                 .child(band(24., 0., 12., 24., 0xce2b37))
         }
-        "Champions League" => mark("CL", 0x334ec4),
-        "Europa League" => mark("EL", 0xaa4300),
-        "Conference League" => mark("ECL", 0x126947),
-        "Nations League" => mark("NL", 0x9b2b55),
-        "NHL" => mark("NHL", 0x080910),
+        "Champions League" => emblem!("champions"),
+        "Europa League" => emblem!("europa"),
+        "Conference League" => emblem!("conference"),
+        "Nations League" => emblem!("nations"),
+        "NHL" => emblem!("hockey"),
         _ => sport_art::badge(l, sport, 40.),
     }
 }

@@ -1041,6 +1041,13 @@ async fn the_closest_choice_decides_what_home_leaves_out() {
     taste.teams.insert("Tappara".into());
     home.set_taste(taste);
     assert_eq!(row(&home, HomeRow::Later), [LIIGA, GOLF]);
+    // The followed match stays out of the hidden hockey count.
+    assert_eq!(
+        home.hidden_sports().collect::<Vec<_>>(),
+        [(sparrow_core::Sport::IceHockey, 2)]
+    );
+    home.set_taste(Taste::default());
+    assert_eq!(home.hidden_events(), 0);
 }
 
 #[tokio::test]

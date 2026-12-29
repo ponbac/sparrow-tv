@@ -3528,10 +3528,10 @@ fn hiding_everything_leaves_home_open_and_says_why() {
             .iter()
             .any(|e| e.text.as_deref() == Some("2 events are hidden"))
     );
-    let sports: Vec<_> = rt.state.home.state.offered_sports().collect();
+    let sports: Vec<_> = rt.state.home.state.hidden_sports().collect();
     assert_eq!(sports.len(), 2);
-    assert!(sports.contains(&sparrow_core::Sport::Football));
-    assert!(sports.contains(&sparrow_core::Sport::Golf));
+    assert!(sports.contains(&(sparrow_core::Sport::Football, 1)));
+    assert!(sports.contains(&(sparrow_core::Sport::Golf, 1)));
     assert_eq!(rt.state.home.state.focus(), HomeFocus::ShowInterests);
     key(&mut rt, Key::Up);
     assert_eq!(rt.state.home.state.focus(), HomeFocus::Tab(HomeTab::Home));
