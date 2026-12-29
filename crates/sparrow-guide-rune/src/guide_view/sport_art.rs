@@ -1,6 +1,7 @@
 //! Drawings for events that have no teams.
 
-use rune::Pixels;
+use super::{El, Layout};
+use rune::{Color, Pixels, el};
 use sparrow_core::{Sport, SportsEvent};
 use std::sync::LazyLock;
 
@@ -102,8 +103,38 @@ fn drawing_of(event: &SportsEvent) -> &'static Drawing {
     drawing(event.sport, &event.title, competition)
 }
 
-pub(super) fn thumbnail(sport: Sport) -> &'static Pixels {
-    &drawing(Some(sport), "", "").line
+// Frame the athlete or equipment in the square, keeping the landscape aspect ratio.
+pub(super) fn badge(l: Layout, sport: Sport, edge: f32) -> El {
+    let [x, y, height] = match sport {
+        Sport::Darts => [-28., 0., 36.],
+        Sport::SkiJumping => [-20., -3., 46.],
+        Sport::Basketball | Sport::Tennis | Sport::Cycling => [-23., 0., 36.],
+        _ => [-27., 0., 36.],
+    };
+    let scale = edge / 36.;
+    let drawing = drawing(Some(sport), "", "");
+    let image = if height * scale > LINE as f32 * 9. / 16. {
+        &drawing.card
+    } else {
+        &drawing.line
+    };
+    let field = if sport == Sport::Darts {
+        0x116456
+    } else {
+        super::PLATE
+    };
+    el().size(l.px(edge), l.px(edge))
+        .clip_rounded(l.px((edge / 4.).min(28.)))
+        .fill(Color::srgb(field))
+        .child(
+            l.rect(
+                x * scale,
+                y * scale,
+                height * scale * 16. / 9.,
+                height * scale,
+            )
+            .pixels(image),
+        )
 }
 
 pub(super) fn of(event: &SportsEvent, small: bool) -> &'static Pixels {

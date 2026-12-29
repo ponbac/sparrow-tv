@@ -3398,6 +3398,26 @@ fn chosen(rt: &Runtime<Guide>) -> (&str, Option<Interest>) {
 }
 
 #[test]
+fn the_interests_prompt_previews_the_next_remote_action() {
+    let (mut rt, _dir) = at_interests();
+    key(&mut rt, Key::Enter);
+    for (prompt, after) in [
+        ("OK to follow", Some(Interest::Follow)),
+        ("OK to hide", Some(Interest::Hide)),
+        ("OK to restore", None),
+    ] {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(prompt)),
+            "{prompt}"
+        );
+        key(&mut rt, Key::Enter);
+        assert_eq!(chosen(&rt), ("Football", after));
+    }
+}
+
+#[test]
 fn a_choice_on_the_interests_page_changes_home_before_it_is_saved() {
     let (mut rt, _dir) = at_interests();
     key(&mut rt, Key::Enter);

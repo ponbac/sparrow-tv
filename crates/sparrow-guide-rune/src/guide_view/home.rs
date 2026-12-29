@@ -413,13 +413,15 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
             ),
         );
     }
-    let width = ((l.width - 2. * gutter(l) - GAP) / 3.).clamp(0., 144.);
-    let sports = s.home.state.offered_sports().take(3).map(|sport| {
-        el().size(l.px(width), l.px(width * 9. / 16.))
-            .clip_rounded(l.px(RADIUS))
-            .fill(Color::srgb(PLATE))
-            .pixels(sport_art::thumbnail(sport))
-    });
+    let width = ((l.width - 2. * gutter(l) - 40.) / 3.)
+        .clamp(0., 200.)
+        .min(l.height * 0.21);
+    let sports = s
+        .home
+        .state
+        .offered_sports()
+        .take(3)
+        .map(|sport| sport_art::badge(l, sport, width));
     let focus = shown_focus(s) == Some(HomeFocus::ShowInterests);
     let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
     let button = action_chip(l)
@@ -436,18 +438,31 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
     Some(
         col()
             .w_full()
-            .h(l.px((l.height - HEAD - 52.).max(280.)))
+            .min_h(l.px((l.height - HEAD - 52.).max(280.)))
+            .px(l.px(gutter(l)))
             .center()
             .gap(l.px(16.))
-            .child(row().gap(l.px(12.)).children(sports))
+            .child(row().gap(l.px(20.)).children(sports).mb(l.px(12.)))
             .child(
-                l.text("Today’s events are hidden", SAIRA_TITLE, 40., 48., 700.)
-                    .wrap(),
+                l.text(
+                    "Today’s events are hidden",
+                    SAIRA_TITLE,
+                    if l.width >= 900. { 52. } else { 36. },
+                    64.,
+                    700.,
+                )
+                .wrap(),
             )
             .child(
-                l.text("Choose what to show on Home.", SAIRA, 25., 32., 500.)
-                    .wrap()
-                    .color(Color::srgba(DIM)),
+                l.text(
+                    "Unhide a sport or league to see its events here.",
+                    SAIRA,
+                    25.,
+                    32.,
+                    500.,
+                )
+                .wrap()
+                .color(Color::srgba(DIM)),
             )
             .child(button.mt(l.px(12.))),
     )
