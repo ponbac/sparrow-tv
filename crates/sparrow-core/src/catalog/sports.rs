@@ -182,6 +182,8 @@ struct Way {
     channel: usize,
     /// Its service or its own name, with the country if the playlist tells it.
     label: String,
+    /// What the service calls the event, or nothing for an ordinary Channel.
+    title: String,
     /// How many events the service lists, or zero for an ordinary Channel.
     listings: u32,
 }
@@ -212,12 +214,9 @@ impl Draft {
 
     fn is(&self, listing: &Listing) -> bool {
         let apart = (self.starts_at - listing.starts_at).abs();
-        // Each service has its own words for a race. One with two titles at a time shows
-        // two parts of a championship.
+        // Each service has its own words for a race, but there is one at a time.
         if self.race.is_some() || listing.race.is_some() {
-            let mut ways = self.ways.iter();
-            let same = self.key == listing.key || ways.all(|way| way.label != listing.service);
-            return self.race == listing.race && apart <= SAME_RACE && same;
+            return self.race == listing.race && apart <= SAME_RACE;
         }
         // Two clubs often let several age groups meet on one evening, and not every
         // service tells which one it shows.
@@ -461,6 +460,7 @@ impl ChannelCatalog {
                 let way = Way {
                     channel,
                     label: listing.service.clone(),
+                    title: listing.title.clone(),
                     listings: count,
                 };
                 let said = [&listing.cup, &listing.label];
@@ -788,6 +788,7 @@ impl ChannelCatalog {
                     draft.ways.push(Way {
                         channel,
                         label: split(name).map_or_else(|| name.to_owned(), |(_, base)| base),
+                        title: String::new(),
                         listings: 0,
                     });
                 }
@@ -928,6 +929,21 @@ impl ChannelCatalog {
             let foreign = reads(home, &way.label).unwrap_or(u8::MAX);
             (way.listings == 0, foreign, Reverse(way.listings))
         });
+        if draft.race.is_some() {
+            // One service can show several parts of a championship at the same time.
+            let mut listed: Vec<_> = draft.ways.iter_mut().collect();
+            listed.retain(|way| way.listings > 0);
+            let feeds: Vec<_> = listed
+                .iter()
+                .map(|way| (way.label.clone(), way.title.clone()))
+                .collect();
+            for way in listed {
+                let mut others = feeds.iter().filter(|(label, _)| *label == way.label);
+                if others.any(|(_, title)| *title != way.title) {
+                    way.label = format!("{} · {}", way.title, way.label);
+                }
+            }
+        }
         let mut labels = HashSet::new();
         draft
             .ways

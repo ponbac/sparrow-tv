@@ -467,7 +467,7 @@ async fn an_athletics_meet_comes_from_the_guide_without_its_replay() {
 }
 
 #[tokio::test]
-async fn a_listed_meet_keeps_its_title_and_every_feed() {
+async fn a_listed_meet_offers_every_feed_of_a_service() {
     let channels = [
         (
             "Arena Play SE",
@@ -478,6 +478,10 @@ async fn a_listed_meet_keeps_its_title_and_every_feed() {
             "20:05 Friidrott: Höjdhopp Arena Play 19/12",
         ),
         ("Kampen Play NO", "20:00 Friidrett: Oslo Kampen Play 19/12"),
+        (
+            "Kampen Play NO",
+            "20:00 4K: Friidrett: Oslo Kampen Play 19/12",
+        ),
         ("Sport", "Arena SE"),
         ("Sport", "Kampen NO"),
         ("Sport", "DE: Alpen 1"),
@@ -490,16 +494,18 @@ async fn a_listed_meet_keeps_its_title_and_every_feed() {
     let programmes = [programmes, day].concat();
     let events = events(SATURDAY, &channels, &programmes).await;
 
-    let titles: Vec<_> = events
-        .iter()
-        .map(|event| (event.title.as_str(), event.ways.len()))
-        .collect();
+    let [meet, championship] = &events[..] else {
+        panic!("two meets, not {events:?}")
+    };
+    assert_eq!(meet.title, "Diamond League – Oslo");
     let expected = [
-        ("Diamond League – Oslo", 5),
-        ("Friidrott: Höjdhopp", 1),
-        ("Friidrotts-EM", 3),
+        "Diamond League – Oslo · Arena Play SE",
+        "Friidrott: Höjdhopp · Arena Play SE",
+        "Kampen Play NO",
     ];
-    assert_eq!(titles, expected);
+    assert_eq!(labels(meet)[..3], expected);
+    assert_eq!(championship.title, "Friidrotts-EM");
+    assert_eq!(championship.ways.len(), 3);
 }
 
 #[tokio::test]
