@@ -1095,7 +1095,8 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
         below = format!("{said} · {below}");
     }
     let live = matches!(item, HomeItem::Event(index) if s.home.state.is_live(&s.home.state.events()[index]));
-    let time_width = if live { 112. } else { 76. };
+    // Align artwork and titles across live and upcoming sections.
+    const TIME_WIDTH: f32 = 112.;
     let time = match item {
         HomeItem::Event(index) => {
             let event = &s.home.state.events()[index];
@@ -1150,7 +1151,7 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
         .max_lines(2)
         .color(ink);
     // Keep an opponent together when there is room on a line of its own.
-    let text_width = width - 2. * (INSET + GAP) - time_width - THUMBNAIL[0];
+    let text_width = width - 2. * (INSET + GAP) - TIME_WIDTH - THUMBNAIL[0];
     let title = match name.rsplit_once(" – ") {
         Some((_, away)) if away.chars().count() as f32 * 13. <= text_width => {
             title.no_wrap_range(name.len() - away.len()..name.len())
@@ -1185,7 +1186,7 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
         && matches!(item, HomeItem::Event(_) if s.home.state.playing_item() != Some(item));
     let action = || l.text("OK for details", SAIRA, 22., 26., 650.).color(ink);
     let wide = countdown.is_some();
-    line.children(time.map(|time| row().w(l.px(time_width)).justify_end().child(time)))
+    line.children(time.map(|time| row().w(l.px(TIME_WIDTH)).justify_end().child(time)))
         .child(thumb)
         .child(
             col().grow(1.).min_w(0.).gap(l.px(2.)).child(title).child(
