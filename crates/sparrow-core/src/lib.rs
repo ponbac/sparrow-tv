@@ -35,13 +35,14 @@ pub use domain::{
     ChannelSummary, ChannelVariant, CoreError, CoreEvent, EpgFailureKind, ExcludedGroups,
     GuideProgramme, GuideSearchCopy, GuideSearchGroup, GuideSearchGroupId, GuideSearchRequest,
     GuideSearchResults, GuideSearchRow, GuideSearchRowId, GuideSearchScope, GuideSearchSection,
-    GuideWindowChannel, GuideWindowQuery, InputField, InputReason, LifecycleSignal, M3uFailureKind,
-    Page, PageCursor, PageLimit, PageRequest, ProgrammeSearchHit, ProgrammeSummary,
+    GuideWindowChannel, GuideWindowQuery, InputField, InputReason, Interest, LifecycleSignal,
+    M3uFailureKind, Page, PageCursor, PageLimit, PageRequest, ProgrammeSearchHit, ProgrammeSummary,
     RedactedSourceConfiguration, RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger,
     ResolvedPlaybackSource, SafeFailure, ScheduleQuery, SearchRequest, SearchResults, SearchTerm,
     SnapshotOperation, SnapshotRecoveryDiagnostic, SnapshotRecoveryReason, SourceAccessError,
     SourceAccessFailure, SourceConfiguration, SourceConfigurationInput, SourceKind,
-    SourceReadError, SourceState, SportsEvent, SportsSide, SportsTeam, SportsWay, StoreError,
+    SourceReadError, SourceState, Sport, SportsEvent, SportsSide, SportsTeam, SportsWay,
+    StoreError,
 };
 pub use ports::{
     CatalogCacheMapping, CatalogCacheValidation, Clock, CoreAdapters, PrepareActivationOutcome,

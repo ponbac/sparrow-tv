@@ -15,7 +15,7 @@ use sparrow_channel_icons::disk::DiskCache;
 use sparrow_core::{
     BackgroundRefreshCancel, BackgroundRefreshResult, BootstrapDiagnostics, CatalogAccess,
     CatalogGeneration, CatalogStatus, ChannelGroupView, CoreError, CoreEvent, CoreScheduleIntent,
-    GuideWindowChannel, GuideWindowQuery, InputField, LifecycleSignal, Page, PageRequest,
+    GuideWindowChannel, GuideWindowQuery, InputField, Interest, LifecycleSignal, Page, PageRequest,
     RefreshOutcome, RefreshReport, RefreshSkipReason, RefreshTrigger, SourceState, SportsEvent,
 };
 use sparrow_installed_catalog::{
@@ -31,7 +31,7 @@ use crate::{
 };
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
-use sparrow_tv_guide::home::Taste;
+use sparrow_tv_guide::home::{Taste, Topic};
 use sparrow_tv_guide::preview::{PreviewProgramme, select_programme};
 use sparrow_tv_guide::search::{SearchCompletion, SearchRead};
 use tokio::{
@@ -771,6 +771,10 @@ impl Catalog {
         let home = preferences.home();
         Taste {
             teams: home.teams().map(str::to_owned).collect(),
+            interests: home
+                .interests()
+                .filter_map(|(key, interest)| Some((Topic::from_key(key)?, interest)))
+                .collect(),
             minutes: home
                 .habits(today())
                 .map(|(key, minutes)| (key.to_owned(), minutes))
@@ -784,6 +788,16 @@ impl Catalog {
             team: team.to_owned(),
             follow,
         })
+    }
+
+    /// Completes like [`Self::follow_team`].
+    pub fn set_interest(
+        &self,
+        topic: &Topic,
+        interest: Option<Interest>,
+    ) -> Option<oneshot::Receiver<bool>> {
+        let key = topic.key();
+        self.save_preference(GuidePreferenceWrite::SetInterest { key, interest })
     }
 
     /// Completes like [`Self::follow_team`].

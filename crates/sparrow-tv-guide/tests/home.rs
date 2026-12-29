@@ -4,10 +4,11 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use sparrow_core::ChannelId;
+use sparrow_core::Interest;
 use sparrow_tv_guide::{
     home::{
         Home, HomeAction, HomeFocus, HomeIntent, HomeItem, HomeRow, HomeSection, HomeShape,
-        HomeTab, Taste,
+        HomeTab, Taste, Topic,
     },
     now_focus::Direction::{Down, Left, Right, Up},
 };
@@ -936,4 +937,82 @@ async fn the_parts_of_a_day_of_tennis_share_a_card() {
     // Two sessions of darts are two events, and so are two squads of one club.
     let home = home_with(&catalog, "18:00").await;
     assert_eq!(home.len(HomeRow::Later), 2);
+}
+
+const SHL: &str = "Frölunda ‧ Luleå";
+const LIIGA: &str = "Tappara ‧ HIFK";
+const YOUTH: &str = "Vita Hästen ‧ Tranås";
+const GOLF: &str = "Golf: Fixture Open";
+
+/// Two leagues and a youth match in ice hockey, and golf.
+async fn hockey_night() -> Home {
+    let services: &[&str] = &["Arena", "Kampen", "Rinken", "Stream", "Direkt"];
+    let catalog = listed(&[
+        (&format!("19:00 {SHL}"), &services[..3]),
+        (&format!("19:05 {LIIGA}"), &services[..2]),
+        (&format!("19:10 J18 ishockey: {YOUTH}"), &services[..1]),
+        (&format!("19:15 {GOLF}"), services),
+    ]);
+    home_with(&catalog, "18:45").await
+}
+
+fn interests(choices: &[(&str, Interest)]) -> Taste {
+    let interests = choices
+        .iter()
+        .map(|&(key, choice)| (Topic::from_key(key).unwrap(), choice));
+    Taste {
+        interests: interests.collect(),
+        ..Taste::default()
+    }
+}
+
+#[tokio::test]
+async fn the_closest_choice_decides_what_home_leaves_out() {
+    use Interest::{Follow, Hide};
+    let mut home = hockey_night().await;
+    assert_eq!(row(&home, HomeRow::Later), [SHL, GOLF]);
+
+    let hockey = "sport/Ice hockey";
+    let [shl, liiga] = ["SHL", "Liiga"].map(|league| format!("league/Ice hockey/{league}"));
+    for (choices, expected) in [
+        (&[(&*shl, Hide)][..], &[GOLF][..]),
+        (&[(hockey, Hide)], &[GOLF]),
+        (&[(hockey, Hide), (&*shl, Follow)], &[SHL, GOLF]),
+        (&[(hockey, Follow), (&*shl, Hide)], &[LIIGA, GOLF]),
+        // A league can be as small as it likes, but a whole sport has too many of them.
+        (&[(&*liiga, Follow)], &[SHL, LIIGA, GOLF]),
+        (&[(hockey, Follow)], &[SHL, LIIGA, GOLF]),
+        // The smallest matches fill Home only when there is nothing else.
+        (&[(hockey, Hide), ("sport/Golf", Hide)], &[]),
+        (
+            &[(&*shl, Hide), (&*liiga, Hide), ("sport/Golf", Hide)],
+            &[YOUTH],
+        ),
+    ] {
+        home.set_taste(interests(choices));
+        assert_eq!(row(&home, HomeRow::Later), expected, "{choices:?}");
+        // The choice can always be undone.
+        assert!(home.is_available(), "{choices:?}");
+    }
+
+    // A followed team shows wherever it plays.
+    let mut taste = interests(&[(hockey, Hide)]);
+    taste.teams.insert("Tappara".into());
+    home.set_taste(taste);
+    assert_eq!(row(&home, HomeRow::Later), [LIIGA, GOLF]);
+}
+
+#[tokio::test]
+async fn an_explicit_choice_also_changes_the_large_items() {
+    let mut home = hockey_night().await;
+    home.set_focus(HomeFocus::Tab(HomeTab::Interests));
+    assert_eq!(large(&home), [SHL, GOLF]);
+    home.prefer(interests(&[("sport/Golf", Interest::Follow)]));
+    assert_eq!(large(&home), [GOLF, SHL]);
+    home.prefer(interests(&[("sport/Ice hockey", Interest::Hide)]));
+    assert_eq!(large(&home), [GOLF]);
+    // What the viewer let go comes back to its place, and the focus stays on the tab.
+    home.prefer(Taste::default());
+    assert_eq!(large(&home), [SHL, GOLF]);
+    assert_eq!(home.focus(), HomeFocus::Tab(HomeTab::Interests));
 }

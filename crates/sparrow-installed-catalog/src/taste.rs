@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use sparrow_core::Interest;
 
 /// Viewing counts half as much after this many days.
 const HALF_LIFE_DAYS: f32 = 30.;
@@ -12,6 +13,8 @@ const MAX_HABITS: usize = 200;
 #[serde(default)]
 pub struct HomeTaste {
     teams: BTreeSet<String>,
+    /// By the key of a sport or a league.
+    interests: BTreeMap<String, Interest>,
     habits: BTreeMap<String, Habit>,
 }
 
@@ -34,6 +37,12 @@ impl HomeTaste {
         self.teams.iter().map(String::as_str)
     }
 
+    pub fn interests(&self) -> impl Iterator<Item = (&str, Interest)> {
+        self.interests
+            .iter()
+            .map(|(key, &value)| (key.as_str(), value))
+    }
+
     /// Minutes watched by key, where older ones count for less.
     pub fn habits(&self, day: u32) -> impl Iterator<Item = (&str, f32)> {
         self.habits
@@ -47,6 +56,14 @@ impl HomeTaste {
         } else {
             self.teams.remove(&team);
         }
+    }
+
+    /// Without an interest, the viewer has no wish about it.
+    pub(crate) fn set_interest(&mut self, key: String, interest: Option<Interest>) {
+        match interest {
+            Some(interest) => self.interests.insert(key, interest),
+            None => self.interests.remove(&key),
+        };
     }
 
     pub(crate) fn watched(&mut self, keys: Vec<String>, minutes: u32, day: u32) {

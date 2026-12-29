@@ -35,6 +35,7 @@ mod home_ui;
 pub(crate) mod home_visit;
 pub(crate) mod host;
 mod input;
+mod interests_ui;
 pub(crate) mod playback_ui;
 mod pocket_ui;
 mod search_ui;

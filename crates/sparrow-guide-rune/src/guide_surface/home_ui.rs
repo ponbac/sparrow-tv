@@ -12,6 +12,7 @@ use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
     guide_screen::ScreenKey,
     home::{Home, HomeAction, HomeCell, HomeChannel, HomeFocus, HomeIntent, HomeShape, HomeTab},
+    interests::{InterestChange, Interests},
 };
 use tokio::sync::oneshot;
 
@@ -27,6 +28,10 @@ pub(crate) struct HomeUi {
     /// What the layout has room for, and where the picture goes there, while Home is open.
     placed: Option<(HomeShape, [f32; 4])>,
     read: Option<AbortOnDrop>,
+    /// The page over Home where the viewer says what to see there.
+    pub(super) interests: Option<Interests>,
+    /// The parts of the taste that are being saved.
+    pub(super) unsaved: usize,
     /// The Channel that plays, and for how many minutes in a row.
     watching: Option<(ChannelId, u32)>,
     pub visits: HomeVisits,
@@ -118,7 +123,7 @@ impl Guide {
     }
 
     pub(super) fn home_catalog(&mut self) {
-        self.home.state.set_taste(self.catalog.taste());
+        self.read_taste();
         self.read_home();
     }
 
@@ -150,19 +155,40 @@ impl Guide {
         self.home.watching = Some((channel, minutes));
     }
 
-    fn await_taste(&self, save: Option<oneshot::Receiver<bool>>) {
+    /// Until all of it is saved, what is saved is older than what Home shows.
+    pub(super) fn await_taste(&mut self, save: Option<oneshot::Receiver<bool>>) {
         if let Some(saved) = save {
+            self.home.unsaved += 1;
             self.deliver(async move {
                 saved.await.ok();
                 Some(Message::TasteSaved)
             });
+        } else {
+            self.read_taste();
         }
     }
 
     pub(super) fn taste_saved(&mut self) -> bool {
-        self.home.state.set_taste(self.catalog.taste());
+        self.home.unsaved -= 1;
+        self.read_taste();
         // The player shows the teams of its match too.
         self.home_open() || self.home.state.playing_event().is_some()
+    }
+
+    /// Takes what is saved. After a choice that could not be saved, that is the one
+    /// before it, and the large cards go back with it.
+    fn read_taste(&mut self) {
+        if self.home.unsaved > 0 {
+            return;
+        }
+        let saved = self.catalog.taste();
+        let home = &mut self.home.state;
+        let shown = home.taste();
+        if shown.interests != saved.interests || shown.teams != saved.teams {
+            home.prefer(saved);
+        } else {
+            home.set_taste(saved);
+        }
     }
 
     /// Goes to Home, or from Home to the Guide.
@@ -170,6 +196,7 @@ impl Guide {
         self.home.closed = !open;
         self.playback.dock_focus = false;
         self.hover = None;
+        self.home.interests = None;
         self.home.state.close();
         if open {
             let home = &mut self.home.state;
@@ -308,13 +335,14 @@ impl Guide {
         self.sync(tx.clock());
     }
 
-    fn activate_home(&mut self, tx: &mut Tx) {
+    pub(super) fn activate_home(&mut self, tx: &mut Tx) {
         let intent = self.home.state.activate();
         match intent {
             HomeIntent::None => self.reveal_home(tx),
-            HomeIntent::Open(HomeTab::Home) => {}
+            HomeIntent::Open(HomeTab::Home) => self.close_interests(tx),
             HomeIntent::Open(HomeTab::Guide) => self.show_home(false, tx),
             HomeIntent::Open(HomeTab::Search) => self.open_search(tx),
+            HomeIntent::Open(HomeTab::Interests) => self.open_interests(tx),
             HomeIntent::Open(HomeTab::Sources) => self.open_sources(),
             HomeIntent::Watch { item, channel } => {
                 self.note_home_choice(item, &channel, tx);
@@ -351,8 +379,13 @@ impl Guide {
         self.show_watch();
     }
 
-    fn follow_team(&self, team: &SportsTeam, follow: bool) {
-        self.await_taste(self.catalog.follow_team(team.name(), follow));
+    fn follow_team(&mut self, team: &SportsTeam, follow: bool) {
+        let name = team.name().to_owned();
+        let change = InterestChange::Team { name, follow };
+        let mut taste = self.home.state.taste().clone();
+        change.apply(&mut taste);
+        self.home.state.set_taste(taste);
+        self.save_choice(change);
     }
 
     /// Where the focus is on Home, and what is around it. New data can move it.

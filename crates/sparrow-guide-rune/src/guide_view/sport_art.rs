@@ -1,7 +1,7 @@
 //! Drawings for events that have no teams.
 
 use rune::Pixels;
-use sparrow_core::SportsEvent;
+use sparrow_core::{Sport, SportsEvent};
 use std::sync::LazyLock;
 
 /// The largest that Rune uploads without a buffer of its own.
@@ -15,11 +15,11 @@ struct Drawing {
     line: LazyLock<Pixels>,
 }
 
-struct Sport {
-    /// Parts of a title or competition, in lower case.
-    words: &'static [&'static str],
-    /// Places and terms that only decide when no word fits: some World Cups are listed
-    /// with no more than the place.
+struct Art {
+    /// None for a programme about sports.
+    sport: Option<Sport>,
+    /// Parts of a title or competition in lower case, for an event of which the sport is
+    /// not known. They can be wrong, which costs nothing here.
     hints: &'static [&'static str],
     drawing: Drawing,
 }
@@ -38,83 +38,66 @@ macro_rules! drawing {
     };
 }
 
-macro_rules! sport {
-    ($file:literal, $words:expr) => {
-        sport!($file, $words, [])
-    };
-    ($file:literal, $words:expr, $hints:expr) => {
-        Sport {
-            words: &$words,
+macro_rules! art {
+    ($file:literal, $sport:ident, $hints:expr) => {
+        Art {
+            sport: Some(Sport::$sport),
             hints: &$hints,
             drawing: drawing!($file),
         }
     };
 }
 
-/// The first one that fits is the sport. This is only decoration, so a programme about a
-/// sport gets its drawing too, which has no competition for the core.
+/// Without a sport, the first one with a hint that fits.
 #[rustfmt::skip]
-static SPORTS: [Sport; 21] = [
-    sport!("darts", ["darts"]),
-    sport!("biathlon", ["biathlon", "skidskytte", "skiskyt"]),
-    sport!("cross_country", [
-        "cross-country", "langrenn", "langrend", "längd ", "längdskid", "langlauf", "tour de ski",
-        "ski classics",
-    ], ["gundersen"]),
-    sport!("freestyle", [
-        "snowboard", "halfpipe", "slopestyle", "big air", "skicross", "ski cross", "freestyle",
+static ARTS: [Art; 21] = [
+    art!("darts", Darts, []),
+    art!("biathlon", Biathlon, []),
+    art!("freestyle", Freestyle, []),
+    // Nordic combined has the races of these two sports.
+    art!("ski_jumping", SkiJumping, ["hopp (", "backhopp", "bakke", "backe", "skihop"]),
+    art!("cross_country", CrossCountry, ["langrenn", "langrend", "längd ", "langlauf", "cross-country", "gundersen"]),
+    art!("sliding", Sliding, ["yanqing", "cortina d", "skeleton", "singel verdenscup"]),
+    art!("alpine", Alpine, ["val gardena", "st. moritz", "downhill"]),
+    art!("shooting", Shooting, ["champions league malta", " trap "]),
+    art!("tennis", Tennis, []),
+    art!("golf", Golf, ["father and son challenge"]),
+    art!("powerboat", Powerboat, ["vm förenade arabemiraten"]),
+    art!("horse_racing", HorseRacing, []),
+    art!("motorsport", Motorsport, ["formula", "grand prix", "rally"]),
+    art!("cyclo_cross", Cycling, ["antwerp", "gavere", "hoogerheide", "koksijde", "namur", "zonhoven"]),
+    art!("fighting", Fighting, []),
+    art!("american_football", AmericanFootball, []),
+    art!("ice_hockey", IceHockey, ["hockey", " hc "]),
+    art!("basketball", Basketball, []),
+    art!("handball", Handball, []),
+    art!("football", Football, [
+        "football", "futsal", "goalshow", "uecl", "premier league", "champions league", "generation xg",
     ]),
-    sport!("sliding", [
-        "bobsleigh", "toerbob", "firerbob", "tvåmannabob", "fyrmannabob", "monobob", "skeleton",
-        "i aking", "singel verdenscup", " luge", "rodel",
-    ], ["yanqing", "cortina d"]),
-    sport!("alpine", [
-        "alpin", "slalom", "slalåm", "super-g", "störtlopp", "utfor", "downhill",
-    ], ["val gardena", "st. moritz"]),
-    sport!("ski_jumping", [
-        "backhopp", "hopp (", "stor bakke", "storbakke", "storbacke", "normal bakke", "normalbakke",
-        "normalbacke", "ski jumping", "skihop", "skispringen",
-    ]),
-    sport!("shooting", ["luftpistol", "luftgevär", "luftrifle", " trap ", "skeet", "champions league malta"]),
-    sport!("tennis", ["tennis", "wimbledon", "roland garros", "davis cup"]),
-    sport!("golf", ["golf", "pga", "ryder cup", "father and son challenge"]),
-    sport!("powerboat", ["f1h2o"], ["vm förenade arabemiraten"]),
-    sport!("horse_racing", ["v75", "v85", "v86", "travsport", "galopp", "ridsport"]),
-    sport!("motorsport", [
-        "formula", "formel 1", " f1", "grand prix", "motogp", "nascar", "indycar", "rally",
-        "speedway", "motocross", "motorsport", "le mans",
-    ]),
-    sport!("cyclo_cross", [
-        "cyclo-cross", "cyclocross", "cykel", "sykkel", "cycling", "tour de france",
-    ], ["antwerp", "gavere", "hoogerheide", "koksijde", "namur", "zonhoven"]),
-    sport!("fighting", ["ufc", "boxing", "boksing", "boxning", "oktagon", "cage warriors"]),
-    sport!("american_football", [" nfl", "redzone", "super bowl", "american football"]),
-    sport!("ice_hockey", ["hockey", " nhl", " hc "]),
-    sport!("basketball", ["basket", " nba", " wnba"]),
-    sport!("handball", ["handbal", "handbol", "håndbal", "håndbol"]),
-    sport!("football", [
-        "fotball", "fotboll", "fodbold", "football", "futsal", "soccer", "goalshow", "uecl",
-        "premier league", "champions league", "generation xg",
-    ]),
-    sport!("studio", ["studio", "studiet", "magasin", "magazine", " wrap", "sport news"]),
+    Art {
+        sport: None,
+        hints: &["studio", "studiet", "magasin", "magazine", " wrap", "sport news"],
+        drawing: drawing!("studio"),
+    },
 ];
 
 static ANY: Drawing = drawing!("arena");
 
-fn drawing(title: &str, competition: &str) -> &'static Drawing {
-    // The spaces let a word in the table begin or end with one.
-    let mut text = format!(" {title} {competition} ").to_lowercase();
-    for other in ["boxing day", "utfordring"] {
-        text = text.replace(other, "");
-    }
-    let fits = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    let by_word = SPORTS.iter().find(|sport| fits(sport.words));
-    let sport = by_word.or_else(|| SPORTS.iter().find(|sport| fits(sport.hints)));
-    sport.map_or(&ANY, |sport| &sport.drawing)
+fn drawing(sport: Option<Sport>, title: &str, competition: &str) -> &'static Drawing {
+    let art = if sport.is_some() {
+        ARTS.iter().find(|art| art.sport == sport)
+    } else {
+        // The spaces let a hint begin or end with one.
+        let text = format!(" {title} {competition} ").to_lowercase();
+        let fits = |art: &&Art| art.hints.iter().any(|hint| text.contains(hint));
+        ARTS.iter().find(fits)
+    };
+    art.map_or(&ANY, |art| &art.drawing)
 }
 
 fn drawing_of(event: &SportsEvent) -> &'static Drawing {
-    drawing(&event.title, event.competition.unwrap_or_default())
+    let competition = event.competition.unwrap_or_default();
+    drawing(event.sport, &event.title, competition)
 }
 
 pub(super) fn of(event: &SportsEvent, small: bool) -> &'static Pixels {
@@ -143,37 +126,49 @@ mod tests {
 
     #[test]
     fn every_drawing_can_be_drawn() {
-        let drawings = SPORTS.iter().map(|sport| (sport.words[0], &sport.drawing));
-        for (name, drawing) in drawings.chain([("any", &ANY)]) {
-            assert_eq!(drawing.card.size(), (CARD, CARD * 9 / 16), "{name}");
-            assert_eq!(drawing.line.size(), (LINE, LINE * 9 / 16), "{name}");
+        let drawings = ARTS.iter().map(|art| (art.sport, &art.drawing));
+        for (sport, drawing) in drawings.chain([(None, &ANY)]) {
+            assert_eq!(drawing.card.size(), (CARD, CARD * 9 / 16), "{sport:?}");
+            assert_eq!(drawing.line.size(), (LINE, LINE * 9 / 16), "{sport:?}");
         }
     }
 
     #[test]
-    fn a_title_that_fits_two_sports_gets_the_right_one() {
-        for (title, first_word) in [
-            ("Premier League Darts", "darts"),
-            ("Storslalåm 1. omgang kvinner", "alpin"),
-            ("Super-G damer Cortina d'Ampezzo", "alpin"),
-            ("Utfor: Cortina d'Ampezzo", "alpin"),
-            ("Utfordring", ""),
-            ("World Cup Cortina d'Ampezzo", "bobsleigh"),
-            ("Snowboard parallellslalom", "snowboard"),
-            ("Nordisk kombination (D) Längd 5km", "cross-country"),
-            ("Hopp (M) Gundersen stor bakke", "backhopp"),
-            ("Hinzenbach", ""),
-            ("European Champions League Malta Men", "luftpistol"),
-            ("Sprint Race F1H2O World Championship", "f1h2o"),
-            ("Ridsport: Grand Prix", "v75"),
-            ("NHL magazine", "hockey"),
-            ("Premier League Boxing Day Highlights", "fotball"),
-            ("Studio: Vinter", "studio"),
+    fn a_title_gives_a_hint_only_when_the_sport_is_not_known() {
+        let of = |sport: Sport| {
+            let art = ARTS.iter().find(|art| art.sport == Some(sport));
+            &art.unwrap().drawing
+        };
+        let studio = &ARTS.last().unwrap().drawing;
+        for (sport, title, expected) in [
+            (Some(Sport::IceHockey), "NHL magazine", of(Sport::IceHockey)),
+            (Some(Sport::Bandy), "Studio: Bandy", &ANY),
+            (None, "World Cup Cortina d'Ampezzo", of(Sport::Sliding)),
+            (
+                None,
+                "Nordisk kombination (D) Längd 5km",
+                of(Sport::CrossCountry),
+            ),
+            (None, "Nordisk kombination Hopp (M)", of(Sport::SkiJumping)),
+            (
+                None,
+                "European Champions League Malta Men",
+                of(Sport::Shooting),
+            ),
+            (
+                None,
+                "Premier League Boxing Day Highlights",
+                of(Sport::Football),
+            ),
+            (None, "Studio: Vinter", studio),
+            (
+                None,
+                "10 km individuell Gundersen menn",
+                of(Sport::CrossCountry),
+            ),
+            (None, "Hinzenbach", &ANY),
         ] {
-            let sport = SPORTS.iter().find(|sport| sport.words[0] == first_word);
-            let expected = sport.map_or(&ANY, |sport| &sport.drawing);
-            assert_eq!(sport.is_none(), first_word.is_empty(), "{first_word}");
-            assert!(std::ptr::eq(drawing(title, ""), expected), "{title}");
+            assert!(std::ptr::eq(drawing(sport, title, ""), expected), "{title}");
         }
     }
 }

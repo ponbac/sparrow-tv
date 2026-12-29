@@ -13,7 +13,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use sparrow_core::{ChannelQuality, SearchTerm};
+use sparrow_core::{ChannelQuality, Interest, SearchTerm};
 use tokio::sync::{Mutex, watch};
 
 use crate::{
@@ -224,6 +224,11 @@ pub enum GuidePreferenceWrite {
         team: String,
         follow: bool,
     },
+    /// What to show on Home of the sport or league with this key.
+    SetInterest {
+        key: String,
+        interest: Option<Interest>,
+    },
     /// Adds viewing time to each of the keys. `day` counts from 1970.
     Watched {
         keys: Vec<String>,
@@ -373,6 +378,10 @@ impl GuidePreferenceStore {
             }
             GuidePreferenceWrite::FollowTeam { team, follow } => {
                 next.home.follow(team, follow);
+                Record::Home
+            }
+            GuidePreferenceWrite::SetInterest { key, interest } => {
+                next.home.set_interest(key, interest);
                 Record::Home
             }
             GuidePreferenceWrite::Watched { keys, minutes, day } => {
@@ -756,6 +765,13 @@ mod tests {
         save(follow("Harbour United", true)).unwrap();
         save(follow("Rovers", true)).unwrap();
         save(follow("Rovers", false)).unwrap();
+        let interest = |key: &str, interest| GuidePreferenceWrite::SetInterest {
+            key: key.into(),
+            interest,
+        };
+        save(interest("sport/Golf", Some(Interest::Hide))).unwrap();
+        save(interest("sport/Darts", Some(Interest::Follow))).unwrap();
+        save(interest("sport/Darts", None)).unwrap();
         save(GuidePreferenceWrite::Watched {
             keys: vec!["channel/1".into()],
             minutes: 5,
@@ -767,6 +783,8 @@ mod tests {
         let home = reopened.home();
         assert_eq!(home.teams().collect::<Vec<_>>(), ["Harbour United"]);
         assert_eq!(home.habits(1000).collect::<Vec<_>>(), [("channel/1", 5.)]);
+        let interests: Vec<_> = home.interests().collect();
+        assert_eq!(interests, [("sport/Golf", Interest::Hide)]);
 
         std::fs::write(root.path().join(HOME_FILE), "damaged").unwrap();
         let recovered = GuidePreferenceStore::new().load(root.path()).unwrap();

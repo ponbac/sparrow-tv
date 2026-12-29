@@ -210,6 +210,7 @@ impl Guide {
                 if let Some(tune) = tune
                     && Some(tune.generation) == self.screen.generation()
                 {
+                    self.close_interests(tx);
                     self.tune_channel(tune.channel, ChosenFrom::Search);
                     self.show_watch();
                 }
