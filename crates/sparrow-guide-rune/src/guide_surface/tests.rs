@@ -1296,6 +1296,25 @@ mod player {
     }
 
     #[test]
+    fn home_keeps_the_listing_label_when_there_is_no_league() {
+        let listings = ["OKTAGON 100: Berg vs Dahl", "OKTAGON 101: Lund vs Ek"].map(|name| {
+            match_since(TimeDelta::minutes(-30)).replace("Harbour Town ‧ Barcelona", name)
+        });
+        let (mut rt, _dir) = television_with(&listings);
+        assert!(says(&rt, "OKTAGON 100"));
+        assert!(says(&rt, "OKTAGON 101"));
+
+        key(&mut rt, Key::Enter);
+        let index = rt.state.home.state.opened().unwrap();
+        let label = rt.state.home.state.events()[index].occasion().unwrap();
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.path.contains("home-front") && el.text.as_deref() == Some(label))
+        );
+    }
+
+    #[test]
     fn match_details_keep_the_kickoff_and_switch_to_live() {
         let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
         let mut events = rt.state.home.state.events().to_vec();
