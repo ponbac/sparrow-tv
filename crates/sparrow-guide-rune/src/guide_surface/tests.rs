@@ -925,7 +925,8 @@ mod player {
     #[test]
     fn a_match_plays_in_the_large_card_and_a_second_press_fills_the_screen() {
         let (mut rt, _dir, [first, second]) = matches();
-        let card = bounds(&mut rt, "home-Live-0");
+        resize(&mut rt, (1920., 1080.));
+        let preview = bounds(&mut rt, "home-Live-0");
         let tune = tuned_with_ok(&mut rt);
         assert!(tune.target.channel == first.channel && !tune.fullscreen);
 
@@ -946,8 +947,12 @@ mod player {
         state.recovery_frame = None;
         state.phase = Phase::Playing;
         publish(&mut rt, &state);
-        assert_eq!(bounds(&mut rt, "home-Live-0"), card);
+        // Let the featured card expand around the picture.
+        rt.frame(1.);
+        let card = bounds(&mut rt, "home-Live-0");
+        assert!(card[3] > preview[3]);
         let [x, y, w, h] = bounds(&mut rt, "picture");
+        assert_eq!([w, h], [938., 528.]);
         assert_eq!([x + w, y, h], [card[0] + card[2], card[1], card[3]]);
         assert!((w / h - 16. / 9.).abs() < 0.01, "{w} x {h}");
         assert!(says(&rt, "OK for fullscreen"));
@@ -1197,13 +1202,17 @@ mod player {
     }
 
     #[test]
-    fn only_a_press_outside_the_match_sheet_dismisses_it() {
+    fn the_backdrop_and_back_button_dismiss_the_match_sheet() {
         let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
         key(&mut rt, Key::Enter);
         let [x, y, w, _] = bounds(&mut rt, "home-choices");
         press(&mut rt, [x + w / 2., y - 40.]);
         assert!(rt.state.home.state.opened().is_some());
         press(&mut rt, [x + w / 2., 10.]);
+        assert!(rt.state.home.state.opened().is_none());
+
+        key(&mut rt, Key::Enter);
+        click(&mut rt, "home-close-choices");
         assert!(rt.state.home.state.opened().is_none());
     }
 
@@ -1240,6 +1249,97 @@ mod player {
         assert!(rt.find("home-open-interests").is_none());
         assert!(rt.elements().iter().any(|e| e.text.as_deref()
             == Some("Today’s events are hidden. Open Interests to show them.")));
+    }
+
+    #[test]
+    fn short_feature_crests_fit_between_the_status_and_follow_badges() {
+        let teams = ["Barcelona", "Sevilla", "Real Madrid"];
+        let listings = teams.map(|name| match_on_now().replace("Barcelona", name));
+        let (mut rt, _dir) = television_with(&listings);
+        rt.state.form = FormFactor::Desktop;
+        let evening = rt.state.now.with_hour(21).unwrap();
+        rt.set_wall_time(evening.into());
+        rt.state.now = evening;
+        let mut events = rt.state.home.state.events().to_vec();
+        for event in &mut events {
+            event.starts_at = evening.to_utc() + TimeDelta::hours(16);
+            event.ends_at = event.starts_at + TimeDelta::hours(2);
+            event.ways[0].uhd = true;
+        }
+        new_catalog(&mut rt, events);
+        let mut taste = rt.state.home.state.taste().clone();
+        taste.teams.extend(teams.map(String::from));
+        rt.state.home.state.set_taste(taste);
+        resize(&mut rt, (930., 650.));
+        let [x, y, w, h] = bounds(&mut rt, "home-Later-1");
+        let elements = rt.elements();
+        let part = |key| {
+            elements
+                .iter()
+                .find(|e| {
+                    let [left, top, ..] = e.rect;
+                    e.key.as_deref() == Some(key)
+                        && (x..x + w).contains(&left)
+                        && (y..y + h).contains(&top)
+                })
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+        assert!(says(&rt, "4K"));
+        let home = &rt.state.home.state;
+        assert!(home.events().iter().all(|event| home.follows(event)));
+        let [status, a, b, marks] = ["status", "crest-0", "crest-1", "marks"].map(part);
+        assert!(
+            status[0] + status[2] <= a[0] && a[0] + a[2] <= b[0] && b[0] + b[2] <= marks[0],
+            "{status:?} {a:?} {b:?} {marks:?}"
+        );
+    }
+
+    #[test]
+    fn home_keeps_the_listing_label_when_there_is_no_league() {
+        let listings = ["OKTAGON 100: Berg vs Dahl", "OKTAGON 101: Lund vs Ek"].map(|name| {
+            match_since(TimeDelta::minutes(-30)).replace("Harbour Town ‧ Barcelona", name)
+        });
+        let (mut rt, _dir) = television_with(&listings);
+        assert!(says(&rt, "OKTAGON 100"));
+        assert!(says(&rt, "OKTAGON 101"));
+
+        key(&mut rt, Key::Enter);
+        let index = rt.state.home.state.opened().unwrap();
+        let label = rt.state.home.state.events()[index].occasion().unwrap();
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.path.contains("home-front") && el.text.as_deref() == Some(label))
+        );
+    }
+
+    #[test]
+    fn match_details_keep_the_kickoff_and_switch_to_live() {
+        let (mut rt, _dir) = television_with(&[match_since(TimeDelta::minutes(-4))]);
+        let mut events = rt.state.home.state.events().to_vec();
+        let event = &mut events[0];
+        event.competition = Some("Premier League");
+        let starts = rt.state.now.to_utc() + TimeDelta::minutes(833);
+        event.starts_at = starts;
+        event.ends_at = starts + TimeDelta::hours(2);
+        new_catalog(&mut rt, events);
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.home.state.opened().is_some());
+        assert!(says(&rt, "Premier League"));
+        let time = starts.with_timezone(&Local).format("%H:%M").to_string();
+        assert!(
+            rt.elements()
+                .iter()
+                .filter_map(|el| el.text.as_ref())
+                .any(|t| t.contains(&format!("{time} · in 13h 53m")))
+        );
+        rt.update(|s, _| {
+            s.now = starts.with_timezone(&Local).fixed_offset();
+            s.home.state.set_clock(starts);
+        });
+        rt.frame(0.);
+        assert!(says(&rt, "Live · Just started"));
     }
 
     #[test]
@@ -3311,12 +3411,16 @@ fn television() -> (Runtime<Guide>, tempfile::TempDir) {
 }
 
 fn television_with(extra: &[String]) -> (Runtime<Guide>, tempfile::TempDir) {
+    television_at(extra, SIZE)
+}
+
+fn television_at(extra: &[String], size: (f32, f32)) -> (Runtime<Guide>, tempfile::TempDir) {
     let (first, dir) = seeded_with(None, extra);
     let catalog = Arc::clone(&first.catalog);
     drop(first);
-    let mut guide = Guide::for_host(catalog, None, SIZE, HOST, FormFactor::Television);
+    let mut guide = Guide::for_host(catalog, None, size, HOST, FormFactor::Television);
     guide.prepare_snapshot().unwrap();
-    let mut rt = guide.app().headless_runtime(SIZE, Env::default());
+    let mut rt = guide.app().headless_runtime(size, Env::default());
     rt.frame(0.);
     rt.settle_all();
     (rt, dir)
@@ -3395,6 +3499,26 @@ fn largest(rt: &Runtime<Guide>) -> &str {
 fn chosen(rt: &Runtime<Guide>) -> (&str, Option<Interest>) {
     let row = rt.state.interests().unwrap().row();
     (row.name(), row.interest(rt.state.home.state.taste()))
+}
+
+#[test]
+fn the_interests_prompt_previews_the_next_remote_action() {
+    let (mut rt, _dir) = at_interests();
+    key(&mut rt, Key::Enter);
+    for (prompt, after) in [
+        ("OK to follow", Some(Interest::Follow)),
+        ("OK to hide", Some(Interest::Hide)),
+        ("OK to restore", None),
+    ] {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(prompt)),
+            "{prompt}"
+        );
+        key(&mut rt, Key::Enter);
+        assert_eq!(chosen(&rt), ("Football", after));
+    }
 }
 
 #[test]
@@ -3494,11 +3618,22 @@ fn hiding_everything_leaves_home_open_and_says_why() {
     key(&mut rt, Key::Escape);
     assert!(rt.state.home_open());
     assert!(rt.find("home-open-interests").is_some());
-    let sports: Vec<_> = rt.state.home.state.offered_sports().collect();
+    assert_eq!(rt.state.home.state.hidden_events(), 2);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("2 events are hidden"))
+    );
+    let sports: Vec<_> = rt.state.home.state.hidden_sports().collect();
     assert_eq!(sports.len(), 2);
-    assert!(sports.contains(&sparrow_core::Sport::Football));
-    assert!(sports.contains(&sparrow_core::Sport::Golf));
+    assert!(sports.contains(&(sparrow_core::Sport::Football, 1)));
+    assert!(sports.contains(&(sparrow_core::Sport::Golf, 1)));
     assert_eq!(rt.state.home.state.focus(), HomeFocus::ShowInterests);
+    rt.state.form = FormFactor::Desktop;
+    resize(&mut rt, (720., 300.));
+    rt.settle_all();
+    let [_, top, _, height] = rt.presented("home-open-interests").unwrap().0;
+    assert!(top >= 0. && top + height <= 301., "button {top}+{height}");
     key(&mut rt, Key::Up);
     assert_eq!(rt.state.home.state.focus(), HomeFocus::Tab(HomeTab::Home));
     key(&mut rt, Key::Down);
@@ -3556,6 +3691,9 @@ fn scrolling_one_interests_column_keeps_the_others_in_place() {
     rt.settle_all();
     let hockey = rt.presented("interest-2-0").unwrap().0;
     let [_, start, _, height] = rt.presented("interests-football").unwrap().0;
+    let marker = |rt: &Runtime<Guide>| rt.presented("interests-football-position").unwrap().0;
+    let [_, top, _, length] = marker(&rt);
+    assert!(top > start && length > 0. && length < height);
     for _ in 0..5 {
         key(&mut rt, Key::Down);
     }
@@ -3566,10 +3704,27 @@ fn scrolling_one_interests_column_keeps_the_others_in_place() {
     key(&mut rt, Key::Down);
     rt.settle_all();
     assert!(rt.scroll_offset_f64("interests-football").unwrap().1 > 0.);
+    let [_, bottom, _, length] = marker(&rt);
+    assert!(bottom > top && bottom + length < start + height);
     assert_eq!(chosen(&rt).0, "Allsvenskan");
     let [_, y, _, h] = rt.presented("interest-1-6").unwrap().0;
     assert!(start <= y && y + h <= start + height + 1.);
     assert_eq!(rt.presented("interest-2-0").unwrap().0, hockey);
+}
+
+#[test]
+fn entering_interests_in_a_short_window_reveals_the_first_setting() {
+    let (mut rt, _dir) = at_interests();
+    rt.state.form = FormFactor::Desktop;
+    resize(&mut rt, (720., 350.));
+    key(&mut rt, Key::Enter);
+    rt.settle_all();
+    let [_, start, _, height] = rt.presented("interests-list").unwrap().0;
+    let [_, y, _, h] = rt.presented("interest-1-0").unwrap().0;
+    assert!(
+        start <= y && y + h <= start + height + 1.,
+        "row {y}+{h} in {start}+{height}"
+    );
 }
 
 #[test]
@@ -3661,6 +3816,40 @@ fn home_visits(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<(u64, 
 }
 
 #[test]
+fn home_tracks_remote_scrolling_below_the_featured_matches() {
+    let matches: Vec<_> = ('A'..='Z')
+        .map(|team| match_on_now().replace("Harbour Town", &format!("Harbour {team}")))
+        .collect();
+    let (mut rt, _dir) = television_at(&matches, (1920., 970.));
+    let marker = |rt: &Runtime<Guide>| rt.presented("home-page-position").unwrap().0;
+    let [_, start, _, height] = rt.presented("home-page").unwrap().0;
+    let [_, top, _, length] = marker(&rt);
+    assert!(top > start && length > 0. && length < height);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.text.as_deref() == Some("to watch"))
+    );
+    for _ in 0..8 {
+        key(&mut rt, Key::Down);
+    }
+    rt.settle_all();
+    let [_, bottom, _, length] = marker(&rt);
+    assert!(bottom > top && bottom + length < start + height);
+}
+
+#[test]
+fn a_full_hd_home_shows_the_sixth_live_row_before_scrolling() {
+    let matches: Vec<_> = ('A'..='T')
+        .map(|team| match_on_now().replace("Harbour Town", &format!("Harbour {team}")))
+        .collect();
+    let (rt, _dir) = television_at(&matches, (1920., 1080.));
+    let [_, y, _, h] = rt.presented("home-Live-19").unwrap().0;
+    assert!(y > 0. && y + h <= 1080., "last row from {y} to {}", y + h);
+    assert_eq!(rt.scroll_offset_f64("home-page").unwrap().1, 0.);
+}
+
+#[test]
 fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     fn act(rt: &mut Runtime<Guide>, act: impl FnOnce(&mut Guide, &mut Tx)) {
         rt.update(act);
@@ -3673,7 +3862,8 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     let matches: Vec<_> = ('A'..='Z')
         .map(|team| format!("{time} Harbour {team} ‧ Coast {team} Arena SE {day}"))
         .collect();
-    let (mut rt, directory) = television_with(&matches);
+    // Keep the sixth row below the fold until the viewer scrolls.
+    let (mut rt, directory) = television_at(&matches, (1920., 970.));
     rt.window_focus(true);
 
     // The first match ends, so one more comes into view at the bottom.

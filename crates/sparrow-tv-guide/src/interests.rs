@@ -214,7 +214,7 @@ impl Interests {
         self.row
     }
 
-    /// The row that the footer explains, also while the tabs have the focus.
+    /// The current row, retained while the tabs have the focus.
     pub fn row(&self) -> &InterestRow {
         &self.sections[self.row.0][self.row.1]
     }

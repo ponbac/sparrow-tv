@@ -40,6 +40,8 @@ pub const CELL_ELAPSED: u32 = 0x2b2947;
 pub const PLATE: u32 = 0x383353;
 pub const FOCUSED_PLATE: u32 = 0x584c7a;
 pub const TEXT: u32 = 0xeef3f8;
+/// Supporting text on top of artwork and coloured panels.
+pub const SECONDARY: u32 = TEXT << 8 | 0xe6;
 pub const DIM: u32 = TEXT << 8 | 0xb8;
 pub const MUTE: u32 = TEXT << 8 | 0x94;
 pub const FAINT: u32 = TEXT << 8 | 0x1f;

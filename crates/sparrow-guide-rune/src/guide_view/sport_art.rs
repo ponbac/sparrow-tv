@@ -1,7 +1,8 @@
 //! Drawings for events that have no teams.
 
-use rune::Pixels;
-use sparrow_core::{Sport, SportsEvent};
+use super::{El, Layout};
+use rune::{Color, Pixels, el};
+use sparrow_core::{Sport, SportsEvent, SportsSide};
 use std::sync::LazyLock;
 
 /// The largest that Rune uploads without a buffer of its own.
@@ -16,7 +17,7 @@ struct Drawing {
 }
 
 struct Art {
-    /// None for a programme about sports.
+    /// None for artwork matched only by title or competition.
     sport: Option<Sport>,
     /// Parts of a title or competition in lower case, for an event of which the sport is
     /// not known. They can be wrong, which costs nothing here.
@@ -84,6 +85,27 @@ static ARTS: [Art; 23] = [
 ];
 
 static ANY: Drawing = drawing!("arena");
+static SNOOKER: Drawing = drawing!("snooker");
+
+fn snooker(text: &str) -> bool {
+    // The Home Nations events share names with golf tournaments.
+    let mentions = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    text.contains("snooker")
+        || (!text.contains("golf")
+            && mentions(&[
+                "scottish open",
+                "english open",
+                "welsh open",
+                "northern ireland open",
+            ])
+            && mentions(&[
+                "semifinal",
+                "semi-final",
+                "quarterfinal",
+                "quarter-final",
+                "best of ",
+            ]))
+}
 
 fn drawing(sport: Option<Sport>, title: &str, competition: &str) -> &'static Drawing {
     let art = if sport.is_some() {
@@ -91,6 +113,9 @@ fn drawing(sport: Option<Sport>, title: &str, competition: &str) -> &'static Dra
     } else {
         // The spaces let a hint begin or end with one.
         let text = format!(" {title} {competition} ").to_lowercase();
+        if snooker(&text) {
+            return &SNOOKER;
+        }
         let fits = |art: &&Art| art.hints.iter().any(|hint| text.contains(hint));
         ARTS.iter().find(fits)
     };
@@ -102,8 +127,54 @@ fn drawing_of(event: &SportsEvent) -> &'static Drawing {
     drawing(event.sport, &event.title, competition)
 }
 
-pub(super) fn thumbnail(sport: Sport) -> &'static Pixels {
-    &drawing(Some(sport), "", "").line
+static BOARD: LazyLock<Pixels> = LazyLock::new(|| {
+    let square = include_str!("sport_art/darts.svg").replace("-58 0 384 216", "85 -45 280 280");
+    super::icons::mask(square.as_bytes(), LINE)
+});
+
+// Frame the athlete or equipment in the square, keeping the landscape aspect ratio.
+pub(super) fn badge(l: Layout, sport: Sport, edge: f32) -> El {
+    // The landscape card crops the rim. Use the same drawing with the
+    // board centred and the entire double ring visible on square badges.
+    if sport == Sport::Darts {
+        return el()
+            .size(l.px(edge), l.px(edge))
+            .clip_rounded(l.px((edge / 4.).min(28.)))
+            .fill(Color::srgb(0x116456))
+            .pixels(&BOARD);
+    }
+    let [x, y, height] = match sport {
+        Sport::SkiJumping => [-20., -3., 46.],
+        Sport::Basketball | Sport::Tennis | Sport::Cycling => [-23., 0., 36.],
+        _ => [-27., 0., 36.],
+    };
+    let scale = edge / 36.;
+    let drawing = drawing(Some(sport), "", "");
+    let image = if height * scale > LINE as f32 * 9. / 16. {
+        &drawing.card
+    } else {
+        &drawing.line
+    };
+    el().size(l.px(edge), l.px(edge))
+        .clip_rounded(l.px((edge / 4.).min(28.)))
+        .fill(Color::srgb(super::PLATE))
+        .child(
+            l.rect(
+                x * scale,
+                y * scale,
+                height * scale * 16. / 9.,
+                height * scale,
+            )
+            .pixels(image),
+        )
+}
+
+/// A dash can split a programme title into two unrecognised sides.
+pub(super) fn matchup(event: &SportsEvent) -> Option<&[SportsSide; 2]> {
+    event
+        .sides
+        .as_ref()
+        .filter(|sides| event.sport.is_some() || sides.iter().any(|side| side.team.is_some()))
 }
 
 pub(super) fn of(event: &SportsEvent, small: bool) -> &'static Pixels {
@@ -114,7 +185,7 @@ pub(super) fn of(event: &SportsEvent, small: bool) -> &'static Pixels {
 /// Draws what these events need ahead of time, the small ones first. One that is shown
 /// before its turn is drawn at once.
 pub(crate) fn prepare(events: &[SportsEvent]) {
-    let events = events.iter().filter(|event| event.sides.is_none());
+    let events = events.iter().filter(|event| matchup(event).is_none());
     let drawings: Vec<_> = events.map(drawing_of).collect();
     std::thread::spawn(move || {
         for drawing in &drawings {
@@ -132,8 +203,9 @@ mod tests {
 
     #[test]
     fn every_drawing_can_be_drawn() {
+        assert_eq!(BOARD.size(), (LINE, LINE));
         let drawings = ARTS.iter().map(|art| (art.sport, &art.drawing));
-        for (sport, drawing) in drawings.chain([(None, &ANY)]) {
+        for (sport, drawing) in drawings.chain([(None, &ANY), (None, &SNOOKER)]) {
             assert_eq!(drawing.card.size(), (CARD, CARD * 9 / 16), "{sport:?}");
             assert_eq!(drawing.line.size(), (LINE, LINE * 9 / 16), "{sport:?}");
         }
@@ -173,6 +245,15 @@ mod tests {
                 of(Sport::CrossCountry),
             ),
             (None, "Hinzenbach", &ANY),
+            (None, "Scottish Open - Final Round", &ANY),
+            (None, "Golf: Scottish Open Semifinal", &ANY),
+            (None, "World Snooker Championship", &SNOOKER),
+            (
+                Some(Sport::Golf),
+                "Scottish Open Semifinal",
+                of(Sport::Golf),
+            ),
+            (None, "Welsh Open quarter-final", &SNOOKER),
         ] {
             assert!(std::ptr::eq(drawing(sport, title, ""), expected), "{title}");
         }

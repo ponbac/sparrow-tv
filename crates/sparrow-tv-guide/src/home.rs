@@ -4,7 +4,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
 };
 
@@ -360,8 +360,8 @@ pub struct Home {
     shape: HomeShape,
     live: Vec<usize>,
     later: Vec<usize>,
-    /// The viewer has hidden something that would be here.
-    hides: bool,
+    /// How many events the viewer has hidden from Home.
+    hidden_events: BTreeMap<Sport, usize>,
     /// The large items of the front page, the largest first.
     top: Vec<HomeItem>,
     shelves: Vec<Vec<HomeBlock>>,
@@ -391,7 +391,7 @@ impl Home {
     /// There is something to show, or the viewer has hidden all of it and can change
     /// that here. Without it, the Guide is the start screen.
     pub fn is_available(&self) -> bool {
-        self.hides || !self.is_empty()
+        !self.hidden_events.is_empty() || !self.is_empty()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -400,7 +400,22 @@ impl Home {
 
     /// With a picture on stage, the lists can be empty but the focus stays on the picture.
     pub fn shows_interests_button(&self) -> bool {
-        self.hides && self.cells.is_empty()
+        !self.hidden_events.is_empty() && self.cells.is_empty()
+    }
+
+    pub fn hidden_events(&self) -> usize {
+        self.hidden_events.values().sum()
+    }
+
+    pub fn hidden_sports(&self) -> impl Iterator<Item = (Sport, usize)> + '_ {
+        // The empty state has room for only the first three sports.
+        let mut sports: Vec<_> = self
+            .hidden_events
+            .iter()
+            .map(|(&sport, &count)| (sport, count))
+            .collect();
+        sports.sort_by_key(|(sport, count)| (Reverse(*count), sport.name()));
+        sports.into_iter()
     }
 
     pub fn events(&self) -> &[SportsEvent] {
@@ -754,14 +769,6 @@ impl Home {
         event.appeal as f32 * weight + habit
     }
 
-    /// Sports to illustrate the empty page even when every match is hidden.
-    pub fn offered_sports(&self) -> impl Iterator<Item = Sport> + '_ {
-        let mut seen = HashSet::new();
-        self.offered_events()
-            .filter_map(|index| self.events[index].sport)
-            .filter(move |&sport| seen.insert(sport))
-    }
-
     /// What is on or starts before long, whether or not the viewer wants to see it.
     fn offered_events(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.events.len()).filter(|&index| {
@@ -846,16 +853,21 @@ impl Home {
             plain[index].max(event.appeal as f32) <= most && !known(index) && !followed[index]
         };
         let mut all: Vec<_> = self.offered_events().collect();
-        let hidden = |&index: &usize| {
-            matches!(interests[index], Some((_, Interest::Hide))) && !followed[index]
-        };
-        let hides = all.iter().any(hidden);
-        all.retain(|index| !hidden(index));
+        let mut hidden_events = BTreeMap::new();
+        all.retain(|&index| {
+            if let Some((topic, Interest::Hide)) = &interests[index]
+                && !followed[index]
+            {
+                *hidden_events.entry(topic.sport()).or_default() += 1;
+                return false;
+            }
+            true
+        });
         if !all.iter().all(minor) {
             all.retain(|index| !minor(index));
         }
         let (live, later) = all.into_iter().partition(live);
-        self.hides = hides;
+        self.hidden_events = hidden_events;
         self.live = best(live, LIVE_EVENTS);
         let next = later.iter().copied();
         let next = next.filter(|&index| ahead(index) <= NEXT);
@@ -996,17 +1008,18 @@ impl Home {
         for (shelf, blocks) in self.shelves.iter().enumerate() {
             let mut left = 0;
             for block in blocks {
+                let edge = |column| left + column * block.span / block.columns;
                 for (index, &item) in block.items.iter().enumerate() {
-                    let x = (left + index % block.columns) * unit;
+                    let column = index % block.columns;
                     let y = line + index / block.columns;
                     self.cells.push(HomeCell {
                         item,
                         shelf: shelf + 1,
-                        x: x..x + unit,
+                        x: edge(column)..edge(column + 1),
                         y: y..y + 1,
                     });
                 }
-                left += block.columns;
+                left += block.span;
             }
             line += blocks.iter().map(HomeBlock::lines).max().unwrap_or(0);
         }
@@ -1342,8 +1355,10 @@ fn shelves(
                 block.columns += 1;
             }
         }
+        // A section on its own fills the row, including when it has just one event.
+        let alone = shelf.len() == 1;
         for block in shelf {
-            block.span = block.columns * unit;
+            block.span = if alone { columns } else { block.columns } * unit;
         }
     }
     shelves

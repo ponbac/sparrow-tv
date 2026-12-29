@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 320 180">
+  <defs>
+    <linearGradient id="cloth" x2="1" y2="1">
+      <stop stop-color="#00604d"/>
+      <stop offset=".6" stop-color="#169860"/>
+      <stop offset="1" stop-color="#056141"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".35" cy=".25" r=".75">
+      <stop stop-color="white" stop-opacity=".38"/>
+      <stop offset=".45" stop-opacity="0"/>
+      <stop offset="1" stop-opacity=".54"/>
+    </radialGradient>
+    <g id="ball">
+      <ellipse cx="4" cy="8" rx="24" ry="21" fill="#002b23" opacity=".65"/>
+      <circle r="23"/>
+      <circle r="23" fill="url(#light)"/>
+      <ellipse cx="-8" cy="-12" rx="7" ry="4" fill="white" opacity=".86"/>
+    </g>
+  </defs>
+  <rect width="320" height="180" fill="url(#cloth)"/>
+  <path d="M0 0H320V180" fill="none" stroke="#003f38" stroke-width="46"/>
+  <path d="M0 0H320V180" fill="none" stroke="#aa5630" stroke-width="26"/>
+  <circle cx="293" cy="27" r="27" fill="#e1ae67"/>
+  <circle cx="293" cy="27" r="21" fill="#091421"/>
+  <path d="M-5 161L96 112" stroke="#003c34" stroke-width="13"/>
+  <path d="M-5 144L94 99L99 109L0 162Z" fill="#ffdb92"/>
+  <path d="M95 99L100 109" stroke="#293447" stroke-width="6"/>
+  <use xlink:href="#ball" x="125" y="91" fill="#fffdf3"/>
+  <use xlink:href="#ball" x="199" y="65" fill="#ff2828"/>
+  <use xlink:href="#ball" x="248" y="78" fill="#1b2537"/>
+  <use xlink:href="#ball" x="210" y="119" fill="#ff2828"/>
+</svg>

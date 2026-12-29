@@ -22,6 +22,9 @@ impl Guide {
             .interests
             .get_or_insert_with(|| Interests::new(home));
         page.set_on_tabs(false);
+        if self.layout.focus_visible {
+            tx.scroll_into_view(row_key(page.place()));
+        }
         self.hover = None;
         tx.instant();
     }
@@ -68,7 +71,7 @@ impl Guide {
         match direction {
             None if page.on_tabs() => self.activate_home(tx),
             None => self.choose_interest(),
-            Some(Direction::Down) if page.on_tabs() => page.set_on_tabs(false),
+            Some(Direction::Down) if page.on_tabs() => self.open_interests(tx),
             Some(direction) if page.on_tabs() => {
                 self.home.state.move_focus(direction);
             }
