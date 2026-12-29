@@ -93,7 +93,7 @@ pub(super) fn all_in(text: &str) -> Vec<Vec<&'static SportsTeam>> {
                 dash = false;
             }
         }
-        dash |= part.ends_with(['-', '–', '‧', '/']);
+        dash |= part.ends_with(['-', '–', '—', '‧', '/']);
     }
     let named = |range: Range<usize>| TABLE.by_name.get(&words[range].join(" "));
     let mut found = Vec::new();

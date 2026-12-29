@@ -126,9 +126,12 @@ impl SportsTeam {
         self.names[0]
     }
 
-    /// `None` for one without a league: a country has teams in several sports.
+    /// `None` for a country, which has teams in several sports.
     pub(crate) fn sport(&self) -> Option<Sport> {
-        Sport::of_league(self.league)
+        match self.league {
+            "" if !self.is_country() => Some(Sport::Football),
+            league => Sport::of_league(league),
+        }
     }
 
     pub(crate) fn is_country(&self) -> bool {

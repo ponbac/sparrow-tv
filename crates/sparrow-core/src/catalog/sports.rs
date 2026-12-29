@@ -551,34 +551,39 @@ impl ChannelCatalog {
             let draft = match event.subject {
                 Subject::Match(teams) => {
                     let [home, away] = teams.map(SportsTeam::name);
+                    let sides = [Side::new(home), Side::new(away)];
+                    let mut listed = drafts.iter().filter_map(|draft| draft.sides.as_ref());
+                    if listed.any(|listed| same_sides(&sides, listed)) {
+                        continue;
+                    }
                     Draft {
-                        sides: Some([Side::new(home), Side::new(away)]),
+                        sides: Some(sides),
                         ..Draft::new(in_guide(&format!("{home} ‧ {away}"), event.starts_at))
                     }
                 }
                 Subject::Darts => {
                     let programmes = event.programmes.iter();
                     let ends = programmes.map(|&p| self.flat.matched_programme_ends_at(p as usize));
+                    let ends_at = ends.max();
+                    let same = |draft: &&mut Draft| {
+                        (event.starts_at - draft.starts_at).abs() <= SAME_EVENT
+                            && sport::mentioned(&draft.key) == Some(Sport::Darts)
+                    };
+                    if let Some(listed) = drafts.iter_mut().find(same) {
+                        listed.airings.extend(event.programmes);
+                        listed.ends_at = listed.ends_at.max(ends_at);
+                        continue;
+                    }
                     Draft {
-                        ends_at: ends.max(),
+                        ends_at,
                         ..Draft::new(in_guide(upcoming::DARTS, event.starts_at))
                     }
                 }
             };
-            let listed = |other: &Draft| match (&draft.sides, &other.sides) {
-                (Some(sides), Some(others)) => same_sides(sides, others),
-                (None, None) => {
-                    let apart = (draft.starts_at - other.starts_at).abs();
-                    apart <= SAME_EVENT && sport::mentioned(&other.key) == Some(Sport::Darts)
-                }
-                _ => false,
-            };
-            if !drafts.iter().any(listed) {
-                drafts.push(Draft {
-                    airings: event.programmes,
-                    ..draft
-                });
-            }
+            drafts.push(Draft {
+                airings: event.programmes,
+                ..draft
+            });
         }
     }
 

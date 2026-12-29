@@ -842,7 +842,7 @@ async fn the_guide_writes_two_teams_in_ways_that_can_mean_others() {
         // The one that starts first has the away team first.
         ("Arena SE", "202612201150-13", "Milan - Inter", ""),
         ("Kampen NO", "202612201200-13", "Serie A: Inter - Milan", ""),
-        ("Sporten DK", "202612201200-13", "Inter-Milan", ""),
+        ("Sporten DK", "202612201200-13", "Inter — Milan", ""),
     ];
     for (_, channel) in channels {
         programmes.push((channel, "202612201500-16", "Deportivo-Alavés", ""));
@@ -884,6 +884,12 @@ async fn a_cup_between_leagues_needs_a_third_broadcaster_and_its_name() {
     for (_, channel) in channels {
         programmes.push((
             channel,
+            "202612202200-23",
+            "Champions League: Chelsea - Shakhtar",
+            "",
+        ));
+        programmes.push((
+            channel,
             "202612202100-22",
             "Champions League: Barcelona - Man City",
             "",
@@ -909,9 +915,15 @@ async fn a_cup_between_leagues_needs_a_third_broadcaster_and_its_name() {
 
     assert_eq!(
         next_day(&events),
-        [("21:00".to_owned(), "Barcelona ‧ Manchester City")]
+        [
+            ("21:00".to_owned(), "Barcelona ‧ Manchester City"),
+            ("22:00".to_owned(), "Chelsea ‧ Shakhtar Donetsk")
+        ]
     );
-    assert_eq!(events[0].competition, Some("Champions League"));
+    for event in &events {
+        assert_eq!(event.competition, Some("Champions League"));
+        assert_eq!(event.sport, Some(sparrow_core::Sport::Football));
+    }
 }
 
 #[tokio::test]
@@ -924,7 +936,7 @@ async fn world_darts_comes_from_the_guide_when_the_playlist_ends() {
     channels.extend(own.map(|channel| ("Sport", channel)));
     channels.push(("Sport", "Delta NL@Arena SE"));
     let mut programmes = vec![
-        // One starts with a studio.
+        // This one starts too early to be counted with the others.
         ("Arena SE", "202612201300-17", "Dart", "Från London."),
         (
             "Kampen NO",
@@ -951,7 +963,12 @@ async fn world_darts_comes_from_the_guide_when_the_playlist_ends() {
         next_day(&events),
         [("13:45".to_owned(), "World Darts Championship")]
     );
-    let darts = events.last().unwrap();
+    let [evening, darts] = &events[..] else {
+        unreachable!()
+    };
+    assert_eq!(evening.ways.len(), 6);
+    assert_eq!(evening.ends_at.to_rfc3339(), "2026-12-19T21:59:00+00:00");
+    assert_eq!(darts.ways.len(), 4);
     assert_eq!(darts.sport, Some(sparrow_core::Sport::Darts));
     assert_eq!(darts.ends_at.to_rfc3339(), "2026-12-20T16:59:00+00:00");
 }

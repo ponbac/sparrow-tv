@@ -74,11 +74,14 @@ pub(super) fn live(showings: Vec<Showing>) -> Vec<Upcoming> {
             let shown = &showings[together];
             let subject = as_most_name_it(shown);
             let (enough, starts_at) = match subject {
-                // Some start with a studio, so the last one is the closest to the kick-off.
-                Subject::Match([a, b]) if a.league == b.league && !a.league.is_empty() => {
-                    (MATCH_NETWORKS, shown[shown.len() - 1].starts_at)
+                Subject::Match([a, b]) => {
+                    let enough = match a.league == b.league && !a.league.is_empty() {
+                        true => MATCH_NETWORKS,
+                        false => CUP_NETWORKS,
+                    };
+                    // Some start with a studio, so the last one is the closest to the kick-off.
+                    (enough, shown[shown.len() - 1].starts_at)
                 }
-                Subject::Match(_) => (CUP_NETWORKS, shown[shown.len() - 1].starts_at),
                 // Some join late too.
                 Subject::Darts => (DARTS_NETWORKS, shown[shown.len() / 2].starts_at),
             };
@@ -98,7 +101,7 @@ pub(super) fn live(showings: Vec<Showing>) -> Vec<Upcoming> {
             }
         }
     }
-    events.sort_by_key(|event| event.starts_at);
+    events.sort_by_key(|event| (event.starts_at, event.programmes[0]));
     events
 }
 
@@ -119,6 +122,10 @@ fn as_most_name_it(shown: &[Showing]) -> Subject {
 fn busiest(showings: &[Showing]) -> Option<(usize, Range<usize>)> {
     let mut best = None;
     for (last, showing) in showings.iter().enumerate() {
+        let next = showings.get(last + 1);
+        if next.is_some_and(|next| next.starts_at == showing.starts_at) {
+            continue;
+        }
         let from = showing.starts_at - TOGETHER;
         let first = showings.partition_point(|showing| showing.starts_at < from);
         let together = showings[first..=last].iter();
