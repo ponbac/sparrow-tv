@@ -3,19 +3,19 @@
 //! replays, and few of them say so. What tells them apart is that several broadcasters
 //! start a live match together, and that more of them show it live than again.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use chrono::{DateTime, Datelike, TimeDelta, Utc};
 
 use crate::domain::SportsTeam;
 
-use super::races::{Airing, network};
-
-/// Broadcasts of one event start at most this far apart. The last one is the closest to
-/// the kick-off.
+/// Broadcasts of one event start at most this far apart.
 const TOGETHER: TimeDelta = TimeDelta::minutes(30);
 /// Highlights and previews are shorter than a match.
-pub(super) const SHORTEST_MATCH: TimeDelta = TimeDelta::minutes(85);
+pub(super) const SHORTEST: TimeDelta = TimeDelta::minutes(85);
 /// How many broadcasters show a match live.
 const MATCH_NETWORKS: usize = 2;
 /// The same between clubs of two leagues. Several sports have a Champions League, and
@@ -25,92 +25,107 @@ pub(super) const DARTS: &str = "World Darts Championship";
 /// The replays of a day of darts are on up to three networks at the same time.
 const DARTS_NETWORKS: usize = 4;
 const SHORTEST_DARTS: TimeDelta = TimeDelta::hours(2);
+/// The sessions of one day are further apart.
+const DARTS_SESSION: TimeDelta = TimeDelta::hours(3);
 
-/// One guide entry that names two teams.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Subject {
+    Match([&'static SportsTeam; 2]),
+    Darts,
+}
+
+/// One guide entry about it.
 pub(super) struct Showing {
-    pub teams: [&'static SportsTeam; 2],
+    pub subject: Subject,
     pub starts_at: DateTime<Utc>,
     pub programme: u32,
     pub network: String,
 }
 
-#[derive(Debug)]
 pub(super) struct Upcoming {
-    pub teams: [&'static SportsTeam; 2],
+    pub subject: Subject,
     pub starts_at: DateTime<Utc>,
     pub programmes: Vec<u32>,
 }
 
-/// Each two teams once: at the start that the most broadcasters share, or the first one
-/// of those. `showings` have to go back far enough to have what is only shown again.
-pub(super) fn matches(showings: Vec<Showing>) -> Vec<Upcoming> {
-    let mut by_teams = HashMap::<_, Vec<Showing>>::new();
-    for showing in showings {
-        let mut key = showing.teams.map(SportsTeam::name);
-        key.sort_unstable();
-        by_teams.entry(key).or_default().push(showing);
-    }
-    let mut matches: Vec<_> = by_teams
-        .into_values()
-        .filter_map(|mut showings| {
-            showings.sort_by_key(|showing| (showing.starts_at, showing.programme));
-            let mut best = (0, 0..0);
-            for last in 0..showings.len() {
-                let from = showings[last].starts_at - TOGETHER;
-                let first = showings.partition_point(|showing| showing.starts_at < from);
-                let together = &showings[first..=last];
-                let networks: HashSet<_> = together.iter().map(|s| &s.network).collect();
-                if networks.len() > best.0 {
-                    best = (networks.len(), first..last + 1);
-                }
-            }
-            let (networks, together) = best;
-            let shown = &showings[together];
-            let last = shown.last()?;
-            let [a, b] = last.teams;
-            let enough = if a.league == b.league {
-                MATCH_NETWORKS
-            } else {
-                CUP_NETWORKS
-            };
-            (networks >= enough).then(|| Upcoming {
-                teams: last.teams,
-                starts_at: last.starts_at,
-                programmes: shown.iter().map(|showing| showing.programme).collect(),
-            })
-        })
-        .collect();
-    matches.sort_by_key(|event| (event.starts_at, event.teams[0].name()));
-    matches
+/// Whether a broadcast of darts can be the World Championship, which ends in the first
+/// days of January.
+pub(super) fn is_world_darts(starts_at: DateTime<Utc>, length: TimeDelta) -> bool {
+    let day = (starts_at.month(), starts_at.day());
+    (day >= (12, 10) || day <= (1, 5)) && length >= SHORTEST_DARTS
 }
 
-/// The sessions of the World Championship, among all darts in the guide, sorted by start.
-pub(super) fn darts<'a>(
-    airings: Vec<Airing>,
-    channel_name: impl Fn(usize) -> &'a str,
-) -> Vec<Vec<Airing>> {
-    let mut rest: Vec<_> = airings
-        .into_iter()
-        .filter(|airing| {
-            // It ends in the first days of January.
-            let day = (airing.starts_at.month(), airing.starts_at.day());
-            let season = day >= (12, 10) || day <= (1, 5);
-            season && airing.ends_at - airing.starts_at >= SHORTEST_DARTS
-        })
-        .collect();
-    rest.sort_by_key(|airing| (airing.starts_at, airing.channel));
-    let mut sessions = Vec::new();
-    while let Some(first) = rest.first() {
-        let until = first.starts_at + TOGETHER;
-        let later = rest.split_off(rest.partition_point(|a| a.starts_at <= until));
-        let networks: HashSet<_> = rest
-            .iter()
-            .map(|a| network(channel_name(a.channel)))
-            .collect();
-        if networks.len() >= DARTS_NETWORKS {
-            sessions.push(rest);
-        }
-        rest = later;
+/// Each two teams once, and every session of darts. `showings` have to go back far enough
+/// to have what is only shown again.
+pub(super) fn live(showings: Vec<Showing>) -> Vec<Upcoming> {
+    let mut by_subject = HashMap::<_, Vec<Showing>>::new();
+    for showing in showings {
+        let mut key = match showing.subject {
+            Subject::Match(teams) => teams.map(SportsTeam::name),
+            Subject::Darts => [DARTS; 2],
+        };
+        key.sort_unstable();
+        by_subject.entry(key).or_default().push(showing);
     }
-    sessions
+    let mut events = Vec::new();
+    for mut showings in by_subject.into_values() {
+        showings.sort_by_key(|showing| (showing.starts_at, showing.programme));
+        while let Some((networks, together)) = busiest(&showings) {
+            let shown = &showings[together];
+            let subject = as_most_name_it(shown);
+            let (enough, starts_at) = match subject {
+                // Some start with a studio, so the last one is the closest to the kick-off.
+                Subject::Match([a, b]) if a.league == b.league && !a.league.is_empty() => {
+                    (MATCH_NETWORKS, shown[shown.len() - 1].starts_at)
+                }
+                Subject::Match(_) => (CUP_NETWORKS, shown[shown.len() - 1].starts_at),
+                // Some join late too.
+                Subject::Darts => (DARTS_NETWORKS, shown[shown.len() / 2].starts_at),
+            };
+            if networks < enough {
+                break;
+            }
+            events.push(Upcoming {
+                subject,
+                starts_at,
+                programmes: shown.iter().map(|showing| showing.programme).collect(),
+            });
+            match subject {
+                Subject::Match(_) => break,
+                Subject::Darts => {
+                    showings.retain(|showing| (showing.starts_at - starts_at).abs() > DARTS_SESSION)
+                }
+            }
+        }
+    }
+    events.sort_by_key(|event| event.starts_at);
+    events
+}
+
+/// Few broadcasters name the away team first.
+fn as_most_name_it(shown: &[Showing]) -> Subject {
+    let Subject::Match([a, b]) = shown[0].subject else {
+        return Subject::Darts;
+    };
+    let swapped = |showing: &&Showing| matches!(showing.subject, Subject::Match([home, _]) if home.name() == b.name());
+    match shown.iter().filter(swapped).count() * 2 > shown.len() {
+        true => Subject::Match([b, a]),
+        false => Subject::Match([a, b]),
+    }
+}
+
+/// The most broadcasters that start together, the first ones of those, and how many they
+/// are. `showings` are sorted by start.
+fn busiest(showings: &[Showing]) -> Option<(usize, Range<usize>)> {
+    let mut best = None;
+    for (last, showing) in showings.iter().enumerate() {
+        let from = showing.starts_at - TOGETHER;
+        let first = showings.partition_point(|showing| showing.starts_at < from);
+        let together = showings[first..=last].iter();
+        let networks: HashSet<_> = together.map(|showing| &showing.network).collect();
+        if best.as_ref().is_none_or(|(most, _)| networks.len() > *most) {
+            best = Some((networks.len(), first..last + 1));
+        }
+    }
+    best
 }

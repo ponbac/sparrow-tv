@@ -1,6 +1,6 @@
 //! The teams Home knows. `scripts/teams.py` writes the table.
 
-use std::{borrow::Cow, sync::LazyLock};
+use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
 use rustc_hash::FxHashMap;
 
@@ -76,50 +76,74 @@ pub(super) fn named(name: &str) -> Vec<&'static SportsTeam> {
 
 /// The teams that a text in lowercase names, in its order. One name can be several.
 pub(super) fn all_in(text: &str) -> Vec<Vec<&'static SportsTeam>> {
-    let words = text.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’');
-    let words: Vec<_> = words
-        .filter(|word| !word.is_empty())
-        .map(
-            |word| match word.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    let mut words = Vec::new();
+    // By word, whether a dash is before it.
+    let mut dashes = Vec::new();
+    let mut dash = false;
+    for part in text.split_inclusive(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’') {
+        let word = part.trim_end_matches(|c: char| !c.is_alphanumeric());
+        if !word.is_empty() {
+            let word = match word.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
                 true => Cow::Borrowed(word),
                 false => Cow::Owned(fold(word)),
-            },
-        )
-        .filter(|word| !is_generic(word))
-        .collect();
+            };
+            if !is_generic(&word) {
+                words.push(word);
+                dashes.push(dash);
+                dash = false;
+            }
+        }
+        dash |= part.ends_with(['-', '–', '‧', '/']);
+    }
+    let named = |range: Range<usize>| TABLE.by_name.get(&words[range].join(" "));
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(first) = words.get(at) {
         let longest = TABLE.first_words.get(&**first).copied().unwrap_or(0);
-        let named = (1..=longest.min(words.len() - at))
-            .rev()
-            .find_map(|length| {
-                let teams = TABLE.by_name.get(&words[at..at + length].join(" "))?;
-                Some((length, teams))
-            });
-        at += named.map_or(1, |(length, _)| length);
-        found.extend(named.map(|(_, teams)| teams.iter().map(|&i| &TABLE.teams[i]).collect()));
+        let longest = longest.min(words.len() - at);
+        let name = (1..=longest).rev().find_map(|length| {
+            let end = at + length;
+            // "Inter - Milan" is a match, and "Inter Milan" is one of the two.
+            let is_match = |&middle: &usize| {
+                dashes[middle] && named(at..middle).is_some() && named(middle..end).is_some()
+            };
+            let teams = named(at..end)?;
+            (at + 1..end)
+                .find(is_match)
+                .is_none()
+                .then_some((end, teams))
+        });
+        at = name.map_or(at + 1, |(end, _)| end);
+        found.extend(name.map(|(_, teams)| teams.iter().map(|&i| &TABLE.teams[i]).collect()));
     }
     found
 }
 
-/// The first two teams of one league in what [`all_in`] finds.
+/// The first two teams of one league in what [`all_in`] finds. Two cities can have teams
+/// in several, and then the league that the text names counts.
 pub(super) fn of_one_league(
     named: &[Vec<&'static SportsTeam>],
+    says: impl Fn(&str) -> bool,
 ) -> Option<[&'static SportsTeam; 2]> {
-    named.iter().enumerate().find_map(|(index, home)| {
-        named[index + 1..].iter().find_map(|away| {
-            // The same name again, or a longer one of the same club.
-            if home.iter().any(|team| away.contains(team)) {
-                return None;
-            }
-            home.iter().find_map(|a| {
+    let pairs = named.iter().enumerate().flat_map(|(index, home)| {
+        let others = named[index + 1..].iter();
+        others.map(move |away| (home, away))
+    });
+    pairs
+        // The same name again, or a longer one of the same club.
+        .filter(|(home, away)| !home.iter().any(|team| away.contains(team)))
+        .find_map(|(home, away)| {
+            let shared = home.iter().filter_map(|a| {
                 let mut others = away.iter();
                 let b = others.find(|b| !a.league.is_empty() && a.league == b.league)?;
                 Some([*a, *b])
-            })
+            });
+            let shared: Vec<_> = shared.collect();
+            let said = shared
+                .iter()
+                .find(|[a, _]| shared.len() > 1 && says(a.league));
+            said.or(shared.first()).copied()
         })
-    })
 }
 
 /// "Kalmar HC" is not "Kalmar FF", though "Kalmar" can be either.

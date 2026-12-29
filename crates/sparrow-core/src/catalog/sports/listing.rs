@@ -88,7 +88,7 @@ pub(super) struct Side {
 }
 
 impl Side {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let name = name.trim();
         Self {
             words: significant(&fold(name))
@@ -136,13 +136,13 @@ pub(super) struct Listing {
     pub service: String,
 }
 
-/// An event that only the Programme Guide has.
+/// An event that only the Programme Guide has, without its sides.
 pub(super) fn in_guide(title: &str, starts_at: DateTime<Utc>) -> Listing {
     Listing {
         starts_at: kick_off(starts_at),
         title: title.to_owned(),
         key: fold(title),
-        sides: versus(title),
+        sides: None,
         race: None,
         label: None,
         cup: None,

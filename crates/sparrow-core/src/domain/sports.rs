@@ -131,6 +131,10 @@ impl SportsTeam {
         Sport::of_league(self.league)
     }
 
+    pub(crate) fn is_country(&self) -> bool {
+        self.crest.contains("/countries/")
+    }
+
     /// Its league is in our table for the crests, not because many people watch it.
     pub fn is_in_small_league(&self) -> bool {
         matches!(
