@@ -1,7 +1,8 @@
 //! Sports events for Home. The playlist announces each one with a Channel per
 //! service that shows it. This joins them, and asks the Programme Guide which
 //! competition it is and which ordinary Channels carry it. World Cup races and
-//! tennis also come from the guide alone.
+//! tennis also come from the guide alone, and so do the matches and the darts after
+//! the last event that the playlist has.
 
 mod listing;
 mod races;
@@ -9,6 +10,7 @@ mod sport;
 mod teams;
 mod tennis;
 mod text;
+mod upcoming;
 
 use std::{
     cmp::Reverse,
@@ -16,13 +18,15 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use rustc_hash::FxHashMap;
 
 use crate::domain::{ChannelQuality, Sport, SportsEvent, SportsSide, SportsTeam, SportsWay};
 
 use self::{
-    listing::{Listing, Service, Side, race_in_guide},
-    races::{Airing, SAME_RACE},
+    listing::{Listing, Service, Side, in_guide},
+    races::{Airing, SAME_RACE, network},
     text::{fold, mentions, significant},
+    upcoming::Showing,
 };
 use super::{
     ChannelCatalog, MAX_PAGE_ITEMS,
@@ -93,6 +97,19 @@ const COMPETITIONS: [Competition; 25] = [
     competition("NFL", 0, &["nfl"]),
     competition("NBA", 0, &["nba"]),
 ];
+
+/// Where clubs of several leagues meet.
+const EUROPEAN: [&str; 3] = ["Champions League", "Europa League", "Conference League"];
+
+/// The first two football clubs that a text names, whatever their leagues.
+fn european_match(named: &[Vec<&'static SportsTeam>]) -> Option<[&'static SportsTeam; 2]> {
+    let [home, away, ..] = named else {
+        return None;
+    };
+    let club = |teams: &[&'static SportsTeam]| teams.iter().copied().find(is_football);
+    let pair = [club(home)?, club(away)?];
+    (pair[0] != pair[1]).then_some(pair)
+}
 
 /// The first competition that one of these folded texts mentions.
 fn mentioned(texts: &[&str]) -> Option<usize> {
@@ -291,7 +308,7 @@ impl Draft {
 /// The words of every spelling of both sides or of the title, numbered, to look for
 /// in the guide.
 struct Spellings {
-    words: HashMap<String, usize>,
+    words: FxHashMap<String, usize>,
     /// By event and side: any one of the spellings, with all of its words. A title
     /// is like one side, and an event without any is not looked for.
     sides: Vec<Vec<Vec<Vec<usize>>>>,
@@ -299,7 +316,7 @@ struct Spellings {
 
 impl Spellings {
     fn of(drafts: &[Draft]) -> Self {
-        let mut words = HashMap::new();
+        let mut words = FxHashMap::default();
         let mut number = |word: &str| {
             let next = words.len();
             *words.entry(word.to_owned()).or_insert(next)
@@ -374,16 +391,24 @@ impl ChannelCatalog {
     /// zone the listings mean. The result stays valid for this generation.
     pub(crate) fn sports_events<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Vec<SportsEvent> {
         let mut drafts = self.join_listings(now);
+        let listed_until = drafts.iter().map(|draft| draft.starts_at).max();
+        let listed_until = listed_until.unwrap_or(now.to_utc());
         // The playlist puts the viewer's own country first.
         let first = drafts.iter().flat_map(|draft| &draft.groups).min();
         let home = first.and_then(|&group| listing::country(self.flat.group_name(group as usize)));
         self.join_races(&mut drafts, home);
         self.add_tennis(&mut drafts, home);
+        self.add_upcoming(&mut drafts, listed_until);
         drafts.sort_by_key(|draft| draft.starts_at);
         self.join_guide(&mut drafts, home);
         for draft in &mut drafts {
             self.tell_sport(draft);
         }
+        // Basketball has a Barcelona and a Real Madrid too.
+        drafts.retain(|draft| {
+            let in_guide_only = draft.groups.is_empty() && draft.sides.is_some();
+            !in_guide_only || draft.teams().iter().all(Option::is_some)
+        });
 
         let day = |draft: &Draft| {
             let start = draft.starts_at.with_timezone(&now.timezone());
@@ -510,12 +535,101 @@ impl ChannelCatalog {
             ends_at: Some(session.ends_at),
             airings: session.programmes,
             appeal: Some(session.appeal),
-            ..Draft::new(race_in_guide(
-                tennis::SPORT,
-                session.title,
-                session.starts_at,
-            ))
+            race: Some(tennis::SPORT),
+            ..Draft::new(in_guide(session.title, session.starts_at))
         }));
+    }
+
+    /// Adds the matches and the darts after `listed_until`, when the playlist ends. A match
+    /// that it lists is only shown again after that.
+    fn add_upcoming(&self, drafts: &mut Vec<Draft>, listed_until: DateTime<Utc>) {
+        let matches = upcoming::matches(self.showings());
+        for event in matches.into_iter().filter(|m| m.starts_at > listed_until) {
+            let [home, away] = event.teams.map(SportsTeam::name);
+            let draft = Draft {
+                airings: event.programmes,
+                ..Draft::new(in_guide(&format!("{home} ‧ {away}"), event.starts_at))
+            };
+            let listed = |other: &Draft| match (&draft.sides, &other.sides) {
+                (Some(sides), Some(others)) => same_sides(sides, others),
+                _ => false,
+            };
+            if !drafts.iter().any(listed) {
+                drafts.push(draft);
+            }
+        }
+
+        let darts = self.airings(|_, title| {
+            let darts =
+                title.contains("dart") && sport::mentioned(&fold(title)) == Some(Sport::Darts);
+            darts.then_some(upcoming::DARTS)
+        });
+        for session in upcoming::darts(darts, |channel| self.flat.channel_name(channel)) {
+            // Some Channels start early with a studio, and some join late.
+            let starts_at = session[session.len() / 2].starts_at;
+            if starts_at > listed_until {
+                let mut draft = Draft::new(in_guide(upcoming::DARTS, starts_at));
+                draft.add_airings(&session);
+                drafts.push(draft);
+            }
+        }
+    }
+
+    /// Every Programme as long as a match that names two teams, once for each.
+    fn showings(&self) -> Vec<Showing> {
+        const START_OF_DESCRIPTION: usize = 250;
+        let documents = self.flat.programme_search_spans();
+        let arena = self.flat.programme_search_arena();
+        let text = |offset: u32, length: u32| {
+            let bytes = &arena[offset as usize..][..length as usize];
+            std::str::from_utf8(bytes).unwrap_or_default()
+        };
+        let programmes = self.flat.matched_programmes_hot().iter().zip(documents);
+        let mut found = HashMap::new();
+        for (index, (programme, document)) in programmes.enumerate() {
+            let (start, end) = (programme.starts_at_secs.get(), programme.ends_at_secs.get());
+            if end - start < upcoming::SHORTEST_MATCH.num_seconds() {
+                continue;
+            }
+            let title = text(document.primary_off.get(), document.primary_len.get());
+            let description = match document.secondary_off.get() {
+                ABSENT_U32 => "",
+                offset => text(offset, document.secondary_len.get()),
+            };
+            let description = &description[..description.floor_char_boundary(START_OF_DESCRIPTION)];
+            let in_title = teams::all_in(title);
+            let teams = teams::of_one_league(&in_title).or_else(|| {
+                let described = teams::all_in(description);
+                teams::of_one_league(&described).or_else(|| {
+                    let teams = european_match(&in_title).or_else(|| european_match(&described))?;
+                    let cup = mentioned(&[&fold(title), &fold(description)])?;
+                    EUROPEAN.contains(&COMPETITIONS[cup].name).then_some(teams)
+                })
+            });
+            if let Some(teams) = teams
+                && let Some(starts_at) = DateTime::from_timestamp(start, 0)
+            {
+                found.insert(index as u32, (teams, starts_at, None::<String>));
+            }
+        }
+        for entry in self.flat.schedule_entries() {
+            if let Some((.., shown_by)) = found.get_mut(&entry.matched_prog_index.get()) {
+                // One guide for several Channels is one broadcaster, whatever their names.
+                let network = network(self.flat.channel_name(entry.channel_index.get() as usize));
+                if shown_by.as_ref().is_none_or(|other| network < *other) {
+                    *shown_by = Some(network);
+                }
+            }
+        }
+        let showing = |(programme, (teams, starts_at, network))| {
+            Some(Showing {
+                teams,
+                starts_at,
+                programme,
+                network: network?,
+            })
+        };
+        found.into_iter().filter_map(showing).collect()
     }
 
     /// Finds who shows the races of the playlist, and the races that it leaves out.
@@ -538,7 +652,8 @@ impl ChannelCatalog {
                 continue;
             };
             let title = self.flat.matched_programme_title(named.programme as usize);
-            let mut draft = Draft::new(race_in_guide(named.sport, title, last.starts_at));
+            let mut draft = Draft::new(in_guide(title, last.starts_at));
+            draft.race = Some(named.sport);
             draft.add_airings(&race);
             drafts.push(draft);
         }

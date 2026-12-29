@@ -136,14 +136,14 @@ pub(super) struct Listing {
     pub service: String,
 }
 
-/// A race that only the Programme Guide has.
-pub(super) fn race_in_guide(sport: &'static str, title: &str, starts_at: DateTime<Utc>) -> Listing {
+/// An event that only the Programme Guide has.
+pub(super) fn in_guide(title: &str, starts_at: DateTime<Utc>) -> Listing {
     Listing {
         starts_at: kick_off(starts_at),
         title: title.to_owned(),
         key: fold(title),
-        sides: None,
-        race: Some(sport),
+        sides: versus(title),
+        race: None,
         label: None,
         cup: None,
         age_group: None,
