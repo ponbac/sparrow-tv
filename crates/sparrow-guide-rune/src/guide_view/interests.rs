@@ -1,23 +1,31 @@
 //! The Interests page: what to put first on Home, and what to leave out.
 
-use super::{home, layout::BAND_TOP, *};
-use rune::{Color, ScrollSpec, Tx, col, el, row};
-use sparrow_core::{Interest, Sport};
+use super::{home, *};
+use rune::{Color, ScrollFade, ScrollSpec, SurfaceFit, Tx, col, el, row};
+use sparrow_core::{Interest, Sport, SportsTeam};
 use sparrow_guide_session::FormFactor;
 use sparrow_tv_guide::{
     home::Topic,
     interests::{EventsToday, InterestPlace, InterestRow, InterestSection, Interests},
 };
 
-pub(crate) const LIST: &str = "interests-list";
-const TITLE: f32 = 64.;
-const HEADING: f32 = 46.;
-const ROW: f32 = 60.;
-const ROW_GAP: f32 = 4.;
-/// The words at the bottom need up to three lines on a phone.
-const FOOTER: [f32; 2] = [72., 104.];
-/// The room for the mark before a name.
-const MARK: f32 = 56.;
+const TITLE: f32 = 58.;
+const HEADING: f32 = 58.;
+const ROW: f32 = 54.;
+const INSET: f32 = 16.;
+const FOOTER: [f32; 2] = [72., 96.];
+
+fn team_crest(row: &InterestRow) -> Option<&str> {
+    let InterestRow::Team(name) = row else {
+        return None;
+    };
+    Some(SportsTeam::from_saved_name(name)?.crest())
+}
+
+pub(crate) fn crests(page: &Interests) -> impl Iterator<Item = &str> {
+    page.sections()
+        .flat_map(|(_, rows)| rows.iter().filter_map(team_crest))
+}
 
 pub(crate) fn row_key((section, row): InterestPlace) -> String {
     format!("interest-{section}-{row}")
@@ -33,35 +41,87 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
     let gutter = home::gutter(g);
     let width = g.width - 2. * gutter;
     let top = home::HEAD + TITLE;
-    let foot = FOOTER[usize::from(stacked(s.layout))];
-    let sections = if stacked(s.layout) {
-        col()
+    let single = stacked(s.layout);
+    let foot = FOOTER[usize::from(single)];
+    let height = (g.height - top - foot).max(0.);
+    let sections = if single {
+        scrolling(col(), g, "interests-list")
     } else {
-        row().items_start().gap(g.px(home::GAP))
+        row().items_start()
     };
-    let sections = sections
-        .key(LIST)
-        .absolute(g.px(gutter), g.px(top))
-        .size(g.px(width), g.px(g.height - top - foot))
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .scroll_margin(g.px(HEADING))
-        .scroll_edge_fade(g.px(22.));
     let today = EventsToday::new(&s.home.state);
     let columns = page.sections().map(|(name, rows)| {
-        let rows = section(s, g, page, name, rows, &today);
-        if stacked(s.layout) {
-            rows.w_full()
+        let lines = rows.iter().enumerate().map(|(index, item)| {
+            line(
+                s,
+                g,
+                page,
+                (name as usize, index),
+                item,
+                item.events_today(&today),
+            )
+        });
+        let none = rows.is_empty().then(|| {
+            g.text(
+                "Choose a match on Home and select the star beside a team to follow it.",
+                SAIRA,
+                22.,
+                30.,
+                500.,
+            )
+            .color(Color::srgba(DIM))
+            .w_full()
+            .wrap()
+            .px(g.px(INSET))
+            .py(g.px(12.))
+        });
+        let body = col().w_full().gap(g.px(2.)).children(lines).children(none);
+        let mut group = col()
+            .fill(Color::srgb(PANEL))
+            .radius(g.px(home::RADIUS))
+            .pb(g.px(8.));
+        let header = heading(g, name, !rows.is_empty());
+        if single {
+            group.w_full().child(header.sticky_top(0.)).child(body)
         } else {
-            rows.w(g.px((width - 3. * home::GAP) / 4.))
+            // Keep the other columns in place while browsing a long league or sport list.
+            let key = match name {
+                InterestSection::Teams => "interests-teams",
+                InterestSection::Football => "interests-football",
+                InterestSection::IceHockey => "interests-hockey",
+                InterestSection::Others => "interests-list",
+            };
+            group = group.w(g.px((width - 3. * home::GAP) / 4.));
+            group
+                .child(header)
+                .child(scrolling(body, g, key).max_h(g.px((height - HEADING - 8.).max(0.))))
         }
     });
+    let sections = sections
+        .absolute(g.px(gutter), g.px(top))
+        .size(g.px(width), g.px(height))
+        .gap(g.px(home::GAP))
+        .children(columns);
+    let hint = if page.on_tabs() || !s.layout.focus_visible {
+        let verb = if page.on_tabs() {
+            "Select"
+        } else if s.form == FormFactor::Handheld {
+            "Tap"
+        } else {
+            "Click"
+        };
+        format!(
+            "{verb} a team to follow or unfollow. For sports and leagues, cycle through Follow, Hide and Default."
+        )
+    } else {
+        explained(s, page.row())
+    };
     let footer = g
-        .rect(gutter + 18., g.height - foot, width - 36., foot)
+        .rect(gutter, g.height - foot, width, foot)
         .center_y()
+        .child(g.rect(0., 0., width, 1.).fill(Color::srgba(FAINT)))
         .child(
-            g.text(explained(s, page.row()), SAIRA, 21., 28., 500.)
+            g.text(hint, SAIRA, 22., 28., 500.)
                 .color(Color::srgba(DIM))
                 .w_full()
                 .wrap(),
@@ -72,9 +132,9 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
         .child(home::toolbar(s, g).absolute(0., 0.))
         .child(
             g.text("Interests", SAIRA_TITLE, 40., 46., 700.)
-                .absolute(g.px(gutter + 18.), g.px(home::HEAD)),
+                .absolute(g.px(gutter), g.px(home::HEAD)),
         )
-        .child(sections.children(columns))
+        .child(sections)
         .child(footer);
     el().key("interests-page")
         .absolute(0., 0.)
@@ -85,50 +145,45 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
         .child(g.place(content))
 }
 
-fn section(
-    s: &Guide,
-    l: Layout,
-    page: &Interests,
-    section: InterestSection,
-    rows: &[InterestRow],
-    today: &EventsToday,
-) -> El {
-    let lines = rows.iter().enumerate().map(|(index, row)| {
-        let place = (section as usize, index);
-        line(s, l, page, place, row, row.events_today(today))
-    });
-    let none = (section == InterestSection::Teams && rows.is_empty()).then(|| {
-        l.text(
-            "Choose a match on Home to follow a team.",
-            SAIRA,
-            21.,
-            28.,
-            500.,
-        )
-        .color(Color::srgba(MUTE))
-        .wrap()
-        .px(l.px(18.))
-    });
-    col()
-        .gap(l.px(ROW_GAP))
-        .pb(l.px(BAND_TOP))
+fn scrolling(list: El, l: Layout, key: &'static str) -> El {
+    list.key(key)
+        .scroll(ScrollSpec::default())
+        .scroll_margin(l.px(HEADING))
+        .scroll_fade(ScrollFade::strength(l.px(28.)).below_sticky())
+}
+
+fn heading(l: Layout, section: InterestSection, populated: bool) -> El {
+    let mark = match section {
+        InterestSection::Teams => l.icon(&icons::STAR_FILLED, 26., Color::srgb(home::STAR)),
+        InterestSection::Football => sport_badge(l, Sport::Football),
+        InterestSection::IceHockey => sport_badge(l, Sport::IceHockey),
+        InterestSection::Others => l.icon(&icons::NOW, 26., Color::srgb(ACCENT)),
+    };
+    row()
+        .w_full()
+        .h(l.px(HEADING))
+        .center_y()
+        .px(l.px(INSET))
+        .gap(l.px(12.))
+        .fill(Color::srgb(CELL))
+        .radius(l.px(12.))
+        .child(el().size(l.px(36.), l.px(36.)).center().child(mark))
+        .child(l.text(section.name(), SAIRA, 26., 34., 650.).grow(1.))
+        .children(populated.then(|| {
+            l.text("Today", SAIRA, 21., 28., 550.)
+                .color(Color::srgba(DIM))
+        }))
+}
+
+// The subject in Home's landscape artwork sits to the right of centre.
+fn sport_badge(l: Layout, sport: Sport) -> El {
+    el().size(l.px(36.), l.px(36.))
+        .clip_rounded(l.px(10.))
+        .fill(Color::srgb(PLATE))
         .child(
-            row()
-                .w_full()
-                .h(l.px(HEADING - ROW_GAP))
-                .px(l.px(18.))
-                .justify_between()
-                .child(
-                    l.text(section.name(), SAIRA, 23., 30., 600.)
-                        .color(Color::srgba(DIM)),
-                )
-                .children((!rows.is_empty()).then(|| {
-                    l.text("Today", SAIRA, 19., 30., 500.)
-                        .color(Color::srgba(MUTE))
-                })),
+            l.rect(-27., 0., 64., 36.)
+                .pixels(sport_art::thumbnail(sport)),
         )
-        .children(lines)
-        .children(none)
 }
 
 fn line(
@@ -146,14 +201,14 @@ fn line(
     let hidden = interest == Some(Interest::Hide);
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
     let quiet = Color::srgba(if focused { ON_ACCENT_DIM } else { MUTE });
-    let (mark, state) = match interest {
+    let (icon, tint, state) = match interest {
         Some(Interest::Follow) => {
             let gold = Color::srgb(if focused { ON_ACCENT } else { home::STAR });
-            (Some((&icons::STAR_FILLED, gold)), "followed")
+            (&icons::STAR_FILLED, gold, "followed")
         }
-        Some(Interest::Hide) => (Some((&icons::HIDDEN, quiet)), "hidden"),
-        None if with_sport => (None, "hidden with its sport"),
-        None => (None, "not chosen"),
+        Some(Interest::Hide) => (&icons::HIDDEN, quiet, "hidden"),
+        None if with_sport => (&icons::HIDDEN, quiet, "hidden with its sport"),
+        None => (&icons::STAR, quiet, "not chosen"),
     };
     let name = match interest_row {
         InterestRow::Topic(Topic::Sport(sport @ (Sport::Football | Sport::IceHockey))) => {
@@ -170,27 +225,53 @@ fn line(
     if hidden {
         text = text.strike(0, name.len(), None);
     }
+    let art = match interest_row {
+        InterestRow::Team(_) => team_crest(interest_row)
+            .and_then(|crest| s.icons.at(crest))
+            .map(|image| {
+                el().size(l.px(36.), l.px(36.))
+                    .pixels_fit(&image.pixels, SurfaceFit::Fit)
+            }),
+        InterestRow::Topic(Topic::Sport(sport)) if place.0 == InterestSection::Others as usize => {
+            Some(sport_badge(l, *sport))
+        }
+        InterestRow::Topic(_) => None,
+    };
     let line = row()
         .key(row_key(place))
         .role("button")
         .label(format!("{name}, {state}"))
         .w_full()
-        .h(l.px(ROW))
-        .pr(l.px(18.))
+        .h(l.px(if stacked(s.layout) { 60. } else { ROW }))
+        .px(l.px(INSET))
+        .gap(l.px(12.))
         .radius(l.px(12.))
         .center_y()
         .pressable()
         .on_press(move |s: &mut Guide, tx: &mut Tx| s.press_interest(place, tx))
-        .child(
-            el().size(l.px(MARK), l.px(ROW))
-                .center()
-                .children(mark.map(|(icon, colour)| l.icon(icon, 23., colour))),
-        )
+        .children(art)
         .child(text)
-        .children((today > 0).then(|| {
-            l.text(today.to_string(), SAIRA, 21., 28., 500.)
-                .color(quiet)
-        }));
+        .child(l.icon(icon, 22., tint))
+        .child(
+            row().w(l.px(38.)).justify_end().child(
+                l.text(
+                    if today > 0 {
+                        today.to_string()
+                    } else {
+                        "–".into()
+                    },
+                    SAIRA,
+                    22.,
+                    28.,
+                    550.,
+                )
+                .color(if focused || hidden || with_sport || today == 0 {
+                    quiet
+                } else {
+                    Color::srgba(DIM)
+                }),
+            ),
+        );
     if focused {
         line.fill(Color::srgb(ACCENT))
     } else {
@@ -200,11 +281,10 @@ fn line(
 
 /// What the choice for a row means, and what a press does to it.
 fn explained(s: &Guide, row: &InterestRow) -> String {
-    let press = match (s.layout.focus_visible, s.form) {
-        (true, FormFactor::Television) => "Press OK",
-        (true, _) => "Press Enter",
-        // It is about the row that was pressed last.
-        (false, _) => "Press again",
+    let press = if s.form == FormFactor::Television {
+        "Press OK"
+    } else {
+        "Press Enter"
     };
     let name = match row {
         InterestRow::Topic(Topic::Sport(sport)) => &sport.name().to_lowercase(),
@@ -225,9 +305,6 @@ fn explained(s: &Guide, row: &InterestRow) -> String {
     match (interest, sport) {
         (None, Some(sport)) => {
             format!("Home leaves out {sport}, and {name} with it. {press} to follow {name}.")
-        }
-        (None, None) if !s.layout.focus_visible => {
-            "Press a sport or a league to follow it, and again to hide it.".into()
         }
         (None, None) => format!("Home shows the biggest events in {name}. {press} to follow it."),
         (Some(Interest::Follow), _) => {

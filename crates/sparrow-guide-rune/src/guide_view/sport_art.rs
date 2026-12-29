@@ -101,6 +101,10 @@ fn drawing_of(event: &SportsEvent) -> &'static Drawing {
     drawing(event.sport, &event.title, competition)
 }
 
+pub(super) fn thumbnail(sport: Sport) -> &'static Pixels {
+    &drawing(Some(sport), "", "").line
+}
+
 pub(super) fn of(event: &SportsEvent, small: bool) -> &'static Pixels {
     let drawing = drawing_of(event);
     if small { &drawing.line } else { &drawing.card }

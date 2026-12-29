@@ -742,6 +742,9 @@ impl Guide {
         let mut icons =
             guide_view::search_panel::visible_icons(&self.search.flow, self.search.visible.clone());
         if self.home_open() {
+            if let Some(page) = self.home.interests.as_ref() {
+                icons.extend(guide_view::interests::crests(page));
+            }
             icons.extend(guide_view::home::icons(&self.home.state, self.form));
         } else {
             let families = &self.screen.families()[self.screen.visible_families(1)];

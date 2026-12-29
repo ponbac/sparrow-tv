@@ -97,12 +97,16 @@ pub(super) fn sweep(l: Layout, focused: bool, index: usize) -> El {
 
 /// The toolbar clock. Digits that change roll up.
 pub(super) fn clock(s: &crate::Guide, l: Layout) -> El {
+    clock_at_size(s, l, 30.)
+}
+
+pub(super) fn clock_at_size(s: &crate::Guide, l: Layout, size: f32) -> El {
     let curve = Curve::tween(0.45, Easing::cubic(0.215, 0.61, 0.355, 1.));
-    let travel = l.px(34.);
+    let travel = l.px(size + 4.);
     let mut clock = el().key("clock").animated_changes().mount_whole();
     for (i, digit) in s.now.format("%H:%M").to_string().chars().enumerate() {
         let label = l
-            .text(digit, super::SAIRA_CLOCK, 30., 40., 600.)
+            .text(digit, super::SAIRA_CLOCK, size, size + 10., 600.)
             .key(format!("clock-{i}-{digit}"))
             .transition(
                 Transition::asymmetric(

@@ -1003,8 +1003,9 @@ mod player {
 
     #[test]
     fn what_plays_stays_in_place_while_the_lists_below_it_scroll() {
+        // Mix live and upcoming events so the ranked lists exceed the viewport.
         let names = (0..24).map(|i| {
-            let since = TimeDelta::minutes(if i < 3 { 20 } else { -60 });
+            let since = TimeDelta::minutes(if i < 15 { 20 } else { -60 });
             match_since(since).replace("Harbour Town", &format!("Harbour {i}"))
         });
         let (mut rt, _dir) = television_with(&names.collect::<Vec<_>>());
@@ -1023,6 +1024,7 @@ mod player {
         let [_, y, _, h] = bounds(&mut rt, &line);
         assert!(picture[1] + picture[3] < y && y + h <= SIZE.1, "{y} {h}");
         assert_eq!(bounds(&mut rt, "picture"), picture);
+        assert!(rt.scroll_offset_f64("home-page").unwrap().1 > 0.);
         // Nor do the lists move for a press on the picture or its Channel, or after
         // fullscreen.
         for part in ["picture", "home-choice-0"] {
@@ -3422,8 +3424,16 @@ fn hiding_everything_leaves_home_open_and_says_why() {
     key(&mut rt, Key::Enter);
     key(&mut rt, Key::Escape);
     assert!(rt.state.home_open());
-    let mut texts = rt.elements().into_iter().filter_map(|el| el.text);
-    assert!(texts.any(|text| text.starts_with("You have hidden everything")));
+    assert!(rt.find("home-open-interests").is_some());
+    assert_eq!(rt.state.home.state.focus(), HomeFocus::ShowInterests);
+    key(&mut rt, Key::Up);
+    assert_eq!(rt.state.home.state.focus(), HomeFocus::Tab(HomeTab::Home));
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.interests().is_some());
+    key(&mut rt, Key::Escape);
+    click(&mut rt, "home-open-interests");
+    assert!(rt.state.interests().is_some());
 }
 
 #[test]
@@ -3463,6 +3473,25 @@ fn a_search_result_that_plays_leaves_the_interests_page() {
     rt.update(|s, tx| s.search_action(result, tx));
     assert!(rt.state.playback.tune_revision > tunes);
     assert!(rt.state.home_open() && rt.state.interests().is_none());
+}
+
+#[test]
+fn scrolling_one_interests_column_keeps_the_others_in_place() {
+    let (mut rt, _dir) = at_interests();
+    resize(&mut rt, (1920., 480.));
+    key(&mut rt, Key::Enter);
+    rt.settle_all();
+    let hockey = rt.presented("interest-2-0").unwrap().0;
+    let [_, start, _, height] = rt.presented("interests-football").unwrap().0;
+    for _ in 0..6 {
+        key(&mut rt, Key::Down);
+    }
+    rt.settle_all();
+    assert!(rt.scroll_offset_f64("interests-football").unwrap().1 > 0.);
+    assert_eq!(chosen(&rt).0, "Allsvenskan");
+    let [_, y, _, h] = rt.presented("interest-1-6").unwrap().0;
+    assert!(start <= y && y + h <= start + height + 1.);
+    assert_eq!(rt.presented("interest-2-0").unwrap().0, hockey);
 }
 
 #[test]
@@ -3592,10 +3621,10 @@ fn each_visit_to_home_is_logged_with_what_was_in_view_and_what_was_chosen() {
     // As when the app quits.
     rt.update(|s, tx| s.end_home_visit(tx));
 
-    // The page has room for three cards and three rows of four.
-    let first = "A0 B1 C2 D3 E4 F5 G6 H7 I8 J9 K10 L11 M12 N13 O14 P14";
-    let later = "B0 C1 D2 E3 F4 G5 H6 I7 J8 K9 L10 M11 N12 O13 P14";
-    let scrolled = format!("{later} Q15 R16 S17 T18 U19");
+    // The page has room for three cards and five rows of three.
+    let first = "A0 B1 C2 D3 E4 F5 G6 H7 I8 J9 K10 L11 M12 N13 O14 P15 Q16 R17 S17";
+    let later = "B0 C1 D2 E3 F4 G5 H6 I7 J8 K9 L10 M11 N12 O13 P14 Q15 R16 S17";
+    let scrolled = format!("{later} T18 U19");
     let visit = |seconds, shown: &str, chosen: &str| (seconds, shown.into(), chosen.into());
     assert_eq!(
         home_visits(&rt, &directory),
