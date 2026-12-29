@@ -677,7 +677,7 @@ pub(super) fn names(s: &Guide, item: HomeItem) -> (String, String) {
     match item {
         HomeItem::Event(index) => {
             let event = &home.events()[index];
-            let below = event.competition.unwrap_or(&event.ways[0].label);
+            let below = event.occasion().unwrap_or(&event.ways[0].label);
             (event_name(event), below.to_owned())
         }
         HomeItem::Channel(index) => {
@@ -765,7 +765,7 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
                 .justify_end()
                 .pb(l.px(if wide { 42. } else { 26. }))
                 .gap(l.px(14.))
-                .child(status_line(s, l, item))
+                .child(status_line(s, l, item).max_w(l.px(width)))
                 .child(big_name(s, l, item, width, room))
         }
         Size::Medium => col()
@@ -1243,12 +1243,8 @@ fn progress(
 pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
     let home = &s.home.state;
     let strong = |text: &str| l.text(text, SAIRA, 28., 34., 650.);
-    let note = |text: String| {
-        l.text(text, SAIRA, 28., 34., 500.)
-            .color(Color::srgba(DIM))
-            .truncate()
-            .shrink()
-    };
+    let dim = |text: String| l.text(text, SAIRA, 28., 34., 500.).color(Color::srgba(DIM));
+    let note = |text: String| dim(text).truncate().shrink();
     let line = row().center_y().h(l.px(34.)).gap(l.px(16.));
     let on = on(s, item);
     let line = match &on {
@@ -1269,8 +1265,10 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
                 let minutes = minutes_left(event.starts_at, now);
                 when = format!("{when} · in {}", duration(minutes));
             }
-            line.children(event.competition.map(strong))
-                .child(note(when))
+            // A listing can call it anything, and the time has to stay in view.
+            let occasion = event.occasion().map(strong);
+            line.children(occasion.map(|occasion| occasion.truncate().shrink()))
+                .child(dim(when))
         }
         HomeItem::Channel(index) => {
             let channel = &home.channels()[index];

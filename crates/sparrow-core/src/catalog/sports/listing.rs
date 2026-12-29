@@ -127,7 +127,7 @@ pub(super) struct Listing {
     pub sides: Option<[Side; 2]>,
     /// The sport, for a race.
     pub race: Option<&'static str>,
-    /// What stood before the match, folded, such as "nhl".
+    /// What stood before the match, such as "NHL".
     pub label: Option<String>,
     /// What stood in brackets before it, folded, such as "u16 harbour cup".
     pub cup: Option<String>,
@@ -201,7 +201,7 @@ pub(super) fn parse<Tz: TimeZone>(
     let labelled = title
         .split_once(": ")
         .filter(|(_, rest)| versus(rest).is_some())
-        .map(|(label, rest)| (fold(label), rest.to_owned()));
+        .map(|(label, rest)| (label.to_owned(), rest.to_owned()));
     let label = labelled.map(|(label, rest)| {
         title = rest;
         label
@@ -215,8 +215,9 @@ pub(super) fn parse<Tz: TimeZone>(
     }
     if let (Some(label), Some(sides)) = (&label, &mut sides) {
         // "NHL" tells which of the teams from Boston this is.
+        let label = fold(label);
         for side in sides {
-            let in_league = |team: &&SportsTeam| fold(team.league) == *label;
+            let in_league = |team: &&SportsTeam| fold(team.league) == label;
             if side.teams.iter().copied().any(|team| in_league(&team)) {
                 side.teams.retain(|team| in_league(team));
             }

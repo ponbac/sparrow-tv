@@ -150,6 +150,7 @@ struct Draft {
     title: String,
     key: String,
     sides: Option<[Side; 2]>,
+    /// What stood before the match in a listing, as written.
     label: Option<String>,
     /// The cup that a listing names, folded.
     cup: Option<String>,
@@ -289,9 +290,10 @@ impl Draft {
                 .map(move |&b| (a, b))
         });
         // City names are shared between American leagues.
+        let label = self.label.as_deref().map(fold);
         let said = |league: &str| {
             let league = fold(league);
-            self.label.as_deref() == Some(&league)
+            label.as_ref() == Some(&league)
                 || COMPETITIONS
                     .iter()
                     .zip(self.votes)
@@ -463,12 +465,12 @@ impl ChannelCatalog {
                     title: listing.title.clone(),
                     listings: count,
                 };
-                let said = [&listing.cup, &listing.label];
+                let said = [listing.cup.clone(), listing.label.as_deref().map(fold)];
                 // "[Premier League] U21:" is of the other squads, which come first.
                 let cup = said
                     .into_iter()
                     .flatten()
-                    .filter_map(|said| cup(said))
+                    .filter_map(|said| cup(&said))
                     .min();
                 let index = drafts
                     .iter()
@@ -803,7 +805,8 @@ impl ChannelCatalog {
     }
 
     fn tell_sport(&self, draft: &mut Draft) {
-        let labels = [&draft.label, &draft.cup].into_iter().flatten().cloned();
+        let labels = [draft.label.as_deref().map(fold), draft.cup.clone()];
+        let labels = labels.into_iter().flatten();
         // The name of a club in our table is about no sport: "AFC Wimbledon", "Le Mans".
         let clubs = draft.sides.iter().flatten().flat_map(|side| &side.teams);
         let clubs: Vec<_> = clubs
@@ -974,6 +977,7 @@ impl ChannelCatalog {
             }),
             title: draft.title,
             competition,
+            label: draft.label,
             sport,
             other_squad: voted.map_or(twice, |index| index < OTHER_SQUADS),
             description: draft.description.and_then(|(_, programme)| {

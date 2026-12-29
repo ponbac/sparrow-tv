@@ -288,6 +288,47 @@ async fn a_round_of_a_small_league_is_left_to_the_guide() {
 }
 
 #[tokio::test]
+async fn a_known_name_alone_does_not_make_an_event_big() {
+    let one = ["Arena SE"];
+    let catalog = listed(&[
+        // A junior tournament with a national team, with and without the sport.
+        ("20:00 Hungary ‧ Hamnens IK", &one),
+        ("20:00 Ishockey: Norge ‧ Uddens HC", &one),
+        ("20:00 Sverige ‧ Finland", &one),
+        // Football or hockey, but certainly two clubs.
+        ("20:00 AIK ‧ Kalmar", &one),
+        // Its handball team, for all that this says.
+        ("20:00 Dalens HK ‧ Hammarby", &one),
+        ("20:00 Fotboll: Malmö FF ‧ Vikens BK", &one),
+        ("20:00 Biljard: Hamnen Open", &one),
+        ("20:00 Golf: Fixture Open", &one),
+        ("20:00 Fjordens Open", &["Arena SE", "Kampen SE"]),
+        ("21:00 Liverpool ‧ Chelsea", &SERVICES),
+    ]);
+    let mut home = home_with(&catalog, "18:00").await;
+    let mut events = home.events().to_vec();
+    for event in events.iter_mut().filter(|event| event.sides.is_none()) {
+        if event.ways.len() == 1 {
+            // An ordinary Channel shows it too.
+            event.appeal += 1;
+        }
+    }
+    home.set_events(home.generation().unwrap(), events);
+
+    let mut later = row(&home, HomeRow::Later);
+    later.sort_unstable();
+    let shown = [
+        "AIK ‧ Kalmar",
+        "Fjordens Open",
+        "Golf: Fixture Open",
+        "Liverpool ‧ Chelsea",
+        "Malmö FF ‧ Vikens BK",
+        "Sverige ‧ Finland",
+    ];
+    assert_eq!(later, shown);
+}
+
+#[tokio::test]
 async fn a_round_that_starts_soon_leaves_room_for_others_and_the_evening() {
     let four = ["Arena SE", "Kampen SE", "Extra SE", "Final SE"];
     // A small league that has many viewers today.

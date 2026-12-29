@@ -33,6 +33,8 @@ const FOLLOWED: f32 = 2.;
 const FOLLOWED_TOPIC: f32 = 1.5;
 /// The appeal of an event that only one service shows.
 const ONE_SERVICE: f32 = 2.;
+/// The appeal of an event that one service and one ordinary Channel show.
+const ONE_SERVICE_AND_CHANNEL: f32 = 3.;
 /// The appeal of a match that two services show. A small league has rounds of them.
 const SMALL_MATCH: f32 = 4.;
 /// The most Channels to choose from for one event.
@@ -820,7 +822,15 @@ impl Home {
         let ahead = |index: usize| self.events[index].starts_at - self.now;
         let known = |index: usize| {
             let event = &self.events[index];
-            own_teams(event).any(|team| !team.is_in_small_league())
+            // Junior tournaments invite countries, and a football club can have a
+            // handball team.
+            let club = |team: &SportsTeam| !team.is_country() && !team.is_in_small_league();
+            let teams: Vec<_> = own_teams(event).collect();
+            match teams[..] {
+                [a, b] => club(a) || club(b) || a.is_country() && b.is_country(),
+                [team] => club(team) && event.sport.is_some(),
+                _ => false,
+            }
         };
         // Some services stream whole rounds of small leagues. The Guide has them all.
         let minor = |&index: &usize| {
@@ -830,6 +840,7 @@ impl Home {
                 (Some((Topic::Sport(_), Interest::Follow)), Some(_)) => ONE_SERVICE,
                 (Some((_, Interest::Follow)), _) => return false,
                 (_, Some(_)) => SMALL_MATCH,
+                (_, None) if event.sport.is_none() => ONE_SERVICE_AND_CHANNEL,
                 (_, None) => ONE_SERVICE,
             };
             plain[index].max(event.appeal as f32) <= most && !known(index) && !followed[index]
