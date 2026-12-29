@@ -3700,6 +3700,29 @@ fn home_visits(rt: &Runtime<Guide>, directory: &tempfile::TempDir) -> Vec<(u64, 
 }
 
 #[test]
+fn home_tracks_remote_scrolling_below_the_featured_matches() {
+    let matches: Vec<_> = ('A'..='Z')
+        .map(|team| match_on_now().replace("Harbour Town", &format!("Harbour {team}")))
+        .collect();
+    let (mut rt, _dir) = television_at(&matches, (1920., 970.));
+    let marker = |rt: &Runtime<Guide>| rt.presented("home-page-position").unwrap().0;
+    let [_, start, _, height] = rt.presented("home-page").unwrap().0;
+    let [_, top, _, length] = marker(&rt);
+    assert!(top > start && length > 0. && length < height);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.text.as_deref() == Some("to watch"))
+    );
+    for _ in 0..8 {
+        key(&mut rt, Key::Down);
+    }
+    rt.settle_all();
+    let [_, bottom, _, length] = marker(&rt);
+    assert!(bottom > top && bottom + length < start + height);
+}
+
+#[test]
 fn a_full_hd_home_shows_the_sixth_live_row_before_scrolling() {
     let matches: Vec<_> = ('A'..='T')
         .map(|team| match_on_now().replace("Harbour Town", &format!("Harbour {team}")))

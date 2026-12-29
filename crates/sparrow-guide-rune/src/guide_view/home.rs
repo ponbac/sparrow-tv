@@ -27,7 +27,7 @@ use sparrow_tv_guide::{
 
 /// The space between the large items, and between the columns.
 pub(super) const GAP: f32 = 24.;
-const LINE: f32 = 90.;
+const LINE: f32 = 92.;
 /// Below this width a secondary feature can wrap to two lines.
 const WRAP_TITLE: f32 = 440.;
 const HEADING: f32 = 44.;
@@ -307,11 +307,13 @@ fn staged_page(s: &Guide) -> El {
         .scroll_fade(list_fade(g, 26.))
         .children(all_hidden(s, g))
         .children(shelves(s, g, grid, g.height - below));
+    let (lists, marker) = scroll_marker(g, "home-page", lists, below, 12., gutter(g) / 2.);
     background(s).child(
         g.place(
             el().w_full()
                 .h_full()
                 .child(g.rect(0., below, g.width, g.height - below).child(lists))
+                .child(marker)
                 .child(toolbar(s, g).absolute(0., 0.))
                 .child(large),
         ),
@@ -343,7 +345,7 @@ fn page(s: &Guide) -> El {
     let inset = if pinned { HEAD + 8. } else { 0. };
     let content = scrolling()
         .scroll_margin(g.px(HEADING))
-        .scroll_fade(list_fade(g, LINE / 2.))
+        .scroll_fade(list_fade(g, 20.))
         .children((!pinned).then(|| toolbar(s, g)))
         .child(
             el().w_full()
@@ -392,6 +394,42 @@ pub(super) fn toolbar(s: &Guide, l: Layout) -> El {
 fn list_fade(l: Layout, bottom: f32) -> ScrollFade {
     let edge = |width| ScrollFade::strength(l.px(width)).stops(&[(0.65, 0.)]);
     edge(12.).below_sticky().with_end(edge(bottom))
+}
+
+/// The thumb follows the actual scroll offset, including pointer and wheel input.
+pub(super) fn scroll_marker(
+    g: Layout,
+    key: &str,
+    list: El,
+    top: f32,
+    inset: f32,
+    right: f32,
+) -> (El, El) {
+    let bounds = rune::Live::new([0.; 4]);
+    let indicator = el()
+        .key(format!("{key}-position"))
+        .absolute(0., 0.)
+        .live_rect(&bounds)
+        .radius(g.px(3.))
+        .fill(Color::srgb(ACCENT).alpha(0.74));
+    let list = list.on_scroll_offset(move |pos| {
+        let overflow = pos.max[1];
+        let track = (pos.viewport[1] - g.px(2. * inset)).max(0.);
+        if overflow < 1. || track == 0. {
+            bounds.set([0.; 4]);
+            return;
+        }
+        let fraction = pos.viewport[1] / (pos.viewport[1] + overflow);
+        let length = (track * fraction).max(g.px(24.)).min(track);
+        let progress = (pos.offset[1] / overflow).clamp(0., 1.);
+        bounds.set([
+            pos.viewport[0] - g.px(right),
+            g.px(top + inset) + progress * (track - length),
+            g.px(6.),
+            length,
+        ]);
+    });
+    (list, indicator)
 }
 
 fn scrolling() -> El {
@@ -556,13 +594,14 @@ fn shelves(s: &Guide, l: Layout, grid: Grid, height: f32) -> impl Iterator<Item 
             .unwrap_or(0);
     }
     let room = height - gutter(l) + BETWEEN - groups as f32 * (HEADING + AFTER_HEADING + BETWEEN);
-    let regular = if l.compact_pocket() { 92. } else { LINE };
-    let roomy = (room / rows.max(1) as f32).clamp(LINE, 108.);
+
+    let roomy =
+        (room / rows.max(1) as f32).clamp(if l.compact_pocket() { 90. } else { LINE }, 116.);
     shelves.iter().enumerate().map(move |(i, blocks)| {
         let line = if i >= shelves.len() - groups {
             roomy
         } else {
-            regular
+            LINE
         };
         let alone = blocks.len() == 1;
         let blocks = blocks
@@ -608,7 +647,7 @@ impl Grid {
                 // the same bounds when playback starts.
                 3.. => {
                     let schedule = HEADING + AFTER_HEADING + 6. * LINE;
-                    ((l.height - HEAD - schedule - 3. * GAP) / 2.).clamp(168., 236.)
+                    ((l.height - HEAD - schedule - 3. * GAP) / 2.).clamp(161., 236.)
                 }
                 2 => 250.,
                 _ => 106.,
@@ -655,7 +694,11 @@ fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, alone: bool, height
         l.text(block.items.len().to_string(), SAIRA, 24., 30., 600.)
             .color(Color::srgba(DIM))
     });
-    let width = grid.across(block.span);
+    let width = if alone {
+        grid.width
+    } else {
+        grid.across(block.span)
+    };
     let each = (width - (block.columns - 1) as f32 * grid.gap) / block.columns as f32;
     let lines = block.items.chunks(block.columns).map(|items| {
         let lines = items
@@ -663,13 +706,8 @@ fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, alone: bool, height
             .map(|&item| list_line(s, l, item, each, height));
         row().gap(l.px(grid.gap)).children(lines)
     });
-    // A lone section owns the whole heading even if its last row has just one event.
-    let section = if alone {
-        col().w_full()
-    } else {
-        col().w(l.px(width))
-    };
-    section
+    col()
+        .w(l.px(width))
         .child(
             row()
                 .w_full()
@@ -755,7 +793,7 @@ fn tabs(s: &Guide, l: Layout) -> El {
             .on_press(move |s: &mut Guide, tx: &mut Tx| s.press_home(HomeFocus::Tab(tab), tx));
         button = if active {
             button.fill(Color::srgb(ACCENT))
-        } else if tab == open && matches!(focus, Some(HomeFocus::Tab(_))) {
+        } else if tab == open {
             button.child(
                 el().absolute(0., l.px(height - 3.))
                     .w_full()
@@ -763,8 +801,6 @@ fn tabs(s: &Guide, l: Layout) -> El {
                     .radius(l.px(1.5))
                     .fill(Color::srgb(ACCENT)),
             )
-        } else if tab == open {
-            button.fill(Color::srgb(ACCENT).alpha(0.16))
         } else {
             button.control_hover()
         };
@@ -786,7 +822,7 @@ fn tabs(s: &Guide, l: Layout) -> El {
             });
         }
         let size = if !compact && s.form == FormFactor::Desktop {
-            22.
+            24.
         } else {
             20.
         };
@@ -907,9 +943,9 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
         Size::Large if plays => beside_picture(s, l, item, [w, h]),
         Size::Large => {
             let width = if wide { w * 0.49 - 48. } else { w - 60. };
-            let room = (h * if wide { 0.54 } else { 0.4 }).min(240.);
+            let room = (h * if wide { 0.49 } else { 0.4 }).min(240.);
             let words = if wide {
-                col().justify_center().pb(l.px(18.))
+                col().justify_center().pb(l.px(32.))
             } else {
                 col().justify_end().pb(l.px(26.))
             };
@@ -944,10 +980,10 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
                 .max_lines(if w > WRAP_TITLE { 1 } else { 2 }),
             )
             .child(
-                l.text(below, SAIRA, 23., 28., 500.)
+                l.text(below, SAIRA, 24., 28., 500.)
                     .w_full()
                     .truncate()
-                    .color(Color::srgba(DIM)),
+                    .color(Color::srgb(TEXT).alpha(0.86)),
             ),
         Size::Card => col(),
     };
@@ -976,8 +1012,17 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
     tile = tile
         .child(words)
         .children(watch.then(|| {
-            l.rect(40., h - 66., w - 80., 36.)
-                .child(badge(l).child(badge_text(l, "OK to watch".into())))
+            l.rect(40., h - 78., w - 80., 44.)
+                .center_y()
+                .gap(l.px(12.))
+                .child(
+                    l.text("OK", SAIRA, 23., 36., 700.)
+                        .px(l.px(12.))
+                        .radius(l.px(9.))
+                        .fill(Color::srgb(ACCENT))
+                        .color(Color::srgb(ON_ACCENT)),
+                )
+                .child(l.text("to watch", SAIRA, 26., 32., 600.))
         }))
         .children(progress.filter(|_| !plays))
         .children((!hidden).then_some(tags));
@@ -1014,7 +1059,7 @@ fn shades(art: El, size: Size, width: f32, shown: f32) -> El {
             std::f32::consts::PI,
             if size == Size::Medium {
                 // In a narrow card the title can wrap over the artwork.
-                let behind_title = if width <= WRAP_TITLE { 0.51 } else { 0.59 };
+                let behind_title = if width <= WRAP_TITLE { 0.47 } else { 0.59 };
                 [
                     (0.26, ink.alpha(0.)),
                     (behind_title, ink.alpha(0.82)),
@@ -1049,18 +1094,22 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
     if let Some(said) = said_first(s, item) {
         below = format!("{said} · {below}");
     }
+    let live = matches!(item, HomeItem::Event(index) if s.home.state.is_live(&s.home.state.events()[index]));
+    let time_width = if live { 112. } else { 76. };
     let time = match item {
         HomeItem::Event(index) => {
             let event = &s.home.state.events()[index];
             let minutes = (s.now.to_utc() - event.starts_at).num_minutes();
             let time = |text: String| l.text(text, SAIRA, 26., 32., 600.).color(ink);
-            Some(if s.home.state.is_live(event) {
-                l.text(format!("{} in", elapsed(minutes)), SAIRA, 23., 30., 600.)
+            Some(if live {
+                let size = if minutes >= 600 { 21. } else { 24. };
+                l.text(format!("{} in", elapsed(minutes)), SAIRA, size, 30., 600.)
                     .color(ink)
             } else {
                 let start = event.starts_at.with_timezone(&Local);
                 let overnight = start.date_naive() != s.now.date_naive() && start.hour() < 5;
                 col()
+                    .items_end()
                     .children(overnight.then(|| {
                         l.text(start.format("%a %-d").to_string(), SAIRA, 20., 24., 550.)
                             .color(dim)
@@ -1075,13 +1124,12 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
     let star = marked.then(|| {
         l.icon(
             &icons::STAR_FILLED,
-            22.,
+            25.,
             if focused { ink } else { Color::srgb(STAR) },
         )
     });
     const INSET: f32 = 16.;
     const GAP: f32 = 14.;
-    const TIME: f32 = 112.;
     let line = pressed(s, item)
         .w(l.px(width))
         .h(l.px(height))
@@ -1091,16 +1139,18 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
         .radius(l.px(14.));
     let line = if focused {
         line.fill(Color::srgb(ACCENT))
+    } else if marked {
+        line.fill(Color::srgb(STAR).alpha(0.09)).control_hover()
     } else {
         line.control_hover()
     };
     let title = l
-        .text(&name, SAIRA_TITLE, 27., 27., 700.)
+        .text(&name, SAIRA_TITLE, 27., 29., 700.)
         .w_full()
         .max_lines(2)
         .color(ink);
     // Keep an opponent together when there is room on a line of its own.
-    let text_width = width - 2. * (INSET + GAP) - TIME - THUMBNAIL[0];
+    let text_width = width - 2. * (INSET + GAP) - time_width - THUMBNAIL[0];
     let title = match name.rsplit_once(" – ") {
         Some((_, away)) if away.chars().count() as f32 * 13. <= text_width => {
             title.no_wrap_range(name.len() - away.len()..name.len())
@@ -1111,23 +1161,50 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
         .radius(l.px(9.))
         .clip_rounded(l.px(9.))
         .children(progress(s, l, item, THUMBNAIL, 0.));
-    line.children(time.map(|time| time.w(l.px(TIME))))
+    let countdown = match item {
+        HomeItem::Event(index) if width > 900. && !live => {
+            let start = s.home.state.events()[index].starts_at;
+            let now = s.now.to_utc();
+            (start > now).then(|| {
+                let minutes = minutes_left(start, now);
+                l.text(
+                    format!("Starts in {}", duration(minutes)),
+                    SAIRA,
+                    24.,
+                    30.,
+                    600.,
+                )
+                .color(ink)
+            })
+        }
+        _ => None,
+    };
+    let hint = focused
+        && s.form == FormFactor::Television
+        && !live
+        && matches!(item, HomeItem::Event(_) if s.home.state.playing_item() != Some(item));
+    let action = || l.text("OK for details", SAIRA, 22., 26., 650.).color(ink);
+    let wide = countdown.is_some();
+    line.children(time.map(|time| row().w(l.px(time_width)).justify_end().child(time)))
         .child(thumb)
         .child(
-            col().grow(1.).min_w(0.).child(title).child(
+            col().grow(1.).min_w(0.).gap(l.px(2.)).child(title).child(
                 row()
                     .w_full()
                     .center_y()
                     .gap(l.px(8.))
                     .children(star)
                     .child(
-                        l.text(below, SAIRA, 24., 26., 500.)
-                            .shrink()
+                        l.text(below, SAIRA, 24., 26., 550.)
+                            .grow(1.)
+                            .min_w(0.)
                             .truncate()
                             .color(dim),
-                    ),
+                    )
+                    .children((!wide && hint).then(action)),
             ),
         )
+        .children(countdown.map(|when| col().items_end().child(when).children(hint.then(action))))
 }
 
 /// The crests on their colours, a drawing of the sport, or the logo of a Channel.
@@ -1146,7 +1223,7 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
     let (middle, crest_size) = match size {
         Size::Large if w > 700. => (0.50, (h * 0.55).min(w * 0.22).min(270.)),
         Size::Large => (0.205, h * 0.29),
-        Size::Medium if w > WRAP_TITLE => (0.28, (h - 102.).min(w * 0.18)),
+        Size::Medium if w > WRAP_TITLE => ((h - 84.) / (2. * h), (h - 102.).min(w * 0.18)),
         Size::Medium => {
             // Reserve the status badge above the crests and both text lines below.
             let room = (h - 158.).max(42.);
@@ -1226,11 +1303,12 @@ fn art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) -> El
         // The dartboard is right-aligned on a transparent field. Keep the dart
         // inside wide tiles, centre the board in list thumbnails.
         let drawing = if event.sport == Some(sparrow_core::Sport::Darts) {
+            let edge = if size == Size::Medium { 8. } else { 0. };
             let width = h * 16. / 9.;
             let x = if small {
                 w / 2. - width * 0.74
             } else {
-                w - width
+                w - width - edge
             };
             l.rect(x, 0., width, h)
         } else {
@@ -1871,6 +1949,7 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
             .child(g.icon(&icons::CHEVRON_LEFT, 24., Color::srgb(TEXT)))
             .child(g.text(key, SAIRA, 23., 30., 600.).color(Color::srgb(TEXT)))
     });
+    let [first, second] = event_colours(event_info);
     let sheet = col()
         .on_backdrop_press(|_: &mut Guide| {})
         .w(g.px(sheet_width))
@@ -1879,7 +1958,10 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
             g.px(if compact { 0. } else { 2. }),
             Color::srgb(ACCENT).alpha(0.26),
         )
-        .fill(Color::srgb(CELL))
+        .linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [(0., blend(first, 0.78)), (1., blend(second, 0.78))],
+        )
         .pt(g.px(if compact { 20. } else { 36. }))
         .pb(g.px(20.))
         .gap(g.px(14.))
@@ -1905,7 +1987,10 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
                 SHEET,
                 strip(g),
                 focus,
-                choices(s, g, event, focus, press).px(g.px(gutter)),
+                choices(s, g, event, focus, press)
+                    .px(g.px(gutter))
+                    .min_w(g.px(sheet_width))
+                    .justify_center(),
             )
             .mt(g.px(16.)),
         )

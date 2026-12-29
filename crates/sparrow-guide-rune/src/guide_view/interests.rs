@@ -1,7 +1,7 @@
 //! The Interests page: what to put first on Home, and what to leave out.
 
 use super::{home, *};
-use rune::{Color, Live, ScrollFade, ScrollSpec, Tx, col, el, row};
+use rune::{Color, ScrollFade, ScrollSpec, Tx, col, el, row};
 use sparrow_core::{Interest, Sport, SportsTeam};
 use sparrow_guide_session::FormFactor;
 use sparrow_tv_guide::{
@@ -151,32 +151,8 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
 /// The scroll position comes from the viewport, including wheel movement
 /// and extra height from wrapped rows. The marker stays in the outer inset.
 fn column(g: Layout, key: &'static str, height: f32, group: El, header: El, body: El) -> El {
-    let bounds = Live::new([0.; 4]);
-    let indicator = el()
-        .key(format!("{key}-position"))
-        .absolute(0., 0.)
-        .live_rect(&bounds)
-        .radius(g.px(3.))
-        .fill(Color::srgb(ACCENT).alpha(0.74));
-    let list = scrolling(body, g, key)
-        .h(g.px((height - HEADING).max(0.)))
-        .on_scroll_offset(move |pos| {
-            let overflow = pos.max[1];
-            let track = (pos.viewport[1] - g.px(2. * EDGE)).max(0.);
-            if overflow < 1. || track == 0. {
-                bounds.set([0.; 4]);
-                return;
-            }
-            let fraction = pos.viewport[1] / (pos.viewport[1] + overflow);
-            let length = (track * fraction).max(g.px(24.)).min(track);
-            let progress = (pos.offset[1] / overflow).clamp(0., 1.);
-            bounds.set([
-                pos.viewport[0] - g.px(13.),
-                g.px(HEADING + EDGE) + progress * (track - length),
-                g.px(6.),
-                length,
-            ]);
-        });
+    let list = scrolling(body, g, key).h(g.px((height - HEADING).max(0.)));
+    let (list, indicator) = home::scroll_marker(g, key, list, HEADING, EDGE, 13.);
     group
         .gradient(Color::srgb(CELL), Color::srgb(0x171628))
         .child(header)
