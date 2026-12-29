@@ -212,9 +212,12 @@ impl Draft {
 
     fn is(&self, listing: &Listing) -> bool {
         let apart = (self.starts_at - listing.starts_at).abs();
-        // Each service has its own words for a race, but there is one at a time.
+        // Each service has its own words for a race. One with two titles at a time shows
+        // two parts of a championship.
         if self.race.is_some() || listing.race.is_some() {
-            return self.race == listing.race && apart <= SAME_RACE;
+            let mut ways = self.ways.iter();
+            let same = self.key == listing.key || ways.all(|way| way.label != listing.service);
+            return self.race == listing.race && apart <= SAME_RACE && same;
         }
         // Two clubs often let several age groups meet on one evening, and not every
         // service tells which one it shows.

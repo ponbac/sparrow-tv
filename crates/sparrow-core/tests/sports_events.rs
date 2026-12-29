@@ -467,6 +467,42 @@ async fn an_athletics_meet_comes_from_the_guide_without_its_replay() {
 }
 
 #[tokio::test]
+async fn a_listed_meet_keeps_its_title_and_every_feed() {
+    let channels = [
+        (
+            "Arena Play SE",
+            "20:00 Diamond League – Oslo Arena Play 19/12",
+        ),
+        (
+            "Arena Play SE",
+            "20:05 Friidrott: Höjdhopp Arena Play 19/12",
+        ),
+        ("Kampen Play NO", "20:00 Friidrett: Oslo Kampen Play 19/12"),
+        ("Sport", "Arena SE"),
+        ("Sport", "Kampen NO"),
+        ("Sport", "DE: Alpen 1"),
+    ];
+    // One Programme for the whole day is no loop of replays.
+    let programmes = ["Arena SE", "Kampen NO", "DE: Alpen 1"]
+        .map(|channel| (channel, "202612192000-23", "Atletik", ""));
+    let mut day = programmes.map(|(channel, ..)| (channel, "202612201000-18", "Atletik", ""));
+    day[0].2 = "Friidrotts-EM";
+    let programmes = [programmes, day].concat();
+    let events = events(SATURDAY, &channels, &programmes).await;
+
+    let titles: Vec<_> = events
+        .iter()
+        .map(|event| (event.title.as_str(), event.ways.len()))
+        .collect();
+    let expected = [
+        ("Diamond League – Oslo", 5),
+        ("Friidrott: Höjdhopp", 1),
+        ("Friidrotts-EM", 3),
+    ];
+    assert_eq!(titles, expected);
+}
+
+#[tokio::test]
 async fn a_race_that_is_listed_by_its_place_gets_the_title_of_the_guide() {
     let channels = [
         ("Arena Play DK", "13:20 Namur (k) Arena Play 19/12"),

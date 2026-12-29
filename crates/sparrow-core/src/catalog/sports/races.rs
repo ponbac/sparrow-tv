@@ -24,8 +24,9 @@ const SPORTS: [(&str, &[&str]); 3] = [
     // "Athletics" alone is a baseball team.
     (Sport::Athletics.name(), &[
         "friidrott", "friidrotts", "friidrett", "friidretts", "atletik", "leichtathletik", "yleisurheilu",
-        "yleisurheilun", "lekkoatletyka", "atletika", "atletismo", "athletisme", "world athletics",
-        "diamond league", "dijamantska liga",
+        "yleisurheilun", "lekkoatletyka", "lekkoatletyce", "atletika", "atletismo", "athletisme",
+        "atletica leggera", "world athletics", "european athletics", "athletics championships",
+        "diamond league", "diamentowa liga", "dijamantska liga",
     ]),
     (Sport::Biathlon.name(), &[
         "skidskytte", "skiskyting", "skiskydning", "biathlon", "biatlon", "ampumahiihto", "ampumahiihdon",
@@ -36,8 +37,10 @@ const SPORTS: [(&str, &[&str]); 3] = [
         "esqui de fondo", "sci di fondo", "ski de fond", "tour de ski",
     ]),
 ];
-/// Nordic combined has a cross-country race too, and a studio has none.
-const OTHERS: [&str; 6] = [
+/// Nordic combined has a cross-country race too, a studio has none, and "Atletik Bilbao"
+/// is a football club.
+const OTHERS: [&str; 7] = [
+    "bilbao",
     "combined",
     "studio",
     "magasin",
@@ -108,7 +111,8 @@ pub(super) fn without_loops(airings: Vec<Airing>) -> Vec<Airing> {
         let mut ends_at = DateTime::<Utc>::MIN_UTC;
         let mut close = |run: &mut Vec<Airing>, ends_at: DateTime<Utc>| {
             let whole = run.first().map(|first| ends_at - first.starts_at);
-            if whole.is_some_and(|whole| whole < LOOP) {
+            // A day of a championship can be one long Programme.
+            if whole.is_some_and(|whole| whole < LOOP) || run.len() == 1 {
                 kept.append(run);
             }
             run.clear();
@@ -207,6 +211,11 @@ mod tests {
             ("World Athletics Championships", Some("Athletics")),
             ("Lekkoatletyka: Diamentowa Liga", Some("Athletics")),
             ("Atletika: Dijamantska liga", Some("Athletics")),
+            ("European Athletics Indoor Championships", Some("Athletics")),
+            ("Atletica leggera: Campionati mondiali", Some("Athletics")),
+            ("Mistrzostwa świata w lekkoatletyce", Some("Athletics")),
+            ("Diamentowa Liga: Chorzów", Some("Athletics")),
+            ("Atletik Bilbao - Barcelona", None),
             ("Diamond League: Highlights", None),
             ("Athletics vs. Yankees", None),
             ("LaLiga: Athletic - Atlético Madrid", None),

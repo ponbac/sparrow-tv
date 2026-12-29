@@ -9,13 +9,15 @@ use crate::domain::Sport;
 const WORDS: [(Sport, &[&str]); 24] = [
     (Sport::Darts, &[" darts", " dart "]),
     (Sport::Biathlon, &["biathlon", "biatlon", "skidskytte", "skiskyt"]),
+    // Before skiing: "längd" is the long jump too.
+    (Sport::Athletics, &[
+        "friidrott", "friidrett", " atletik ", " atletika ", "leichtathlet", "yleisurheil", "lekkoatlet",
+        "atletismo", "athletisme", "atletica leggera", "world athletics", "european athletics",
+        "athletics championships", "track and field", "diamond league", "diamentowa liga",
+    ]),
     (Sport::CrossCountry, &[
         "cross country ski", "langrenn", "langrend", " langd ", "langdskid", "langdakning", "langlauf",
         "tour de ski", "ski classics",
-    ]),
-    (Sport::Athletics, &[
-        "friidrott", "friidrett", " atletik", "leichtathlet", "yleisurheil", "lekkoatlet", "atletismo",
-        "athletisme", "world athletics", "track and field", "diamond league",
     ]),
     (Sport::Freestyle, &[
         "snowboard", "halfpipe", "slopestyle", " big air ", "skicross", "ski cross", "freestyle",
@@ -54,7 +56,11 @@ const WORDS: [(Sport, &[&str]); 24] = [
 const NORDIC_COMBINED: [&str; 2] = ["nordisk kombin", "nordic combined"];
 
 pub(super) fn mentioned(folded: &str) -> Option<Sport> {
-    let text = format!(" {folded} ").replace("boxing day", "");
+    let mut text = format!(" {folded} ");
+    // The second is how Turkish channels write the football club.
+    for other in ["boxing day", "atletik bilbao"] {
+        text = text.replace(other, "");
+    }
     let fits = |words: &[&str]| words.iter().any(|word| text.contains(word));
     if fits(&NORDIC_COMBINED) {
         return None;
@@ -95,6 +101,8 @@ mod tests {
                 Some(Sport::Powerboat),
             ),
             ("Friidrotts-VM: Dag 2", Some(Sport::Athletics)),
+            ("Friidrott: Längd, damer, final", Some(Sport::Athletics)),
+            ("Atletik Bilbao - Barcelona", None),
             ("Athletics vs. Yankees", None),
             ("NHL magazine", Some(Sport::IceHockey)),
             ("Ishockey: SM-liiga", Some(Sport::IceHockey)),
