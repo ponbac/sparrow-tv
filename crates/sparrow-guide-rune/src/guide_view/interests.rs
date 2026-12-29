@@ -1,7 +1,7 @@
 //! The Interests page: what to put first on Home, and what to leave out.
 
 use super::{home, *};
-use rune::{Color, ScrollFade, ScrollSpec, Tx, col, el, row};
+use rune::{Color, Live, ScrollFade, ScrollSpec, Tx, col, el, row};
 use sparrow_core::{Interest, Sport, SportsTeam};
 use sparrow_guide_session::FormFactor;
 use sparrow_tv_guide::{
@@ -15,7 +15,7 @@ mod league;
 
 const HEADING: f32 = 68.;
 const INSET: f32 = 20.;
-const EDGE: f32 = 8.;
+const EDGE: f32 = 12.;
 const ROW_GAP: f32 = 2.;
 
 fn team_crest(row: &InterestRow) -> Option<&str> {
@@ -82,10 +82,8 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
             .py(g.px(EDGE))
             .gap(g.px(ROW_GAP))
             .children(lines)
-            .children(
-                (teams && (!single || rows.is_empty())).then(|| team_tip(g, rows.is_empty())),
-            );
-        let group = col().fill(Color::srgb(CELL)).radius(g.px(home::RADIUS));
+            .children(teams.then(|| team_tip(g, rows.is_empty(), single)));
+        let group = col().radius(g.px(home::RADIUS));
         let header = heading(
             g,
             name,
@@ -94,7 +92,11 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
             !single && rows.len() as f32 > visible,
         );
         if single {
-            group.w_full().child(header.sticky_top(0.)).child(body)
+            group
+                .w_full()
+                .fill(Color::srgb(CELL))
+                .child(header.sticky_top(0.))
+                .child(body)
         } else {
             // Keep the other columns in place while browsing a long league or sport list.
             let key = match name {
@@ -103,10 +105,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
                 InterestSection::IceHockey => "interests-hockey",
                 InterestSection::Others => "interests-others",
             };
-            group
-                .w(g.px(section_width))
-                .child(header)
-                .child(scrolling(body, g, key).max_h(g.px((height - HEADING).max(0.))))
+            column(g, key, height, group.w(g.px(section_width)), header, body)
         }
     });
     let sections = sections
@@ -149,13 +148,53 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
         .child(g.place(content))
 }
 
+/// The scroll position comes from the viewport, including wheel movement
+/// and extra height from wrapped rows. The marker stays in the outer inset.
+fn column(g: Layout, key: &'static str, height: f32, group: El, header: El, body: El) -> El {
+    let bounds = Live::new([0.; 4]);
+    let indicator = el()
+        .key(format!("{key}-position"))
+        .absolute(0., 0.)
+        .live_rect(&bounds)
+        .radius(g.px(3.))
+        .fill(Color::srgb(ACCENT).alpha(0.74));
+    let list = scrolling(body, g, key)
+        .h(g.px((height - HEADING).max(0.)))
+        .on_scroll_offset(move |pos| {
+            let overflow = pos.max[1];
+            let track = (pos.viewport[1] - g.px(2. * EDGE)).max(0.);
+            if overflow < 1. || track == 0. {
+                bounds.set([0.; 4]);
+                return;
+            }
+            let fraction = pos.viewport[1] / (pos.viewport[1] + overflow);
+            let length = (track * fraction).max(g.px(24.)).min(track);
+            let progress = (pos.offset[1] / overflow).clamp(0., 1.);
+            bounds.set([
+                pos.viewport[0] - g.px(9.),
+                g.px(HEADING + EDGE) + progress * (track - length),
+                g.px(6.),
+                length,
+            ]);
+        });
+    group
+        .gradient(Color::srgb(CELL), Color::srgb(0x171628))
+        .child(header)
+        .child(list)
+        .child(indicator)
+}
+
 fn legend(s: &Guide, l: Layout, width: f32) -> El {
     let change = match s.form {
         FormFactor::Handheld => "Tap to change",
         FormFactor::Television => "OK to change",
         FormFactor::Desktop => "Click to change",
     };
-    let caption = |text| l.text(text, SAIRA, 22., 30., 550.).color(Color::srgba(DIM));
+    let tight = width < 656.;
+    let caption = |text| {
+        l.text(text, SAIRA, if tight { 21. } else { 24. }, 30., 600.)
+            .color(Color::srgb(TEXT).alpha(0.9))
+    };
     let states = [
         (&icons::STAR, Color::srgba(DIM), "Default"),
         (&icons::STAR_FILLED, Color::srgb(home::STAR), "Following"),
@@ -163,33 +202,53 @@ fn legend(s: &Guide, l: Layout, width: f32) -> El {
     ];
     row()
         .center_y()
-        .gap(l.px(if width < 600. { 16. } else { 24. }))
-        .children((width >= 558.).then(|| caption(change)))
-        .children(states.map(|(icon, color, name)| {
-            row()
-                .center_y()
-                .gap(l.px(8.))
-                .child(l.icon(icon, 24., color))
-                .child(caption(name))
-        }))
+        .gap(l.px(if tight { 10. } else { 16. }))
+        .children((width >= 578.).then(|| caption(change).mr(l.px(8.))))
+        .children(
+            states
+                .into_iter()
+                .enumerate()
+                .map(|(i, (icon, color, name))| {
+                    row()
+                        .center_y()
+                        .gap(l.px(8.))
+                        .children((i > 0).then(|| {
+                            l.icon(&icons::CHEVRON_LEFT, 20., Color::srgba(DIM))
+                                .rotate(std::f32::consts::PI)
+                        }))
+                        .child(l.icon(icon, 24., color))
+                        .child(caption(name))
+                }),
+        )
 }
 
-fn team_tip(l: Layout, empty: bool) -> El {
+fn team_tip(l: Layout, empty: bool, single: bool) -> El {
+    if single && !empty {
+        return l
+            .text("Follow teams from a match on Home.", SAIRA, 22., 30., 550.)
+            .color(Color::srgba(DIM))
+            .px(l.px(INSET - EDGE))
+            .py(l.px(10.))
+            .wrap();
+    }
     let title = if empty {
         "Follow your first team"
     } else {
-        "Add teams from Home"
+        "How to add teams"
     };
     col()
         .w_full()
-        .px(l.px(INSET - EDGE))
-        .py(l.px(22.))
+        .mt(l.px(8.))
+        .px(l.px(INSET))
+        .py(l.px(20.))
+        .radius(l.px(12.))
+        .fill(Color::srgb(CELL_ELAPSED))
         .gap(l.px(8.))
-        .children(empty.then(|| l.icon(&icons::STAR_FILLED, 60., Color::srgb(home::STAR))))
+        .children(empty.then(|| l.icon(&icons::STAR, 48., Color::srgb(home::STAR))))
         .child(l.text(title, SAIRA, 26., 34., 650.).wrap())
         .child(
             l.text(
-                "Open a match on Home. Select the star beside a team to put its matches first.",
+                "Open a match on Home and choose Follow next to the team’s name.",
                 SAIRA,
                 22.,
                 32.,
@@ -271,7 +330,7 @@ fn line(
     let inherited = item.hidden_sport(taste);
     let focused = s.layout.focus_visible && !page.on_tabs() && page.place() == place;
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
-    let quiet = Color::srgba(if focused { ON_ACCENT_DIM } else { MUTE });
+    let quiet = if focused { ink } else { Color::srgba(DIM) };
     let (icon, tint, state) = match interest {
         Some(Interest::Follow) => (&icons::STAR_FILLED, Color::srgb(home::STAR), "followed"),
         Some(Interest::Hide) => (&icons::HIDDEN, quiet, "hidden"),
@@ -290,7 +349,8 @@ fn line(
     };
     let single = stacked(s.layout);
     let team = matches!(item, InterestRow::Team(_));
-    let size = if team && !single { 56. } else { 40. };
+    let narrow = !single && l.width < 1700.;
+    let size = if team && !single && !narrow { 56. } else { 40. };
     let art = match item {
         InterestRow::Team(_) => home::team_badge(
             l,
@@ -335,14 +395,20 @@ fn line(
         .grow(1.)
         .shrink()
         .child(
-            l.text(name, SAIRA, 25., 27., if all { 750. } else { 600. })
-                .color(if hidden { quiet } else { ink })
-                .w_full()
-                .wrap_anywhere()
-                .max_lines(2),
+            l.text(
+                name,
+                if narrow { SAIRA_TITLE } else { SAIRA },
+                25.,
+                27.,
+                if all { 750. } else { 600. },
+            )
+            .color(if hidden { quiet } else { ink })
+            .w_full()
+            .wrap_anywhere()
+            .max_lines(2),
         )
         .children(hint.map(|text| {
-            l.text(text, SAIRA, 20., 22., 550.)
+            l.text(text, SAIRA, 22., 24., 600.)
                 .color(quiet)
                 .w_full()
                 .max_lines(2)
@@ -362,7 +428,7 @@ fn line(
         .min_h(l.px(height))
         .py(l.px(4.))
         .px(l.px(INSET - EDGE))
-        .gap(l.px(12.))
+        .gap(l.px(if narrow { 8. } else { 12. }))
         .radius(l.px(12.))
         .center_y()
         .pressable()
@@ -375,15 +441,21 @@ fn line(
         )
         .child(label)
         .child(mark)
-        .child(row().w(l.px(38.)).justify_end().child(
-            l.text(today.to_string(), SAIRA, 24., 32., 600.).color(
-                if focused || hidden || today == 0 {
-                    quiet
-                } else {
-                    Color::srgba(DIM)
-                },
-            ),
-        ));
+        .child(
+            row()
+                .w(l.px(if narrow { 30. } else { 38. }))
+                .justify_end()
+                .child(
+                    l.text(today.to_string(), SAIRA, 24., 32., 600.)
+                        .color(if focused {
+                            ink
+                        } else if hidden || today == 0 {
+                            Color::srgba(MUTE)
+                        } else {
+                            Color::srgb(TEXT).alpha(0.84)
+                        }),
+                ),
+        );
     if focused {
         line.fill(Color::srgb(ACCENT))
     } else {

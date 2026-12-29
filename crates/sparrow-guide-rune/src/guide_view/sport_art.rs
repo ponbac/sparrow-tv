@@ -105,8 +105,21 @@ fn drawing_of(event: &SportsEvent) -> &'static Drawing {
 
 // Frame the athlete or equipment in the square, keeping the landscape aspect ratio.
 pub(super) fn badge(l: Layout, sport: Sport, edge: f32) -> El {
+    // The landscape card crops the rim. Use the same drawing with the
+    // board centred and the entire double ring visible on square badges.
+    if sport == Sport::Darts {
+        static BOARD: LazyLock<Pixels> = LazyLock::new(|| {
+            let square =
+                include_str!("sport_art/darts.svg").replace("0 0 320 180", "85 -45 280 280");
+            super::icons::mask(square.as_bytes(), LINE)
+        });
+        return el()
+            .size(l.px(edge), l.px(edge))
+            .clip_rounded(l.px((edge / 4.).min(28.)))
+            .fill(Color::srgb(0x116456))
+            .pixels(&BOARD);
+    }
     let [x, y, height] = match sport {
-        Sport::Darts => [-28., 0., 36.],
         Sport::SkiJumping => [-20., -3., 46.],
         Sport::Basketball | Sport::Tennis | Sport::Cycling => [-23., 0., 36.],
         _ => [-27., 0., 36.],
@@ -118,14 +131,9 @@ pub(super) fn badge(l: Layout, sport: Sport, edge: f32) -> El {
     } else {
         &drawing.line
     };
-    let field = if sport == Sport::Darts {
-        0x116456
-    } else {
-        super::PLATE
-    };
     el().size(l.px(edge), l.px(edge))
         .clip_rounded(l.px((edge / 4.).min(28.)))
-        .fill(Color::srgb(field))
+        .fill(Color::srgb(super::PLATE))
         .child(
             l.rect(
                 x * scale,

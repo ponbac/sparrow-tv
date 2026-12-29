@@ -368,8 +368,14 @@ fn background(s: &Guide) -> El {
     l.rect(0., 0., l.width, l.height)
         .on_backdrop_press(|_: &mut Guide| {})
         .children(s.home.state.is_empty().then(|| {
-            l.rect(0., 0., l.width, l.height)
-                .gradient(Color::srgb(CELL), Color::srgb(INK))
+            l.rect(0., 0., l.width, l.height).linear_gradient(
+                1.9,
+                [
+                    (0., Color::srgb(0x12353a)),
+                    (0.50, Color::srgb(CELL)),
+                    (1., Color::srgb(0x32244b)),
+                ],
+            )
         }))
         .child(glow(s, l))
 }
@@ -427,12 +433,23 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
     let width = ((l.width - 2. * gutter(l) - 40.) / 3.)
         .clamp(0., 200.)
         .min(l.height * 0.21);
-    let sports = s
-        .home
-        .state
-        .offered_sports()
-        .take(3)
-        .map(|sport| sport_art::badge(l, sport, width));
+    let heading = match s.home.state.hidden_events() {
+        1 => "1 event is hidden".to_owned(),
+        count => format!("{count} events are hidden"),
+    };
+    let sports = s.home.state.offered_sports().take(3).map(|sport| {
+        col()
+            .w(l.px(width))
+            .center()
+            .gap(l.px(10.))
+            .child(sport_art::badge(l, sport, width))
+            .child(
+                l.text(sport.name(), SAIRA, 24., 30., 600.)
+                    .w_full()
+                    .align(rune::Align::Center)
+                    .wrap_anywhere(),
+            )
+    });
     let focus = shown_focus(s) == Some(HomeFocus::ShowInterests);
     let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
     let button = action_chip(l)
@@ -453,10 +470,16 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
             .px(l.px(gutter(l)))
             .center()
             .gap(l.px(16.))
-            .child(row().gap(l.px(20.)).children(sports).mb(l.px(12.)))
+            .child(
+                row()
+                    .items_start()
+                    .gap(l.px(20.))
+                    .children(sports)
+                    .mb(l.px(12.)),
+            )
             .child(
                 l.text(
-                    "Today’s events are hidden",
+                    heading,
                     SAIRA_TITLE,
                     if l.width >= 900. { 52. } else { 36. },
                     64.,
@@ -466,14 +489,16 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
             )
             .child(
                 l.text(
-                    "Unhide a sport or league to see its events here.",
+                    "Unhide a sport or league to see events on Home.",
                     SAIRA,
-                    25.,
-                    32.,
-                    500.,
+                    27.,
+                    36.,
+                    550.,
                 )
+                .align(rune::Align::Center)
+                .w_full()
                 .wrap()
-                .color(Color::srgba(DIM)),
+                .color(Color::srgb(TEXT).alpha(0.84)),
             )
             .child(button.mt(l.px(12.))),
     )
@@ -1759,6 +1784,29 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
             .w_full()
             .truncate()
     });
+    let back = (!compact).then(|| {
+        let key = if s.form == FormFactor::Television {
+            "Back"
+        } else {
+            "Esc"
+        };
+        row()
+            .key("home-close-choices")
+            .role("button")
+            .label("Back")
+            .center_y()
+            .gap(g.px(8.))
+            .px(g.px(18.))
+            .py(g.px(8.))
+            .radius(g.px(24.))
+            .control_hover()
+            .pressable()
+            .on_press(|s: &mut Guide, _: &mut Tx| {
+                s.home.state.close();
+            })
+            .child(g.icon(&icons::CHEVRON_LEFT, 24., Color::srgb(TEXT)))
+            .child(g.text(key, SAIRA, 23., 30., 600.).color(Color::srgb(TEXT)))
+    });
     let sheet = col()
         .on_backdrop_press(|_: &mut Guide| {})
         .w(g.px(sheet_width))
@@ -1768,7 +1816,8 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
             Color::srgb(ACCENT).alpha(0.26),
         )
         .fill(Color::srgb(CELL))
-        .py(g.px(if compact { 20. } else { 36. }))
+        .pt(g.px(if compact { 20. } else { 36. }))
+        .pb(g.px(20.))
         .gap(g.px(14.))
         .child(
             row()
@@ -1795,7 +1844,8 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
                 choices(s, g, event, focus, press).px(g.px(gutter)),
             )
             .mt(g.px(16.)),
-        );
+        )
+        .children(back.map(|back| row().w_full().justify_center().child(back)));
     l.rect(0., 0., l.width, l.height)
         .linear_gradient(
             std::f32::consts::PI,
@@ -1811,33 +1861,7 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
             } else {
                 panel.justify_center()
             };
-            let back = (!compact).then(|| {
-                let key = if s.form == FormFactor::Television {
-                    "Back"
-                } else {
-                    "Esc"
-                };
-                row()
-                    .key("home-close-choices")
-                    .role("button")
-                    .label("Back")
-                    .center_y()
-                    .gap(g.px(8.))
-                    .px(g.px(18.))
-                    .py(g.px(8.))
-                    .radius(g.px(24.))
-                    .control_hover()
-                    .mt(g.px(12.))
-                    .pressable()
-                    .on_press(|s: &mut Guide, _: &mut Tx| {
-                        s.home.state.close();
-                    })
-                    .child(g.icon(&icons::CHEVRON_LEFT, 24., Color::srgba(DIM)))
-                    .child(g.text(key, SAIRA, 23., 30., 600.).color(Color::srgba(DIM)))
-            });
-            panel
-                .child(row().w_full().justify_center().child(sheet))
-                .child(row().w_full().justify_center().children(back))
+            panel.child(row().w_full().justify_center().child(sheet))
         }))
 }
 

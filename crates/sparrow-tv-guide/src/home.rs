@@ -360,8 +360,8 @@ pub struct Home {
     shape: HomeShape,
     live: Vec<usize>,
     later: Vec<usize>,
-    /// The viewer has hidden something that would be here.
-    hides: bool,
+    /// How many events the viewer has hidden from Home.
+    hidden_events: usize,
     /// The large items of the front page, the largest first.
     top: Vec<HomeItem>,
     shelves: Vec<Vec<HomeBlock>>,
@@ -391,7 +391,7 @@ impl Home {
     /// There is something to show, or the viewer has hidden all of it and can change
     /// that here. Without it, the Guide is the start screen.
     pub fn is_available(&self) -> bool {
-        self.hides || !self.is_empty()
+        self.hidden_events > 0 || !self.is_empty()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -400,7 +400,11 @@ impl Home {
 
     /// With a picture on stage, the lists can be empty but the focus stays on the picture.
     pub fn shows_interests_button(&self) -> bool {
-        self.hides && self.cells.is_empty()
+        self.hidden_events > 0 && self.cells.is_empty()
+    }
+
+    pub fn hidden_events(&self) -> usize {
+        self.hidden_events
     }
 
     pub fn events(&self) -> &[SportsEvent] {
@@ -849,13 +853,14 @@ impl Home {
         let hidden = |&index: &usize| {
             matches!(interests[index], Some((_, Interest::Hide))) && !followed[index]
         };
-        let hides = all.iter().any(hidden);
+        let offered = all.len();
         all.retain(|index| !hidden(index));
+        let hidden_events = offered - all.len();
         if !all.iter().all(minor) {
             all.retain(|index| !minor(index));
         }
         let (live, later) = all.into_iter().partition(live);
-        self.hides = hides;
+        self.hidden_events = hidden_events;
         self.live = best(live, LIVE_EVENTS);
         let next = later.iter().copied();
         let next = next.filter(|&index| ahead(index) <= NEXT);

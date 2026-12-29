@@ -3522,6 +3522,12 @@ fn hiding_everything_leaves_home_open_and_says_why() {
     key(&mut rt, Key::Escape);
     assert!(rt.state.home_open());
     assert!(rt.find("home-open-interests").is_some());
+    assert_eq!(rt.state.home.state.hidden_events(), 2);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("2 events are hidden"))
+    );
     let sports: Vec<_> = rt.state.home.state.offered_sports().collect();
     assert_eq!(sports.len(), 2);
     assert!(sports.contains(&sparrow_core::Sport::Football));
@@ -3584,6 +3590,9 @@ fn scrolling_one_interests_column_keeps_the_others_in_place() {
     rt.settle_all();
     let hockey = rt.presented("interest-2-0").unwrap().0;
     let [_, start, _, height] = rt.presented("interests-football").unwrap().0;
+    let marker = |rt: &Runtime<Guide>| rt.presented("interests-football-position").unwrap().0;
+    let [_, top, _, length] = marker(&rt);
+    assert!(top > start && length > 0. && length < height);
     for _ in 0..5 {
         key(&mut rt, Key::Down);
     }
@@ -3594,6 +3603,8 @@ fn scrolling_one_interests_column_keeps_the_others_in_place() {
     key(&mut rt, Key::Down);
     rt.settle_all();
     assert!(rt.scroll_offset_f64("interests-football").unwrap().1 > 0.);
+    let [_, bottom, _, length] = marker(&rt);
+    assert!(bottom > top && bottom + length < start + height);
     assert_eq!(chosen(&rt).0, "Allsvenskan");
     let [_, y, _, h] = rt.presented("interest-1-6").unwrap().0;
     assert!(start <= y && y + h <= start + height + 1.);
