@@ -439,6 +439,24 @@ async fn a_world_cup_race_that_no_playlist_lists_comes_from_the_guide() {
 }
 
 #[tokio::test]
+async fn a_race_that_is_listed_by_its_place_gets_the_title_of_the_guide() {
+    let channels = [
+        ("Arena Play DK", "13:20 Namur (k) Arena Play 19/12"),
+        ("Arena Play DK", "17:00 Studio Arena Play 19/12"),
+        ("Sport", "Arena DK"),
+    ];
+    let programmes = [
+        ("Arena DK", "202612191325-14", "Cyklecross: Namur (k)", ""),
+        ("Arena DK", "202612191700-18", "Studio cykling og ski", ""),
+    ];
+    let events = events("2026-12-19T12:00:00+01:00", &channels, &programmes).await;
+
+    let titles: Vec<_> = events.iter().map(|event| &event.title).collect();
+    assert_eq!(titles, ["Cyklecross: Namur (k)", "Studio"]);
+    assert_eq!(events[0].sport, Some(sparrow_core::Sport::Cycling));
+}
+
+#[tokio::test]
 async fn one_race_joins_the_words_of_each_service_and_the_channels_that_show_it() {
     let events = events(
         SATURDAY,

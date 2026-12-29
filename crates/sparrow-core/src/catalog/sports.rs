@@ -689,7 +689,21 @@ impl ChannelCatalog {
         };
         let league = said.iter().find_map(|text| sport::league(text));
         let carriers = sorted(&draft.carriers).into_iter();
-        said.extend(carriers.map(|index| without_clubs(self.flat.matched_programme_title(index))));
+        let carriers: Vec<_> = carriers
+            .map(|index| self.flat.matched_programme_title(index))
+            .collect();
+        // "Namur (k)" alone says little, and the guide has "Cyklecross: Namur (k)".
+        let is_vague = draft.sides.is_none() && draft.race.is_none();
+        if is_vague && !said.iter().any(|text| sport::mentioned(text).is_some()) {
+            let says_more = |title: &&&str| {
+                let title = fold(title);
+                title.ends_with(&draft.key) && sport::mentioned(&title).is_some()
+            };
+            if let Some(title) = carriers.iter().find(says_more) {
+                draft.title = (*title).to_owned();
+            }
+        }
+        said.extend(carriers.iter().map(|title| without_clubs(title)));
         let sport = said.iter().find_map(|text| sport::mentioned(text));
         // Finnish floorball has a league of that name too.
         let is_match = sport == Some(Sport::IceHockey) && draft.sides.is_some();
