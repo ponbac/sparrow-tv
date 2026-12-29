@@ -7,6 +7,7 @@ use super::ChannelSummary;
 pub enum Sport {
     Alpine,
     AmericanFootball,
+    Athletics,
     Bandy,
     Basketball,
     Biathlon,
@@ -31,9 +32,10 @@ pub enum Sport {
 }
 
 impl Sport {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Alpine,
         Self::AmericanFootball,
+        Self::Athletics,
         Self::Bandy,
         Self::Basketball,
         Self::Biathlon,
@@ -78,6 +80,7 @@ impl Sport {
         match self {
             Self::Alpine => "Alpine skiing",
             Self::AmericanFootball => "American football",
+            Self::Athletics => "Athletics",
             Self::Bandy => "Bandy",
             Self::Basketball => "Basketball",
             Self::Biathlon => "Biathlon",

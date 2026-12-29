@@ -90,6 +90,8 @@ async fn the_page_lists_the_known_what_is_on_today_and_what_was_chosen() {
     assert!(football.contains(&("Ligue 1".into(), 0)));
     let others = rows(InterestSection::Others);
     assert!(others.contains(&("Golf".into(), 1)) && others.contains(&("Shooting".into(), 0)));
+    // These are out of season for months.
+    assert!(others.contains(&("Tennis".into(), 0)) && others.contains(&("Athletics".into(), 0)));
 }
 
 #[tokio::test]

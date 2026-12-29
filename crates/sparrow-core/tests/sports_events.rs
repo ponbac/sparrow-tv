@@ -441,6 +441,74 @@ async fn a_world_cup_race_that_no_playlist_lists_comes_from_the_guide() {
 }
 
 #[tokio::test]
+async fn an_athletics_meet_comes_from_the_guide_without_its_replay() {
+    let channels = ["Arena SE", "Kampen NO", "DE: Alpen 1"].map(|channel| ("Sport", channel));
+    let mut programmes = vec![
+        (
+            "Arena SE",
+            "202612192000-21",
+            "Friidrott: Diamond League",
+            "",
+        ),
+        ("Kampen NO", "202612192000-21", "Friidrett: Oslo", ""),
+        ("DE: Alpen 1", "202612192015-21", "Leichtathletik", ""),
+    ];
+    for (_, channel) in &channels[..2] {
+        programmes.push((channel, "202612201000-11", "Diamond League", ""));
+    }
+    let events = events(SATURDAY, &channels, &programmes).await;
+
+    let [meet] = &events[..] else {
+        panic!("one meet, not {events:?}")
+    };
+    assert_eq!(meet.title, "Friidrott: Diamond League");
+    assert_eq!(meet.sport, Some(sparrow_core::Sport::Athletics));
+    assert_eq!(meet.ways.len(), 3);
+}
+
+#[tokio::test]
+async fn a_listed_meet_offers_every_feed_of_a_service() {
+    let channels = [
+        (
+            "Arena Play SE",
+            "20:00 Diamond League – Oslo Arena Play 19/12",
+        ),
+        (
+            "Arena Play SE",
+            "20:05 Friidrott: Höjdhopp Arena Play 19/12",
+        ),
+        ("Kampen Play NO", "20:00 Friidrett: Oslo Kampen Play 19/12"),
+        (
+            "Kampen Play NO",
+            "20:00 4K: Friidrett: Oslo Kampen Play 19/12",
+        ),
+        ("Sport", "Arena SE"),
+        ("Sport", "Kampen NO"),
+        ("Sport", "DE: Alpen 1"),
+    ];
+    // One Programme for the whole day is no loop of replays.
+    let programmes = ["Arena SE", "Kampen NO", "DE: Alpen 1"]
+        .map(|channel| (channel, "202612192000-23", "Atletik", ""));
+    let mut day = programmes.map(|(channel, ..)| (channel, "202612201000-18", "Atletik", ""));
+    day[0].2 = "Friidrotts-EM";
+    let programmes = [programmes, day].concat();
+    let events = events(SATURDAY, &channels, &programmes).await;
+
+    let [meet, championship] = &events[..] else {
+        panic!("two meets, not {events:?}")
+    };
+    assert_eq!(meet.title, "Diamond League – Oslo");
+    let expected = [
+        "Diamond League – Oslo · Arena Play SE",
+        "Friidrott: Höjdhopp · Arena Play SE",
+        "Kampen Play NO",
+    ];
+    assert_eq!(labels(meet)[..3], expected);
+    assert_eq!(championship.title, "Friidrotts-EM");
+    assert_eq!(championship.ways.len(), 3);
+}
+
+#[tokio::test]
 async fn a_race_that_is_listed_by_its_place_gets_the_title_of_the_guide() {
     let channels = [
         ("Arena Play DK", "13:20 Namur (k) Arena Play 19/12"),

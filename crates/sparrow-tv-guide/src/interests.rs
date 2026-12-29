@@ -19,7 +19,13 @@ const FOOTBALL: [&str; 6] = [
     "Allsvenskan",
 ];
 const ICE_HOCKEY: [&str; 5] = ["SHL", "HockeyAllsvenskan", "Hockeyettan", "Liiga", "NHL"];
-const OTHERS: [Sport; 3] = [Sport::Darts, Sport::Biathlon, Sport::CrossCountry];
+const OTHERS: [Sport; 5] = [
+    Sport::Darts,
+    Sport::Tennis,
+    Sport::Athletics,
+    Sport::Biathlon,
+    Sport::CrossCountry,
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InterestSection {

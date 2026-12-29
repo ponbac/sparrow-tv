@@ -2854,13 +2854,17 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
 #[test]
 fn failed_first_page_retries_from_the_loading_screen() {
     let (mut guide, _dir) = seeded(None);
-    let request = loop {
-        let msg = guide.inbox.recv_timeout(Duration::from_secs(3)).unwrap();
-        if let Message::Guide(request, _) = msg {
-            break request;
+    // The loading screen also waits for Home.
+    let mut request = None;
+    while request.is_none() || guide.home.reads() {
+        match guide.inbox.recv_timeout(Duration::from_secs(3)).unwrap() {
+            Message::Guide(read, _) => request = Some(read),
+            msg => {
+                guide.apply(msg, 0.);
+            }
         }
-        guide.apply(msg, 0.);
-    };
+    }
+    let request = request.unwrap();
     let mut rt = guide.app().headless_runtime(SIZE, Env::default());
     rt.frame(0.);
     assert!(rt.find("opening").is_some());

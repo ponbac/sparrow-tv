@@ -194,6 +194,9 @@ pub(super) fn parse<Tz: TimeZone>(
         cup = Some(fold(name));
         title = rest.trim().to_owned();
     }
+    // "Diamond League - Stockholm" has no two sides.
+    let race = races::sport(&fold(&title));
+    let versus = |title: &str| versus(title).filter(|_| race.is_none());
     // "NHL: Oilers ‧ Kings". A colon in any other title belongs to it.
     let labelled = title
         .split_once(": ")
@@ -229,7 +232,7 @@ pub(super) fn parse<Tz: TimeZone>(
     let key = fold(&title);
     Some(Listing {
         starts_at: kick_off(starts_at),
-        race: sides.is_none().then(|| races::sport(&key)).flatten(),
+        race,
         key,
         title,
         sides,

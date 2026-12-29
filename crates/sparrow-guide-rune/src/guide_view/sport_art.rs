@@ -50,10 +50,11 @@ macro_rules! art {
 
 /// Without a sport, the first one with a hint that fits.
 #[rustfmt::skip]
-static ARTS: [Art; 21] = [
+static ARTS: [Art; 22] = [
     art!("darts", Darts, []),
     art!("biathlon", Biathlon, []),
     art!("freestyle", Freestyle, []),
+    art!("athletics", Athletics, []),
     // Nordic combined has the races of these two sports.
     art!("ski_jumping", SkiJumping, ["hopp (", "backhopp", "bakke", "backe", "skihop"]),
     art!("cross_country", CrossCountry, ["langrenn", "langrend", "längd ", "langlauf", "cross-country", "gundersen"]),
