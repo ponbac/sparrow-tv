@@ -24,9 +24,18 @@ static NEXT_ICON_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct IconImage {
     pub id: u64,
     pub pixels: Pixels,
+    pub dark_only: bool,
     pub tint: Option<f32>,
     pub source: (u32, u32),
     bytes: usize,
+}
+
+/// Crests printed entirely in dark ink need a light ground. Check once at load time.
+fn dark_only(rgba: &[u8]) -> bool {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .all(|&[r, g, b, a]| a < 128 || u16::from(r) + 2 * u16::from(g) + u16::from(b) < 4 * 150)
 }
 
 impl IconImage {
@@ -43,6 +52,7 @@ impl IconImage {
         Self {
             id: NEXT_ICON_ID.fetch_add(1, Ordering::Relaxed),
             tint,
+            dark_only: dark_only(&rgba),
             pixels: Pixels::from_rgba(w, h, rgba),
             bytes,
             source,
@@ -55,6 +65,7 @@ impl IconImage {
         Self {
             id: NEXT_ICON_ID.fetch_add(1, Ordering::Relaxed),
             tint: icon.tint,
+            dark_only: dark_only(&icon.rgba),
             pixels: Pixels::from_rgba(icon.width, icon.height, icon.rgba),
             bytes,
             source: icon.source,
@@ -182,4 +193,10 @@ impl ChannelIcons {
             }
         }
     }
+}
+
+#[test]
+fn transparent_padding_does_not_lighten_a_dark_crest() {
+    assert!(dark_only(&[255, 255, 255, 0, 27, 86, 164, 255]));
+    assert!(!dark_only(&[255, 255, 255, 255, 27, 86, 164, 255]));
 }

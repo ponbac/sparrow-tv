@@ -747,6 +747,14 @@ impl Home {
         event.appeal as f32 * weight + habit
     }
 
+    /// Sports to illustrate the empty page even when every match is hidden.
+    pub fn offered_sports(&self) -> impl Iterator<Item = Sport> + '_ {
+        let mut seen = HashSet::new();
+        self.offered_events()
+            .filter_map(|index| self.events[index].sport)
+            .filter(move |&sport| seen.insert(sport))
+    }
+
     /// What is on or starts before long, whether or not the viewer wants to see it.
     fn offered_events(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.events.len()).filter(|&index| {

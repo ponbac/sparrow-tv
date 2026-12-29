@@ -28,6 +28,8 @@ use sparrow_tv_guide::{
 /// The space between the large items, and between the columns.
 pub(super) const GAP: f32 = 24.;
 const LINE: f32 = 80.;
+/// Below this width a secondary feature can wrap to two lines.
+const WRAP_TITLE: f32 = 440.;
 const HEADING: f32 = 48.;
 pub(super) const RADIUS: f32 = 16.;
 /// Above the large items.
@@ -301,7 +303,7 @@ fn staged_page(s: &Guide) -> El {
     let below = below + 16.;
     let lists = scrolling()
         .scroll_margin(g.px(HEADING))
-        .scroll_fade(ScrollFade::strength(g.px(30.)).below_sticky())
+        .scroll_fade(list_fade(g, 28.))
         .children(all_hidden(s, g))
         .children(shelves(s, g, grid));
     background(s).child(
@@ -338,7 +340,7 @@ fn page(s: &Guide) -> El {
     });
     let content = scrolling()
         .scroll_margin(g.px(HEADING))
-        .scroll_fade(ScrollFade::strength(g.px(24.)).below_sticky())
+        .scroll_fade(list_fade(g, LINE / 2.))
         .child(toolbar(s, g))
         .child(
             el().w_full()
@@ -369,6 +371,12 @@ pub(super) fn toolbar(s: &Guide, l: Layout) -> El {
         .child(tabs(s, l))
 }
 
+/// Keep the fade beneath a pinned heading inside the first row’s top padding.
+fn list_fade(l: Layout, bottom: f32) -> ScrollFade {
+    let edge = |width| ScrollFade::strength(l.px(width)).stops(&[(0.65, 0.)]);
+    edge(16.).below_sticky().with_end(edge(bottom))
+}
+
 fn scrolling() -> El {
     col().key("home-page").w_full().h_full().scroll(ScrollSpec {
         stick_bottom: false,
@@ -380,6 +388,13 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
     if !s.home.state.cells().is_empty() {
         return None;
     }
+    let width = ((l.width - 2. * gutter(l) - GAP) / 3.).clamp(0., 144.);
+    let sports = s.home.state.offered_sports().take(3).map(|sport| {
+        el().size(l.px(width), l.px(width * 9. / 16.))
+            .clip_rounded(l.px(RADIUS))
+            .fill(Color::srgb(PLATE))
+            .pixels(sport_art::thumbnail(sport))
+    });
     let focus = shown_focus(s) == Some(HomeFocus::ShowInterests);
     let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
     let button = row()
@@ -406,13 +421,7 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
             .h(l.px((l.height - HEAD - 52.).max(280.)))
             .center()
             .gap(l.px(16.))
-            .child(
-                el().size(l.px(88.), l.px(88.))
-                    .radius(l.px(44.))
-                    .center()
-                    .fill(Color::srgb(PLATE))
-                    .child(l.icon(&icons::HIDDEN, 46., Color::srgb(ACCENT))),
-            )
+            .child(row().gap(l.px(12.)).children(sports))
             .child(l.text("Today’s events are hidden", SAIRA_TITLE, 40., 48., 700.))
             .child(
                 l.text("Choose what to show on Home.", SAIRA, 25., 32., 500.)
@@ -424,7 +433,8 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
 
 fn shelves(s: &Guide, l: Layout, grid: Grid) -> impl Iterator<Item = El> {
     s.home.state.shelves().iter().map(move |blocks| {
-        let blocks = blocks.iter().map(|block| list(s, l, grid, block));
+        let alone = blocks.len() == 1;
+        let blocks = blocks.iter().map(|block| list(s, l, grid, block, alone));
         row()
             .w_full()
             .px(l.px(gutter(l)))
@@ -498,7 +508,7 @@ fn glow(s: &Guide, l: Layout) -> El {
     }))
 }
 
-fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock) -> El {
+fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, alone: bool) -> El {
     let name = heading(s, block.section);
     let count = (block.section == HomeSection::Now).then(|| {
         l.text(block.items.len().to_string(), SAIRA, 23., 30., 500.)
@@ -510,8 +520,13 @@ fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock) -> El {
         let lines = items.iter().map(|&item| list_line(s, l, item, each));
         row().gap(l.px(grid.gap)).children(lines)
     });
-    col()
-        .w(l.px(width))
+    // A lone section owns the whole heading even if its last row has just one event.
+    let section = if alone {
+        col().w_full()
+    } else {
+        col().w(l.px(width))
+    };
+    section
         .child(
             row()
                 .w_full()
@@ -743,12 +758,12 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
                 l.text(
                     name,
                     SAIRA_TITLE,
-                    if w > 440. { 36. } else { 27. },
-                    if w > 440. { 42. } else { 30. },
+                    if w > WRAP_TITLE { 36. } else { 27. },
+                    if w > WRAP_TITLE { 42. } else { 30. },
                     700.,
                 )
                 .w_full()
-                .max_lines(if w > 440. { 1 } else { 2 }),
+                .max_lines(if w > WRAP_TITLE { 1 } else { 2 }),
             )
             .child(
                 l.text(below, SAIRA, 23., 28., 500.)
@@ -809,9 +824,11 @@ fn shades(art: El, size: Size, width: f32, shown: f32) -> El {
         .child(shade("shade-below").linear_gradient(
             std::f32::consts::PI,
             if size == Size::Medium {
+                // In a narrow card the title can wrap over the artwork.
+                let behind_title = if width <= WRAP_TITLE { 0.60 } else { 0.72 };
                 [
                     (0.32, ink.alpha(0.)),
-                    (0.72, ink.alpha(0.68)),
+                    (behind_title, ink.alpha(0.68)),
                     (1., ink.alpha(0.94)),
                 ]
             } else {
@@ -1024,20 +1041,42 @@ fn initials(l: Layout, side: &SportsSide, size: f32) -> El {
         }
     };
     let letters = letters.to_uppercase();
-    el().size(l.px(size), l.px(size)).center().child(
-        l.text(letters, SAIRA_PREVIEW, size * 0.5, size * 0.6, 700.)
-            .color(Color::srgb(TEXT).alpha(0.9)),
-    )
+    el().size(l.px(size), l.px(size))
+        .center()
+        .radius(l.px(size / 2.))
+        .fill(Color::srgb(INK).alpha(0.48))
+        .border(l.px((size / 24.).max(1.)), Color::srgb(TEXT).alpha(0.72))
+        .child(
+            l.text(letters, SAIRA_PREVIEW, size * 0.44, size * 0.55, 700.)
+                .color(Color::srgb(TEXT)),
+        )
 }
 
 /// The crest of a team that Home knows. It is empty until the image is there.
 fn crest(s: &Guide, l: Layout, side: &SportsSide, size: f32) -> Option<El> {
     let image = s.icons.at(side.team?.crest());
-    let art = el().size(l.px(size), l.px(size));
-    Some(match image {
-        Some(image) => art.pixels_fit(&image.pixels, SurfaceFit::Fit),
-        None => art,
-    })
+    Some(team_badge(l, image, size))
+}
+
+pub(super) fn team_badge(
+    l: Layout,
+    image: Option<&crate::channel_icons::IconImage>,
+    size: f32,
+) -> El {
+    let edge = l.px(size);
+    let art = el().size(edge, edge);
+    let Some(image) = image else { return art };
+    if image.dark_only {
+        art.center()
+            .radius(edge / 2.)
+            .fill(Color::srgb(TEXT))
+            .child(
+                el().size(edge * 0.88, edge * 0.88)
+                    .pixels_fit(&image.pixels, SurfaceFit::Fit),
+            )
+    } else {
+        art.pixels_fit(&image.pixels, SurfaceFit::Fit)
+    }
 }
 
 /// The tag of a tile: what plays, how far a match is, or when it starts.
@@ -1502,8 +1541,10 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
     };
     let press = |s: &mut Guide, index, tx: &mut Tx| s.press_home(HomeFocus::Choice(index), tx);
     let opens = s.home.state.opens(&s.home.state.events()[event]);
-    let mut actions = s.home.state.choices(event).into_iter();
-    let some = actions.any(|action| matches!(action, HomeAction::Watch { .. }));
+    let actions = s.home.state.choices(event);
+    let some = actions
+        .iter()
+        .any(|action| matches!(action, HomeAction::Watch { .. }));
     let opens = opens.map(|time| {
         let what = if some {
             "More channels"
@@ -1516,12 +1557,24 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
     });
     let name = &names(s, item).0;
     let compact = g.width < 800. || g.height < 550.;
-    let width = g.width - 2. * gutter - if compact { 0. } else { 248. };
+    let sheet_width = if compact {
+        g.width
+    } else {
+        let room = match actions.len() + usize::from(opens.is_some()) {
+            0..=2 => 820.,
+            3 => 1160.,
+            _ => 1620.,
+        };
+        (g.width - 2. * gutter).min(room)
+    };
+    let width = sheet_width - 2. * gutter - if compact { 0. } else { 248. };
     let size = title_size(name, width).clamp(36., 62.);
     let thumb =
         (!compact).then(|| art(s, g, item, [224., 126.], Size::Card).clip_rounded(g.px(RADIUS)));
     let sheet = col()
-        .w_full()
+        .w(g.px(sheet_width))
+        .radius(g.px(if compact { 0. } else { RADIUS }))
+        .mb(g.px(if compact { 0. } else { gutter }))
         .fill(Color::srgb(PANEL))
         .py(g.px(if compact { 20. } else { 36. }))
         .gap(g.px(14.))
@@ -1562,7 +1615,15 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
         .on_backdrop_press(|s: &mut Guide| {
             s.home.state.close();
         })
-        .child(g.place(col().w_full().h_full().justify_end().child(sheet)))
+        .child(
+            g.place(
+                col()
+                    .w_full()
+                    .h_full()
+                    .justify_end()
+                    .child(row().w_full().justify_center().child(sheet)),
+            ),
+        )
 }
 
 /// The Channels for a match, then its teams with a star for those that are followed.
@@ -1632,8 +1693,13 @@ pub(super) fn choices(
                     true => (&icons::STAR_FILLED, Color::srgb(STAR)),
                     false => (&icons::STAR, ink),
                 };
-                chip.child(l.icon(star, 24., tint))
-                    .child(label(team.name()))
+                let name = if home.opened() == Some(event) {
+                    let action = if followed { "Unfollow" } else { "Follow" };
+                    format!("{action} {}", team.name())
+                } else {
+                    team.name().to_owned()
+                };
+                chip.child(l.icon(star, 24., tint)).child(label(&name))
             }
         });
     }

@@ -50,7 +50,7 @@ macro_rules! art {
 
 /// Without a sport, the first one with a hint that fits.
 #[rustfmt::skip]
-static ARTS: [Art; 22] = [
+static ARTS: [Art; 23] = [
     art!("darts", Darts, []),
     art!("biathlon", Biathlon, []),
     art!("freestyle", Freestyle, []),
@@ -72,6 +72,7 @@ static ARTS: [Art; 22] = [
     art!("ice_hockey", IceHockey, ["hockey", " hc "]),
     art!("basketball", Basketball, []),
     art!("handball", Handball, []),
+    art!("floorball", Floorball, []),
     art!("football", Football, [
         "football", "futsal", "goalshow", "uecl", "premier league", "champions league", "generation xg",
     ]),

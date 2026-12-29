@@ -3425,6 +3425,10 @@ fn hiding_everything_leaves_home_open_and_says_why() {
     key(&mut rt, Key::Escape);
     assert!(rt.state.home_open());
     assert!(rt.find("home-open-interests").is_some());
+    let sports: Vec<_> = rt.state.home.state.offered_sports().collect();
+    assert_eq!(sports.len(), 2);
+    assert!(sports.contains(&sparrow_core::Sport::Football));
+    assert!(sports.contains(&sparrow_core::Sport::Golf));
     assert_eq!(rt.state.home.state.focus(), HomeFocus::ShowInterests);
     key(&mut rt, Key::Up);
     assert_eq!(rt.state.home.state.focus(), HomeFocus::Tab(HomeTab::Home));

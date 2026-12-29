@@ -1,7 +1,7 @@
 //! The Interests page: what to put first on Home, and what to leave out.
 
 use super::{home, *};
-use rune::{Color, ScrollFade, ScrollSpec, SurfaceFit, Tx, col, el, row};
+use rune::{Color, ScrollFade, ScrollSpec, Tx, col, el, row};
 use sparrow_core::{Interest, Sport, SportsTeam};
 use sparrow_guide_session::FormFactor;
 use sparrow_tv_guide::{
@@ -9,7 +9,7 @@ use sparrow_tv_guide::{
     interests::{EventsToday, InterestPlace, InterestRow, InterestSection, Interests},
 };
 
-const TITLE: f32 = 58.;
+const TITLE: f32 = 72.;
 const HEADING: f32 = 58.;
 const ROW: f32 = 54.;
 const INSET: f32 = 16.;
@@ -77,7 +77,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
         });
         let body = col().w_full().gap(g.px(2.)).children(lines).children(none);
         let mut group = col()
-            .fill(Color::srgb(PANEL))
+            .fill(Color::srgb(CELL))
             .radius(g.px(home::RADIUS))
             .pb(g.px(8.));
         let header = heading(g, name, !rows.is_empty());
@@ -132,7 +132,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
         .child(home::toolbar(s, g).absolute(0., 0.))
         .child(
             g.text("Interests", SAIRA_TITLE, 40., 46., 700.)
-                .absolute(g.px(gutter), g.px(home::HEAD)),
+                .absolute(g.px(gutter), g.px(home::HEAD + 6.)),
         )
         .child(sections)
         .child(footer);
@@ -149,7 +149,7 @@ fn scrolling(list: El, l: Layout, key: &'static str) -> El {
     list.key(key)
         .scroll(ScrollSpec::default())
         .scroll_margin(l.px(HEADING))
-        .scroll_fade(ScrollFade::strength(l.px(28.)).below_sticky())
+        .scroll_fade(ScrollFade::strength(l.px(16.)).below_sticky())
 }
 
 fn heading(l: Layout, section: InterestSection, populated: bool) -> El {
@@ -165,7 +165,7 @@ fn heading(l: Layout, section: InterestSection, populated: bool) -> El {
         .center_y()
         .px(l.px(INSET))
         .gap(l.px(12.))
-        .fill(Color::srgb(CELL))
+        .fill(Color::srgb(CELL_ELAPSED))
         .radius(l.px(12.))
         .child(el().size(l.px(36.), l.px(36.)).center().child(mark))
         .child(l.text(section.name(), SAIRA, 26., 34., 650.).grow(1.))
@@ -175,13 +175,18 @@ fn heading(l: Layout, section: InterestSection, populated: bool) -> El {
         }))
 }
 
-// The subject in Home's landscape artwork sits to the right of centre.
+// Frame the athlete or equipment in the square, keeping the landscape aspect ratio.
 fn sport_badge(l: Layout, sport: Sport) -> El {
+    let [x, y, height] = match sport {
+        Sport::SkiJumping => [-20., -3., 46.],
+        Sport::Basketball | Sport::Tennis | Sport::Cycling => [-23., 0., 36.],
+        _ => [-27., 0., 36.],
+    };
     el().size(l.px(36.), l.px(36.))
         .clip_rounded(l.px(10.))
         .fill(Color::srgb(PLATE))
         .child(
-            l.rect(-27., 0., 64., 36.)
+            l.rect(x, y, height * 16. / 9., height)
                 .pixels(sport_art::thumbnail(sport)),
         )
 }
@@ -226,12 +231,9 @@ fn line(
         text = text.strike(0, name.len(), None);
     }
     let art = match interest_row {
-        InterestRow::Team(_) => team_crest(interest_row)
-            .and_then(|crest| s.icons.at(crest))
-            .map(|image| {
-                el().size(l.px(36.), l.px(36.))
-                    .pixels_fit(&image.pixels, SurfaceFit::Fit)
-            }),
+        InterestRow::Team(_) => {
+            team_crest(interest_row).map(|crest| home::team_badge(l, s.icons.at(crest), 36.))
+        }
         InterestRow::Topic(Topic::Sport(sport)) if place.0 == InterestSection::Others as usize => {
             Some(sport_badge(l, *sport))
         }
