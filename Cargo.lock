@@ -3006,6 +3006,7 @@ dependencies = [
  "memchr",
  "proptest",
  "quick-xml",
+ "rustc-hash",
  "serde",
  "serde_json",
  "static_assertions",

@@ -5,7 +5,8 @@ use chrono_tz::Europe::Stockholm;
 use sparrow_core::{SourceConfigurationInput, SparrowCore, SportsEvent};
 use support::{MemorySnapshotStore, ScriptedSource, adapters};
 
-/// `channels` are pairs of a Channel Group and a Channel name. The guide has one
+/// `channels` are pairs of a Channel Group and a Channel name, which can end with "@" and
+/// the Channel whose guide it shares. The guide has one
 /// entry per Channel that its Programme names, from "202612192000" to the end of the
 /// day or to the hour in "202612192000-21".
 async fn events(
@@ -15,8 +16,9 @@ async fn events(
 ) -> Vec<SportsEvent> {
     let mut m3u = "#EXTM3U\n".to_owned();
     for (index, (group, name)) in channels.iter().enumerate() {
+        let (name, guide) = name.split_once('@').unwrap_or((name, name));
         m3u += &format!(
-            "#EXTINF:-1 tvg-id=\"{name}\" group-title=\"{group}\",{name}\nhttps://stream.fixture.invalid/{index}.ts\n"
+            "#EXTINF:-1 tvg-id=\"{guide}\" group-title=\"{group}\",{name}\nhttps://stream.fixture.invalid/{index}.ts\n"
         );
     }
     let mut epg = "<tv>".to_owned();
@@ -749,4 +751,240 @@ async fn live_tennis_comes_from_the_guide_and_old_matches_do_not() {
     assert_eq!(labels(day), ["Racket SE", "Kanal 1 NO", "DE: Alpen 1"]);
     // Less than the ten of a World Cup race.
     assert_eq!(day.appeal, 6);
+}
+
+/// What starts on the day after the playlist's own, with its local start.
+fn next_day(events: &[SportsEvent]) -> Vec<(String, &str)> {
+    let start = |event: &SportsEvent| event.starts_at.with_timezone(&Stockholm);
+    let next = events
+        .iter()
+        .filter(|event| start(event).to_rfc3339().starts_with("2026-12-20"));
+    next.map(|event| {
+        (
+            start(event).format("%H:%M").to_string(),
+            event.title.as_str(),
+        )
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn matches_after_the_playlist_ends_come_from_the_guide_without_the_replays() {
+    let channels = ["Arena SE", "Kampen NO", "Sporten DK"];
+    let mut listed = vec![(
+        "Arena Play SE",
+        "20:55 Arsenal ‧ Chelsea Arena Play SE 19/12",
+    )];
+    listed.extend(channels.map(|channel| ("Sport", channel)));
+    // Two services show it with one guide.
+    listed.push(("Sport", "Arena 2 SE"));
+    let programmes = [
+        (
+            "Kampen NO",
+            "202612201600-18",
+            "Liverpool - Everton",
+            "Fra Anfield.",
+        ),
+        (
+            "Arena SE",
+            "202612201625-18",
+            "Premier League",
+            "Liverpool tar emot Everton.",
+        ),
+        // The list has it, so this is over.
+        ("Arena SE", "202612201000-11", "Arsenal - Chelsea", ""),
+        ("Kampen NO", "202612201000-11", "Arsenal - Chelsea", ""),
+        // More of them showed it live.
+        ("Arena SE", "202612191300-14", "Fulham - Leeds", ""),
+        ("Kampen NO", "202612191300-14", "Fulham - Leeds", ""),
+        ("Sporten DK", "202612191300-14", "Fulham - Leeds", ""),
+        ("Arena SE", "202612200600-07", "Fulham - Leeds", ""),
+        ("Kampen NO", "202612200600-07", "Fulham - Leeds", ""),
+        // One broadcaster, and two that do not start together.
+        ("Sporten DK", "202612201200-13", "Brentford - Newcastle", ""),
+        ("Arena SE", "202612201200-13", "Sunderland - Brighton", ""),
+        ("Kampen NO", "202612201300-14", "Sunderland - Brighton", ""),
+        (
+            "Arena SE",
+            "202612202000-21",
+            "Basket: Barcelona - Real Madrid",
+            "",
+        ),
+        (
+            "Kampen NO",
+            "202612202000-21",
+            "Basket: Barcelona - Real Madrid",
+            "",
+        ),
+        // Highlights.
+        ("Arena SE", "202612202200-22", "Man City - Hull", ""),
+        ("Kampen NO", "202612202200-22", "Man City - Hull", ""),
+    ];
+    let events = events(SATURDAY, &listed, &programmes).await;
+
+    assert_eq!(
+        next_day(&events),
+        [("16:30".to_owned(), "Liverpool ‧ Everton")]
+    );
+    let event = events
+        .iter()
+        .find(|event| event.title == "Liverpool ‧ Everton");
+    let event = event.unwrap();
+    assert_eq!(event.competition, Some("Premier League"));
+    assert_eq!(labels(event), ["Arena SE", "Kampen NO"]);
+    assert!(event.ways.iter().all(|way| !way.dedicated));
+}
+
+#[tokio::test]
+async fn the_guide_writes_two_teams_in_ways_that_can_mean_others() {
+    let channels = ["Arena SE", "Kampen NO", "Sporten DK"].map(|channel| ("Sport", channel));
+    let mut programmes = vec![
+        // The one that starts first has the away team first.
+        ("Arena SE", "202612201150-13", "Milan - Inter", ""),
+        ("Kampen NO", "202612201200-13", "Serie A: Inter - Milan", ""),
+        ("Sporten DK", "202612201200-13", "Inter — Milan", ""),
+    ];
+    for (_, channel) in channels {
+        // Both clubs play football too.
+        programmes.push((channel, "202612201000-11", "Kalmar HC - AIK", ""));
+        programmes.push((channel, "202612201500-16", "Deportivo-Alavés", ""));
+        programmes.push((channel, "202612201800-19", "Paris Saint-Germain - Lens", ""));
+        // They play hockey too.
+        programmes.push((channel, "202612202100-22", "NBA: Boston - Chicago", ""));
+        programmes.push((
+            channel,
+            "202612202200-23",
+            "Basketball: Dallas - Detroit",
+            "",
+        ));
+    }
+    let events = events(SATURDAY, &channels, &programmes).await;
+
+    let expected = [
+        ("10:00", "Kalmar HC ‧ AIK Hockey"),
+        ("12:00", "Internazionale ‧ AC Milan"),
+        ("15:00", "Deportivo ‧ Alavés"),
+        ("18:00", "Paris Saint-Germain ‧ Lens"),
+        ("21:00", "Boston Celtics ‧ Chicago Bulls"),
+        ("22:00", "Dallas Mavericks ‧ Detroit Pistons"),
+    ];
+    assert_eq!(
+        next_day(&events),
+        expected.map(|(start, title)| (start.to_owned(), title))
+    );
+}
+
+#[tokio::test]
+async fn a_race_can_have_a_dash_in_its_title() {
+    let channels = ["Arena SE", "Kampen NO", "Sporten DK"].map(|channel| ("Sport", channel));
+    let programmes =
+        channels.map(|(_, channel)| (channel, "202612201200-13", "Biathlon - Sprint", ""));
+    let events = events(SATURDAY, &channels, &programmes).await;
+
+    assert_eq!(
+        next_day(&events),
+        [("12:00".to_owned(), "Biathlon - Sprint")]
+    );
+}
+
+#[tokio::test]
+async fn a_cup_between_leagues_needs_a_third_broadcaster_and_its_name() {
+    let channels = ["Arena SE", "Kampen NO", "Sporten DK"].map(|channel| ("Sport", channel));
+    let mut programmes = Vec::new();
+    for (_, channel) in channels {
+        programmes.push((
+            channel,
+            "202612202200-23",
+            "Champions League: Chelsea - Shakhtar",
+            "",
+        ));
+        programmes.push((
+            channel,
+            "202612202100-22",
+            "Champions League: Barcelona - Man City",
+            "",
+        ));
+        programmes.push((channel, "202612201800-19", "Bayern - Arsenal", ""));
+    }
+    for channel in ["Arena SE", "Kampen NO"] {
+        programmes.push((
+            channel,
+            "202612201500-16",
+            "Champions League: Inter - Chelsea",
+            "",
+        ));
+        // Our table has no league for these two.
+        programmes.push((
+            channel,
+            "202612201200-13",
+            "Champions League: Shakhtar - Slavia Prague",
+            "",
+        ));
+    }
+    let events = events(SATURDAY, &channels, &programmes).await;
+
+    assert_eq!(
+        next_day(&events),
+        [
+            ("21:00".to_owned(), "Barcelona ‧ Manchester City"),
+            ("22:00".to_owned(), "Chelsea ‧ Shakhtar Donetsk")
+        ]
+    );
+    for event in &events {
+        assert_eq!(event.competition, Some("Champions League"));
+        assert_eq!(event.sport, Some(sparrow_core::Sport::Football));
+    }
+}
+
+#[tokio::test]
+async fn world_darts_comes_from_the_guide_when_the_playlist_ends() {
+    let own = ["Arena SE", "Kampen NO", "Sporten DK", "Viva FI", "Prima CZ"];
+    let mut channels = vec![(
+        "Arena Play SE",
+        "20:00 World Darts Championship Arena Play SE 19/12",
+    )];
+    // Later than the darts, and basketball between two football clubs.
+    channels.push((
+        "Arena Play SE",
+        "21:00 EuroLeague: Real Madrid - Olympiacos Arena Play SE 19/12",
+    ));
+    channels.extend(own.map(|channel| ("Sport", channel)));
+    channels.push(("Sport", "Delta NL@Arena SE"));
+    let mut programmes = vec![
+        // This one starts too early to be counted with the others.
+        ("Arena SE", "202612201300-17", "Dart", "Från London."),
+        (
+            "Kampen NO",
+            "202612201330-17",
+            "PDC World Darts Championship",
+            "",
+        ),
+        ("Sporten DK", "202612201340-17", "Dart: VM", ""),
+        ("Viva FI", "202612201345-17", "Dartsin MM-kisat", ""),
+        ("Prima CZ", "202612201345-17", "Darts", ""),
+    ];
+    for channel in &own[..4] {
+        // The playlist has this one too.
+        programmes.push((channel, "202612192015-22", "Darts", ""));
+    }
+    for channel in &own[..3] {
+        // It is shown again, and one of them has two Channels.
+        programmes.push((channel, "202612200700-10", "World Darts Championship", ""));
+    }
+    let events = events(SATURDAY, &channels, &programmes).await;
+
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(
+        next_day(&events),
+        [("13:45".to_owned(), "World Darts Championship")]
+    );
+    let [evening, basketball, darts] = &events[..] else {
+        unreachable!()
+    };
+    assert_eq!(evening.ways.len(), 6);
+    assert_eq!(evening.ends_at.to_rfc3339(), "2026-12-19T21:59:00+00:00");
+    assert_ne!(basketball.sport, Some(sparrow_core::Sport::Football));
+    assert_eq!(darts.ways.len(), 4);
+    assert_eq!(darts.sport, Some(sparrow_core::Sport::Darts));
+    assert_eq!(darts.ends_at.to_rfc3339(), "2026-12-20T16:59:00+00:00");
 }
