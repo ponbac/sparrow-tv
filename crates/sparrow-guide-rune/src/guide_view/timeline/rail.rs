@@ -46,7 +46,9 @@ fn render_inner(s: &Guide, l: Layout) -> El {
         let target = i.checked_sub(1).map_or(LaneFocus::All, LaneFocus::Group);
         let selected = s.screen.selected_lane() == target;
         let focused = focus == ScreenFocus::GroupLane(target);
-        let name = group.map_or("All", |g| group_name(g.name()));
+        let name = group.map_or(lane::ALL.get(l.language), |g| {
+            group_name(g.name(), l.language)
+        });
         let mut row = el().w_full().h(l.px(PITCH));
         if selected && !s.band.slide.is_settled() {
             row = row.paint_order(-1);
@@ -83,7 +85,7 @@ fn render_inner(s: &Guide, l: Layout) -> El {
             (l.secondary(DIM), l.secondary(MUTE))
         };
         pill = pill.child(
-            l.text(name, SAIRA, 20., 28., 600.)
+            l.text(name.to_owned(), SAIRA, 20., 28., 600.)
                 .color(ink)
                 .grow(1.)
                 .truncate(),
@@ -103,7 +105,7 @@ fn render_inner(s: &Guide, l: Layout) -> El {
     let mut choose = button(
         l.rect(0., h - BOTTOM, WIDTH, 50.)
             .key("timeline-choose-groups")
-            .label("Choose groups")
+            .label(CHOOSE_GROUPS.get(l.language))
             .radius(l.px(25.))
             .center_y()
             .px(l.px(16.))
@@ -121,6 +123,6 @@ fn render_inner(s: &Guide, l: Layout) -> El {
     rail.child(
         choose
             .child(l.icon(&icons::CHOOSE_GROUPS, 21., ink))
-            .child(l.text("Choose groups", SAIRA, 20., 28., 600.).color(ink)),
+            .child(l.text(CHOOSE_GROUPS, SAIRA, 20., 28., 600.).color(ink)),
     )
 }

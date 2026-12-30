@@ -26,6 +26,7 @@ sparrow-guide-session = { path = "../sparrow-guide-session" }
 sparrow-guide-rune = { path = "../sparrow-guide-rune" }
 rune.workspace = true
 sparrow-installed-playback = { path = "../sparrow-installed-playback" }
+sparrow-language = { path = "../sparrow-language" }
 sparrow-source-http = { path = "../sparrow-source-http" }
 sparrow-updater = { path = "../sparrow-updater" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

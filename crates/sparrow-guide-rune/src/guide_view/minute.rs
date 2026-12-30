@@ -2,6 +2,7 @@ use super::{ACCENT, Layout, ON_ACCENT, SAIRA};
 use chrono::{DateTime, FixedOffset, Timelike};
 use rune::{Beat, Color, Curve, Easing, El, LoopSpec, Sequence, Transition, el};
 use sparrow_core::ChannelId;
+use sparrow_language::text;
 use sparrow_tv_guide::{guide_screen::GuideScreen, time::programme_at};
 
 pub(crate) fn until_boundary(now: DateTime<FixedOffset>) -> f64 {
@@ -72,7 +73,10 @@ pub(super) fn badge(l: Layout, focused: bool, index: usize) -> El {
         .gap(l.px(6.))
         .sequence(Sequence::new(FADE))
         .child(el().size(l.px(7.), l.px(7.)).radius(l.px(3.5)).fill(ink))
-        .child(l.text("Starting now", SAIRA, 15., 22., 600.).color(ink))
+        .child(
+            l.text(text("Starting now", "Börjar nu"), SAIRA, 15., 22., 600.)
+                .color(ink),
+        )
 }
 
 pub(super) fn sweep(l: Layout, focused: bool, index: usize) -> El {
@@ -102,7 +106,13 @@ pub(super) fn clock(s: &crate::Guide, l: Layout, size: f32) -> El {
     let mut clock = el().key("clock").animated_changes().mount_whole();
     for (i, digit) in s.now.format("%H:%M").to_string().chars().enumerate() {
         let label = l
-            .text(digit, super::SAIRA_CLOCK, size, size + 10., 600.)
+            .text(
+                digit.to_string(),
+                super::SAIRA_CLOCK,
+                size,
+                size + 10.,
+                600.,
+            )
             .key(format!("clock-{i}-{digit}"))
             .transition(
                 Transition::asymmetric(

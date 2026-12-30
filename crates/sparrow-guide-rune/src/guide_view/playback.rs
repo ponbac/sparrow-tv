@@ -28,19 +28,29 @@ mod tune;
 mod zap;
 pub(super) const TALLY: u32 = 0xff5d5d;
 
+pub(super) const LIVE: Text = text("Live", "Direkt");
+
 const AMBER: u32 = 0xffb45d;
 /// The docked player's outer corners.
 const DOCK_RADIUS: f32 = 8.;
 
 impl Stage {
-    pub(super) fn label(self) -> &'static str {
+    pub(super) const fn label(self) -> Text {
         match self {
-            Self::Playing => "Live",
-            Self::Paused => "Paused",
-            Self::Tuning => "Tuning",
-            Self::Reconnecting => "Reconnecting",
-            Self::Stopping => "Stopping",
-            Self::Failed => "Playback failed",
+            Self::Playing => LIVE,
+            Self::Paused => text("Paused", "Pausad"),
+            Self::Tuning => text("Tuning", "Startar"),
+            Self::Reconnecting => text("Reconnecting", "Återansluter"),
+            Self::Stopping => text("Stopping", "Stoppar"),
+            Self::Failed => text("Playback failed", "Uppspelningen misslyckades"),
+        }
+    }
+    /// For a tag beside the channel.
+    pub(super) const fn short_label(self) -> Text {
+        match self {
+            Self::Failed => text("Failed", "Fel"),
+            Self::Reconnecting => text("Retrying", "Försöker"),
+            _ => self.label(),
         }
     }
     pub(super) fn color(self) -> Color {
@@ -75,9 +85,9 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
         name: channel.unwrap_or_default(),
         programme: title.as_deref(),
         remaining: programme.filter(|_| event.is_none()).map(|slot| {
-            format!(
-                "{} min left",
-                sparrow_tv_guide::time::minutes_left(slot.ends_at(), now)
+            board::minutes_left_label(
+                sparrow_tv_guide::time::minutes_left(slot.ends_at(), now),
+                s.layout.language,
             )
         }),
     };
@@ -258,7 +268,7 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motio
     if !field {
         bar = bar.child(signal_mark::caption(l, p, focused, reduced_motion));
     }
-    let mut name = l.text(station.name, SAIRA, 20., 24., 600.);
+    let mut name = l.text(station.name.to_owned(), SAIRA, 20., 24., 600.);
     if station.programme.is_some() {
         name = name.max_w(l.px((w * 0.35).min(216.)));
     }
@@ -272,27 +282,39 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motio
                 .radius(l.px(4.))
                 .fill(stage.color().alpha(0.19))
                 .child(
-                    l.text(stage.label().to_uppercase(), SAIRA, 15., 21., 700.)
-                        .color(if focused { ink } else { stage.color() }),
+                    l.text(
+                        stage.short_label().get(l.language).to_uppercase(),
+                        SAIRA,
+                        15.,
+                        21.,
+                        700.,
+                    )
+                    .color(if focused { ink } else { stage.color() }),
                 ),
         );
     }
     bar = bar.child(
-        l.text(station.programme.unwrap_or_default(), SAIRA, 20., 24., 400.)
-            .grow(1.)
-            .min_w(0.)
-            .truncate()
-            .color(dim),
+        l.text(
+            station.programme.unwrap_or_default().to_owned(),
+            SAIRA,
+            20.,
+            24.,
+            400.,
+        )
+        .grow(1.)
+        .min_w(0.)
+        .truncate()
+        .color(dim),
     );
     if let Some(left) = &station.remaining
         && w > 440.
     {
-        bar = bar.child(l.text(left, SAIRA, 20., 24., 500.).color(dim));
+        bar = bar.child(l.text(left.clone(), SAIRA, 20., 24., 500.).color(dim));
     }
     let expand = |button: El| {
         button
             .role("button")
-            .label("Fullscreen")
+            .label(FULLSCREEN.get(l.language))
             .pressable()
             .hover_group_pointer()
             .on_press(|s: &mut Guide| {

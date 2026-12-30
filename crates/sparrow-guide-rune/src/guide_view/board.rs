@@ -66,6 +66,7 @@ pub(super) fn remaining(
     programme: &GuideProgramme,
     instant: DateTime<Utc>,
     viewing: bool,
+    language: Language,
 ) -> String {
     if viewing {
         format!(
@@ -74,8 +75,12 @@ pub(super) fn remaining(
             clock_time(programme.ends_at())
         )
     } else {
-        format!("{} min left", minutes_left(programme.ends_at(), instant))
+        minutes_left_label(minutes_left(programme.ends_at(), instant), language)
     }
+}
+
+pub(super) fn minutes_left_label(minutes: i64, language: Language) -> String {
+    say!(language, "{minutes} min left", "{minutes} min kvar")
 }
 
 pub(crate) fn render(s: &Guide) -> El {
@@ -203,7 +208,10 @@ pub(super) fn finish(mut board: El, s: &Guide, w: f32, h: f32, retry: bool) -> E
                     .pl(l.px(FOOTER_PADDING))
                     .child(
                         l.text(
-                            "The guide could not update. These are the last loaded channels.",
+                            text(
+"The guide could not update. These are the last loaded channels.",
+"Guiden kunde inte uppdateras. Det här är de senast hämtade kanalerna.",
+),
                             SAIRA,
                             18.,
                             26.,
@@ -217,9 +225,9 @@ pub(super) fn finish(mut board: El, s: &Guide, w: f32, h: f32, retry: bool) -> E
             screen.page_status()
         {
             let label = if status == PageStatus::Loading {
-                "Loading more channels…"
+                text("Loading more channels…", "Hämtar fler kanaler…")
             } else {
-                "More channels"
+                text("More channels", "Fler kanaler")
             };
             board = board.child(
                 l.rect(0., y, w, NOW_MORE_HEIGHT)
@@ -343,7 +351,12 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     let live = programme_at(programmes, instant);
     let subtitle = next_after(programmes, instant)
         .map(|p| format!("{} {}", clock_time(p.starts_at()), programme_title(p)))
-        .or_else(|| programmes.is_empty().then(|| "No guide data.".into()));
+        .or_else(|| {
+            programmes.is_empty().then(|| {
+                let none = text("No guide data.", "Ingen programinformation.");
+                none.get(l.language).to_owned()
+            })
+        });
     let icon = family_icon(family).and_then(|i| s.icons.get(i));
     let caption = if live.is_some() || icon.is_some() || quality.is_some() {
         28.
@@ -408,7 +421,7 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
         }
         if live.is_some() {
             line = line.child(
-                l.text(family.title(), SAIRA, 18., 28., 400.)
+                l.text(family.title().to_owned(), SAIRA, 18., 28., 400.)
                     .color(ink)
                     .truncate()
                     .shrink(),
@@ -468,7 +481,7 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
         if let Some(p) = live {
             line = line.child(
                 l.text(
-                    remaining(p, instant, viewing.is_some()),
+                    remaining(p, instant, viewing.is_some(), l.language),
                     SAIRA,
                     18.,
                     26.,
@@ -486,7 +499,7 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
 pub(super) fn quality_label(l: Layout, channel: &ChannelSummary, on_accent: bool) -> Option<El> {
     let quality = channel.variant()?.quality();
     Some(
-        l.text(quality_name(quality), SAIRA, 16., 28., 700.)
+        l.text(quality_name(quality).to_owned(), SAIRA, 16., 28., 700.)
             .color(Color::srgb(if on_accent { ON_ACCENT } else { TEXT })),
     )
 }
@@ -547,7 +560,7 @@ pub(super) fn quality_chip(
         .border(l.px(1.5), rim)
         .fill(fill)
         .child(
-            l.text(quality_name(quality), SAIRA, 16., 16., 700.)
+            l.text(quality_name(quality).to_owned(), SAIRA, 16., 16., 700.)
                 .color(ink),
         )
 }
@@ -555,23 +568,47 @@ pub(super) fn quality_chip(
 fn panel(l: Layout, width: f32, top: f32, notice: ScreenNotice, focused: bool) -> El {
     use ScreenNotice::*;
     let (title, detail) = match notice {
-        Loading => ("Opening the guide", "Loading channels and programme times."),
+        Loading => (
+            arrival::OPENING,
+            text(
+                "Loading channels and programme times.",
+                "Hämtar kanaler och programtider.",
+            ),
+        ),
         NotConfigured => (
-            "Add your sources",
-            "Open Sources to set up this device before browsing.",
+            text("Add your sources", "Lägg till dina källor"),
+            text(
+                "Open Settings to set up this device before browsing.",
+                "Öppna Inställningar för att komma igång.",
+            ),
         ),
         CatalogUnavailable => (
-            "Waiting for the first catalog",
-            "The sources have not loaded yet.",
+            text("Waiting for the first catalog", "Väntar på kanalerna"),
+            text(
+                "The sources have not loaded yet.",
+                "Källorna har inte hämtats än.",
+            ),
         ),
-        Empty => ("No channels here", "This group has no channels right now."),
+        Empty => (
+            text("No channels here", "Inga kanaler här"),
+            text(
+                "This group has no channels right now.",
+                "Den här gruppen har inga kanaler just nu.",
+            ),
+        ),
         AllGroupsHidden => (
-            "Every group is hidden",
-            "Open Choose groups and show a group to fill the guide.",
+            text("Every group is hidden", "Alla grupper är dolda"),
+            text(
+                "Open Choose groups and show a group to fill the guide.",
+                "Öppna Välj grupper och visa en grupp för att fylla guiden.",
+            ),
         ),
         ReadFailed => (
-            "The guide is unavailable",
-            "Zippa could not reach the guide.",
+            text("The guide is unavailable", "Guiden är inte tillgänglig"),
+            text(
+                "Zippa could not reach the guide.",
+                "Zippa kunde inte nå guiden.",
+            ),
         ),
     };
     let retry = notice == ReadFailed;
@@ -606,7 +643,7 @@ fn panel(l: Layout, width: f32, top: f32, notice: ScreenNotice, focused: bool) -
 }
 
 fn retry_button(l: Layout, [x, y, w, h]: [f32; 4], focused: bool) -> El {
-    action(l, l.rect(x, y, w, h), "Try again", focused)
+    action(l, l.rect(x, y, w, h), TRY_AGAIN, focused)
         .key("retry")
         .on_press(|s: &mut Guide, tx: &mut Tx| {
             let target = if s.screen.timeline().is_some() {
@@ -618,7 +655,7 @@ fn retry_button(l: Layout, [x, y, w, h]: [f32; 4], focused: bool) -> El {
         })
 }
 
-fn action(l: Layout, rect: El, label: &str, focused: bool) -> El {
+fn action(l: Layout, rect: El, label: Text, focused: bool) -> El {
     rect.pressable()
         .control_hover()
         .h(l.px(ACTION_HEIGHT))

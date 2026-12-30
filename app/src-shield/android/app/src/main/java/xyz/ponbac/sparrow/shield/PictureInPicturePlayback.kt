@@ -148,9 +148,9 @@ internal class PictureInPicturePlayback(
   private fun action(): RemoteAction? {
     val (action, icon, title) = when (playback) {
       Playback.PLAYING ->
-        Triple(ACTION_PAUSE, android.R.drawable.ic_media_pause, "Pause")
+        Triple(ACTION_PAUSE, android.R.drawable.ic_media_pause, AppLanguage.text("Pause", "Pausa"))
       Playback.PAUSED ->
-        Triple(ACTION_PLAY, android.R.drawable.ic_media_play, "Play")
+        Triple(ACTION_PLAY, android.R.drawable.ic_media_play, AppLanguage.text("Play", "Spela"))
       Playback.NONE -> return null
     }
     val intent = PendingIntent.getBroadcast(

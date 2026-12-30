@@ -10,11 +10,14 @@ pub mod playback;
 pub mod search_flow;
 use sparrow_installed_catalog::InstalledCatalog;
 use sparrow_installed_playback::tv::{Casting, TvPlaybackRunner};
+use sparrow_language::{Language, Text, say, text};
 mod diagnostics;
 mod source_diagnostics;
 pub mod viewing;
 pub use diagnostics::{GuideDiagnostics, WorkflowDiagnostics, control_name, step_name};
 pub use source_diagnostics::safe_source_diagnostics;
+const INSTALLING: Text = text("Installing…", "Installerar…");
+
 /// The kind of device a Guide window runs on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormFactor {
@@ -52,7 +55,7 @@ pub enum UpdatePhase {
     },
     Failed {
         version: Option<String>,
-        message: &'static str,
+        message: Text,
     },
 }
 
@@ -80,80 +83,127 @@ impl UpdateSnapshot {
         )
     }
 
-    pub fn toolbar_pill_label(&self) -> Option<String> {
+    pub fn toolbar_pill_label(&self, language: Language) -> Option<String> {
         match &self.phase {
-            UpdatePhase::Available { version } => Some(format!("Update {version}")),
+            UpdatePhase::Available { version } => {
+                Some(say!(language, "Update {version}", "Uppdatera"))
+            }
             UpdatePhase::Downloading {
                 percent: Some(pct), ..
-            } => Some(format!("Updating {pct}%")),
-            UpdatePhase::Downloading { version, .. } => Some(format!("Updating {version}")),
-            UpdatePhase::ReadyToRestart { version } => Some(format!("Restart {version}")),
+            } => Some(say!(language, "Updating {pct}%", "Hämtar {pct} %")),
+            UpdatePhase::Downloading { version, .. } => {
+                Some(say!(language, "Updating {version}", "Hämtar…"))
+            }
+            UpdatePhase::ReadyToRestart { version } => {
+                Some(say!(language, "Restart {version}", "Starta om"))
+            }
             UpdatePhase::ReadyToInstall { version }
-            | UpdatePhase::PermissionRequired { version, .. } => Some(format!("Install {version}")),
-            UpdatePhase::Installing { .. } => Some("Installing…".to_owned()),
+            | UpdatePhase::PermissionRequired { version, .. } => {
+                Some(say!(language, "Install {version}", "Installera"))
+            }
+            UpdatePhase::Installing { .. } => Some(INSTALLING.get(language).to_owned()),
             _ => None,
         }
     }
 
-    pub fn action_label(&self) -> Option<String> {
-        match &self.phase {
-            UpdatePhase::Disabled => None,
+    pub fn action_label(&self, language: Language) -> String {
+        let label = match &self.phase {
+            UpdatePhase::Disabled => text("Unavailable", "Inte tillgängligt"),
             UpdatePhase::Idle
             | UpdatePhase::UpToDate
-            | UpdatePhase::Failed { version: None, .. } => Some("Check for updates".to_owned()),
-            UpdatePhase::Checking => Some("Checking…".to_owned()),
+            | UpdatePhase::Failed { version: None, .. } => text("Check for updates", "Sök nu"),
+            UpdatePhase::Checking => text("Checking…", "Söker…"),
             UpdatePhase::Available { version }
             | UpdatePhase::Failed {
                 version: Some(version),
                 ..
-            } => Some(format!("Update to {version}")),
-            UpdatePhase::Downloading { .. } => Some("Cancel download".to_owned()),
-            UpdatePhase::ReadyToRestart { .. } => Some("Restart to update".to_owned()),
-            UpdatePhase::ReadyToInstall { version } => Some(format!("Install {version}")),
+            } => {
+                return say!(language, "Update to {version}", "Hämta {version}");
+            }
+            UpdatePhase::Downloading { .. } => text("Cancel download", "Avbryt hämtningen"),
+            UpdatePhase::ReadyToRestart { .. } => text("Restart to update", "Starta om"),
+            UpdatePhase::ReadyToInstall { version } => {
+                return say!(language, "Install {version}", "Installera {version}");
+            }
             UpdatePhase::PermissionRequired {
                 can_open_settings: true,
                 ..
-            } => Some("Allow installs".to_owned()),
+            } => text("Allow installs", "Tillåt installation"),
             UpdatePhase::PermissionRequired {
                 can_open_settings: false,
                 ..
-            } => Some("Check permission".to_owned()),
-            UpdatePhase::Installing { .. } => Some("Installing…".to_owned()),
-        }
+            } => text("Check permission", "Kontrollera behörigheten"),
+            UpdatePhase::Installing { .. } => INSTALLING,
+        };
+        label.get(language).to_owned()
     }
 
-    pub fn status_summary(&self) -> String {
-        match &self.phase {
-            UpdatePhase::Disabled => "Updates are unavailable in this build.".to_owned(),
-            UpdatePhase::Idle => "Check GitHub Releases for newer versions.".to_owned(),
-            UpdatePhase::Checking => "Checking GitHub Releases…".to_owned(),
-            UpdatePhase::UpToDate => "Up to date.".to_owned(),
-            UpdatePhase::Available { version } => format!("Version {version} is available."),
+    pub fn status_summary(&self, language: Language) -> String {
+        let summary = match &self.phase {
+            UpdatePhase::Disabled => text(
+                "Updates are unavailable in this build.",
+                "Den här versionen kan inte uppdateras.",
+            ),
+            UpdatePhase::Idle => text(
+                "Check GitHub Releases for newer versions.",
+                "Sök efter nyare versioner på GitHub Releases.",
+            ),
+            UpdatePhase::Checking => text("Checking GitHub Releases…", "Söker på GitHub Releases…"),
+            UpdatePhase::UpToDate => text("Up to date.", "Du har den senaste versionen."),
+            UpdatePhase::Available { version } => {
+                return say!(
+                    language,
+                    "Version {version} is available.",
+                    "Version {version} finns att hämta."
+                );
+            }
             UpdatePhase::Downloading {
                 version,
                 percent: Some(pct),
-            } => format!("Downloading {version} ({pct}%)…"),
-            UpdatePhase::Downloading { version, .. } => format!("Downloading {version}…"),
+            } => {
+                return say!(
+                    language,
+                    "Downloading {version} ({pct}%)…",
+                    "Hämtar {version} ({pct} %)…"
+                );
+            }
+            UpdatePhase::Downloading { version, .. } => {
+                return say!(language, "Downloading {version}…", "Hämtar {version}…");
+            }
             UpdatePhase::ReadyToRestart { version } => {
-                format!("Version {version} is installed. Restart to finish.")
+                return say!(
+                    language,
+                    "Version {version} is installed. Restart to finish.",
+                    "Version {version} är installerad. Starta om för att slutföra."
+                );
             }
             UpdatePhase::ReadyToInstall { version } => {
-                format!("Version {version} is verified and ready to install.")
+                return say!(
+                    language,
+                    "Version {version} is verified and ready to install.",
+                    "Version {version} är kontrollerad och klar att installera."
+                );
             }
             UpdatePhase::PermissionRequired {
                 can_open_settings: true,
                 ..
-            } => "Allow Zippa to install apps, then return here.".to_owned(),
+            } => text(
+                "Allow Zippa to install apps, then return here.",
+                "Tillåt Zippa att installera appar och kom sedan tillbaka hit.",
+            ),
             UpdatePhase::PermissionRequired {
                 can_open_settings: false,
                 ..
-            } => "Enable Unknown sources for Zippa in Settings → Apps → Security & restrictions."
-                .to_owned(),
+            } => text(
+                "Enable Unknown sources for Zippa in Settings → Apps → Security & restrictions.",
+                "Tillåt okända källor för Zippa i Inställningar → Appar → Säkerhet och begränsningar.",
+            ),
             UpdatePhase::Installing { version } => {
-                format!("Installing {version}…")
+                return say!(language, "Installing {version}…", "Installerar {version}…");
             }
-            UpdatePhase::Failed { message, .. } => (*message).to_owned(),
-        }
+            UpdatePhase::Failed { message, .. } => *message,
+        };
+        summary.get(language).to_owned()
     }
 }
 

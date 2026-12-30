@@ -20,7 +20,8 @@ use sparrow_tv_guide::{
         Home, HomeAction, HomeBlock, HomeCell, HomeChannel, HomeFocus, HomeItem, HomeSection,
         HomeShape, HomeTab,
     },
-    time::{minutes_left, timeline_day_label},
+    names::{local_name, occasion},
+    time::{Day, minutes_left},
 };
 
 const LINE: f32 = 92.;
@@ -54,7 +55,9 @@ const CHIP_HEIGHT: f32 = 60.;
 pub(super) const STAR: u32 = 0xffd76a;
 /// A match this close to the end that the app guesses is ending.
 const ENDING: i64 = 15;
-const ENDING_SOON: &str = "Ending soon";
+const ENDING_SOON: Text = text("Ending soon", "Slutar snart");
+pub(super) const INTERESTS: Text = text("Interests", "Intressen");
+const OPEN_INTERESTS: Text = text("Open Interests", "Öppna Intressen");
 /// How many items around the focus have their images on a television.
 const NEAR: usize = 24;
 
@@ -214,7 +217,7 @@ fn hint(s: &Guide, l: Layout, [x, y, w, _]: [f32; 4], reduced_motion: bool) -> O
     (new && s.playback.stage() == Stage::Playing).then(|| {
         let badge = badge(l)
             .key("home-hint")
-            .child(badge_text(l, "OK for fullscreen".into()));
+            .child(badge_text(l, text("OK for fullscreen", "OK för helskärm")));
         l.rect(x + 24., y + 24., w - 48., 36.)
             .justify_end()
             .inert()
@@ -406,7 +409,10 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
         return Some(
             row().w_full().center().pt(l.px(GAP)).child(
                 l.text(
-                    "Today’s events are hidden. Open Interests to show them.",
+                    text(
+                        "Today’s events are hidden. Open Interests to show them.",
+                        "Dagens sport är dold. Öppna Intressen för att visa den.",
+                    ),
                     SAIRA,
                     26.,
                     32.,
@@ -420,17 +426,21 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
         .clamp(0., 200.)
         .min(l.height * 0.21);
     let heading = match s.home.state.hidden_events() {
-        1 => "1 event is hidden".to_owned(),
-        count => format!("{count} events are hidden"),
+        1 => say!(l.language, "1 event is hidden", "1 sändning är dold"),
+        count => say!(
+            l.language,
+            "{count} events are hidden",
+            "{count} sändningar är dolda"
+        ),
     };
     let mut hidden = s.home.state.hidden_sports();
     let sports = hidden.by_ref().take(3).map(|(sport, count)| {
         let caption = if width < 160. {
             count.to_string()
         } else if count == 1 {
-            "1 event".into()
+            say!(l.language, "1 event", "1 sändning")
         } else {
-            format!("{count} events")
+            say!(l.language, "{count} events", "{count} sändningar")
         };
         col()
             .w(l.px(width))
@@ -439,7 +449,7 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
             .child(sport_art::badge(l, sport, width).opacity(0.75))
             .child(
                 l.text(
-                    sport.name(),
+                    local_name(sport.name(), l.language).to_owned(),
                     SAIRA,
                     if width < 160. { 22. } else { 28. },
                     32.,
@@ -466,10 +476,10 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
     let ink = Color::srgb(if focus { ON_ACCENT } else { TEXT });
     let button = action_chip(l)
         .key("home-open-interests")
-        .label("Open Interests")
+        .label(OPEN_INTERESTS.get(l.language))
         .on_press(|s: &mut Guide, tx: &mut Tx| s.press_home(HomeFocus::ShowInterests, tx))
         .child(l.icon(&icons::STAR, 24., ink))
-        .child(l.text("Open Interests", SAIRA, 26., 32., 600.).color(ink));
+        .child(l.text(OPEN_INTERESTS, SAIRA, 26., 32., 600.).color(ink));
     let button = if focus {
         button.fill(Color::srgb(ACCENT))
     } else {
@@ -496,15 +506,22 @@ fn all_hidden(s: &Guide, l: Layout) -> Option<El> {
             .child(pictures.mt(l.px(16.)).mb(l.px(16.)))
             .children((more > 0).then(|| {
                 let text = if more == 1 {
-                    "And 1 more sport".into()
+                    say!(l.language, "And 1 more sport", "Och 1 sport till")
                 } else {
-                    format!("And {more} more sports")
+                    say!(
+                        l.language,
+                        "And {more} more sports",
+                        "Och {more} sporter till"
+                    )
                 };
                 l.text(text, SAIRA, 24., 30., 550.).color(Color::srgba(DIM))
             }))
             .child(
                 l.text(
-                    "Unhide a sport or league to see events on Home.",
+                    text(
+                        "Unhide a sport or league to see events on Home.",
+                        "Visa en sport eller liga igen för att se sändningar på Hem.",
+                    ),
                     SAIRA,
                     27.,
                     36.,
@@ -663,15 +680,15 @@ fn list(s: &Guide, l: Layout, grid: Grid, block: &HomeBlock, height: f32) -> El 
         .children(lines)
 }
 
-fn heading(s: &Guide, section: HomeSection) -> &'static str {
+fn heading(s: &Guide, section: HomeSection) -> Text {
     let daytime = (5..17).contains(&s.now.hour());
     match section {
-        HomeSection::Now => "On now",
-        HomeSection::Today => "Later today",
-        HomeSection::Tonight if daytime => "Tonight",
-        HomeSection::Tonight => "Later tonight",
-        HomeSection::Tomorrow => "Tomorrow",
-        HomeSection::Channels => "Your channels",
+        HomeSection::Now => text("On now", "Just nu"),
+        HomeSection::Today => text("Later today", "Senare idag"),
+        HomeSection::Tonight if daytime => text("Tonight", "Ikväll"),
+        HomeSection::Tonight => text("Later tonight", "Senare ikväll"),
+        HomeSection::Tomorrow => Day::Tomorrow.name(),
+        HomeSection::Channels => text("Your channels", "Dina kanaler"),
     }
 }
 
@@ -697,14 +714,18 @@ enum Size {
 /// What an item is called, and what is said about it below that.
 pub(super) fn names(s: &Guide, item: HomeItem) -> (String, String) {
     let home = &s.home.state;
+    let language = s.layout.language;
     let programme = |name: &str, programme: Option<&str>| match programme {
         Some(programme) => (programme.to_owned(), name.to_owned()),
-        None => (name.to_owned(), "No guide data".into()),
+        None => (name.to_owned(), {
+            let none = text("No guide data", "Ingen programinformation");
+            none.get(language).to_owned()
+        }),
     };
     match item {
         HomeItem::Event(index) => {
             let event = &home.events()[index];
-            let below = event.occasion().unwrap_or(&event.ways[0].label);
+            let below = occasion(event, language).unwrap_or(&event.ways[0].label);
             (event_name(event), below.to_owned())
         }
         HomeItem::Channel(index) => {
@@ -862,13 +883,13 @@ fn tile_art(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2], size: Size) 
                 .center_y()
                 .gap(l.px(12.))
                 .child(
-                    l.text("OK", SAIRA, 23., 36., 700.)
+                    l.text("OK".to_owned(), SAIRA, 23., 36., 700.)
                         .px(l.px(12.))
                         .radius(l.px(9.))
                         .fill(Color::srgb(ACCENT))
                         .color(Color::srgb(ON_ACCENT)),
                 )
-                .child(l.text("to watch", SAIRA, 26., 32., 600.))
+                .child(l.text(text("to watch", "för att titta"), SAIRA, 26., 32., 600.))
         }))
         .children(progress.filter(|_| !plays))
         .children((!hidden).then_some(tags));
@@ -938,7 +959,7 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
     let (name, mut below) = names(s, item);
     // A line has no tag, so the more important things are said before the rest.
     if let Some(said) = said_first(s, item) {
-        below = format!("{said} · {below}");
+        below = format!("{} · {below}", said.get(l.language));
     }
     let live = matches!(item, HomeItem::Event(index) if s.home.state.is_live(&s.home.state.events()[index]));
     // Align artwork and titles across live and upcoming sections.
@@ -954,14 +975,15 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
                 } else {
                     24.
                 };
-                l.text(elapsed(minutes), SAIRA, size, 30., 600.).color(ink)
+                l.text(elapsed(minutes, l.language), SAIRA, size, 30., 600.)
+                    .color(ink)
             } else {
                 let start = event.starts_at.with_timezone(&Local);
                 let overnight = start.date_naive() != s.now.date_naive() && start.hour() < 5;
                 col()
                     .items_end()
                     .children(overnight.then(|| {
-                        l.text(start.format("%a %-d").to_string(), SAIRA, 20., 24., 550.)
+                        l.text(short_weekday(&start, l.language), SAIRA, 20., 24., 550.)
                             .color(dim)
                     }))
                     .child(time(clock_time(event.starts_at)))
@@ -994,7 +1016,7 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
         line.control_hover()
     };
     let title = l
-        .text(&name, SAIRA_TITLE, 27., 29., 700.)
+        .text(name.clone(), SAIRA_TITLE, 27., 29., 700.)
         .w_full()
         .max_lines(2)
         .color(ink);
@@ -1027,7 +1049,12 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
             (start > now).then(|| {
                 let minutes = minutes_left(start, now);
                 l.text(
-                    format!("Starts in {}", short_duration(minutes)),
+                    say!(
+                        l.language,
+                        "Starts in {}",
+                        "Börjar om {}",
+                        short_duration(minutes)
+                    ),
                     SAIRA,
                     24.,
                     30.,
@@ -1042,7 +1069,16 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
         && s.form == FormFactor::Television
         && !live
         && matches!(item, HomeItem::Event(_) if s.home.state.playing_item() != Some(item));
-    let action = || l.text("OK for details", SAIRA, 22., 26., 650.).color(ink);
+    let action = || {
+        l.text(
+            text("OK for details", "OK för mer info"),
+            SAIRA,
+            22.,
+            26.,
+            650.,
+        )
+        .color(ink)
+    };
     let wide = countdown.is_some();
     line.children(time.map(|time| row().w(l.px(TIME_WIDTH)).justify_end().child(time)))
         .child(thumb)
@@ -1261,8 +1297,8 @@ pub(super) fn team_badge(
 /// The tag of a tile: what plays, how far a match is, or when it starts.
 fn status(s: &Guide, l: Layout, item: HomeItem) -> Option<El> {
     let on = on(s, item);
-    let text = match (item, &on) {
-        (_, Some(on)) if on.plays => on.word.into(),
+    let words = match (item, &on) {
+        (_, Some(on)) if on.plays => on.tag.get(l.language).to_owned(),
         (HomeItem::Event(index), _) => when(s, &s.home.state.events()[index]),
         _ => return None,
     };
@@ -1270,14 +1306,19 @@ fn status(s: &Guide, l: Layout, item: HomeItem) -> Option<El> {
         badge(l)
             .key("status")
             .children(on.map(|on| dot(l, on.colour).key("dot")))
-            .child(badge_text(l, text).key("text")),
+            .child(badge_text(l, words).key("text")),
     )
 }
+
+const PLAYING: Text = text("Playing", "Spelas");
+const BACK: Text = text("Back", "Tillbaka");
 
 /// What plays or is on.
 struct On {
     colour: Color,
-    word: &'static str,
+    word: Text,
+    /// The word where there is little room.
+    tag: Text,
     plays: bool,
 }
 
@@ -1285,26 +1326,28 @@ fn on(s: &Guide, item: HomeItem) -> Option<On> {
     let home = &s.home.state;
     if home.playing_item() == Some(item) {
         let stage = s.playback.stage();
-        let word = match stage {
-            Stage::Playing => "Playing",
-            stage => stage.label(),
+        let (word, tag) = match stage {
+            Stage::Playing => (PLAYING, PLAYING),
+            stage => (stage.label(), stage.short_label()),
         };
         return Some(On {
             colour: stage.color(),
             word,
+            tag,
             plays: true,
         });
     }
     let live = matches!(item, HomeItem::Event(index) if home.is_live(&home.events()[index]));
     live.then(|| On {
         colour: Color::srgb(TALLY),
-        word: "Live",
+        word: playback::LIVE,
+        tag: playback::LIVE,
         plays: false,
     })
 }
 
 /// What a line in a list says before the competition.
-fn said_first(s: &Guide, item: HomeItem) -> Option<&'static str> {
+fn said_first(s: &Guide, item: HomeItem) -> Option<Text> {
     let on = on(s, item)?;
     if on.plays {
         return Some(on.word);
@@ -1331,20 +1374,21 @@ fn short_duration(minutes: i64) -> String {
 /// "40 min in", "Ending soon", or the time at which it starts. A match can go on after
 /// the end that the app guessed.
 fn when(s: &Guide, event: &SportsEvent) -> String {
+    let language = s.layout.language;
     let now = s.now.to_utc();
     if now < event.starts_at {
         return start(s, event);
     }
     if is_ending(s, event) {
-        return ENDING_SOON.into();
+        return ENDING_SOON.get(language).to_owned();
     }
-    elapsed((now - event.starts_at).num_minutes())
+    elapsed((now - event.starts_at).num_minutes(), language)
 }
 
-fn elapsed(minutes: i64) -> String {
+fn elapsed(minutes: i64, language: Language) -> String {
     match minutes {
-        ..3 => "Just started".into(),
-        minutes => format!("{} in", short_duration(minutes)),
+        ..3 => text("Just started", "Nyss börjat").get(language).to_owned(),
+        minutes => say!(language, "{} in", "{} in", short_duration(minutes)),
     }
 }
 
@@ -1360,7 +1404,7 @@ fn marks(s: &Guide, l: Layout, item: HomeItem) -> Option<El> {
         let star = || l.icon(&icons::STAR_FILLED, 20., Color::srgb(STAR));
         badge(l)
             .key("marks")
-            .children(uhd.then(|| badge_text(l, "4K".into())))
+            .children(uhd.then(|| badge_text(l, "4K".to_owned())))
             .children(followed.then(star))
     })
 }
@@ -1375,8 +1419,8 @@ fn badge(l: Layout) -> El {
         .fill(Color::srgb(INK).alpha(0.8))
 }
 
-fn badge_text(l: Layout, text: String) -> El {
-    l.text(text, SAIRA, 22., 30., 650.)
+fn badge_text(l: Layout, words: impl layout::Words) -> El {
+    l.text(words, SAIRA, 22., 30., 650.)
 }
 
 fn dot(l: Layout, colour: Color) -> El {
@@ -1418,7 +1462,11 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
     } else {
         28.
     };
-    let strong = |text: &str| l.text(text, SAIRA, size, 34., 650.).truncate().shrink();
+    let strong = |text: &str| {
+        l.text(text.to_owned(), SAIRA, size, 34., 650.)
+            .truncate()
+            .shrink()
+    };
     let note = |text: String| {
         l.text(text, SAIRA, size, 34., 500.)
             .color(Color::srgba(SECONDARY))
@@ -1431,27 +1479,35 @@ pub(super) fn status_line(s: &Guide, l: Layout, item: HomeItem) -> El {
         Some(on) if !on.plays => line.child(
             badge(l)
                 .child(dot(l, on.colour))
-                .child(badge_text(l, on.word.into())),
+                .child(badge_text(l, on.word)),
         ),
-        Some(on) => line.child(dot(l, on.colour)).child(strong(on.word)),
+        Some(on) => line
+            .child(dot(l, on.colour))
+            .child(strong(on.word.get(l.language))),
         None => line,
     };
     let playing = on.is_some_and(|on| on.plays);
-    let feedback = playing.then(|| s.playback.feedback()).flatten();
+    let feedback = playing.then(|| s.playback.feedback(l.language)).flatten();
     if let Some(feedback) = feedback {
-        return line.child(note(feedback.into_owned()));
+        return line.child(note(feedback));
     }
     match item {
         HomeItem::Event(index) => {
             let event = &home.events()[index];
             let now = s.now.to_utc();
+            let occasion = occasion(event, l.language);
             let mut when = when(s, event);
-            if now < event.starts_at && event.occasion().is_none() {
+            if now < event.starts_at && occasion.is_none() {
                 let minutes = minutes_left(event.starts_at, now);
-                when = format!("{when} · in {}", short_duration(minutes));
+                when = say!(
+                    l.language,
+                    "{when} · in {}",
+                    "{when} · om {}",
+                    short_duration(minutes)
+                );
             }
             // Let the occasion yield space before the time.
-            line.children(event.occasion().map(strong)).child(
+            line.children(occasion.map(strong)).child(
                 l.text(when, SAIRA, size, 34., 500.)
                     .color(Color::srgba(SECONDARY)),
             )
@@ -1539,7 +1595,7 @@ fn over(s: &Guide) -> El {
     let mut last = None;
     let line = home.cells().iter().map(|cell| {
         let section = home.find(cell.item).map(|_| home.section(cell.item));
-        let name = section.map_or("Playing", |section| heading(s, section));
+        let name = section.map_or(PLAYING, |section| heading(s, section));
         let head = (last.replace(section) != Some(section)).then_some(name);
         let (name, below) = names(s, cell.item);
         col()
@@ -1618,7 +1674,7 @@ fn beside_picture(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2]) -> El 
     // What else it does is on the picture, or on the art before there is one.
     let on = on(s, item).filter(|_| s.playback.stage() == Stage::Paused);
     let said = match (&on, item) {
-        (Some(on), _) => on.word.to_owned(),
+        (Some(on), _) => on.word.get(l.language).to_owned(),
         (None, HomeItem::Event(index)) => when(s, &home.events()[index]),
         (None, _) => names(s, item).1,
     };
@@ -1667,7 +1723,7 @@ fn beside_picture(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2]) -> El 
             choice.control_hover()
         };
         let label = |text: &str| {
-            l.text(text, SAIRA, 23., 30., 600.)
+            l.text(text.to_owned(), SAIRA, 23., 30., 600.)
                 .color(ink)
                 .min_w(0.)
                 .shrink()
@@ -1686,7 +1742,7 @@ fn beside_picture(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2]) -> El 
                     .child(mark(playing.then(|| dot(l, colour))))
                     .child(label(&name))
                     .children(uhd.then(|| {
-                        l.text("4K", SAIRA, 17., 22., 700.)
+                        l.text("4K".to_owned(), SAIRA, 17., 22., 700.)
                             .px(l.px(6.))
                             .radius(l.px(5.))
                             .fill(ink.alpha(0.18))
@@ -1701,7 +1757,7 @@ fn beside_picture(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2]) -> El 
                 };
                 choice
                     .child(mark(Some(l.icon(star, 20., tint))))
-                    .child(label(team.name()))
+                    .child(label(local_name(team.name(), l.language)))
             }
         });
     }
@@ -1736,14 +1792,25 @@ fn beside_picture(s: &Guide, l: Layout, item: HomeItem, [w, h]: [f32; 2]) -> El 
 }
 
 fn match_time(s: &Guide, event: &SportsEvent) -> String {
+    let language = s.layout.language;
     // The sheet can stay open through kickoff.
     if s.now.to_utc() >= event.starts_at {
-        return format!("Live · {}", when(s, event));
+        return format!("{} · {}", playback::LIVE.get(language), when(s, event));
     }
     let today = event.starts_at.with_timezone(&Local).date_naive() == s.now.date_naive();
-    let day = if today { "Today " } else { "" };
+    let day = if today {
+        format!("{} ", Day::Today.name().get(language))
+    } else {
+        String::new()
+    };
     let minutes = minutes_left(event.starts_at, s.now.to_utc());
-    format!("{day}{} · in {}", start(s, event), short_duration(minutes))
+    say!(
+        language,
+        "{day}{} · in {}",
+        "{day}{} · om {}",
+        start(s, event),
+        short_duration(minutes)
+    )
 }
 
 /// The choices for a match that has not started.
@@ -1764,13 +1831,17 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
         .iter()
         .any(|action| matches!(action, HomeAction::Watch { .. }));
     let opens = opens.map(|time| {
-        let what = if some {
-            "More channels"
+        let time = clock_time(time);
+        let words = if some {
+            say!(l.language, "More channels at {time}", "Fler kanaler {time}")
         } else {
-            "Channels open"
+            say!(
+                l.language,
+                "Channels open at {time}",
+                "Kanalerna öppnar {time}"
+            )
         };
-        let text = format!("{what} at {}", clock_time(time));
-        g.text(text, SAIRA, 24., 30., 500.)
+        g.text(words, SAIRA, 24., 30., 500.)
             .key("home-opens")
             .color(Color::srgba(DIM))
     });
@@ -1795,25 +1866,26 @@ fn choices_sheet(s: &Guide, event: usize) -> El {
     let thumb =
         (!compact).then(|| art(s, g, item, [224., 126.], Size::Card).clip_rounded(g.px(RADIUS)));
     let event_info = &s.home.state.events()[event];
-    let detail = event_info
-        .occasion()
-        .or_else(|| event_info.sport.map(|sport| sport.name()));
+    let detail = occasion(event_info, l.language).or_else(|| {
+        let sport = event_info.sport?;
+        Some(local_name(sport.name(), l.language))
+    });
     let context = detail.map(|name| {
-        g.text(name, SAIRA, 24., 30., 650.)
+        g.text(name.to_owned(), SAIRA, 24., 30., 650.)
             .color(Color::srgb(ACCENT))
             .w_full()
             .truncate()
     });
     let back = (!compact).then(|| {
         let key = if s.form == FormFactor::Television {
-            "Back"
+            BACK
         } else {
-            "Esc"
+            text("Esc", "Esc")
         };
         row()
             .key("home-close-choices")
             .role("button")
-            .label("Back")
+            .label(BACK.get(l.language))
             .center_y()
             .gap(g.px(8.))
             .px(g.px(18.))
@@ -1937,7 +2009,7 @@ pub(super) fn choices(
             chip.fill(Color::srgb(TEXT).alpha(0.16)).control_hover()
         };
         let label = |text: &str| {
-            l.text(text, SAIRA, 26., 32., 600.)
+            l.text(text.to_owned(), SAIRA, 26., 32., 600.)
                 .max_w(l.px(label_width))
                 .truncate()
                 .color(ink)
@@ -1947,12 +2019,12 @@ pub(super) fn choices(
                 label: name, uhd, ..
             } => {
                 let name = if sheet {
-                    format!("Watch on {name}")
+                    say!(l.language, "Watch on {name}", "Titta på {name}")
                 } else {
                     name
                 };
                 chip.child(label(&name)).children(uhd.then(|| {
-                    l.text("4K", SAIRA, 19., 24., 700.)
+                    l.text("4K".to_owned(), SAIRA, 19., 24., 700.)
                         .px(l.px(8.))
                         .radius(l.px(5.))
                         .fill(ink.alpha(0.18))
@@ -1965,11 +2037,15 @@ pub(super) fn choices(
                     true => (&icons::STAR_FILLED, Color::srgb(STAR)),
                     false => (&icons::STAR, ink),
                 };
+                let team = local_name(team.name(), l.language);
                 let name = if sheet {
-                    let action = if followed { "Unfollow" } else { "Follow" };
-                    format!("{action} {}", team.name())
+                    if followed {
+                        say!(l.language, "Unfollow {team}", "Sluta följa {team}")
+                    } else {
+                        say!(l.language, "Follow {team}", "Följ {team}")
+                    }
                 } else {
-                    team.name().to_owned()
+                    team.to_owned()
                 };
                 chip.child(l.icon(star, 24., tint)).child(label(&name))
             }
@@ -2022,7 +2098,7 @@ pub(super) fn title_size(text: &str, width: f32) -> f32 {
 }
 
 pub(super) fn title_line(l: Layout, text: &str, size: f32) -> El {
-    l.text(text, SAIRA_PREVIEW, size, size * 0.94, 700.)
+    l.text(text.to_owned(), SAIRA_PREVIEW, size, size * 0.94, 700.)
 }
 
 fn title(l: Layout, text: &str, width: f32, height: f32, lines: usize) -> El {
@@ -2039,10 +2115,10 @@ fn title(l: Layout, text: &str, width: f32, height: f32, lines: usize) -> El {
 fn start(s: &Guide, event: &SportsEvent) -> String {
     let time = clock_time(event.starts_at);
     let start = event.starts_at.with_timezone(&Local).fixed_offset();
-    match timeline_day_label(start, s.now) {
-        "Today" => time,
+    match Day::of(start, s.now) {
+        Day::Today => time,
         _ if start - s.now < TimeDelta::hours(6) => time,
-        day => format!("{day} {time}"),
+        day => format!("{} {time}", day.name().get(s.layout.language)),
     }
 }
 
@@ -2050,7 +2126,12 @@ fn start(s: &Guide, event: &SportsEvent) -> String {
 fn left(s: &Guide, channel: &HomeChannel) -> Option<String> {
     let programme = channel.programme.as_ref()?;
     let minutes = minutes_left(programme.ends_at(), s.now.to_utc());
-    Some(format!("{} left", short_duration(minutes)))
+    Some(say!(
+        s.layout.language,
+        "{} left",
+        "{} kvar",
+        short_duration(minutes)
+    ))
 }
 
 pub(crate) fn event_name(event: &SportsEvent) -> String {

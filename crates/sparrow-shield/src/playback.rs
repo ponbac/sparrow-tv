@@ -15,7 +15,7 @@ use sparrow_installed_playback::{
 use sparrow_source_http::HttpPlaybackAccess;
 use tokio::runtime::Handle;
 
-use crate::{android_player::AndroidPlayer, cast};
+use crate::{CATALOG, activity, android_player::AndroidPlayer, cast};
 
 static PLAYBACK: OnceLock<Playback> = OnceLock::new();
 
@@ -102,6 +102,7 @@ fn start(catalog: &InstalledCatalog) {
     caster.attach(&manager, &runner, Arc::clone(&titles));
     let runtime = Handle::current();
     runtime.spawn(cast::follow(caster.state(), runner.subscribe(), titles));
+    runtime.spawn(activity::follow_language(CATALOG.language()));
     let reader = AndroidMedia3Reader::new(runtime.clone(), Arc::downgrade(&manager));
     PLAYBACK
         .set(Playback {

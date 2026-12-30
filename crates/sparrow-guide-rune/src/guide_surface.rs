@@ -18,6 +18,7 @@ use sparrow_guide_session::{
     channel_icons::AbortOnDrop,
 };
 use sparrow_guide_session::{control_name, step_name};
+use sparrow_language::{Language, Text, text};
 use sparrow_tv_guide::{
     GroupPageRequest, GuidePageRequest, PageUpdate, VariantPreferences,
     group_chooser::GroupChooser,
@@ -118,12 +119,12 @@ pub(crate) enum DiagnosticCopy {
 }
 
 impl DiagnosticCopy {
-    pub(crate) fn label(self, copied: &'static str) -> &'static str {
+    pub(crate) fn label(self, copied: Text) -> Text {
         match self {
-            Self::Ready => "Copy diagnostics",
-            Self::Pending(_) => "Copying…",
+            Self::Ready => text("Copy diagnostics", "Kopiera diagnostik"),
+            Self::Pending(_) => text("Copying…", "Kopierar…"),
             Self::Copied => copied,
-            Self::Failed => "Clipboard unavailable",
+            Self::Failed => text("Clipboard unavailable", "Urklipp är inte tillgängligt"),
         }
     }
 }
@@ -139,6 +140,7 @@ pub(crate) enum Message {
     Description(u64, Option<String>),
     GroupSaved(u64, bool),
     Variants(Arc<VariantPreferences>),
+    Language(Language),
     Groups(GroupPageRequest, Result<Page<ChannelGroupView>, CoreError>),
     Guide(
         GuidePageRequest,
@@ -196,6 +198,7 @@ impl Guide {
         let profile = Profile::select(form, size, None);
         let mut layout = Layout::placed(profile, size, Default::default(), Default::default());
         layout.focus_visible = form == FormFactor::Television;
+        layout.language = *catalog.language().borrow();
         screen.set_board_metrics(layout.m.board);
         let (send, inbox) = mpsc::channel();
         let mut state = Self {
@@ -319,6 +322,19 @@ impl Guide {
             })
             .abort_handle(),
         ));
+        let mut language = self.catalog.language();
+        let sender = self.sender.clone();
+        self.observers.push(AbortOnDrop(
+            rt.spawn(async move {
+                loop {
+                    sender.send(Message::Language(*language.borrow_and_update()));
+                    if language.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .abort_handle(),
+        ));
     }
 
     /// Headless frames advance virtual time without waiting for real I/O.
@@ -363,6 +379,7 @@ impl Guide {
         let mut layout =
             Layout::placed(profile, size, self.layout.insets, self.pocket_mode(profile));
         layout.focus_visible = self.layout.focus_visible;
+        layout.language = self.layout.language;
         let profile_changed = profile != self.layout.profile;
         self.layout = layout;
         let place = |s: &Self| (s.home_over_picture(), s.home.state.focus());
@@ -668,6 +685,9 @@ impl Guide {
                 self.screen.set_variant_preferences(preferences);
                 self.sync_search(clock);
                 PageUpdate::Applied
+            }
+            Message::Language(language) => {
+                return std::mem::replace(&mut self.layout.language, language) != language;
             }
             Message::Icon(completion) => return self.icons.apply(completion),
             Message::Search(result) => self.finish_search(result, clock),

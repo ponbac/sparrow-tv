@@ -3,18 +3,31 @@ use rune::{Color, LoopSpec, Pixels};
 use sparrow_tv_guide::{PageStatus, guide_screen::GuideScreen};
 use std::sync::LazyLock;
 
-fn loading_status(screen: &GuideScreen) -> String {
+pub(super) const OPENING: Text = text("Opening the guide", "Öppnar guiden");
+
+fn loading_status(screen: &GuideScreen, language: Language) -> String {
     if screen.group_roster_status() == Some(PageStatus::Complete) {
         let channels: usize = screen
             .group_roster()
             .iter()
             .map(|group| group.channel_count() as usize)
             .sum();
-        format!("{channels} channels · Opening the guide")
+        let opening = OPENING.get(language);
+        if channels == 1 {
+            say!(language, "1 channel · {opening}", "1 kanal · {opening}")
+        } else {
+            say!(
+                language,
+                "{channels} channels · {opening}",
+                "{channels} kanaler · {opening}"
+            )
+        }
     } else if screen.generation().is_some() {
-        "Opening the guide".into()
+        OPENING.get(language).to_owned()
     } else {
-        "Opening the channel catalog".into()
+        text("Opening the channel catalog", "Öppnar kanallistan")
+            .get(language)
+            .to_owned()
     }
 }
 pub(super) fn loading(s: &Guide, l: Layout) -> El {
@@ -38,7 +51,7 @@ pub(super) fn loading(s: &Guide, l: Layout) -> El {
         )
         .child(
             l.rect(0., y + 56., l.width, 36.).center().child(
-                l.text(loading_status(&s.screen), SAIRA, 26., 36., 400.)
+                l.text(loading_status(&s.screen, l.language), SAIRA, 26., 36., 400.)
                     .color(Color::srgba(DIM)),
             ),
         )

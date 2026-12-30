@@ -51,8 +51,11 @@ class CastService : Service() {
   @Suppress("DEPRECATION")
   override fun onCreate() {
     super.onCreate()
+    // A channel that exists only gets the new name.
     getSystemService(NotificationManager::class.java).createNotificationChannel(
-      NotificationChannel(CHANNEL, "Casting", NotificationManager.IMPORTANCE_LOW),
+      NotificationChannel(
+        CHANNEL, AppLanguage.text("Casting", "Castning"), NotificationManager.IMPORTANCE_LOW,
+      ),
     )
     wakeLock = getSystemService(PowerManager::class.java)
       .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "zippa:cast")
@@ -134,7 +137,7 @@ class CastService : Service() {
         )
         .addCustomAction(
           PlaybackState.CustomAction.Builder(
-            ACTION_DISCONNECT, STOP_CASTING, android.R.drawable.ic_menu_close_clear_cancel,
+            ACTION_DISCONNECT, stopCasting(), android.R.drawable.ic_menu_close_clear_cancel,
           ).build(),
         )
         .build(),
@@ -186,8 +189,8 @@ class CastService : Service() {
       this, 0, Intent(this, ShieldActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
     )
     val transport =
-      if (next.paused) action(ACTION_PLAY, "Play", android.R.drawable.ic_media_play)
-      else action(ACTION_PAUSE, "Pause", android.R.drawable.ic_media_pause)
+      if (next.paused) action(ACTION_PLAY, AppLanguage.text("Play", "Spela"), android.R.drawable.ic_media_play)
+      else action(ACTION_PAUSE, AppLanguage.text("Pause", "Pausa"), android.R.drawable.ic_media_pause)
     return Notification.Builder(this, CHANNEL)
       .setSmallIcon(R.drawable.ic_cast)
       .setContentTitle(next.title())
@@ -198,7 +201,7 @@ class CastService : Service() {
       .setShowWhen(false)
       .setOngoing(true)
       .addAction(transport)
-      .addAction(action(ACTION_DISCONNECT, STOP_CASTING, android.R.drawable.ic_menu_close_clear_cancel))
+      .addAction(action(ACTION_DISCONNECT, stopCasting(), android.R.drawable.ic_menu_close_clear_cancel))
       .setStyle(
         Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1),
       )
@@ -213,7 +216,11 @@ class CastService : Service() {
 
   private fun Status.title() = channel.ifEmpty { "Zippa" }
 
-  private fun Status.subtitle() = if (connecting) "Connecting to $device" else "On $device"
+  private fun Status.subtitle() =
+    if (connecting) AppLanguage.text("Connecting to $device", "Ansluter till $device")
+    else AppLanguage.text("On $device", "På $device")
+
+  private fun stopCasting() = AppLanguage.text("Stop casting", "Sluta casta")
 
   private external fun nativeCommand(command: Int, value: Double)
 
@@ -221,7 +228,6 @@ class CastService : Service() {
     private const val CHANNEL = "cast"
     private const val NOTIFICATION = 1
     private const val VOLUME_STEPS = 20
-    private const val STOP_CASTING = "Stop casting"
     private const val ACTION_PLAY = "xyz.ponbac.sparrow.shield.CAST_PLAY"
     private const val ACTION_PAUSE = "xyz.ponbac.sparrow.shield.CAST_PAUSE"
     private const val ACTION_DISCONNECT = "xyz.ponbac.sparrow.shield.CAST_DISCONNECT"
@@ -265,6 +271,14 @@ class CastService : Service() {
           }.onFailure { Log.w("ZippaCast", "Couldn't start the service: ${it.javaClass.simpleName}") }
             .isSuccess
         }
+      }
+    }
+
+    @JvmStatic
+    fun speak(swedish: Boolean) {
+      main.post {
+        AppLanguage.swedish = swedish
+        status?.let { running?.show(it) }
       }
     }
 

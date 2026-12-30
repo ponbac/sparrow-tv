@@ -60,8 +60,12 @@ pub(crate) fn view_switch(l: Layout, rect: El, mode: GuideMode, focused: bool) -
             .hover_border(Color::srgba(HOVER_EDGE));
     }
     for (label, icon, active) in [
-        ("Now", &icons::NOW, mode == GuideMode::Now),
-        ("Timeline", &icons::TIMELINE, mode == GuideMode::Timeline),
+        (NOW, &icons::NOW, mode == GuideMode::Now),
+        (
+            text("Timeline", "Tablå"),
+            &icons::TIMELINE,
+            mode == GuideMode::Timeline,
+        ),
     ] {
         let ink = match (focused, active) {
             (true, true) => Color::srgb(ACCENT),
@@ -92,6 +96,10 @@ pub(crate) fn view_switch(l: Layout, rect: El, mode: GuideMode, focused: bool) -
     switch
 }
 
+pub(super) const NOW: Text = text("Now", "Nu");
+/// The channels of every group.
+pub(super) const ALL: Text = text("All", "Alla");
+
 pub(crate) fn choose_groups(l: Layout, rect: El, focused: bool) -> El {
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
     control(
@@ -103,7 +111,7 @@ pub(crate) fn choose_groups(l: Layout, rect: El, focused: bool) -> El {
         focused,
     )
     .child(l.icon(&icons::CHOOSE_GROUPS, 21., ink))
-    .child(l.text("Choose groups", SAIRA, 20., 28., 600.).color(ink))
+    .child(l.text(CHOOSE_GROUPS, SAIRA, 20., 28., 600.).color(ink))
 }
 
 /// Where a drag has asked the lane to scroll, ahead of its real offset until the
@@ -236,7 +244,7 @@ fn render_inner(s: &Guide, l: Layout) -> El {
         let target = i.checked_sub(1).map_or(LaneFocus::All, LaneFocus::Group);
         let selected = screen.selected_lane() == target;
         let active = focused(target);
-        let label = group.map_or("All", |g| group_name(g.name()));
+        let label = group.map_or(ALL.get(l.language), |g| group_name(g.name(), l.language));
         let rect = el()
             .key(format!("lane-{i}"))
             .h(l.px(50.))
@@ -273,7 +281,7 @@ fn render_inner(s: &Guide, l: Layout) -> El {
             l.secondary(DIM)
         };
         pill = pill.child(
-            l.text(label, SAIRA, 20., 28., 600.)
+            l.text(label.to_owned(), SAIRA, 20., 28., 600.)
                 .color(ink)
                 .shrink()
                 .truncate(),
@@ -312,7 +320,7 @@ fn render_inner(s: &Guide, l: Layout) -> El {
         };
         chip.child(
             l.text(
-                pocket::hour_label(screen.viewing_instant()),
+                pocket::hour_label(screen.viewing_instant(), l.language),
                 SAIRA,
                 20.,
                 28.,

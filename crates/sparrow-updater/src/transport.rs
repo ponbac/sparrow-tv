@@ -12,6 +12,7 @@ use reqwest::{
     redirect::Policy,
 };
 use sha2::{Digest, Sha256};
+use sparrow_language::{Text, text};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 use url::{Host, Url};
@@ -88,17 +89,36 @@ pub enum UpdateError {
 }
 
 impl UpdateError {
-    pub const fn user_message(self) -> &'static str {
+    pub const fn user_message(self) -> Text {
         match self {
-            Self::Network => "Couldn’t reach GitHub Releases.",
-            Self::RedirectRejected | Self::NotFound | Self::ResponseRejected => {
-                "Release response was rejected."
-            }
-            Self::BodyTooLarge => "Update file exceeded size limit.",
-            Self::InvalidChecksums(_) => "Release checksums were invalid.",
-            Self::ChecksumMismatch => "Downloaded update failed checksum verification.",
-            Self::Storage => "Couldn’t write the downloaded update.",
-            Self::InvalidOrigin => "Update source is invalid.",
+            Self::Network => text(
+                "Couldn’t reach GitHub Releases.",
+                "Kunde inte nå GitHub Releases.",
+            ),
+            Self::RedirectRejected | Self::NotFound | Self::ResponseRejected => text(
+                "Release response was rejected.",
+                "Svaret från GitHub Releases godkändes inte.",
+            ),
+            Self::BodyTooLarge => text(
+                "Update file exceeded size limit.",
+                "Uppdateringen är för stor.",
+            ),
+            Self::InvalidChecksums(_) => text(
+                "Release checksums were invalid.",
+                "Uppdateringens kontrollsummor är ogiltiga.",
+            ),
+            Self::ChecksumMismatch => text(
+                "Downloaded update failed checksum verification.",
+                "Den hämtade uppdateringen har fel kontrollsumma.",
+            ),
+            Self::Storage => text(
+                "Couldn’t write the downloaded update.",
+                "Kunde inte spara den hämtade uppdateringen.",
+            ),
+            Self::InvalidOrigin => text(
+                "Update source is invalid.",
+                "Uppdateringens källa är ogiltig.",
+            ),
         }
     }
 }

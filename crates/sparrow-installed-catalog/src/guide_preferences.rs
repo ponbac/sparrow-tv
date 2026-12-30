@@ -14,6 +14,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sparrow_core::{ChannelQuality, Interest, SearchTerm};
+use sparrow_language::Language;
 use tokio::sync::{Mutex, watch};
 
 use crate::{
@@ -72,6 +73,10 @@ impl GuidePreferences {
 
     pub fn ambient_light(&self) -> bool {
         !self.appearance.ambient_disabled
+    }
+
+    pub const fn language(&self) -> Language {
+        self.appearance.language
     }
 
     pub const fn automatic_updates(&self) -> bool {
@@ -239,6 +244,7 @@ pub enum GuidePreferenceWrite {
     SetAmbientLight {
         enabled: bool,
     },
+    SetLanguage(Language),
     SetAutomaticUpdates(bool),
 }
 
@@ -294,14 +300,7 @@ impl GuidePreferenceStore {
             .and_then(|bytes| serde_json::from_slice::<PreferenceRecord<'_>>(bytes).ok())
             .and_then(PreferenceRecord::into_preferences)
             .unwrap_or_default();
-        recovered.appearance = match read_private_file(&root.join(APPEARANCE_FILE), 4096) {
-            Ok(bytes) => bytes
-                .as_deref()
-                .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                .unwrap_or_default(),
-            Err(ConfigurationStoreError::Corrupt) => AppearanceRecord::default(),
-            Err(error) => return Err(error.into()),
-        };
+        recovered.appearance = AppearanceRecord::read(root)?;
         // An unreadable order must not cost the viewer their hidden groups.
         recovered.group_order =
             read_private_file(&root.join(GROUP_ORDER_FILE), MAX_RECORD_BYTES as u64)
@@ -394,6 +393,10 @@ impl GuidePreferenceStore {
             }
             GuidePreferenceWrite::SetAmbientLight { enabled } => {
                 next.appearance.ambient_disabled = !enabled;
+                Record::Appearance
+            }
+            GuidePreferenceWrite::SetLanguage(language) => {
+                next.appearance.language = language;
                 Record::Appearance
             }
             GuidePreferenceWrite::SetAutomaticUpdates(automatic) => {
@@ -501,6 +504,25 @@ fn valid_family(family: &str) -> bool {
 struct AppearanceRecord {
     backdrop: GuideBackdrop,
     ambient_disabled: bool,
+    language: Language,
+}
+
+impl AppearanceRecord {
+    fn read(root: &Path) -> Result<Self, ConfigurationStoreError> {
+        match read_private_file(&root.join(APPEARANCE_FILE), 4096) {
+            Ok(bytes) => Ok(bytes
+                .as_deref()
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .unwrap_or_default()),
+            Err(ConfigurationStoreError::Corrupt) => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The saved language, for what an app says before the catalog is open.
+pub(crate) fn saved_language(root: &Path) -> Language {
+    AppearanceRecord::read(root).unwrap_or_default().language
 }
 
 #[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -688,6 +710,35 @@ mod tests {
         assert_eq!(reopened.backdrop(), GuideBackdrop::Flat);
         assert!(!reopened.ambient_light());
         assert!(reopened.excluded_groups().contains("News"));
+    }
+
+    #[test]
+    fn the_language_survives_reopen_beside_the_rest_of_the_appearance() {
+        let root = tempfile::tempdir().unwrap();
+        let reopen = || GuidePreferenceStore::new().load(root.path()).unwrap();
+        assert_eq!(saved_language(root.path()), Language::English);
+        for write in [
+            GuidePreferenceWrite::SetBackdrop(GuideBackdrop::Flat),
+            GuidePreferenceWrite::SetLanguage(Language::Swedish),
+        ] {
+            GuidePreferenceStore::new()
+                .update(root.path(), write)
+                .unwrap();
+        }
+        assert_eq!(saved_language(root.path()), Language::Swedish);
+        assert_eq!(reopen().language(), Language::Swedish);
+        assert_eq!(reopen().backdrop(), GuideBackdrop::Flat);
+
+        // Written by an earlier version, and by a later one with more languages.
+        for record in [
+            r#"{"backdrop":"flat","ambient_disabled":true}"#,
+            r#"{"backdrop":"flat","ambient_disabled":true,"language":"fi"}"#,
+        ] {
+            std::fs::write(root.path().join(APPEARANCE_FILE), record).unwrap();
+            assert_eq!(reopen().language(), Language::English);
+            assert_eq!(reopen().backdrop(), GuideBackdrop::Flat);
+            assert!(!reopen().ambient_light());
+        }
     }
 
     #[test]

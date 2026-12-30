@@ -3060,6 +3060,7 @@ dependencies = [
  "sparrow-guide-session",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
+ "sparrow-language",
  "sparrow-mpv-player",
  "sparrow-source-http",
  "sparrow-tv-guide",
@@ -3081,6 +3082,7 @@ dependencies = [
  "sparrow-guide-session",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
+ "sparrow-language",
  "sparrow-tv-guide",
  "tempfile",
  "tokio",
@@ -3099,6 +3101,7 @@ dependencies = [
  "sparrow-core",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
+ "sparrow-language",
  "sparrow-tv-guide",
  "tempfile",
  "tokio",
@@ -3114,6 +3117,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sparrow-core",
+ "sparrow-language",
  "sparrow-snapshot-store",
  "sparrow-source-http",
  "tempfile",
@@ -3140,6 +3144,13 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "sparrow-language"
+version = "0.0.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -3203,6 +3214,7 @@ dependencies = [
  "sparrow-guide-session",
  "sparrow-installed-catalog",
  "sparrow-installed-playback",
+ "sparrow-language",
  "sparrow-source-http",
  "sparrow-updater",
  "tokio",
@@ -3253,6 +3265,7 @@ dependencies = [
  "sparrow-bounded-blocking",
  "sparrow-core",
  "sparrow-installed-catalog",
+ "sparrow-language",
  "tempfile",
  "tokio",
  "unicode-normalization",
@@ -3265,6 +3278,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "sha2",
+ "sparrow-language",
  "tempfile",
  "thiserror",
  "tokio",

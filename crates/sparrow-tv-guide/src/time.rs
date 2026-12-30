@@ -4,6 +4,7 @@ use chrono::{
     DateTime, Datelike, FixedOffset, MappedLocalTime, Offset, TimeDelta, TimeZone, Utc, Weekday,
 };
 use sparrow_core::GuideProgramme;
+use sparrow_language::{Text, text};
 
 const HALF_HOUR_SECONDS: i64 = 30 * 60;
 const TIMELINE_SPAN: TimeDelta = TimeDelta::minutes(120);
@@ -186,25 +187,37 @@ impl ProgrammePlacement {
     }
 }
 
-/// Labels the first visible day relative to the current local date.
-/// Localize each instant separately so a change in UTC offset is reflected.
-pub fn timeline_day_label(
-    visible: DateTime<FixedOffset>,
-    now: DateTime<FixedOffset>,
-) -> &'static str {
-    let visible_date = visible.date_naive();
-    match (visible_date - now.date_naive()).num_days() {
-        0 => "Today",
-        1 => "Tomorrow",
-        _ => match visible_date.weekday() {
-            Weekday::Mon => "Monday",
-            Weekday::Tue => "Tuesday",
-            Weekday::Wed => "Wednesday",
-            Weekday::Thu => "Thursday",
-            Weekday::Fri => "Friday",
-            Weekday::Sat => "Saturday",
-            Weekday::Sun => "Sunday",
-        },
+/// A day as seen from the current local date.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Day {
+    Today,
+    Tomorrow,
+    Other(Weekday),
+}
+
+impl Day {
+    /// Localize each instant separately so a change in UTC offset is reflected.
+    pub fn of(instant: DateTime<FixedOffset>, now: DateTime<FixedOffset>) -> Self {
+        let date = instant.date_naive();
+        match (date - now.date_naive()).num_days() {
+            0 => Self::Today,
+            1 => Self::Tomorrow,
+            _ => Self::Other(date.weekday()),
+        }
+    }
+
+    pub const fn name(self) -> Text {
+        match self {
+            Self::Today => text("Today", "Idag"),
+            Self::Tomorrow => text("Tomorrow", "Imorgon"),
+            Self::Other(Weekday::Mon) => text("Monday", "Måndag"),
+            Self::Other(Weekday::Tue) => text("Tuesday", "Tisdag"),
+            Self::Other(Weekday::Wed) => text("Wednesday", "Onsdag"),
+            Self::Other(Weekday::Thu) => text("Thursday", "Torsdag"),
+            Self::Other(Weekday::Fri) => text("Friday", "Fredag"),
+            Self::Other(Weekday::Sat) => text("Saturday", "Lördag"),
+            Self::Other(Weekday::Sun) => text("Sunday", "Söndag"),
+        }
     }
 }
 

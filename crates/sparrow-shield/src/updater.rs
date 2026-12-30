@@ -11,6 +11,7 @@ use std::{
 
 use sparrow_core::{Clock as _, SystemClock};
 use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
+use sparrow_language::{Text, text};
 use sparrow_updater::{
     AndroidApk, AvailableRelease, InstallCallbackAction, InstallCallbackOutcome,
     InstallSessionTracker, ProductVersion, ReleaseAssetKind, SplitAbi, UpdateClient, UpdateError,
@@ -436,7 +437,10 @@ pub(super) fn start_update(automatic: bool) {
                 &inner,
                 my_op_id,
                 &release.version.to_string(),
-                "Couldn’t store the downloaded update.",
+                text(
+                    "Couldn’t store the downloaded update.",
+                    "Kunde inte spara den hämtade uppdateringen.",
+                ),
             );
             return;
         }
@@ -558,7 +562,7 @@ fn finish_android_download_error(
     inner: &Arc<Mutex<UpdaterInner>>,
     my_op_id: u64,
     version: &str,
-    message: &'static str,
+    message: Text,
 ) {
     let snapshot = {
         let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -749,7 +753,10 @@ fn stage_install(unattended: bool) {
                     },
                     None => UpdatePhase::Failed {
                         version: None,
-                        message: "Downloaded update was cleared by the system. Download again.",
+                        message: text(
+                            "Downloaded update was cleared by the system. Download again.",
+                            "Systemet tog bort den hämtade uppdateringen. Hämta den igen.",
+                        ),
                     },
                 };
                 set_phase(&mut guard, next_phase)
@@ -788,7 +795,10 @@ fn stage_install(unattended: bool) {
                     &mut guard,
                     UpdatePhase::Failed {
                         version: Some(target_version.to_string()),
-                        message: "Couldn’t start the Android installer.",
+                        message: text(
+                            "Couldn’t start the Android installer.",
+                            "Kunde inte starta Androids installationsprogram.",
+                        ),
                     },
                 )
             };
@@ -948,7 +958,10 @@ pub(super) fn on_install_status(session_id: i32, outcome: i32, has_confirm_inten
                         &mut guard,
                         UpdatePhase::Failed {
                             version,
-                            message: "Android couldn’t install the update.",
+                            message: text(
+                                "Android couldn’t install the update.",
+                                "Android kunde inte installera uppdateringen.",
+                            ),
                         },
                     )),
                 )

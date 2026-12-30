@@ -1,5 +1,6 @@
 use sparrow_core::{ChannelQuality, ChannelSummary};
 use sparrow_installed_playback::tv::{TvPlaybackFailure, TvPlaybackPhase, TvPlaybackSnapshot};
+use sparrow_language::{Text, text};
 use std::fmt::Write;
 pub fn channel_title(channel: &ChannelSummary) -> &str {
     channel
@@ -65,20 +66,46 @@ pub fn playback_diagnostics(state: &TvPlaybackSnapshot) -> Option<String> {
     Some(text)
 }
 
-pub fn failure_label(failure: TvPlaybackFailure) -> &'static str {
+pub fn failure_label(failure: TvPlaybackFailure) -> Text {
     match failure {
-        TvPlaybackFailure::ChannelUnavailable => "This Channel is unavailable.",
-        TvPlaybackFailure::SourceRejected => "The Playback Source rejected the connection.",
-        TvPlaybackFailure::SourceTimeout => "The Playback Source took too long to respond.",
-        TvPlaybackFailure::SourceUnavailable => "The Playback Source is unavailable.",
-        TvPlaybackFailure::InvalidSource => "The Playback Source is invalid.",
-        TvPlaybackFailure::UnsupportedMedia => "This video or audio format is unsupported.",
-        TvPlaybackFailure::StreamInterrupted => "The stream was interrupted.",
-        TvPlaybackFailure::PlayerUnavailable => "The player is unavailable.",
-        TvPlaybackFailure::PresentationUnavailable => "The player didn’t respond.",
-        TvPlaybackFailure::CleanupUnconfirmed => {
-            "The previous Playback Session could not be released."
+        TvPlaybackFailure::ChannelUnavailable => text(
+            "This Channel is unavailable.",
+            "Kanalen är inte tillgänglig.",
+        ),
+        TvPlaybackFailure::SourceRejected => text(
+            "The Playback Source rejected the connection.",
+            "Strömmens källa nekade anslutningen.",
+        ),
+        TvPlaybackFailure::SourceTimeout => text(
+            "The Playback Source took too long to respond.",
+            "Strömmens källa svarade inte i tid.",
+        ),
+        TvPlaybackFailure::SourceUnavailable => text(
+            "The Playback Source is unavailable.",
+            "Strömmens källa är inte tillgänglig.",
+        ),
+        TvPlaybackFailure::InvalidSource => text(
+            "The Playback Source is invalid.",
+            "Strömmens källa är ogiltig.",
+        ),
+        TvPlaybackFailure::UnsupportedMedia => text(
+            "This video or audio format is unsupported.",
+            "Bild- eller ljudformatet stöds inte.",
+        ),
+        TvPlaybackFailure::StreamInterrupted => {
+            text("The stream was interrupted.", "Strömmen avbröts.")
         }
+        TvPlaybackFailure::PlayerUnavailable => text(
+            "The player is unavailable.",
+            "Spelaren är inte tillgänglig.",
+        ),
+        TvPlaybackFailure::PresentationUnavailable => {
+            text("The player didn’t respond.", "Spelaren svarade inte.")
+        }
+        TvPlaybackFailure::CleanupUnconfirmed => text(
+            "The previous Playback Session could not be released.",
+            "Den förra uppspelningen kunde inte avslutas.",
+        ),
     }
 }
 

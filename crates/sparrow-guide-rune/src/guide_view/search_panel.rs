@@ -2,12 +2,12 @@
 
 use super::{
     ACCENT, ACCENT_ELAPSED, Backdrop, CELL, CELL_ELAPSED, ControlStyle, DIM, FAINT, INK, Layout,
-    MUTE, ON_ACCENT, ON_ACCENT_DIM, PLATE, SAIRA, SAIRA_NOTICE, SAIRA_TITLE, TEXT, WASH,
-    board::quality_tags,
+    MUTE, ON_ACCENT, ON_ACCENT_DIM, PLATE, SAIRA, SAIRA_NOTICE, SAIRA_TITLE, TEXT, TRY_AGAIN, WASH,
+    board::{minutes_left_label, quality_tags},
     channel_icon::{Plate, plate},
     clock_time, group_name, icons,
-    layout::{BAND_TOP, GUTTER},
-    navigation, page, programme_title,
+    layout::{BAND_TOP, GUTTER, Words},
+    navigation, page, programme_title, short_date,
 };
 use crate::Guide;
 use chrono::{DateTime, FixedOffset, Local, TimeDelta};
@@ -17,9 +17,10 @@ use sparrow_guide_session::{
     FormFactor,
     search_flow::{SearchFlow, SearchFocus},
 };
+use sparrow_language::{Language, Text, say, text};
 use sparrow_tv_guide::{
     search::{SearchLine, SearchRow, SearchStatus},
-    time::{elapsed_fraction, minutes_left, timeline_day_label},
+    time::{Day, elapsed_fraction, minutes_left},
 };
 use std::{borrow::Cow, ops::Range};
 
@@ -180,7 +181,7 @@ fn head(s: &Guide, l: Layout, x: f32, width: f32) -> El {
             l.rect(0., 0., FIELD_HEIGHT, FIELD_HEIGHT)
                 .key("search-close")
                 .role("button")
-                .label("Close search")
+                .label(text("Close search", "Stäng sökningen").get(l.language))
                 .radius(l.px(FIELD_HEIGHT / 2.))
                 .center()
                 .fill(Color::srgb(CELL))
@@ -219,21 +220,26 @@ fn field(s: &Guide, l: Layout, x: f32, width: f32) -> El {
                 .absolute(l.px(20.), l.px((FIELD_HEIGHT - 22.) / 2.)),
         )
         .child(
-            l.text_field(&s.search.editor, "Search channels and programmes", 21., 28.)
-                .input_mode(rune::InputMode::Search)
-                .key("search-input")
-                .absolute(l.px(TEXT_LEFT), l.px((FIELD_HEIGHT - 28.) / 2.))
-                .w(l.px((width - TEXT_LEFT - CLEAR).max(1.)))
-                .on_edit(|s: &mut Guide| &mut s.search.editor)
-                .on_input_change(Guide::search_changed)
-                .on_input_key(Guide::search_key)
-                .on_focus_change(|s: &mut Guide, focused, tx| {
-                    if focused
-                        && (s.search.tab.is_some() || s.search.flow.focus() != SearchFocus::Field)
-                    {
-                        s.search_action(SearchFocus::Field, tx);
-                    }
-                }),
+            l.text_field(
+                &s.search.editor,
+                text("Search channels and programmes", "Sök kanaler och program"),
+                21.,
+                28.,
+            )
+            .input_mode(rune::InputMode::Search)
+            .key("search-input")
+            .absolute(l.px(TEXT_LEFT), l.px((FIELD_HEIGHT - 28.) / 2.))
+            .w(l.px((width - TEXT_LEFT - CLEAR).max(1.)))
+            .on_edit(|s: &mut Guide| &mut s.search.editor)
+            .on_input_change(Guide::search_changed)
+            .on_input_key(Guide::search_key)
+            .on_focus_change(|s: &mut Guide, focused, tx| {
+                if focused
+                    && (s.search.tab.is_some() || s.search.flow.focus() != SearchFocus::Field)
+                {
+                    s.search_action(SearchFocus::Field, tx);
+                }
+            }),
         );
     if !flow.term().is_empty() {
         let focused = shown_focus(s) == Some(SearchFocus::Clear);
@@ -243,7 +249,7 @@ fn field(s: &Guide, l: Layout, x: f32, width: f32) -> El {
                 l.rect(width - CLEAR, 8., 42., 42.)
                     .radius(l.px(21.))
                     .center()
-                    .label("Clear search"),
+                    .label(text("Clear search", "Rensa sökningen").get(l.language)),
                 SearchFocus::Clear,
             )
             .child(l.icon(&icons::CLOSE, 20., supporting(focused))),
@@ -286,11 +292,17 @@ fn scope_control(s: &Guide, l: Layout, scope: GuideSearchScope) -> El {
     let flow = &s.search.flow;
     let state = flow.state();
     let (label, count) = match scope {
-        GuideSearchScope::Overview => ("Your groups", state.own_count()),
-        GuideSearchScope::Hidden => ("Hidden groups", state.hidden_count()),
-        GuideSearchScope::Group(id) => state
-            .hidden_group(id)
-            .map_or(("", 0), |group| (group_name(group.name()), group.count)),
+        GuideSearchScope::Overview => (
+            text("Your groups", "Dina grupper").get(l.language),
+            state.own_count(),
+        ),
+        GuideSearchScope::Hidden => (
+            text("Hidden groups", "Dolda grupper").get(l.language),
+            state.hidden_count(),
+        ),
+        GuideSearchScope::Group(id) => state.hidden_group(id).map_or(("", 0), |group| {
+            (group_name(group.name(), l.language), group.count)
+        }),
     };
     let target = SearchFocus::Scope(scope);
     let focused = shown_focus(s) == Some(target);
@@ -320,7 +332,7 @@ fn scope_control(s: &Guide, l: Layout, scope: GuideSearchScope) -> El {
     };
     action(s, base, target)
         .child(
-            l.text(label, SAIRA, 20., 28., weight)
+            l.text(label.to_owned(), SAIRA, 20., 28., weight)
                 .color(ink(focused))
                 .grow(1.)
                 .shrink()
@@ -337,7 +349,7 @@ fn recents(s: &Guide, l: Layout) -> Vec<El> {
     if recent.is_empty() {
         return Vec::new();
     }
-    let entry = |target, label: &str, weight, dim: bool| {
+    let entry = |target, label: String, weight, dim: bool| {
         let focused = shown_focus(s) == Some(target);
         action(
             s,
@@ -360,23 +372,28 @@ fn recents(s: &Guide, l: Layout) -> Vec<El> {
                 .truncate(),
         )
     };
-    std::iter::once(heading(l, "Recent searches", None))
-        .chain(
-            recent
-                .iter()
-                .enumerate()
-                .map(|(index, search)| entry(SearchFocus::Recent(index), search, 600., false)),
-        )
-        .chain(std::iter::once(entry(
-            SearchFocus::ClearRecent,
-            "Clear recent searches",
-            500.,
-            true,
-        )))
-        .collect()
+    std::iter::once(heading(
+        l,
+        text("Recent searches", "Senaste sökningar"),
+        None,
+    ))
+    .chain(
+        recent.iter().enumerate().map(|(index, search)| {
+            entry(SearchFocus::Recent(index), search.to_string(), 600., false)
+        }),
+    )
+    .chain(std::iter::once(entry(
+        SearchFocus::ClearRecent,
+        text("Clear recent searches", "Rensa senaste sökningar")
+            .get(l.language)
+            .to_owned(),
+        500.,
+        true,
+    )))
+    .collect()
 }
 
-fn heading(l: Layout, label: &str, count: Option<usize>) -> El {
+fn heading(l: Layout, label: impl Words, count: Option<usize>) -> El {
     let mut heading = row()
         .w_full()
         .h(l.px(HEADING_HEIGHT))
@@ -399,7 +416,7 @@ fn heading(l: Layout, label: &str, count: Option<usize>) -> El {
     heading
 }
 
-fn title(l: Layout, title: &str, detail: &str) -> El {
+fn title(l: Layout, title: impl Words, detail: impl Words) -> El {
     col()
         .shrink()
         .grow(1.)
@@ -432,7 +449,11 @@ fn results(s: &Guide, l: Layout, [x, y, w, h]: [f32; 4]) -> El {
             l.rect(16., 0., w - 16., TITLE_HEIGHT)
                 .center_y()
                 .gap(l.px(20.))
-                .child(title(l, group_name(&name), "Hidden from your guide"))
+                .child(title(
+                    l,
+                    group_name(&name, l.language).to_owned(),
+                    text("Hidden from your guide", "Dold i din guide"),
+                ))
                 .child(
                     action(
                         s,
@@ -443,8 +464,14 @@ fn results(s: &Guide, l: Layout, [x, y, w, h]: [f32; 4]) -> El {
                         SearchFocus::ShowGroup,
                     )
                     .child(
-                        l.text("Show in guide", SAIRA, 20., 28., 600.)
-                            .color(ink(focused)),
+                        l.text(
+                            text("Show in guide", "Visa i guiden"),
+                            SAIRA,
+                            20.,
+                            28.,
+                            600.,
+                        )
+                        .color(ink(focused)),
                     ),
                 ),
         );
@@ -527,8 +554,12 @@ fn line(s: &Guide, l: Layout, index: usize) -> El {
             .px(l.px(16.))
             .child(title(
                 l,
-                "Nothing in your groups",
-                &hidden_tally(state.hidden_count(), state.hidden_groups().len()),
+                text("Nothing in your groups", "Inget i dina grupper"),
+                hidden_tally(
+                    state.hidden_count(),
+                    state.hidden_groups().len(),
+                    l.language,
+                ),
             )),
         SearchLine::Section(section) => heading(l, section_title(section), None),
         SearchLine::Fold => col()
@@ -547,7 +578,12 @@ fn line(s: &Guide, l: Layout, index: usize) -> El {
                     .px(l.px(16.))
                     .pb(l.px(6.))
                     .child(l.text(
-                        format!("{} more in hidden groups", state.hidden_count()),
+                        say!(
+                            l.language,
+                            "{} more in hidden groups",
+                            "{} till i dolda grupper",
+                            state.hidden_count()
+                        ),
                         SAIRA_NOTICE,
                         24.,
                         32.,
@@ -555,7 +591,11 @@ fn line(s: &Guide, l: Layout, index: usize) -> El {
                     )),
             ),
         SearchLine::Group(id) => state.hidden_group(id).map_or_else(el, |group| {
-            heading(l, group_name(group.name()), Some(group.count))
+            heading(
+                l,
+                group_name(group.name(), l.language).to_owned(),
+                Some(group.count),
+            )
         }),
         SearchLine::Row(index) => {
             el().w_full()
@@ -578,7 +618,13 @@ fn line(s: &Guide, l: Layout, index: usize) -> El {
                 )
                 .child(
                     l.text(
-                        format!("All {} in {}", group.count, group_name(group.name())),
+                        say!(
+                            l.language,
+                            "All {} in {}",
+                            "Alla {} i {}",
+                            group.count,
+                            group_name(group.name(), l.language)
+                        ),
                         SAIRA,
                         19.,
                         26.,
@@ -597,20 +643,34 @@ fn line(s: &Guide, l: Layout, index: usize) -> El {
     }
 }
 
-fn section_title(section: GuideSearchSection) -> &'static str {
+const fn section_title(section: GuideSearchSection) -> Text {
     match section {
-        GuideSearchSection::Channels => "Channels",
-        GuideSearchSection::OnNow => "On now",
-        GuideSearchSection::Later => "Later",
-        GuideSearchSection::GroupChannels => "Channels in matching groups",
+        GuideSearchSection::Channels => text("Channels", "Kanaler"),
+        GuideSearchSection::OnNow => text("On now", "Just nu"),
+        GuideSearchSection::Later => text("Later", "Senare"),
+        GuideSearchSection::GroupChannels => text(
+            "Channels in matching groups",
+            "Kanaler i grupper som matchar",
+        ),
     }
 }
 
-fn hidden_tally(count: usize, groups: usize) -> String {
-    format!(
-        "{count} {} in {groups} hidden {}",
-        if count == 1 { "match" } else { "matches" },
-        if groups == 1 { "group" } else { "groups" }
+fn hidden_tally(count: usize, groups: usize, language: Language) -> String {
+    let matches = if count == 1 {
+        text("match", "träff")
+    } else {
+        text("matches", "träffar")
+    };
+    let hidden = if groups == 1 {
+        text("hidden group", "dold grupp")
+    } else {
+        text("hidden groups", "dolda grupper")
+    };
+    let (matches, hidden) = (matches.get(language), hidden.get(language));
+    say!(
+        language,
+        "{count} {matches} in {groups} {hidden}",
+        "{count} {matches} i {groups} {hidden}"
     )
 }
 
@@ -666,19 +726,23 @@ fn result(s: &Guide, l: Layout, hit: &SearchRow) -> El {
     let mut lead = row().center_y().gap(l.px(12.)).shrink();
     let mut detail = row().center_y().gap(l.px(12.)).shrink();
     let strong = |text: &str| {
-        l.text(text, SAIRA_TITLE, 26., 30., 650.)
+        l.text(text.to_owned(), SAIRA_TITLE, 26., 30., 650.)
             .color(ink(focused))
             .shrink()
             .truncate()
     };
     let quiet = |text: &str| {
-        l.text(text, SAIRA, 18., 24., 400.)
+        l.text(text.to_owned(), SAIRA, 18., 24., 400.)
             .color(supporting(focused))
             .shrink()
             .truncate()
     };
     if hit.matches_programme() {
-        lead = lead.child(strong(programme_text.as_deref().unwrap_or("Just ended")));
+        lead = lead.child(strong(
+            programme_text
+                .as_deref()
+                .unwrap_or(text("Just ended", "Slutade nyss").get(l.language)),
+        ));
         detail = detail.child(quiet(hit.channel_title()));
     } else {
         lead = lead
@@ -687,7 +751,7 @@ fn result(s: &Guide, l: Layout, hit: &SearchRow) -> El {
         detail = detail.children(programme_text.as_deref().map(quiet));
     }
     let mut time = programme.map(|programme| {
-        l.text(when(programme, s.now), SAIRA, 18., 24., 400.)
+        l.text(when(programme, s.now, l.language), SAIRA, 18., 24., 400.)
             .color(supporting(focused))
     });
     if narrow {
@@ -705,26 +769,25 @@ fn result(s: &Guide, l: Layout, hit: &SearchRow) -> El {
                 .child(detail.w_full()),
         );
     if !narrow && !hit.is_hidden() {
-        item = item.child(quiet(group_name(hit.channel().group())).max_w(l.px(240.)));
+        item = item.child(quiet(group_name(hit.channel().group(), l.language)).max_w(l.px(240.)));
     }
     item.children((!narrow).then(|| el().w(l.px(156.)).justify_end().children(time)))
 }
 
 /// How long a Programme that is on has left, or when a later one starts.
-fn when(programme: &GuideProgramme, now: DateTime<FixedOffset>) -> String {
+fn when(programme: &GuideProgramme, now: DateTime<FixedOffset>, language: Language) -> String {
     let starts_at = programme.starts_at();
     if starts_at <= now {
-        return format!(
-            "{} min left",
-            minutes_left(programme.ends_at(), now.to_utc())
-        );
+        return minutes_left_label(minutes_left(programme.ends_at(), now.to_utc()), language);
     }
     let time = clock_time(starts_at);
     let start = starts_at.with_timezone(&Local).fixed_offset();
-    match timeline_day_label(start, now) {
-        "Today" => time,
-        day if start - now < TimeDelta::days(6) => format!("{day} {time}"),
-        _ => format!("{} {time}", start.format("%-d %b")),
+    match Day::of(start, now) {
+        Day::Today => time,
+        day if start - now < TimeDelta::days(6) => {
+            format!("{} {time}", day.name().get(language))
+        }
+        _ => format!("{} {time}", short_date(&start, language)),
     }
 }
 
@@ -732,22 +795,49 @@ fn notice(s: &Guide, l: Layout, width: f32, height: f32) -> El {
     let status = s.search.flow.state().status();
     let (heading, detail) = match status {
         SearchStatus::Idle if s.search.flow.recent().is_empty() => (
-            "Search every group",
-            "Find channels and programmes, including those in hidden groups.",
+            text("Search every group", "Sök i alla grupper"),
+            Some(text(
+                "Find channels and programmes, including those in hidden groups.",
+                "Hitta kanaler och program, även i dolda grupper.",
+            )),
         ),
         SearchStatus::Idle | SearchStatus::Ready => return el(),
-        SearchStatus::Invalid => ("That search is too long", "Shorten it and try again."),
+        SearchStatus::Invalid => (
+            text("That search is too long", "Sökningen är för lång"),
+            Some(text(
+                "Shorten it and try again.",
+                "Korta den och försök igen.",
+            )),
+        ),
         SearchStatus::Unavailable => (
-            "Search is not ready",
-            "It starts once the channels have loaded.",
+            text("Search is not ready", "Sökningen är inte klar"),
+            Some(text(
+                "It starts once the channels have loaded.",
+                "Den startar när kanalerna är hämtade.",
+            )),
         ),
-        SearchStatus::Loading => ("Searching…", ""),
+        SearchStatus::Loading => (text("Searching…", "Söker…"), None),
         SearchStatus::Empty => (
-            "Nothing matches that search",
-            "No channel or upcoming programme in any group has those words.",
+            text("Nothing matches that search", "Inga träffar"),
+            Some(text(
+                "No channel or upcoming programme in any group has those words.",
+                "Ingen kanal och inget kommande program i någon grupp har de orden.",
+            )),
         ),
-        SearchStatus::Failed => ("Search is not available right now", ""),
-        SearchStatus::ReconcileGeneration => ("The channels changed while you searched", ""),
+        SearchStatus::Failed => (
+            text(
+                "Search is not available right now",
+                "Det går inte att söka just nu",
+            ),
+            None,
+        ),
+        SearchStatus::ReconcileGeneration => (
+            text(
+                "The channels changed while you searched",
+                "Kanalerna ändrades medan du sökte",
+            ),
+            None,
+        ),
     };
     let compact = height < 300.;
     let mut notice = col()
@@ -770,7 +860,7 @@ fn notice(s: &Guide, l: Layout, width: f32, height: f32) -> El {
                 .child(l.icon(&icons::SEARCH, 30., Color::srgb(ACCENT)))
                 .child(l.text(heading, SAIRA_TITLE, 36., 44., 700.).shrink().wrap()),
         );
-    if !detail.is_empty() {
+    if let Some(detail) = detail {
         notice = notice.child(
             l.text(detail, SAIRA, 22., 30., 500.)
                 .color(Color::srgba(DIM))
@@ -779,8 +869,8 @@ fn notice(s: &Guide, l: Layout, width: f32, height: f32) -> El {
         );
     }
     let retry = match status {
-        SearchStatus::Failed => "Try again",
-        SearchStatus::ReconcileGeneration => "Search again",
+        SearchStatus::Failed => TRY_AGAIN,
+        SearchStatus::ReconcileGeneration => text("Search again", "Sök igen"),
         _ => return notice,
     };
     let focused = shown_focus(s) == Some(SearchFocus::Retry);

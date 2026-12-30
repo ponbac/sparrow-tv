@@ -10,6 +10,7 @@ members = [
   "crates/sparrow-guide-session",
   "crates/sparrow-installed-catalog",
   "crates/sparrow-installed-playback",
+  "crates/sparrow-language",
   "crates/sparrow-mpv-player",
   "crates/sparrow-server",
   "crates/sparrow-shield",

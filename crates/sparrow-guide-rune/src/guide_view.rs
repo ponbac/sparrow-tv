@@ -26,11 +26,12 @@ mod text_field;
 pub(crate) mod timeline;
 
 use crate::Guide;
-use chrono::{DateTime, Local, Timelike, Utc};
+use chrono::{DateTime, Datelike, Local, Timelike, Utc};
 pub use layout::Layout;
 use rune::{Anim, Cx, El, Spring};
 use sparrow_core::GuideProgramme;
 use sparrow_installed_catalog::GuideBackdrop;
+use sparrow_language::{Language, Text, say, text};
 
 pub const INK: u32 = 0x100f1e;
 pub const SCRIM: u32 = 0x090812;
@@ -63,15 +64,27 @@ pub const SAIRA_NOTICE: &str = "Sparrow Guide 84";
 pub const SAIRA_CLOCK: &str = "Sparrow Guide 100";
 pub const SAIRA_NUMBER: &str = "Sparrow Guide 110";
 
-fn group_name(source_name: &str) -> &str {
+fn group_name(source_name: &str, language: Language) -> &str {
     if source_name.is_empty() {
-        "Ungrouped"
+        sparrow_tv_guide::names::UNGROUPED.get(language)
     } else {
         source_name
     }
 }
 
 const ERROR: u32 = 0xff8a75;
+
+const HOME: Text = text("Home", "Hem");
+const GUIDE: Text = text("Guide", "Guide");
+const SEARCH: Text = text("Search", "Sök");
+const SETTINGS: Text = text("Settings", "Inställningar");
+const CHOOSE_GROUPS: Text = text("Choose groups", "Välj grupper");
+const TRY_AGAIN: Text = text("Try again", "Försök igen");
+const FULLSCREEN: Text = text("Fullscreen", "Helskärm");
+const NO_GUIDE_DATA: Text = text(
+    "No guide data. The channel still plays.",
+    "Ingen programinfo. Kanalen kan ändå ses.",
+);
 
 trait ControlStyle {
     fn pressable(self) -> Self;
@@ -108,6 +121,33 @@ pub(super) fn clock_time(instant: DateTime<Utc>) -> String {
         b'0' + (m % 10) as u8,
     ];
     String::from_utf8(bytes.to_vec()).unwrap_or_default()
+}
+
+/// Such as `Sat 4`.
+fn short_weekday(day: &impl Datelike, language: Language) -> String {
+    let weekday = day.weekday();
+    let name = match language {
+        Language::English => return format!("{weekday} {}", day.day()),
+        Language::Swedish => ["mån", "tis", "ons", "tors", "fre", "lör", "sön"],
+    };
+    format!(
+        "{} {}",
+        name[weekday.num_days_from_monday() as usize],
+        day.day()
+    )
+}
+
+/// Such as `4 Jan`.
+fn short_date(day: &impl Datelike, language: Language) -> String {
+    let months = match language {
+        Language::English => [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ],
+        Language::Swedish => [
+            "jan", "feb", "mars", "apr", "maj", "juni", "juli", "aug", "sep", "okt", "nov", "dec",
+        ],
+    };
+    format!("{} {}", day.day(), months[day.month0() as usize])
 }
 
 /// Rune fades and springs every change after a key or click. The Guide moves only
@@ -272,9 +312,18 @@ pub(crate) fn view(s: &Guide, cx: &mut Cx<Guide>) -> El {
     if s.band.error.is_some() {
         root = root.child(
             l.rect(0., l.height - 88., l.width, 64.).center().child(
-                l.text("Couldn’t save channel groups.", SAIRA, 22., 32., 600.)
-                    .fill(rune::Color::srgb(PANEL))
-                    .px(l.px(18.)),
+                l.text(
+                    text(
+                        "Couldn’t save channel groups.",
+                        "Kunde inte spara kanalgrupperna.",
+                    ),
+                    SAIRA,
+                    22.,
+                    32.,
+                    600.,
+                )
+                .fill(rune::Color::srgb(PANEL))
+                .px(l.px(18.)),
             ),
         );
     }

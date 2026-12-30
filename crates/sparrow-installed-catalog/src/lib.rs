@@ -43,6 +43,11 @@ use viewing_log::{HOME_LOG, VIEWING_LOG};
 const PRIVATE_DIRECTORY: &str = "private-v1";
 const SNAPSHOT_DIRECTORY: &str = "snapshots-v1";
 
+/// The saved language, for what an app says before its catalog is open.
+pub fn saved_language(app_data: &Path) -> sparrow_language::Language {
+    guide_preferences::saved_language(&app_data.join(PRIVATE_DIRECTORY))
+}
+
 pub struct InstalledCatalog {
     core: SparrowCore,
     runtime: Handle,

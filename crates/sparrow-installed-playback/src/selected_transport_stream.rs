@@ -85,7 +85,7 @@ impl AudioTrack {
             .as_deref()
             .or(self.language.as_deref())
             .unwrap_or(match self.codec {
-                AudioCodec::Mpeg1Audio | AudioCodec::Mpeg2Audio => "MPEG audio",
+                AudioCodec::Mpeg1Audio | AudioCodec::Mpeg2Audio => "MPEG",
                 AudioCodec::AacAdts | AudioCodec::AacLatm => "AAC",
                 AudioCodec::Ac3 => "Dolby Digital",
                 AudioCodec::Eac3 => "Dolby Digital Plus",

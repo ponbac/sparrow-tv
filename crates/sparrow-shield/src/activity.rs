@@ -14,6 +14,9 @@ use jni::{
     strings::JNIStr,
 };
 
+use sparrow_language::Language;
+use tokio::sync::watch;
+
 use crate::cast::CastStatus;
 
 static JVM: OnceLock<JavaVM> = OnceLock::new();
@@ -179,6 +182,28 @@ pub(super) fn show_cast(status: &CastStatus) {
                 JValue::Double(status.volume),
                 JValue::Bool(status.fixed_volume),
             ],
+        )?;
+        Ok(())
+    });
+}
+
+/// Notifications and picture-in-picture controls follow the app's language.
+pub(super) async fn follow_language(mut language: watch::Receiver<Language>) {
+    loop {
+        speak(*language.borrow_and_update());
+        if language.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+fn speak(language: Language) {
+    call_static(&CAST_SERVICE_CLASS, |env, class, _| {
+        env.call_static_method(
+            class,
+            jni_str!("speak"),
+            jni_sig!("(Z)V"),
+            &[JValue::Bool(language == Language::Swedish)],
         )?;
         Ok(())
     });

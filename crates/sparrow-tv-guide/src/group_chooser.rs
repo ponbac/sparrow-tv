@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use sparrow_core::{ChannelGroupFilter, ChannelGroupView};
 
-use crate::now_focus::Direction;
+use crate::{names::UNGROUPED, now_focus::Direction};
 
 /// One place earlier or later among the shown groups.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -140,12 +140,12 @@ impl GroupChooser {
             .iter()
             .enumerate()
             .filter(|(_, group)| {
-                let label = if group.name().is_empty() {
-                    "Ungrouped"
+                let found = |label: &str| label.to_lowercase().contains(&needle);
+                if group.name().is_empty() {
+                    UNGROUPED.all().into_iter().any(found)
                 } else {
-                    group.name()
-                };
-                needle.is_empty() || label.to_lowercase().contains(&needle)
+                    found(group.name())
+                }
             })
             .map(|(index, _)| index)
             .partition(|index| !exclusions.contains(groups[*index].name()));
