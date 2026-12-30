@@ -4255,6 +4255,19 @@ fn a_cached_launch_after_the_last_match_waits_for_the_watched_channels() {
 }
 
 #[test]
+fn only_the_television_covers_the_default_backdrop() {
+    let mut guide = Guide::new(Arc::new(Catalog::new(None)), Pixels::new(), SIZE);
+    for (form, solid) in [
+        (FormFactor::Television, true),
+        (FormFactor::Desktop, false),
+        (FormFactor::Handheld, false),
+    ] {
+        guide.form = form;
+        assert_eq!(guide.solid_board(), solid, "{form:?}");
+    }
+}
+
+#[test]
 fn cold_cached_launch_hydrates_frame_one_atomically_without_splash_or_dwell() {
     use sparrow_installed_catalog::GuideBackdrop;
 

@@ -1,6 +1,7 @@
 use super::{INK, Layout};
 use rune::{Beat, Color, Curve, Easing, El, Pixels, Sequence, Transition, el};
 use sparrow_installed_catalog::GuideBackdrop;
+use sparrow_tv_guide::guide_screen::GuideMode;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// Pre-baked static backdrop resolution. Because the glows have a 550+ unit soft falloff,
@@ -9,6 +10,8 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 const BAKE_W: u32 = 240;
 const BAKE_H: u32 = 135;
 const GLOW_SIZE: u32 = 128;
+/// How many texture rows the fade to `INK` takes: 114 units of a 1080 unit canvas.
+const FADE_ROWS: f32 = 14.25;
 
 const BAYER4: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
@@ -53,12 +56,20 @@ fn color_rgb(c: Color) -> [f32; 3] {
     [r, g, b]
 }
 
-fn bake_backdrop(primary: Color, secondary: Color, with_glows: bool) -> Pixels {
+/// The texture row where the backdrop has to be solid `INK`, so that the opaque `INK`
+/// board drawn over it has no visible edge. It is the row above the board's top edge,
+/// since upscaling blends neighbouring rows.
+fn ink_row(l: Layout, mode: GuideMode) -> u32 {
+    let top = l.m.board.board(mode).top;
+    ((top / l.height * BAKE_H as f32) as u32).saturating_sub(1)
+}
+
+/// Bakes the gradient with a primary and a secondary glow, fading to `INK` at `ink_row`.
+fn bake_backdrop(glows: Option<(Color, Color)>, ink_row: Option<u32>) -> Pixels {
     let top_c = srgb_rgb(0x221e38);
     let bot_c = srgb_rgb(0x0d0b19);
     let ink_c = srgb_rgb(INK);
-    let p_rgb = color_rgb(primary);
-    let s_rgb = color_rgb(secondary);
+    let glows = glows.map(|(primary, secondary)| (color_rgb(primary), color_rgb(secondary)));
 
     // Match 165-degree linear gradient projection across a 1920x1080 canvas.
     let angle = 165_f32.to_radians();
@@ -71,8 +82,6 @@ fn bake_backdrop(primary: Color, secondary: Color, with_glows: bool) -> Pixels {
     // Glow centers and radii matching the original 1920x1080 coordinates:
     // Glow 1: rect(900 - 550, -380 - 550, 1300 + 1100, 720 + 1100) -> center (1550, -20), rx=1200, ry=910
     // Glow 2: rect(-420 - 550, 540 - 550, 1100 + 1100, 700 + 1100) -> center (130, 890), rx=1100, ry=900
-    // Smoothly settle into solid `INK` by the board top (`y = 526`) so an opaque `INK`
-    // board surface blends seamlessly and unlocks GPU ScrollBlit during vertical scrolling.
     let mut rgba = vec![0u8; (BAKE_W * BAKE_H * 4) as usize];
     for py in 0..BAKE_H {
         let cy = (py as f32 + 0.5) / BAKE_H as f32 * 1080.0;
@@ -81,8 +90,11 @@ fn bake_backdrop(primary: Color, secondary: Color, with_glows: bool) -> Pixels {
         let dy2 = (cy - 890.0) / 900.0;
         let dy1_sq = dy1 * dy1;
         let dy2_sq = dy2 * dy2;
-        let board_t = ((cy - 400.0) / (514.0 - 400.0)).clamp(0.0, 1.0);
-        let board_blend = board_t * board_t * (3.0 - 2.0 * board_t);
+        let board_blend = ink_row.map_or(0.0, |row| {
+            let rows_left = row.saturating_sub(py) as f32;
+            let board_t = (1.0 - rows_left / FADE_ROWS).max(0.0);
+            board_t * board_t * (3.0 - 2.0 * board_t)
+        });
         for px in 0..BAKE_W {
             let cx = (px as f32 + 0.5) / BAKE_W as f32 * 1920.0;
             let wx = cx - half_w;
@@ -90,7 +102,7 @@ fn bake_backdrop(primary: Color, secondary: Color, with_glows: bool) -> Pixels {
             let mut r = top_c[0] + (bot_c[0] - top_c[0]) * t;
             let mut g = top_c[1] + (bot_c[1] - top_c[1]) * t;
             let mut b = top_c[2] + (bot_c[2] - top_c[2]) * t;
-            if with_glows {
+            if let Some((p_rgb, s_rgb)) = glows {
                 let dx1 = (cx - 1550.0) / 1200.0;
                 let d1 = (dx1 * dx1 + dy1_sq).sqrt();
                 let a1 = radial_falloff(d1) * 0.48;
@@ -109,14 +121,14 @@ fn bake_backdrop(primary: Color, secondary: Color, with_glows: bool) -> Pixels {
                     g = s_rgb[1] * a2 + g * inv;
                     b = s_rgb[2] * a2 + b * inv;
                 }
-                if board_blend > 0.0 {
-                    let inv = 1.0 - board_blend;
-                    r = ink_c[0] * board_blend + r * inv;
-                    g = ink_c[1] * board_blend + g * inv;
-                    b = ink_c[2] * board_blend + b * inv;
-                }
             }
-            let dither = if with_glows && board_blend >= 1.0 {
+            if board_blend > 0.0 {
+                let inv = 1.0 - board_blend;
+                r = ink_c[0] * board_blend + r * inv;
+                g = ink_c[1] * board_blend + g * inv;
+                b = ink_c[2] * board_blend + b * inv;
+            }
+            let dither = if board_blend >= 1.0 {
                 0.0
             } else {
                 (f32::from(BAYER4[((py & 3) * 4 + (px & 3)) as usize]) / 16.0 - 0.5) / 255.0
@@ -149,15 +161,18 @@ fn bake_glow_mask() -> Pixels {
     Pixels::from_rgba(GLOW_SIZE, GLOW_SIZE, rgba)
 }
 
-static NORDIC_PIXELS: LazyLock<Pixels> =
-    LazyLock::new(|| bake_backdrop(Color::srgb(0x59487d), Color::srgb(0x392c58), true));
+fn nordic_colors() -> (Color, Color) {
+    (Color::srgb(0x59487d), Color::srgb(0x392c58))
+}
 
-static LINEAR_PIXELS: LazyLock<Pixels> =
-    LazyLock::new(|| bake_backdrop(Color::srgb(0x59487d), Color::srgb(0x392c58), false));
+static LINEAR_PIXELS: LazyLock<Pixels> = LazyLock::new(|| bake_backdrop(None, None));
 
 static GLOW_MASK: LazyLock<Pixels> = LazyLock::new(bake_glow_mask);
 
-static TINT_CACHE: LazyLock<Mutex<Option<(u16, Pixels)>>> = LazyLock::new(|| Mutex::new(None));
+/// The hue in degrees, if a channel tints the backdrop, and the [`ink_row`] under
+/// a solid board.
+type WashKey = (Option<u16>, Option<u32>);
+static WASH_CACHE: Mutex<Option<(WashKey, Pixels)>> = Mutex::new(None);
 
 fn tint_colors(h: f32) -> (Color, Color) {
     (
@@ -174,17 +189,17 @@ fn tint_colors(h: f32) -> (Color, Color) {
     )
 }
 
-fn cached_tint_pixels(h: f32) -> Pixels {
-    let bucket = ((h.rem_euclid(1.0) * 360.0).round() as u16) % 360;
-    let mut cache = TINT_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+fn cached_wash(key: WashKey) -> Pixels {
+    let mut cache = WASH_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((cached, pixels)) = cache.as_ref()
-        && *cached == bucket
+        && *cached == key
     {
         return pixels.clone();
     }
-    let (primary, secondary) = tint_colors(f32::from(bucket) / 360.0);
-    let pixels = bake_backdrop(primary, secondary, true);
-    *cache = Some((bucket, pixels.clone()));
+    let (hue, ink_row) = key;
+    let glows = hue.map_or_else(nordic_colors, |h| tint_colors(f32::from(h) / 360.0));
+    let pixels = bake_backdrop(Some(glows), ink_row);
+    *cache = Some((key, pixels.clone()));
     pixels
 }
 
@@ -197,7 +212,8 @@ pub(super) fn render(s: &crate::Guide, l: Layout, still: bool) -> El {
         .tint
         .filter(|_| choice == GuideBackdrop::ChannelTint)
         .map(|h| ((h.rem_euclid(1.0) * 360.0).round() as u16) % 360);
-    let key = (choice, tint_bucket, still, l.memo_key());
+    let ink_row = s.solid_board().then(|| ink_row(l, s.screen.mode()));
+    let key = (choice, tint_bucket, ink_row, still, l.memo_key());
     rune::memo("backdrop-body", key, move || {
         let root = el().absolute(0., 0.).w_full().h_full();
         if choice == GuideBackdrop::Flat {
@@ -205,10 +221,7 @@ pub(super) fn render(s: &crate::Guide, l: Layout, still: bool) -> El {
         }
         let drift = choice == GuideBackdrop::AuroraDrift && !still;
         if !drift {
-            let pixels = match tint_bucket {
-                Some(bucket) => cached_tint_pixels(f32::from(bucket) / 360.0),
-                None => NORDIC_PIXELS.clone(),
-            };
+            let pixels = cached_wash((tint_bucket, ink_row));
             let mut layer = l
                 .rect(0., 0., l.width, l.height)
                 .key(match tint_bucket {
@@ -227,7 +240,7 @@ pub(super) fn render(s: &crate::Guide, l: Layout, still: bool) -> El {
 
         // AuroraDrift: single pre-baked linear base + 3 pre-baked radial glow textures.
         let across = l.width / 1920.;
-        let (primary, secondary) = (Color::srgb(0x59487d), Color::srgb(0x392c58));
+        let (primary, secondary) = nordic_colors();
         let mut layer = l
             .rect(0., 0., l.width, l.height)
             .key("wash-AuroraDrift")
@@ -276,4 +289,28 @@ pub(super) fn render(s: &crate::Guide, l: Layout, still: bool) -> El {
         }
         root.child(layer)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::layout::Profile;
+    use super::*;
+
+    #[test]
+    fn backdrop_is_ink_wherever_a_solid_board_can_touch_it() {
+        let [_, r, g, b] = INK.to_be_bytes();
+        let l = Layout::new(Profile::Tv, (1920., 1080.));
+        for mode in [GuideMode::Now, GuideMode::Timeline] {
+            let pixels = bake_backdrop(Some(nordic_colors()), Some(ink_row(l, mode))).rgba();
+            let top = l.m.board.board(mode).top;
+            // Upscaling blends the two rows whose centres surround a point.
+            let first = (top / l.height * BAKE_H as f32 - 0.5).floor() as usize;
+            assert!(
+                pixels[first * BAKE_W as usize * 4..]
+                    .chunks(4)
+                    .all(|p| p == [r, g, b, 255]),
+                "the board has a visible edge in {mode:?}"
+            );
+        }
+    }
 }

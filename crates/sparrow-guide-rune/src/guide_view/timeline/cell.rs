@@ -31,7 +31,7 @@ pub(super) fn track(
         );
     }
     let tv = s.form == sparrow_guide_session::FormFactor::Television;
-    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
+    let solid_board = s.solid_board();
     let now = s.now.to_utc();
     let offset = *s.now.offset();
     let fade = if l.translucent { 0. } else { RIGHT_FADE };
