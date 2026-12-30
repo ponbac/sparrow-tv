@@ -2,8 +2,8 @@ use super::*;
 
 use sparrow_tv_guide::guide_screen::LaneFocus;
 
-pub(super) const WIDTH: f32 = 270.;
-const GROUPS_TOP: f32 = 68.;
+pub(in crate::guide_view) const WIDTH: f32 = 270.;
+const GROUPS_TOP: f32 = 76.;
 const PITCH: f32 = 48.;
 const HEIGHT: f32 = 46.;
 const INSET: f32 = 7.5;

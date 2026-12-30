@@ -2905,10 +2905,22 @@ fn keyboard_reveals_offscreen_groups_and_picking_from_the_sheet_moves_the_lane()
 }
 
 #[test]
-fn view_switch_toggles_the_screen_in_both_directions() {
+fn view_switch_toggles_the_screen_in_both_directions_and_holds_still() {
     let (mut rt, _dir) = open();
+    let placed = |rt: &Runtime<Guide>| {
+        ["view-switch", "view-switch-now", "view-switch-timeline"]
+            .map(|key| rt.presented(key).unwrap().0)
+    };
+    let before = placed(&rt);
+    let [pill, now, timeline] = before;
+    let inset = now[1] - pill[1];
+    assert!(inset > 0.);
+    assert!((now[0] - pill[0] - inset).abs() < 0.01);
+    assert!((pill[0] + pill[2] - timeline[0] - timeline[2] - inset).abs() < 0.01);
+
     click(&mut rt, "view-switch");
     assert!(rt.state.screen.timeline().is_some());
+    assert_eq!(placed(&rt), before);
     key(&mut rt, Key::Enter);
     assert!(rt.state.screen.timeline().is_none());
 }
