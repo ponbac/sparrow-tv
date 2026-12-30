@@ -124,6 +124,10 @@ impl Guide {
             match self.screen.focus() {
                 ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => self.tune(),
                 ScreenFocus::Toolbar(ToolbarFocus::Home) => self.show_home(true, tx),
+                ScreenFocus::Toolbar(ToolbarFocus::Interests) => {
+                    self.show_home(true, tx);
+                    self.open_interests(tx);
+                }
                 ScreenFocus::Toolbar(ToolbarFocus::Search) => self.open_search(tx),
                 ScreenFocus::Toolbar(target) => {
                     self.open_sources();

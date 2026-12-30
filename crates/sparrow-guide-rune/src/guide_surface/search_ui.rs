@@ -7,12 +7,14 @@ use sparrow_installed_catalog::ChosenFrom;
 use sparrow_tv_guide::{
     PageUpdate,
     guide_screen::{ScreenFocus, ScreenKey, ToolbarFocus},
+    home::HomeTab,
     now_focus::Direction,
     search::{SEARCH_DEBOUNCE, SearchCompletion, SearchDebounce, SearchRead},
 };
 
 pub(crate) struct Search {
     pub flow: SearchFlow,
+    pub tab: Option<HomeTab>,
     pub editor: TextEdit,
     pub visible: std::ops::Range<usize>,
     pub(super) dwell: Deadline<SearchDebounce>,
@@ -22,6 +24,7 @@ impl Search {
     pub(super) fn new() -> Self {
         Self {
             flow: SearchFlow::new(None),
+            tab: None,
             editor: TextEdit::new(""),
             visible: Default::default(),
             dwell: None,
@@ -121,6 +124,7 @@ impl Guide {
     }
 
     pub(crate) fn search_action(&mut self, target: SearchFocus, tx: &mut Tx) {
+        self.search.tab = None;
         self.search_input(|flow| flow.activate(target), tx);
     }
 
@@ -159,6 +163,31 @@ impl Guide {
             _ => return false,
         };
         self.layout.focus_visible = true;
+        if let Some(tab) = self.search.tab {
+            match key {
+                ScreenKey::Activate => self.visit_tab(tab, tx),
+                ScreenKey::Arrow(Direction::Down) => self.search_action(SearchFocus::Field, tx),
+                ScreenKey::Arrow(direction) => {
+                    let mut tabs = self.screen.tabs();
+                    let next = match direction {
+                        Direction::Left => tabs.take_while(|t| *t != tab).last(),
+                        Direction::Right => tabs.find(|t| *t == tab).and_then(|_| tabs.next()),
+                        _ => None,
+                    };
+                    self.search.tab = next.or(Some(tab));
+                }
+            }
+            return true;
+        }
+        if key == ScreenKey::Arrow(Direction::Up) && self.search.flow.focus() == SearchFocus::Field
+        {
+            if editing && self.search.editor.finish_composition() {
+                self.search_changed(tx);
+            }
+            tx.blur();
+            self.search.tab = Some(HomeTab::Search);
+            return true;
+        }
         let layout = if search_panel::stacked(self.layout) {
             SearchLayout::Stacked
         } else {
@@ -183,6 +212,7 @@ impl Guide {
         let effect = input(&mut self.search.flow);
         tx.instant();
         if !self.search.flow.is_open() {
+            self.search.tab = None;
             self.search.dwell = None;
             // The old editor could undo back to the last search.
             self.search.editor = TextEdit::new("");

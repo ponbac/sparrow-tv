@@ -38,6 +38,9 @@ pub(crate) fn plate(
     let bg = Color::srgb(if focused { FOCUSED_PLATE } else { PLATE });
     let plate = el().size(l.px(w), l.px(h)).radius(l.px(r));
     let Some(icon) = icon else {
+        // A four-digit channel number still needs breathing room inside a small plate.
+        let digits = number.checked_ilog10().unwrap_or(0) + 1;
+        let size = size.min((w - 8.) / (digits as f32 * 0.62));
         return plate.fill(bg).center().pb(l.px(pad)).child(
             l.text(number.to_string(), SAIRA_NUMBER, size, size, 400.)
                 .color(if focused {

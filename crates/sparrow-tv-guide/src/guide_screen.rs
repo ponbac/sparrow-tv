@@ -20,6 +20,7 @@ use crate::{
         BulkActions, GroupChooser, GroupChooserFocus, GroupChooserIntent, GroupRosterCounts,
     },
     group_order,
+    home::HomeTab,
     now_focus::{Direction, NowFocus, NowMove, NowNavigation},
     time::{ProgrammeFocus, ProgrammeStep, Timeline},
     timeline_focus::{TimelineFocus, TimelineMove, TimelineNavigation},
@@ -38,9 +39,23 @@ const CACHED_GROUPS: usize = 8;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ToolbarFocus {
     Home,
+    Guide,
     Search,
     Update,
+    Interests,
     Sources,
+}
+
+impl From<HomeTab> for ToolbarFocus {
+    fn from(tab: HomeTab) -> Self {
+        match tab {
+            HomeTab::Home => Self::Home,
+            HomeTab::Guide => Self::Guide,
+            HomeTab::Search => Self::Search,
+            HomeTab::Interests => Self::Interests,
+            HomeTab::Sources => Self::Sources,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -335,8 +350,39 @@ impl GuideScreen {
 
     pub fn set_home_toolbar_visible(&mut self, visible: bool) {
         self.home_toolbar_visible = visible;
-        if !visible && self.focus() == ScreenFocus::Toolbar(ToolbarFocus::Home) {
+        if !visible
+            && matches!(
+                self.focus(),
+                ScreenFocus::Toolbar(ToolbarFocus::Home | ToolbarFocus::Interests)
+            )
+        {
             self.move_focus(ScreenFocus::Toolbar(ToolbarFocus::Search));
+        }
+    }
+
+    pub fn tabs(&self) -> impl DoubleEndedIterator<Item = HomeTab> {
+        HomeTab::ALL.into_iter().filter(|tab| {
+            self.home_toolbar_visible || !matches!(tab, HomeTab::Home | HomeTab::Interests)
+        })
+    }
+
+    /// The order of the visible destinations, including the optional update action.
+    fn adjacent_toolbar(
+        &self,
+        current: ToolbarFocus,
+        direction: Direction,
+    ) -> Option<ToolbarFocus> {
+        let mut items = self.tabs().flat_map(|tab| {
+            let update = (tab == HomeTab::Search && self.update_toolbar_visible)
+                .then_some(ToolbarFocus::Update);
+            std::iter::once(ToolbarFocus::from(tab)).chain(update)
+        });
+        if direction == Direction::Left {
+            items.rfind(|&t| t == current)?;
+            items.next_back()
+        } else {
+            items.find(|&t| t == current)?;
+            items.next()
         }
     }
 
@@ -949,6 +995,12 @@ impl GuideScreen {
                 self.focus_epoch = self.focus_epoch.wrapping_add(1);
                 ScreenAction::None
             }
+            ScreenFocus::Toolbar(ToolbarFocus::Guide) => {
+                // Step into the visible guide without resetting the selected group or scroll.
+                self.arrow(Direction::Down, now);
+                self.schedule_reads();
+                ScreenAction::None
+            }
             ScreenFocus::Toolbar(_) | ScreenFocus::Board(_) | ScreenFocus::TimelineBoard(_) => {
                 ScreenAction::Unavailable
             }
@@ -1001,40 +1053,22 @@ impl GuideScreen {
                     self.move_focus(focus);
                     return;
                 }
-                let focus = match (toolbar, direction) {
-                    (ToolbarFocus::Home, Direction::Right) => {
-                        ScreenFocus::Toolbar(ToolbarFocus::Search)
-                    }
-                    (ToolbarFocus::Search, Direction::Left) if self.home_toolbar_visible => {
-                        ScreenFocus::Toolbar(ToolbarFocus::Home)
-                    }
-                    (ToolbarFocus::Search, Direction::Right) => {
-                        if self.update_toolbar_visible {
-                            ScreenFocus::Toolbar(ToolbarFocus::Update)
-                        } else {
-                            ScreenFocus::Toolbar(ToolbarFocus::Sources)
+                let focus = match direction {
+                    Direction::Down => ScreenFocus::GroupLane(match toolbar {
+                        ToolbarFocus::Home | ToolbarFocus::Guide | ToolbarFocus::Search => {
+                            self.lane_return()
                         }
-                    }
-                    (ToolbarFocus::Update, Direction::Left) => {
-                        ScreenFocus::Toolbar(ToolbarFocus::Search)
-                    }
-                    (ToolbarFocus::Update, Direction::Right) => {
-                        ScreenFocus::Toolbar(ToolbarFocus::Sources)
-                    }
-                    (ToolbarFocus::Sources, Direction::Left) => {
-                        if self.update_toolbar_visible {
-                            ScreenFocus::Toolbar(ToolbarFocus::Update)
-                        } else {
-                            ScreenFocus::Toolbar(ToolbarFocus::Search)
+                        ToolbarFocus::Update | ToolbarFocus::Interests | ToolbarFocus::Sources => {
+                            LaneFocus::ChooseGroups
                         }
+                    }),
+                    Direction::Left | Direction::Right => {
+                        let Some(next) = self.adjacent_toolbar(toolbar, direction) else {
+                            return;
+                        };
+                        ScreenFocus::Toolbar(next)
                     }
-                    (ToolbarFocus::Home | ToolbarFocus::Search, Direction::Down) => {
-                        ScreenFocus::GroupLane(self.lane_return())
-                    }
-                    (ToolbarFocus::Update | ToolbarFocus::Sources, Direction::Down) => {
-                        ScreenFocus::GroupLane(LaneFocus::ChooseGroups)
-                    }
-                    _ => return,
+                    Direction::Up => return,
                 };
                 self.move_focus(focus);
             }
@@ -1946,7 +1980,9 @@ impl GuideScreen {
         let available = match focus {
             ScreenFocus::None => false,
             ScreenFocus::Toolbar(ToolbarFocus::Update) => self.update_toolbar_visible,
-            ScreenFocus::Toolbar(ToolbarFocus::Home) => self.home_toolbar_visible,
+            ScreenFocus::Toolbar(ToolbarFocus::Home | ToolbarFocus::Interests) => {
+                self.home_toolbar_visible
+            }
             ScreenFocus::Toolbar(_) => true,
             ScreenFocus::GroupLane(LaneFocus::Group(index)) => index < self.visible_groups.len(),
             ScreenFocus::GroupLane(_) => true,

@@ -91,7 +91,7 @@ pub(super) fn render(mut root: El, s: &Guide, reduced_motion: bool) -> El {
     let radius = if over {
         0.
     } else if staged {
-        home::RADIUS
+        page::RADIUS
     } else {
         picture_radius(l)
     };
@@ -232,24 +232,26 @@ pub(super) fn pictured(s: &Guide) -> bool {
         || retained(s)
         || matches!(p.stage(), Stage::Playing | Stage::Paused)
 }
-/// The docked picture's corners. Outside compact Pocket, the stripe above it and the
-/// caption under it make one player, so only the caption's bottom corners round.
 fn picture_radius(l: Layout) -> f32 {
     if l.compact_pocket() { DOCK_RADIUS } else { 0. }
 }
 fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motion: bool) -> El {
-    let [x, y, w, h] = l.m.dock;
+    let [x, y, picture_width, h] = l.m.dock;
+    // Keep the entire picture and all five TV rows below the shared tabs.
+    // The playing caption occupies the foot of the adjacent preview.
+    let left = l.m.safe[0] + l.dock_preview_x();
+    let w = l.m.safe[2] - l.dock_preview_x() - layout::GUTTER;
     let focused = p.dock_focus && l.focus_visible;
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
     let dim = Color::srgba(if focused { ON_ACCENT_DIM } else { DIM });
     let stage = p.stage();
     let mut bar = l
-        .rect(0., h + 5., w, 44.)
+        .rect(left, y + h - layout::DOCK_CAPTION, w, layout::DOCK_CAPTION)
         .center_y()
         .px(l.px(10.))
         .gap(l.px(10.))
         .fill(Color::srgb(if focused { ACCENT } else { PANEL }))
-        .corners([0., 0., l.px(DOCK_RADIUS), l.px(DOCK_RADIUS)]);
+        .radius(l.px(DOCK_RADIUS));
     if !focused {
         bar = bar.group_fill(Color::srgb(CELL_HOVER));
     }
@@ -287,16 +289,26 @@ fn dock(l: Layout, p: &PlaybackUi, station: &Station, field: bool, reduced_motio
     {
         bar = bar.child(l.text(left, SAIRA, 20., 24., 500.).color(dim));
     }
-    l.rect(x, y - 5., w, h + 49.)
-        .role("button")
-        .label("Fullscreen")
-        .pressable()
-        .hover_group_pointer()
-        .on_press(|s: &mut Guide| {
-            s.toggle_fullscreen();
-        })
-        .child(l.rect(0., 0., w, 5.).fill(stage.color()))
-        .child(bar.child(l.icon(&EXPAND, 20., dim)))
+    let expand = |button: El| {
+        button
+            .role("button")
+            .label("Fullscreen")
+            .pressable()
+            .hover_group_pointer()
+            .on_press(|s: &mut Guide| {
+                s.toggle_fullscreen();
+            })
+    };
+    el().w_full()
+        .h_full()
+        .child(expand(
+            l.rect(x, y - 5., picture_width, h + 5.)
+                .key("player-dock")
+                .child(l.rect(0., 0., picture_width, 5.).fill(stage.color())),
+        ))
+        .child(expand(
+            bar.key("player-caption").child(l.icon(&EXPAND, 20., dim)),
+        ))
 }
 static MORE: LazyLock<Pixels> = icon!(r#"<path d="M5 12h.2M12 12h.2M19 12h.2" stroke-width="3"/>"#);
 static NEXT_PAGE: LazyLock<Pixels> = icon!(r#"<path d="m9 18 6-6-6-6"/>"#);

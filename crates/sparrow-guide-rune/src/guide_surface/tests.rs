@@ -669,6 +669,21 @@ mod player {
     }
 
     #[test]
+    fn guide_playback_keeps_the_picture_and_five_full_rows_below_the_tabs() {
+        let (mut rt, _dir) = television_at(&[], (1920., 1080.));
+        let state = snapshot(&rt, false);
+        publish(&mut rt, &state);
+        let [_, top, _, tabs] = bounds(&mut rt, "guide-tabs");
+        let [x, y, w, h] = bounds(&mut rt, "picture");
+        let [left, caption, _, height] = bounds(&mut rt, "player-caption");
+        let [_, last, _, row] = bounds(&mut rt, "card-14");
+        assert_eq!([w, h], [640., 360.]);
+        assert!(top + tabs <= y - 5.);
+        assert!(x + w <= left && caption + height <= y + h);
+        assert!(last + row <= 1080.);
+    }
+
+    #[test]
     fn desktop_double_click_leaves_fullscreen_only_on_the_picture() {
         let (mut rt, _dir) = open();
         let mut state = snapshot(&rt, false);
@@ -703,12 +718,12 @@ mod player {
         let (mut rt, _dir) = television();
         let state = snapshot(&rt, false);
         publish(&mut rt, &state);
-        for k in [Key::Up, Key::Up, Key::Left] {
+        for k in [Key::Up, Key::Up, Key::Left, Key::Left] {
             key(&mut rt, k);
         }
         rt.frame(0.);
         assert_eq!(rt.state.catalog.guide_diagnostics().0.focus, "Dock");
-        for k in [Key::Right, Key::Right, Key::Enter] {
+        for k in [Key::Right, Key::Right, Key::Right, Key::Enter] {
             key(&mut rt, k);
         }
         rt.frame(0.);
@@ -3461,6 +3476,60 @@ fn a_television_starts_on_home_and_back_returns_there_from_the_guide() {
     key(&mut rt, Key::Escape);
     rt.frame(0.);
     assert!(on_home());
+}
+
+#[test]
+fn the_tabs_stay_in_place_from_home_through_guide_search_and_interests() {
+    fn tabs(rt: &mut Runtime<Guide>, page: &str) -> [[f32; 4]; 5] {
+        rt.settle_all();
+        HomeTab::ALL.map(|tab| rt.presented(&format!("{page}-tab-{tab:?}")).unwrap().0)
+    }
+    for (form, size) in [
+        (FormFactor::Television, (1920., 1080.)),
+        (FormFactor::Desktop, (1366., 768.)),
+        (FormFactor::Desktop, (2560., 1440.)),
+        (FormFactor::Handheld, (390., 844.)),
+        (FormFactor::Handheld, (844., 390.)),
+    ] {
+        let (mut rt, _dir) = television_with(&[match_on_now()]);
+        rt.state.form = form;
+        resize(&mut rt, size);
+        let expected = tabs(&mut rt, "home");
+        click(&mut rt, "home-tab-Guide");
+        assert!(!rt.state.home_open());
+        assert_eq!(tabs(&mut rt, "guide"), expected, "{size:?}");
+        let dock = rt.state.layout.m.dock;
+        assert!(rt.state.layout.px(dock[1]) >= expected[0][1] + expected[0][3]);
+        click(&mut rt, "guide-tab-Search");
+        assert!(rt.state.search.flow.is_open());
+        assert_eq!(tabs(&mut rt, "search"), expected, "{size:?}");
+        click(&mut rt, "search-tab-Interests");
+        assert!(rt.state.interests().is_some() && !rt.state.search.flow.is_open());
+        assert_eq!(tabs(&mut rt, "home"), expected, "{size:?}");
+        click(&mut rt, "home-tab-Home");
+        assert!(rt.state.home_open() && rt.state.interests().is_none());
+    }
+}
+
+#[test]
+fn search_remote_navigation_keeps_the_query_until_a_different_tab_opens() {
+    let (mut rt, _dir) = television_with(&[match_on_now()]);
+    click(&mut rt, "home-tab-Search");
+    rt.paste("Channel");
+    rt.frame(0.);
+    key(&mut rt, Key::Up);
+    assert_eq!(rt.state.search.tab, Some(HomeTab::Search));
+    key(&mut rt, Key::Down);
+    assert!(rt.state.search.tab.is_none());
+    assert_eq!(rt.state.search.flow.term(), "Channel");
+    for k in [Key::Up, Key::Left, Key::Enter] {
+        key(&mut rt, k);
+    }
+    assert!(!rt.state.search.flow.is_open() && !rt.state.home_open());
+    for k in [Key::Up, Key::Up, Key::Right, Key::Enter] {
+        key(&mut rt, k);
+    }
+    assert!(rt.state.interests().is_some());
 }
 
 const ENTER: KeyEvent = KeyEvent {

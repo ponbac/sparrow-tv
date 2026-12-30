@@ -51,11 +51,15 @@ pub enum Profile {
 
 const CANVAS_WIDTH: f32 = 1920.;
 pub const GUTTER: f32 = 40.;
-pub const BAND_TOP: f32 = 27.;
-pub const TOOLBAR_HEIGHT: f32 = 58.;
+/// Shared header height before the first block of content.
+pub const BAND_TOP: f32 = 76.;
+pub fn page_scale(width: f32) -> f32 {
+    (width / 2100.).max(1.)
+}
+pub const PAGE_GAP: f32 = 24.;
 pub const CARD_GAP: f32 = 11.;
-const DOCK_CAPTION: f32 = 44.;
-const DOCK_GAP: f32 = 13.;
+pub const DOCK_CAPTION: f32 = 44.;
+const DOCK_GAP: f32 = 8.;
 const LANE_HEIGHT: f32 = 78.;
 const DESKTOP_MIN: (f32, f32) = (900., 520.);
 /// A Desktop window has to cross a class edge by this much, in logical pixels,
@@ -68,11 +72,9 @@ const SHEET_MAX_WIDTH: f32 = 760.;
 /// Side padding inside the safe area on compact Pocket layouts.
 pub const POCKET_GUTTER: f32 = 27.;
 /// The compact Pocket Guide: the band row holding the docked picture, then a
-/// toolbar, lane and list inside the Guide region.
+/// lane and list inside the Guide region.
 const POCKET_DOCK: [f32; 2] = [256., 144.];
-const POCKET_BAND_PAD: f32 = 16.;
-const POCKET_BAND_ROW: f32 = POCKET_BAND_PAD + 144.;
-pub const POCKET_TOOLBAR_GAP: f32 = 8.;
+const POCKET_BAND_ROW: f32 = BAND_TOP + POCKET_DOCK[1] + DOCK_GAP;
 pub const POCKET_ROW_HEIGHT: f32 = 116.;
 const POCKET_ROW_PITCH: f32 = 118.;
 /// Compact list rows reach this far into the gutter, so their content lines up
@@ -255,14 +257,15 @@ impl Metrics {
     /// The dock follows the window: about a third of its width, held to the
     /// height that leaves the board room for several rows.
     fn fluid(width: f32, height: f32) -> Self {
-        let fit = (width * 0.34).min((height * 0.42 - BAND_TOP - DOCK_CAPTION) * 16. / 9.);
+        let top = BAND_TOP * page_scale(width);
+        let fit = (width * 0.34).min((height * 0.42 - top + 5.) * 16. / 9.);
         let dock_width = ((fit / 16.).floor() * 16.).clamp(400., 768.);
         let dock_height = dock_width * 9. / 16.;
-        let band_bottom = BAND_TOP + dock_height + DOCK_CAPTION + DOCK_GAP;
+        let band_bottom = top + dock_height + DOCK_GAP;
         let columns = ((width - 2. * GUTTER + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP)).floor();
         let window = [0., 0., width, height];
         Self {
-            dock: [GUTTER, BAND_TOP, dock_width, dock_height],
+            dock: [GUTTER, top, dock_width, dock_height],
             board: BoardMetrics {
                 now: BoardGeometry {
                     top: band_bottom + LANE_HEIGHT,
@@ -311,7 +314,7 @@ impl Metrics {
             PocketClass::Portrait => {
                 let dock = [
                     left + POCKET_GUTTER,
-                    top + POCKET_BAND_PAD,
+                    top + BAND_TOP,
                     POCKET_DOCK[0],
                     POCKET_DOCK[1],
                 ];
@@ -345,16 +348,16 @@ impl Metrics {
             PocketClass::ShortLandscape => {
                 let column = (width * SPLIT_SHARE).floor();
                 let fit = (column - POCKET_GUTTER - 16.)
-                    .min((height - 2. * POCKET_BAND_PAD - SPLIT_BELOW_PICTURE) * 16. / 9.)
+                    .min((height - BAND_TOP - 16. - SPLIT_BELOW_PICTURE) * 16. / 9.)
                     .max(0.);
-                let dock = [
-                    left + POCKET_GUTTER,
-                    top + POCKET_BAND_PAD,
-                    fit,
-                    fit * 9. / 16.,
-                ];
+                let dock = [left + POCKET_GUTTER, top + BAND_TOP, fit, fit * 9. / 16.];
                 let below = dock[1] + dock[3] + 12.;
-                let guide = [left + column, top, (width - column).max(0.), height];
+                let guide = [
+                    left + column,
+                    top + BAND_TOP,
+                    (width - column).max(0.),
+                    (height - BAND_TOP).max(0.),
+                ];
                 Self::compact(
                     dock,
                     guide,
@@ -369,14 +372,13 @@ impl Metrics {
         }
     }
 
-    /// The compact Guide region holds a toolbar, the lane and one-column list rows.
+    /// The compact Guide region holds the lane and one-column list rows.
     fn compact(dock: [f32; 4], guide: [f32; 4], safe: [f32; 4], pocket: Pocket) -> Self {
-        let band_bottom = BAND_TOP + TOOLBAR_HEIGHT + POCKET_TOOLBAR_GAP;
         Self {
             dock,
             board: BoardMetrics {
                 now: BoardGeometry {
-                    top: band_bottom + LANE_HEIGHT,
+                    top: LANE_HEIGHT,
                     row_top: 0.,
                     row_height: POCKET_ROW_HEIGHT,
                     pitch: POCKET_ROW_PITCH,
@@ -384,7 +386,7 @@ impl Metrics {
                     ..BoardMetrics::TV_NOW
                 },
                 timeline: BoardGeometry {
-                    top: band_bottom,
+                    top: 0.,
                     ..BoardMetrics::TV_TIMELINE
                 },
                 surface_height: guide[3],
@@ -531,7 +533,7 @@ impl Geometry {
     }
 
     pub fn dock_preview_x(self) -> f32 {
-        GUTTER + self.m.dock[2] + 44.
+        GUTTER + self.m.dock[2] + PAGE_GAP
     }
 
     /// Width of the right-hand sheets: Search desk, Choose groups and Sources.
@@ -559,12 +561,12 @@ mod tests {
             let layout = Geometry::new(profile, (width, height));
             assert_eq!(layout.width, 1920.);
             assert_eq!(layout.height, 1080.);
-            assert_eq!(layout.m.dock, [40., 27., 640., 360.]);
+            assert_eq!(layout.m.dock, [40., 76., 640., 360.]);
             assert_eq!(layout.m.board, BoardMetrics::tv(1080.));
             assert_eq!(layout.band_bottom(), 444.);
             assert_eq!(layout.lane_height(), 78.);
             assert_eq!(layout.column_width(), (1920. - 80. - 22.) / 3.);
-            assert_eq!(layout.dock_preview_x(), 724.);
+            assert_eq!(layout.dock_preview_x(), 704.);
             assert_eq!(layout.sheet_width(), 1920. * 0.36);
         }
     }
@@ -676,7 +678,7 @@ mod tests {
         assert_eq!(width, layout.width);
 
         let dock = layout.m.dock;
-        assert_eq!(dock, [POCKET_GUTTER, top + 16., 256., 144.]);
+        assert_eq!(dock, [POCKET_GUTTER, top + BAND_TOP, 256., 144.]);
         let info = pocket.info.unwrap();
         assert!(info[0] >= dock[0] + dock[2]);
         assert!(within(info, layout.m.safe));
@@ -755,7 +757,7 @@ mod tests {
         assert!((left - 32. / layout.unit).abs() < 0.01);
         let dock = layout.m.dock;
         assert_eq!(dock[0], left + POCKET_GUTTER);
-        assert_eq!(dock[1], top + 16.);
+        assert_eq!(dock[1], top + BAND_TOP);
         assert!((dock[2] * 9. - dock[3] * 16.).abs() < 0.01);
         let info = pocket.info.unwrap();
         assert!(info[1] >= bottom(dock));

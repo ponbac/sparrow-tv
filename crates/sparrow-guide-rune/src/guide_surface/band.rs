@@ -134,13 +134,18 @@ impl Guide {
 
     pub(super) fn sync_update_toolbar(&mut self) {
         self.screen.set_update_toolbar_visible(
-            self.update.shows_indicator() && guide_view::band::fits_update(self),
+            self.update.shows_indicator() && guide_view::navigation::fits_update(self),
         );
     }
     pub(super) fn sync_band(&mut self, clock: f64) {
         self.layout.translucent = self.backdrop() != GuideBackdrop::Flat;
         self.screen
             .set_home_toolbar_visible(self.home.state.is_available());
+        if let Some(tab) = self.search.tab
+            && !self.screen.tabs().any(|t| t == tab)
+        {
+            self.search.tab = Some(sparrow_tv_guide::home::HomeTab::Search);
+        }
         self.sync_update_toolbar();
         self.band.presented |= self.screen.notice() != Some(ScreenNotice::Loading);
         if self.band.preview_hold.is_some()

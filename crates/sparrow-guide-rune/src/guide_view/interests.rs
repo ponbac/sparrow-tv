@@ -42,13 +42,13 @@ pub(crate) fn stacked(l: Layout) -> bool {
 }
 
 pub(super) fn render(s: &Guide, page: &Interests) -> El {
-    let g = home::canvas(s.layout);
-    let gutter = home::gutter(g);
+    let g = page::canvas(s.layout);
+    let gutter = page::gutter(g);
     let width = g.width - 2. * gutter;
     let single = stacked(s.layout);
     let compact = width < 1150.;
-    let top = home::HEAD + if compact { 118. } else { 92. };
-    let height = (g.height - top - home::GAP).max(0.);
+    let top = page::HEAD + if compact { 118. } else { 92. };
+    let height = (g.height - top - page::GAP).max(0.);
     // Fit whole rows between the section header and the end of the scroll area.
     let room = height - HEADING - 2. * EDGE + ROW_GAP;
     // Narrow columns need room for two name lines and the focus hint.
@@ -64,7 +64,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
     let section_width = if single {
         width
     } else {
-        (width - 3. * home::GAP) / 4.
+        (width - 3. * page::GAP) / 4.
     };
     let sections = if single {
         scrolling(col(), g, "interests-list")
@@ -97,7 +97,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
                 (teams && (single || rows.len() + 3 <= visible as usize || rows.is_empty()))
                     .then(|| team_tip(g, rows.is_empty(), single)),
             );
-        let group = col().radius(g.px(home::RADIUS));
+        let group = col().radius(g.px(page::RADIUS));
         let show_count =
             name == InterestSection::Others || (!single && rows.len() as f32 > visible);
         let header = heading(g, name, rows.len(), section_width, track, show_count);
@@ -121,7 +121,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
     let sections = sections
         .absolute(g.px(gutter), g.px(top))
         .size(g.px(width), g.px(height))
-        .gap(g.px(home::GAP))
+        .gap(g.px(page::GAP))
         .children(columns);
     let title = g.text("Interests", SAIRA_TITLE, 40., 48., 700.);
     let key = legend(s, g, width);
@@ -142,15 +142,17 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
     let content = el()
         .w_full()
         .h_full()
-        .child(home::toolbar(s, g).absolute(0., 0.))
+        .child(
+            navigation::render(s, g, sparrow_tv_guide::home::HomeTab::Interests).absolute(0., 0.),
+        )
         .child(
             intro
-                .absolute(g.px(gutter), g.px(home::HEAD + 10.))
+                .absolute(g.px(gutter), g.px(page::HEAD + 10.))
                 .w(g.px(width)),
         );
     let content = if single {
         // The list starts one gutter in. Centre the thumb in the opposite gutter.
-        let (sections, marker) = home::scroll_marker(
+        let (sections, marker) = page::scroll_marker(
             g,
             "interests-list",
             sections,
@@ -182,7 +184,7 @@ fn column(
     body: El,
 ) -> El {
     let list = scrolling(body, g, key).h(g.px((height - HEADING).max(0.)));
-    let (list, indicator) = home::scroll_marker(g, key, list, HEADING, EDGE, width - 10.);
+    let (list, indicator) = page::scroll_marker(g, key, list, HEADING, EDGE, width - 10.);
     group
         .w(g.px(width))
         .gradient(Color::srgb(CELL), Color::srgb(PANEL))
@@ -322,7 +324,7 @@ fn heading(
             std::f32::consts::FRAC_PI_2,
             [(0., Color::srgb(tint)), (1., Color::srgb(CELL_ELAPSED))],
         )
-        .radius(l.px(home::RADIUS))
+        .radius(l.px(page::RADIUS))
         .child(
             l.text(
                 title,

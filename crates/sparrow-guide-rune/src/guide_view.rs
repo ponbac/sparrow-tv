@@ -12,6 +12,8 @@ pub(crate) mod interests;
 pub(crate) mod lane;
 pub mod layout;
 pub mod minute;
+pub(crate) mod navigation;
+mod page;
 mod playback;
 pub mod playing_marker;
 mod pocket;
@@ -298,13 +300,13 @@ fn guide_content(mut guide: El, s: &Guide, calm: bool) -> El {
     // Keep `ambient` and docked `playback` after `board` so idle docked video keeps 100%
     // upload-prefix reuse across lane + band + board.
     guide = guide.child(g.place(lane::render(s, g)));
+    guide = guide.child(navigation::guide(s, calm));
     if g.compact_pocket() {
-        guide = guide.child(g.place(pocket::toolbar(s, g, calm)));
         if s.playback.shown().is_none() {
             guide = guide.child(playback::pocket::idle(l));
         }
     } else {
-        guide = guide.child(g.place(band::render(s, g, calm)));
+        guide = guide.child(g.place(band::render(s, g)));
     }
     guide.child(
         g.place(

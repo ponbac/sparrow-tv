@@ -892,7 +892,7 @@ impl Guide {
             let beside_dock = if self.screen.home_toolbar_visible() {
                 ToolbarFocus::Home
             } else {
-                ToolbarFocus::Search
+                ToolbarFocus::Guide
             };
             if key == &Key::Left
                 && !home
