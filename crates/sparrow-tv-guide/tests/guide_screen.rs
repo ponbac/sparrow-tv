@@ -76,7 +76,7 @@ async fn playback_focus_reveals_the_exact_family() {
     arrow(&mut screen, Direction::Up);
     arrow(&mut screen, Direction::Up);
     arrow(&mut screen, Direction::Left);
-    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Search));
+    assert_eq!(screen.focus(), ScreenFocus::Toolbar(ToolbarFocus::Guide));
     assert!(!screen.visible_families(0).contains(&family));
 
     screen.restore_playback_focus(Some(&playing), false);

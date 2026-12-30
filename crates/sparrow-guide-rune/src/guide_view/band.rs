@@ -1,72 +1,16 @@
 use super::{
     channel_icon::{Plate, family_icon, plate},
-    layout::{BAND_TOP, GUTTER},
+    layout::GUTTER,
     *,
 };
-use rune::{Color, Tx, el};
+use rune::{Color, el};
 use sparrow_tv_guide::{
-    guide_screen::{ScreenFocus, ToolbarFocus},
     preview::{PreviewTiming, following_programmes, preview_timing},
     time::elapsed_fraction,
 };
 
-pub(super) use super::layout::TOOLBAR_HEIGHT;
-const UPDATE_PILL_RESERVED: f32 = 204.;
-const TOOLBAR_TRAILING_WIDTH: f32 = 259.4;
-const HOME_RESERVED: f32 = 140.;
-fn poster_width(l: Layout) -> f32 {
-    l.m.dock[2] * 21. / 40.
-}
-fn panel_bounds(l: Layout, docked: bool) -> (f32, f32) {
-    let x = if docked {
-        l.dock_preview_x()
-    } else {
-        GUTTER + poster_width(l) + 44.
-    };
-    (x, l.width - GUTTER - x)
-}
-pub(crate) fn fits_update(s: &Guide) -> bool {
-    let l = s.layout.region(s.layout.m.guide);
-    let home = if s.screen.home_toolbar_visible() {
-        HOME_RESERVED
-    } else {
-        0.
-    };
-    !l.compact_pocket()
-        && panel_bounds(l, s.playback.shown().is_some()).1
-            >= TOOLBAR_TRAILING_WIDTH + UPDATE_PILL_RESERVED + 220. + home
-}
-
-pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
+pub(super) fn render(s: &Guide, l: Layout) -> El {
     let docked = s.playback.shown().is_some();
-    let (x, w) = panel_bounds(l, docked);
-    let toolbar_focus = match l.shown_focus(s.screen.focus()) {
-        ScreenFocus::Toolbar(t) => Some(t),
-        _ => None,
-    };
-    let toolbar_version = (
-        (
-            docked,
-            toolbar_focus,
-            s.band.refresh,
-            s.minute_turn.is_some(),
-            s.now.timestamp().div_euclid(60),
-            s.now.offset().local_minus_utc(),
-        ),
-        (
-            fits_update(s),
-            s.update.toolbar_pill_label(),
-            s.update.shows_indicator(),
-            s.screen.home_toolbar_visible(),
-            still,
-            l.memo_key(),
-        ),
-    );
-    let toolbar_el = rune::memo("toolbar-memo", toolbar_version, || {
-        l.rect(0., 0., l.width, BAND_TOP + TOOLBAR_HEIGHT)
-            .child(toolbar(s, l, x, w, still))
-    });
-
     let family = s.displayed_preview_family();
     let icon_id = family
         .and_then(family_icon)
@@ -99,85 +43,63 @@ pub(super) fn render(s: &Guide, l: Layout, still: bool) -> El {
         ),
     );
     let preview_el = rune::memo("preview-memo", preview_version, || {
-        render_preview(s, l, docked, x, w)
+        render_preview(s, l, docked)
     });
 
-    l.rect(0., 0., l.width, l.band_bottom())
-        .child(toolbar_el)
-        .child(preview_el)
+    l.rect(0., 0., l.width, l.band_bottom()).child(preview_el)
 }
 
-fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
-    let mut band = l.rect(0., 0., l.width, l.band_bottom());
-    let family = s.displayed_preview_family();
-    let icon = family.and_then(family_icon).and_then(|i| s.icons.get(i));
+fn render_preview(s: &Guide, l: Layout, docked: bool) -> El {
+    let top = l.m.dock[1] - l.origin[1];
+    let height = l.m.dock[3] - if docked { layout::DOCK_CAPTION } else { 0. };
+    let left = if docked { l.dock_preview_x() } else { GUTTER };
+    let width = l.width - GUTTER - left;
+    let padding = if height < 220. { 12. } else { page::GAP };
+    let mut band = l
+        .rect(left, top, width, height)
+        .radius(l.px(page::RADIUS))
+        .linear_gradient(
+            1.9,
+            [
+                (0., l.surface(0x243650)),
+                (0.65, l.surface(CELL)),
+                (1., l.surface(0x312645)),
+            ],
+        );
+    let Some(f) = s.displayed_preview_family() else {
+        return el();
+    };
+    let icon = family_icon(f).and_then(|i| s.icons.get(i));
+    let mut x = padding;
     if !docked {
-        let width = poster_width(l);
-        let height = l.m.dock[3] + 44.;
-        let bg = rune::memo(
-            "poster-bg-memo",
-            (l.memo_key(), width.to_bits(), height.to_bits()),
-            || {
-                l.rect(0., 0., width, height)
-                    .radius(l.px(8.))
-                    .linear_gradient(
-                        160_f32.to_radians(),
-                        [(0., l.surface(CELL_ELAPSED)), (1., l.surface(CELL))],
-                    )
-                    .border(l.px(1.), Color::srgba(FAINT))
-                    .child(
-                        l.rect(0., 0., width, height)
-                            .radius(l.px(8.))
-                            .radial_gradient(
-                                [1., 0.],
-                                [l.px(width * 0.72), l.px(height * 0.54)],
-                                [
-                                    (0., Color::srgb(ACCENT).alpha(0.14)),
-                                    (1., Color::srgb(ACCENT).alpha(0.)),
-                                ],
-                            ),
-                    )
-            },
-        );
-        let mut poster = l
-            .rect(GUTTER, BAND_TOP, width, height)
-            .key("poster")
-            .child(bg);
+        let scale = ((height - 2. * padding) / 207.).min(1.);
         let mut art = l;
-        art.geometry.unit *= ((width - 48.) / 276.).min(1.);
-        if let Some(f) = family {
-            poster = poster.child(
-                plate(art, Plate::Poster, f.number(), false, icon).absolute(l.px(30.), l.px(30.)),
-            );
-        }
-        let title = family.map_or("Zippa", |f| f.title());
-        poster = poster.child(
-            l.rect(
-                30.,
-                if family.is_some() {
-                    (height - 136.).max(40. + art.unit / l.unit * 207.)
-                } else {
-                    height - 82.
-                },
-                width - 60.,
-                52.,
-            )
-            .child(
-                l.text(title, SAIRA_TITLE, 36., 52., 700.)
-                    .truncate()
-                    .shrink(),
-            ),
+        art.geometry.unit *= scale;
+        band = band.child(
+            plate(art, Plate::Poster, f.number(), false, icon)
+                .key("poster")
+                .absolute(l.px(x), l.px((height - scale * 207.) / 2.)),
         );
-        band = band.child(poster.instant_changes());
+        x += scale * 276. + padding;
     }
-    let Some(f) = family else { return band };
+    let w = width - x - padding;
+    let current = s.displayed_programme();
+    let y = if let Some((source, programme)) = current {
+        let lines = following_programmes(source, programme).take(6).count();
+        let description = if s.band.description.is_some() {
+            65.
+        } else {
+            0.
+        };
+        ((height - 145. - description - 34. * lines as f32) / 2.).max(padding)
+    } else {
+        (height - 144.) / 2.
+    };
+    let height = height - y - 12.;
     let dim = l.secondary(DIM);
-    let inset = if docked { 144. } else { 0. };
-    let mut preview = l
-        .rect(x, 101., w, l.band_bottom() - 113.)
-        .key("preview")
-        .clip_soft(0.);
-    if docked {
+    let inset = if docked && w >= 620. { 144. } else { 0. };
+    let mut preview = l.rect(x, y, w, height).key("preview").clip_soft(0.);
+    if inset > 0. {
         preview =
             preview.child(plate(l, Plate::Preview, f.number(), false, icon).absolute(0., l.px(6.)));
     }
@@ -189,7 +111,7 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
             l.text(f.number().to_string(), SAIRA, 20., 30., 600.)
                 .color(dim),
         )
-        .child(l.text(f.title(), SAIRA, 20., 30., 600.).truncate().shrink());
+        .children(current.map(|_| l.text(f.title(), SAIRA, 22., 30., 600.).truncate().shrink()));
     let preferred = f
         .preferred_variant(s.screen.variant_preferences())
         .channel();
@@ -203,7 +125,6 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
                 .color(dim),
         );
     }
-    let current = s.displayed_programme();
     let title = current.map_or_else(|| f.title().to_owned(), |(_, p)| programme_title(p));
     preview = preview.child(meta).child(
         l.text(title, SAIRA_PREVIEW, 66., 68.64, 700.)
@@ -211,7 +132,6 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
             .size(l.px((w - inset).max(0.)), l.px(68.64))
             .truncate(),
     );
-    let height = l.band_bottom() - 113.;
     let tight = height < 327.;
     let meter_y = if tight { 105. } else { 112.64 };
     let mut meter = l.rect(0., meter_y, w, 30.).center_y().gap(l.px(14.));
@@ -223,13 +143,14 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
         meter = match preview_timing(p, now) {
             PreviewTiming::Live { minutes_left, .. } => {
                 let frac = elapsed_fraction(p, now) as f32;
-                let pw = 264. * frac;
+                let length = (w - 260.).clamp(44., 264.);
+                let pw = length * frac;
                 let r = l.px(3.);
-                let right_r = if pw >= 261. { r } else { 0. };
+                let right_r = if pw >= length - 3. { r } else { 0. };
                 meter
                     .child(detail(start))
                     .child(
-                        el().size(l.px(264.), l.px(6.))
+                        el().size(l.px(length), l.px(6.))
                             .radius(r)
                             .fill(Color::srgba(FAINT))
                             .child(
@@ -263,17 +184,19 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
                 duration(duration_minutes)
             ))),
         };
-        if let Some(description) = &s.band.description {
+        if let Some(description) = &s.band.description
+            && height >= meter_y + 66.
+        {
             preview = preview.child(
                 l.rect(0., meter_y + 40., w.min(768.), 52.).child(
                     l.text(description, SAIRA, 20., 26., 400.)
                         .w_full()
-                        .max_lines(2)
+                        .max_lines(if height >= meter_y + 92. { 2 } else { 1 })
                         .color(dim),
                 ),
             );
         }
-        let later_y = if l.time_chips() && s.band.description.is_none() {
+        let later_y = if s.band.description.is_none() {
             meter_y + 40.
         } else if tight {
             210.
@@ -309,134 +232,6 @@ fn render_preview(s: &Guide, l: Layout, docked: bool, x: f32, w: f32) -> El {
     band.child(preview.child(meter).instant_changes())
 }
 
-pub(crate) fn toolbar_action(target: ToolbarFocus) -> &'static str {
-    match target {
-        ToolbarFocus::Home => "home-open",
-        ToolbarFocus::Search => "search-open",
-        ToolbarFocus::Sources => "sources-open",
-        ToolbarFocus::Update => "update-open",
-    }
-}
-
-fn toolbar(s: &Guide, l: Layout, x: f32, w: f32, still: bool) -> El {
-    let focused = |target| l.shown_focus(s.screen.focus()) == ScreenFocus::Toolbar(target);
-    let button = |target, rect: El| {
-        rect.key(toolbar_action(target))
-            .radius(l.px(29.))
-            .center_y()
-            .pressable()
-            .on_press(move |s: &mut Guide, tx: &mut Tx| {
-                s.activate_control(ScreenFocus::Toolbar(target), tx);
-            })
-    };
-    let dim = l.secondary(DIM);
-    let mut search = button(
-        ToolbarFocus::Search,
-        el().h_full()
-            .grow(1.)
-            .shrink()
-            .gap(l.px(12.))
-            .pl(l.px(20.))
-            .pr(l.px(8.)),
-    )
-    .fill(l.surface(CELL))
-    .child(l.icon(&icons::SEARCH, 22., dim))
-    .child(
-        l.text("Search channels and programmes", SAIRA, 20., 28., 400.)
-            .color(dim)
-            .truncate()
-            .shrink(),
-    );
-    search = if focused(ToolbarFocus::Search) {
-        search.border(l.px(3.), Color::srgb(ACCENT))
-    } else {
-        search
-            .border(l.px(1.5), Color::srgba(0))
-            .hover_border(Color::srgba(HOVER_EDGE))
-    };
-    let mut bar = l
-        .rect(x, BAND_TOP, w, TOOLBAR_HEIGHT)
-        .key("toolbar")
-        .center_y()
-        .gap(l.px(20.));
-    if s.screen.home_toolbar_visible() {
-        let active = focused(ToolbarFocus::Home);
-        let ink = if active {
-            Color::srgb(ON_ACCENT)
-        } else {
-            l.guide_text()
-        };
-        let home = button(
-            ToolbarFocus::Home,
-            el().h(l.px(48.)).px(l.px(16.)).gap(l.px(9.)),
-        )
-        .child(l.icon(&icons::HOME, 22., ink))
-        .child(l.text("Home", SAIRA, 20., 28., 500.).color(ink));
-        bar = bar.child(if active {
-            home.fill(Color::srgb(ACCENT))
-        } else {
-            home.control_hover()
-        });
-    }
-    bar = bar.child(search);
-    if fits_update(s)
-        && let Some(label) = s.update.toolbar_pill_label()
-    {
-        let active = focused(ToolbarFocus::Update);
-        let ink = Color::srgb(if active { ON_ACCENT } else { ACCENT });
-        let mut pill = button(
-            ToolbarFocus::Update,
-            el().size(l.px(184.), l.px(48.))
-                .center()
-                .px(l.px(14.))
-                .gap(l.px(8.)),
-        );
-        pill = if active {
-            pill.fill(Color::srgb(ACCENT))
-        } else {
-            pill.fill(l.surface(CELL))
-                .border(l.px(1.), Color::srgba(HOVER_EDGE))
-                .control_hover()
-        };
-        bar = bar.child(
-            pill.child(l.icon(&sources_mark::UPDATE, 18., ink)).child(
-                l.text(label, SAIRA, 19., 26., 600.)
-                    .shrink()
-                    .truncate()
-                    .color(ink),
-            ),
-        );
-    }
-    let active = focused(ToolbarFocus::Sources);
-    let ink = if active {
-        Color::srgb(ON_ACCENT)
-    } else if s.band.refresh {
-        Color::srgb(ACCENT)
-    } else {
-        l.guide_text()
-    };
-    let mut sources = button(
-        ToolbarFocus::Sources,
-        el().h(l.px(48.)).px(l.px(16.)).gap(l.px(9.)),
-    )
-    .child(sources_mark::render(l, ink, s.band.refresh, still))
-    .child(l.text("Sources", SAIRA, 20., 28., 500.).color(ink));
-    sources = if active {
-        sources.fill(Color::srgb(ACCENT))
-    } else {
-        sources.control_hover()
-    };
-    if !fits_update(s) && s.update.shows_indicator() {
-        sources = sources.child(
-            l.rect(121., 6., 9., 9.)
-                .radius(l.px(4.5))
-                .fill(Color::srgb(if active { ON_ACCENT } else { ACCENT })),
-        );
-    }
-    bar.child(sources)
-        .child(minute::clock(s, l, 30.))
-        .instant_changes()
-}
 pub(super) fn duration(minutes: i64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, minutes) => format!("{minutes} min"),

@@ -10,7 +10,7 @@ use sparrow_core::{
 use sparrow_installed_catalog::ChosenFrom;
 use sparrow_installed_playback::tv::TvPlaybackCommand as Command;
 use sparrow_tv_guide::{
-    guide_screen::ScreenKey,
+    guide_screen::{ScreenFocus, ScreenKey},
     home::{Home, HomeAction, HomeCell, HomeChannel, HomeFocus, HomeIntent, HomeShape, HomeTab},
     interests::{InterestChange, Interests},
 };
@@ -325,6 +325,30 @@ impl Guide {
         }
         (self.home_over_picture() || self.home_staged())
             && self.external_playback_intent(Command::Stop)
+    }
+
+    pub(crate) fn press_tab(&mut self, tab: HomeTab, tx: &mut Tx) {
+        self.layout.focus_visible = false;
+        self.visit_tab(tab, tx);
+    }
+
+    pub(super) fn visit_tab(&mut self, tab: HomeTab, tx: &mut Tx) {
+        self.hour_focus = None;
+        self.playback.dock_focus = false;
+        if self.search.flow.is_open() {
+            if tab == HomeTab::Search {
+                self.open_search(tx);
+                return;
+            }
+            self.dismiss_search(tx);
+        }
+        if self.home_open() {
+            self.home.state.set_focus(HomeFocus::Tab(tab));
+            self.activate_home(tx);
+        } else if self.screen.set_focus(ScreenFocus::Toolbar(tab.into())) {
+            self.press(ScreenKey::Activate, tx);
+        }
+        self.sync(tx.clock());
     }
 
     /// A press does what OK does with the focus there.

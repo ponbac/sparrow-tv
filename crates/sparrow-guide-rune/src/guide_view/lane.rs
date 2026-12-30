@@ -210,7 +210,13 @@ fn render_inner(s: &Guide, l: Layout) -> El {
     if let Some(i) = s.hour_focus {
         return pocket::hours(s, l, i);
     }
-    let right = l.width - gutter - if l.compact_pocket() { 0. } else { 215. };
+    let right = l.width
+        - gutter
+        - if l.compact_pocket() {
+            pocket::ACTIONS_WIDTH
+        } else {
+            215.
+        };
     let start = gutter + if l.time_chips() { 175. } else { 245. };
     let available = (right - start).max(0.);
     let mut strip = l
@@ -323,7 +329,12 @@ fn render_inner(s: &Guide, l: Layout) -> El {
         .child(switch)
         .child(strip);
     if l.compact_pocket() {
-        return lane;
+        return lane.child(pocket::actions(
+            l,
+            right,
+            y - 2.,
+            focused(LaneFocus::ChooseGroups),
+        ));
     }
     let roster = choose_groups(
         l,

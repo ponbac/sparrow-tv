@@ -3,7 +3,7 @@
 //! cards lies over the picture.
 
 use super::{
-    layout::{GUTTER, POCKET_GUTTER},
+    page::{GAP, HEAD, RADIUS, canvas, gutter, scroll_marker},
     playback::TALLY,
     sport_art, *,
 };
@@ -20,21 +20,14 @@ use sparrow_tv_guide::{
         Home, HomeAction, HomeBlock, HomeCell, HomeChannel, HomeFocus, HomeItem, HomeSection,
         HomeShape, HomeTab,
     },
-    interests::Interests,
     time::{minutes_left, timeline_day_label},
 };
 
-/// The space between the large items, and between the columns.
-pub(super) const GAP: f32 = 24.;
 const LINE: f32 = 92.;
 /// Below this width a secondary feature can wrap to two lines.
 const WRAP_TITLE: f32 = 440.;
 const HEADING: f32 = 44.;
 const AFTER_HEADING: f32 = 14.;
-pub(super) const RADIUS: f32 = 16.;
-const TAB: f32 = 48.;
-/// Above the large items.
-pub(super) const HEAD: f32 = TAB + 28.;
 /// The least that is beside the picture in the large card.
 const STRIP: f32 = 226.;
 /// The choices beside the picture, and those in the sheet, as each scrolls.
@@ -75,18 +68,6 @@ pub(crate) fn card_key(home: &Home, item: HomeItem) -> String {
 /// Scrolls one of the [`choices`] into view. They can be wider than the window.
 pub(crate) fn reveal_choice(scope: &str, index: usize, tx: &mut Tx) {
     tx.scroll_into_view_in(scope, format!("home-choice-{index}"));
-}
-
-/// The page, drawn larger in windows wider than a television's canvas.
-pub(super) fn canvas(l: Layout) -> Layout {
-    let mut page = l.region(l.m.safe);
-    let scale = (page.width / 2100.).max(1.);
-    let geometry = &mut page.geometry;
-    geometry.unit *= scale;
-    geometry.origin = geometry.origin.map(|length| length / scale);
-    geometry.width /= scale;
-    geometry.height /= scale;
-    page
 }
 
 /// How many columns the front page has room for.
@@ -313,7 +294,7 @@ fn staged_page(s: &Guide) -> El {
                 .h_full()
                 .child(g.rect(0., below, g.width, g.height - below).child(lists))
                 .child(marker)
-                .child(toolbar(s, g).absolute(0., 0.))
+                .child(navigation::render(s, g, HomeTab::Home).absolute(0., 0.))
                 .child(large),
         ),
     )
@@ -340,12 +321,13 @@ fn page(s: &Guide) -> El {
         };
         tile(s, g, cell.item, [w, h], size).absolute(g.px(x), g.px(y - HEAD))
     });
-    let pinned = g.compact_pocket() && g.height >= 700.;
+    let above_dock = g.compact_pocket() && docked;
+    let pinned = !above_dock && g.compact_pocket() && g.height >= 700.;
     let inset = if pinned { HEAD + 8. } else { 0. };
     let content = scrolling()
         .scroll_margin(g.px(HEADING))
         .scroll_fade(list_fade(g, 20.))
-        .children((!pinned).then(|| toolbar(s, g)))
+        .children((!pinned && !above_dock).then(|| navigation::render(s, g, HomeTab::Home)))
         .child(
             el().w_full()
                 .h(g.px(height * (grid.line + grid.gap) - grid.gap + 26.))
@@ -364,10 +346,15 @@ fn page(s: &Guide) -> El {
     let content = el()
         .w_full()
         .h_full()
-        .children(pinned.then(|| toolbar(s, g)))
+        .children(pinned.then(|| navigation::render(s, g, HomeTab::Home)))
         .child(g.rect(0., inset, g.width, g.height - inset).child(content))
         .child(marker);
-    background(s).child(g.place(content))
+    background(s)
+        .child(g.place(content))
+        .children(above_dock.then(|| {
+            let page = canvas(l);
+            page.place(navigation::render(s, page, HomeTab::Home))
+        }))
 }
 
 fn background(s: &Guide) -> El {
@@ -387,55 +374,10 @@ fn background(s: &Guide) -> El {
         .child(glow(s, l))
 }
 
-pub(super) fn toolbar(s: &Guide, l: Layout) -> El {
-    el().w_full()
-        .h(l.px(HEAD))
-        .px(l.px(gutter(l)))
-        .center_y()
-        .child(tabs(s, l))
-}
-
 /// Keep the fade beneath a pinned heading inside the first row’s top padding.
 fn list_fade(l: Layout, bottom: f32) -> ScrollFade {
     let edge = |width| ScrollFade::strength(l.px(width)).stops(&[(0.65, 0.)]);
     edge(12.).below_sticky().with_end(edge(bottom))
-}
-
-/// The thumb follows the actual scroll offset, including pointer and wheel input.
-pub(super) fn scroll_marker(
-    g: Layout,
-    key: &str,
-    list: El,
-    top: f32,
-    inset: f32,
-    centre_x: f32,
-) -> (El, El) {
-    let bounds = rune::Live::new([0.; 4]);
-    let indicator = el()
-        .key(format!("{key}-position"))
-        .absolute(0., 0.)
-        .inert()
-        .live_rect(&bounds)
-        .radius(g.px(3.))
-        .fill(Color::srgb(ACCENT).alpha(0.74));
-    let list = list.on_scroll_offset(move |pos| {
-        let overflow = pos.max[1];
-        let track = (pos.viewport[1] - g.px(2. * inset)).max(0.);
-        if overflow < 1. || track == 0. {
-            bounds.set([0.; 4]);
-            return;
-        }
-        let fraction = pos.viewport[1] / (pos.viewport[1] + overflow);
-        let length = (track * fraction).max(g.px(24.)).min(track);
-        let progress = (pos.offset[1] / overflow).clamp(0., 1.);
-        bounds.set([
-            g.px(centre_x - 3.),
-            g.px(top + inset) + progress * (track - length),
-            g.px(6.),
-            length,
-        ]);
-    });
-    (list, indicator)
 }
 
 fn scrolling() -> El {
@@ -739,108 +681,9 @@ fn noted(el: El, spot: HomeSpot) -> El {
         .on_unmount(move |s: &mut Guide, tx| s.home_spot(spot, false, tx))
 }
 
-pub(super) fn gutter(l: Layout) -> f32 {
-    if l.compact_pocket() {
-        POCKET_GUTTER
-    } else {
-        GUTTER
-    }
-}
-
 /// The focus to draw.
 fn shown_focus(s: &Guide) -> Option<HomeFocus> {
     s.layout.focus_visible.then(|| s.home.state.focus())
-}
-
-fn tabs(s: &Guide, l: Layout) -> El {
-    let compact = l.width < 900.;
-    let pocket = l.width <= 700.;
-    let height = if pocket { 66. } else { TAB };
-    let page = s.interests();
-    let open = match page {
-        Some(_) => HomeTab::Interests,
-        None => HomeTab::Home,
-    };
-    let focus = shown_focus(s).filter(|_| page.is_none_or(Interests::on_tabs));
-    let mut bar = el()
-        .w_full()
-        .h(l.px(height))
-        .key("home-tabs")
-        .center_y()
-        .gap(l.px(if compact { 2. } else { 8. }));
-    for tab in HomeTab::ALL {
-        let active = focus == Some(HomeFocus::Tab(tab));
-        let ink = Color::srgb(if active { ON_ACCENT } else { TEXT });
-        let layout = if pocket {
-            col().w(0.).grow(1.).gap(l.px(2.)).radius(l.px(14.))
-        } else {
-            row()
-                .px(l.px(if compact { 12. } else { 18. }))
-                .gap(l.px(8.))
-                .radius(l.px(TAB / 2.))
-        };
-        let mut button = layout
-            .key(format!("home-tab-{tab:?}"))
-            .label(format!("{tab:?}"))
-            .h(l.px(height))
-            .center()
-            .pressable()
-            .on_press(move |s: &mut Guide, tx: &mut Tx| s.press_home(HomeFocus::Tab(tab), tx));
-        button = if active {
-            button.fill(Color::srgb(ACCENT))
-        } else if tab == open {
-            button.child(
-                el().absolute(0., l.px(height - 3.))
-                    .w_full()
-                    .h(l.px(3.))
-                    .radius(l.px(1.5))
-                    .fill(Color::srgb(ACCENT)),
-            )
-        } else {
-            button.control_hover()
-        };
-        if !pocket && tab == HomeTab::Interests {
-            bar = bar.child(el().grow(1.));
-        }
-        if !compact || pocket {
-            let tint = if tab == open && !active {
-                Color::srgb(ACCENT)
-            } else {
-                ink
-            };
-            button = button.child(match tab {
-                HomeTab::Home => l.icon(&icons::HOME, 22., tint),
-                HomeTab::Guide => l.icon(&icons::NOW, 22., tint),
-                HomeTab::Search => l.icon(&icons::SEARCH, 22., tint),
-                HomeTab::Interests => l.icon(&icons::STAR, 22., tint),
-                HomeTab::Sources => sources_mark::render(l, tint, s.band.refresh, true),
-            });
-        }
-        let size = if !compact && s.form == FormFactor::Desktop {
-            24.
-        } else {
-            20.
-        };
-        button = button.child(
-            l.text(format!("{tab:?}"), SAIRA, size, 26., 600.)
-                .color(ink),
-        );
-        if tab == HomeTab::Sources && s.update.shows_indicator() {
-            let dot = Color::srgb(if active { ON_ACCENT } else { ACCENT });
-            let mark = el().size(l.px(9.), l.px(9.)).radius(l.px(4.5)).fill(dot);
-            button = button.child(if pocket {
-                mark.absolute(l.px(8.), l.px(8.))
-            } else {
-                mark
-            });
-        }
-        bar = bar.child(button);
-    }
-    // On an upright phone the tabs need all of the width.
-    if l.width > 700. {
-        bar = bar.child(el().pl(l.px(14.)).child(minute::clock(s, l, 24.)));
-    }
-    bar
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1728,7 +1571,7 @@ fn over(s: &Guide) -> El {
     let page = el()
         .w_full()
         .h_full()
-        .child(toolbar(s, g))
+        .child(navigation::render(s, g, HomeTab::Home))
         .children(described)
         .child(
             g.rect(0., cards - 44., g.width, 302.).child(

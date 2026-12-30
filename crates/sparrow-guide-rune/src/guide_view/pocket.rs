@@ -1,8 +1,4 @@
-use super::{
-    band::TOOLBAR_HEIGHT,
-    layout::{BAND_TOP, POCKET_GUTTER, POCKET_ROW_INSET},
-    *,
-};
+use super::{layout::POCKET_ROW_INSET, *};
 use crate::guide_surface::source_flow::SourceFocus;
 use rune::{Color, Tx, el};
 use sparrow_guide_session::icons::APPEARANCE;
@@ -12,140 +8,55 @@ use sparrow_tv_guide::{
 };
 use std::sync::LazyLock;
 
-const GAP: f32 = 12.;
-const CLOCK: f32 = 80.;
-const TRAILING: f32 = 3. * TOOLBAR_HEIGHT + 4. * GAP + CLOCK;
+/// These two Guide actions share the compact group lane with the time selector.
+pub(super) const ACTIONS_WIDTH: f32 = 124.;
 
-fn show_clock(width: f32) -> bool {
-    width - 2. * POCKET_GUTTER - TRAILING >= 150.
-}
-
-pub(super) fn toolbar(s: &Guide, l: Layout, still: bool) -> El {
+pub(super) fn actions(l: Layout, x: f32, y: f32, focused: bool) -> El {
     static PALETTE: LazyLock<rune::Pixels> = LazyLock::new(|| icons::mask(APPEARANCE, 96));
-    let focus = l.shown_focus(s.screen.focus());
-    let search = ScreenFocus::Toolbar(ToolbarFocus::Search);
-    let sources = ScreenFocus::Toolbar(ToolbarFocus::Sources);
-    let groups = ScreenFocus::GroupLane(LaneFocus::ChooseGroups);
-    let dim = l.secondary(DIM);
-    let mut bar = l
-        .rect(
-            POCKET_GUTTER,
-            BAND_TOP,
-            l.width - 2. * POCKET_GUTTER,
-            TOOLBAR_HEIGHT,
-        )
-        .key("toolbar")
-        .center_y()
-        .gap(l.px(GAP));
-    let field = el()
-        .grow(1.)
-        .min_w(0.)
-        .h_full()
-        .key(band::toolbar_action(ToolbarFocus::Search))
-        .radius(l.px(29.))
-        .center_y()
-        .pl(l.px(20.))
-        .gap(l.px(12.))
-        .clip_soft(0.)
-        .fill(l.surface(CELL))
-        .border(
-            l.px(3.),
-            if focus == search {
-                Color::srgb(ACCENT)
-            } else {
-                Color::srgba(0)
-            },
-        )
-        .control_hover()
-        .pressable()
-        .on_press(move |s: &mut Guide, tx: &mut Tx| s.activate_control(search, tx))
-        .child(l.icon(&icons::SEARCH, 24., dim))
-        .child(
-            l.text("Search", SAIRA, 22., 28., 400.)
-                .color(dim)
-                .truncate()
-                .shrink(),
-        );
-    let home = ScreenFocus::Toolbar(ToolbarFocus::Home);
-    let round = |(name, target, appearance): (&'static str, ScreenFocus, bool)| {
-        let active = focus == target && !appearance;
+    let button = |name: &'static str, icon: &rune::Pixels, active, target| {
         let ink = if active {
             Color::srgb(ON_ACCENT)
         } else {
             l.guide_text()
         };
-        let icon = if appearance {
-            l.icon(&PALETTE, 26., ink)
-        } else if target == groups {
-            l.icon(&icons::CHOOSE_GROUPS, 26., ink)
-        } else if target == home {
-            l.icon(&icons::HOME, 26., ink)
-        } else {
-            sources_mark::render(
-                l,
-                if s.band.refresh && !active {
-                    Color::srgb(ACCENT)
-                } else {
-                    ink
-                },
-                s.band.refresh,
-                still,
-            )
-        };
-        let mut button = el()
+        let button = el()
             .key(name)
             .role("button")
             .label(name)
-            .size(l.px(TOOLBAR_HEIGHT), l.px(TOOLBAR_HEIGHT))
-            .radius(l.px(29.))
+            .size(l.px(54.), l.px(54.))
+            .radius(l.px(27.))
             .center()
             .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| {
                 s.activate_control(target, tx);
-                if appearance && let Some(sheet) = &mut s.source.sheet {
+                if target == ScreenFocus::Toolbar(ToolbarFocus::Sources)
+                    && let Some(sheet) = &mut s.source.sheet
+                {
                     sheet.focus = SourceFocus::Backdrop;
                 }
             })
-            .child(icon);
+            .child(l.icon(icon, 24., ink));
         if active {
-            button = button.fill(Color::srgb(ACCENT));
+            button.fill(Color::srgb(ACCENT))
         } else {
-            button = button.fill(l.surface(CELL_ELAPSED)).control_hover();
+            button.fill(l.surface(CELL_ELAPSED)).control_hover()
         }
-        if target == sources && !appearance && s.update.shows_indicator() {
-            button = button.child(
-                l.rect(42., 6., 10., 10.)
-                    .radius(l.px(5.))
-                    .fill(Color::srgb(if active { ON_ACCENT } else { ACCENT })),
-            );
-        }
-        button
     };
-    let shows_home = s.screen.home_toolbar_visible();
-    let home_button = shows_home.then_some((band::toolbar_action(ToolbarFocus::Home), home, false));
-    bar = bar.children(home_button.map(round)).child(field).children(
-        [
-            ("choose-groups", groups, false),
-            ("appearance", sources, true),
-            (band::toolbar_action(ToolbarFocus::Sources), sources, false),
-        ]
-        .map(&round),
-    );
-    let home_width = if shows_home { TOOLBAR_HEIGHT + GAP } else { 0. };
-    if show_clock(l.width - home_width) {
-        bar = bar.child(
-            l.text(
-                s.now.format("%H:%M").to_string(),
-                SAIRA_CLOCK,
-                26.,
-                36.,
-                600.,
-            )
-            .w(l.px(CLOCK))
-            .color(l.guide_text()),
-        );
-    }
-    bar.instant_changes()
+    l.rect(x, y, ACTIONS_WIDTH, 54.)
+        .justify_end()
+        .gap(l.px(8.))
+        .child(button(
+            "choose-groups",
+            &icons::CHOOSE_GROUPS,
+            focused,
+            ScreenFocus::GroupLane(LaneFocus::ChooseGroups),
+        ))
+        .child(button(
+            "appearance",
+            &PALETTE,
+            false,
+            ScreenFocus::Toolbar(ToolbarFocus::Sources),
+        ))
 }
 
 pub(super) fn hour_label(hour: Option<DateTime<Utc>>) -> String {
