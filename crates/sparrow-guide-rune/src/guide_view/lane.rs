@@ -49,7 +49,8 @@ pub(crate) fn view_switch(l: Layout, rect: El, mode: GuideMode, focused: bool) -
     let mut switch = control(
         rect.key("view-switch")
             .radius(l.px(25.))
-            .center()
+            .center_y()
+            .px(l.px(4.))
             .gap(l.px(2.)),
         LaneFocus::Phase,
         focused,
@@ -59,9 +60,10 @@ pub(crate) fn view_switch(l: Layout, rect: El, mode: GuideMode, focused: bool) -
             .border(l.px(1.5), Color::srgba(FAINT))
             .hover_border(Color::srgba(HOVER_EDGE));
     }
-    for (label, icon, active) in [
-        (NOW, &icons::NOW, mode == GuideMode::Now),
+    for (key, label, icon, active) in [
+        ("view-switch-now", NOW, &icons::NOW, mode == GuideMode::Now),
         (
+            "view-switch-timeline",
             text("Timeline", "Tablå"),
             &icons::TIMELINE,
             mode == GuideMode::Timeline,
@@ -74,16 +76,15 @@ pub(crate) fn view_switch(l: Layout, rect: El, mode: GuideMode, focused: bool) -
             _ => l.secondary(DIM),
         };
         let mut segment = el()
+            .key(key)
+            .w(0.)
+            .grow(1.)
             .h(l.px(42.))
-            .px(l.px(14.))
             .gap(l.px(8.))
             .center()
             .radius(l.px(21.))
             .child(l.icon(icon, 18., ink))
             .child(l.text(label, SAIRA, 18., 26., 600.).color(ink));
-        if mode == GuideMode::Timeline {
-            segment = segment.grow(1.);
-        }
         if active {
             segment = segment.fill(if focused {
                 Color::srgb(ON_ACCENT)
@@ -204,17 +205,17 @@ fn render_inner(s: &Guide, l: Layout) -> El {
     let screen = &s.screen;
     let focused = |target| l.shown_focus(screen.focus()) == ScreenFocus::GroupLane(target);
     let gutter = l.lane_gutter();
-    if screen.mode() == GuideMode::Timeline {
-        return l
-            .rect(gutter, l.band_bottom() + 6., 270., 50.)
-            .child(view_switch(
-                l,
-                l.rect(0., 0., 270., 50.),
-                GuideMode::Timeline,
-                focused(LaneFocus::Phase),
-            ));
-    }
     let y = (l.lane_height() - 50.) / 2.;
+    let lane = l.rect(0., l.band_bottom(), l.width, l.lane_height());
+    let phase = focused(LaneFocus::Phase);
+    // One place for both views, so the switch holds still when pressed.
+    let switch = || {
+        let rect = l.rect(gutter, y, timeline::RAIL_WIDTH, 50.);
+        view_switch(l, rect, screen.mode(), phase)
+    };
+    if screen.mode() == GuideMode::Timeline {
+        return lane.child(switch());
+    }
     if let Some(i) = s.hour_focus {
         return pocket::hours(s, l, i);
     }
@@ -225,7 +226,12 @@ fn render_inner(s: &Guide, l: Layout) -> El {
         } else {
             215.
         };
-    let start = gutter + if l.time_chips() { 175. } else { 245. };
+    let start = gutter
+        + if l.time_chips() {
+            175.
+        } else {
+            timeline::RAIL_WIDTH + 26.
+        };
     let available = (right - start).max(0.);
     let mut strip = l
         .rect(start, 0., available, l.lane_height())
@@ -301,7 +307,6 @@ fn render_inner(s: &Guide, l: Layout) -> El {
         }
         strip = strip.child(pill);
     }
-    let phase = focused(LaneFocus::Phase);
     let switch = if l.time_chips() {
         let chip = control(
             l.rect(gutter, y, 150., 50.)
@@ -330,12 +335,9 @@ fn render_inner(s: &Guide, l: Layout) -> El {
         )
         .child(l.icon(&icons::CHEVRON_DOWN, 16., ink))
     } else {
-        view_switch(l, l.rect(gutter, y, 219., 50.), screen.mode(), phase)
+        switch()
     };
-    let lane = l
-        .rect(0., l.band_bottom(), l.width, l.lane_height())
-        .child(switch)
-        .child(strip);
+    let lane = lane.child(switch).child(strip);
     if l.compact_pocket() {
         return lane.child(pocket::actions(
             l,

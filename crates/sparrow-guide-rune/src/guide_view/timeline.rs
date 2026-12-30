@@ -14,7 +14,9 @@ use sparrow_tv_guide::{
     timeline_focus::TimelineFocus,
 };
 
-const BOARD_X: f32 = GUTTER + rail::WIDTH + 16.;
+pub(super) use rail::WIDTH as RAIL_WIDTH;
+
+const BOARD_X: f32 = GUTTER + RAIL_WIDTH + 16.;
 const CHANNEL_WIDTH: f32 = 336.;
 const RIGHT_FADE: f32 = 84.;
 
