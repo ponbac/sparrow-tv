@@ -71,7 +71,7 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
                 d.data = d.dx;
             }
         });
-    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
+    let solid_board = s.solid_board();
     if solid_board {
         board = board.fill(Color::srgb(INK));
     }
@@ -226,7 +226,7 @@ fn memo_channel(s: &Guide, l: Layout, index: usize, focus: Option<TimelineFocus>
         .map(|m| (m.base, m.elapsed, m.edge));
     let focused = matches!(focus, Some(TimelineFocus::Channel(_)));
     let tv = s.form == sparrow_guide_session::FormFactor::Television;
-    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
+    let solid_board = s.solid_board();
     let version = (
         s.screen.generation(),
         s.screen.selected_lane(),

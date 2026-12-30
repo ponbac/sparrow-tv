@@ -139,6 +139,18 @@ impl Guide {
             .pending_backdrop
             .map_or_else(|| self.catalog.backdrop(), |(_, value)| value)
     }
+    /// Whether the board is opaque `INK` instead of letting the backdrop show between and
+    /// through its cards. Rune can then shift the drawn cards as the board scrolls, which
+    /// the Shield's GPU needs.
+    pub(crate) fn solid_board(&self) -> bool {
+        match self.backdrop() {
+            GuideBackdrop::Flat => true,
+            GuideBackdrop::AuroraDrift => false,
+            GuideBackdrop::NordicGradient | GuideBackdrop::ChannelTint => {
+                self.form == sparrow_guide_session::FormFactor::Television
+            }
+        }
+    }
     pub(crate) fn ambient_light(&self) -> bool {
         self.source
             .pending_ambient

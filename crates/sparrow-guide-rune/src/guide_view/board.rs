@@ -95,7 +95,7 @@ pub(crate) fn render(s: &Guide) -> El {
         .key("board")
         .clip_soft(0.)
         .on_wheel(|s: &mut Guide, event, tx| s.wheel(event.dy, tx));
-    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
+    let solid_board = s.solid_board();
     if solid_board {
         board = board.fill(Color::srgb(INK));
     }
@@ -280,7 +280,7 @@ fn memo_card(s: &Guide, l: Layout, index: usize, bounds: [f32; 4], focused: bool
             s.minute_turn.is_some(),
             starting,
             tv,
-            s.backdrop() != GuideBackdrop::AuroraDrift,
+            s.solid_board(),
             l.memo_key(),
         ),
     );
@@ -373,7 +373,7 @@ fn wide_card(s: &Guide, l: Layout, index: usize, focused: bool, hovered: bool, m
     let title_y = top + caption + LINE_GAP;
     let ink = Color::srgba(if focused { ON_ACCENT_DIM } else { DIM });
     let r = l.px(8.);
-    let solid_board = s.backdrop() != GuideBackdrop::AuroraDrift;
+    let solid_board = s.solid_board();
     card = card.fill(l.board_surface(base, solid_board));
     let mut needs_clip = false;
     if let Some(p) = live.filter(|_| viewing.is_none()) {
