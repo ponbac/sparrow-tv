@@ -256,7 +256,7 @@ impl SourceAccess for RefreshSource {
 }
 
 #[tokio::test]
-async fn bootstrap_failure_is_failed_with_backoff_and_resume_does_not_reopen() {
+async fn bootstrap_failure_is_failed_with_backoff_and_an_automatic_refresh_does_not_reopen() {
     let clock = ControlledClock::at("2026-08-29T12:00:00Z");
     let source = RefreshSource::default();
     let snapshots = MemorySnapshotStore::default();
@@ -281,7 +281,7 @@ async fn bootstrap_failure_is_failed_with_backoff_and_resume_does_not_reopen() {
     ));
     assert_eq!(source.opens(SourceKind::M3u), 1);
 
-    let report = core.refresh(RefreshTrigger::Resume).await;
+    let report = core.refresh(RefreshTrigger::FreshnessDeadline).await;
     assert!(matches!(
         report.m3u(),
         RefreshOutcome::Skipped {
@@ -541,7 +541,7 @@ async fn concurrent_manual_requests_share_one_true_source_flight() {
 }
 
 #[tokio::test]
-async fn failures_back_off_at_bounded_steps_and_honor_a_longer_retry_after() {
+async fn failures_back_off_at_bounded_steps_unless_the_provider_says_when() {
     let clock = ControlledClock::at("2026-08-29T12:00:00Z");
     let source = RefreshSource::default();
     let snapshots = MemorySnapshotStore::default();
@@ -560,23 +560,25 @@ async fn failures_back_off_at_bounded_steps_and_honor_a_longer_retry_after() {
         );
     }
 
-    source.push(
-        SourceKind::M3u,
-        SourceAction::Failed(SourceAccessFailure::with_retry_after(
-            SourceAccessError::Unavailable,
-            Duration::from_secs(12 * 60 * 60),
-        )),
-    );
-    let report = core.refresh(RefreshTrigger::Manual).await;
-    let expected = clock.now() + chrono::Duration::hours(12);
-    assert!(
-        matches!(report.m3u(), RefreshOutcome::Failed { next_attempt_at, .. } if *next_attempt_at == expected)
-    );
+    for (retry_after, expected) in [
+        (Duration::from_secs(5), "2026-08-29T12:01:00Z"),
+        (Duration::from_secs(12 * 60 * 60), "2026-08-30T00:00:00Z"),
+    ] {
+        source.push(
+            SourceKind::M3u,
+            SourceAction::Failed(SourceAccessFailure::with_retry_after(
+                SourceAccessError::Unavailable,
+                retry_after,
+            )),
+        );
+        let _ = core.refresh(RefreshTrigger::Manual).await;
+        assert_eq!(next_m3u_attempt(&core), Some(utc(expected)));
+    }
 
     let opens = source.opens(SourceKind::M3u);
-    let skipped = core.refresh(RefreshTrigger::Resume).await;
+    let skipped = core.refresh(RefreshTrigger::FreshnessDeadline).await;
     assert!(
-        matches!(skipped.m3u(), RefreshOutcome::Skipped { reason: RefreshSkipReason::Backoff, next_attempt_at } if *next_attempt_at == expected)
+        matches!(skipped.m3u(), RefreshOutcome::Skipped { reason: RefreshSkipReason::Backoff, next_attempt_at } if *next_attempt_at == utc("2026-08-30T00:00:00Z"))
     );
     assert_eq!(source.opens(SourceKind::M3u), opens);
 }
@@ -806,7 +808,7 @@ async fn concurrent_m3u_and_epg_publications_combine_without_lost_updates() {
 }
 
 #[tokio::test]
-async fn resume_and_exact_deadline_trigger_refresh_and_events_resynchronize_after_lag() {
+async fn exact_deadline_triggers_refresh_and_events_resynchronize_after_lag() {
     let clock = ControlledClock::at("2026-08-29T12:00:00Z");
     let source = RefreshSource::default();
     let snapshots = MemorySnapshotStore::default();
@@ -851,15 +853,71 @@ async fn resume_and_exact_deadline_trigger_refresh_and_events_resynchronize_afte
             .is_err(),
         "resynchronization discards every event older than the synthesized current status"
     );
+}
 
-    let opens = source.opens(SourceKind::M3u);
+#[tokio::test]
+async fn returning_to_the_app_fetches_a_failed_source_at_once() {
+    let clock = ControlledClock::at("2026-08-29T12:00:00Z");
+    let source = RefreshSource::default();
+    source.push_modified(SourceKind::M3u, INITIAL_M3U);
+    let core = bootstrap(&source, &MemorySnapshotStore::default(), &clock, false).await;
+    for _ in 0..4 {
+        let _ = core.refresh(RefreshTrigger::Manual).await;
+    }
+    assert_eq!(next_m3u_attempt(&core), Some(utc("2026-08-29T13:00:00Z")));
+
+    source.push_modified(SourceKind::M3u, UPDATED_M3U);
     core.report_lifecycle(LifecycleSignal::Resumed);
-    tokio::task::yield_now().await;
-    assert_eq!(
-        source.opens(SourceKind::M3u),
-        opens,
-        "resume honors backoff"
+
+    wait_for(|| channel_names(&core) == ["Beta"]).await;
+    assert_eq!(source.opens(SourceKind::M3u), 6);
+}
+
+#[tokio::test]
+async fn returning_before_the_network_is_back_retries_soon_and_then_backs_off() {
+    let clock = ControlledClock::at("2026-08-29T12:00:00Z");
+    let source = RefreshSource::default();
+    source.push_modified(SourceKind::M3u, INITIAL_M3U);
+    let core = bootstrap(&source, &MemorySnapshotStore::default(), &clock, false).await;
+    let _ = core.refresh(RefreshTrigger::Manual).await;
+
+    core.report_lifecycle(LifecycleSignal::Resumed);
+    for (opens, next) in [
+        (3, "2026-08-29T12:00:10Z"),
+        (4, "2026-08-29T12:00:20Z"),
+        (5, "2026-08-29T12:00:30Z"),
+        (6, "2026-08-29T12:01:30Z"),
+    ] {
+        wait_for(|| {
+            source.opens(SourceKind::M3u) == opens && next_m3u_attempt(&core) == Some(utc(next))
+        })
+        .await;
+        clock.set(next);
+    }
+}
+
+#[tokio::test]
+async fn returning_to_the_app_leaves_fresh_and_rate_limited_sources_alone() {
+    let clock = ControlledClock::at("2026-08-29T12:00:00Z");
+    let source = RefreshSource::default();
+    source.push_modified(SourceKind::M3u, INITIAL_M3U);
+    let core = bootstrap(&source, &MemorySnapshotStore::default(), &clock, false).await;
+
+    core.report_lifecycle(LifecycleSignal::Resumed);
+    settle_scheduler().await;
+    assert_eq!(source.opens(SourceKind::M3u), 1, "a fresh playlist stays");
+
+    source.push(
+        SourceKind::M3u,
+        SourceAction::Failed(SourceAccessFailure::with_retry_after(
+            SourceAccessError::Unavailable,
+            Duration::from_secs(60 * 60),
+        )),
     );
+    let _ = core.refresh(RefreshTrigger::Manual).await;
+    core.report_lifecycle(LifecycleSignal::Resumed);
+    settle_scheduler().await;
+    assert_eq!(source.opens(SourceKind::M3u), 2);
 }
 
 #[tokio::test]
@@ -1642,6 +1700,15 @@ async fn unconfigured(
 fn configuration(m3u: &str, epg: Option<&str>) -> SourceConfiguration {
     SparrowCore::parse_source_configuration(SourceConfigurationInput::new(m3u, epg))
         .expect("fixture Source Configuration is valid")
+}
+
+fn next_m3u_attempt(core: &SparrowCore) -> Option<DateTime<Utc>> {
+    match core.status().m3u() {
+        SourceState::Failed {
+            next_attempt_at, ..
+        } => Some(*next_attempt_at),
+        _ => None,
+    }
 }
 
 fn channel_names(core: &SparrowCore) -> Vec<String> {
