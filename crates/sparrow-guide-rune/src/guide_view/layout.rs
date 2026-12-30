@@ -4,6 +4,7 @@ use sparrow_tv_guide::guide_screen::ScreenFocus;
 use super::{INK, TEXT};
 use sparrow_guide_session::Insets;
 pub use sparrow_guide_session::layout::*;
+use sparrow_language::{Language, Text};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
@@ -12,7 +13,29 @@ pub struct Layout {
     /// Whether keyboard and remote focus is drawn. Pointer input hides it
     /// without moving it.
     pub focus_visible: bool,
+    pub language: Language,
 }
+
+/// What a [`Layout`] can write. Text of the app itself comes in every language, so a
+/// plain literal is no `Words`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has only one language",
+    note = "write `text(\"English\", \"Svenska\")`, or `.to_owned()` for a name from the playlist"
+)]
+pub trait Words {
+    fn say(self, language: Language) -> String;
+}
+impl Words for Text {
+    fn say(self, language: Language) -> String {
+        self.get(language).to_owned()
+    }
+}
+impl Words for String {
+    fn say(self, _: Language) -> String {
+        self
+    }
+}
+
 impl std::ops::Deref for Layout {
     type Target = Geometry;
     fn deref(&self) -> &Geometry {
@@ -37,6 +60,7 @@ impl Layout {
             geometry: Geometry::placed(profile, (logical_width, logical_height), insets, mode),
             translucent: false,
             focus_visible: true,
+            language: Language::default(),
         }
     }
     pub(crate) fn region(self, rect: [f32; 4]) -> Self {
@@ -94,13 +118,13 @@ impl Layout {
 
     pub fn text(
         self,
-        value: impl Into<String>,
+        words: impl Words,
         font: &'static str,
         size: f32,
         line: f32,
         weight: f32,
     ) -> El {
-        text(value.into())
+        text(words.say(self.language))
             .font(
                 TextStyle::new(self.px(size), weight)
                     .family(Family::Named(font))
@@ -133,6 +157,7 @@ impl Layout {
             dock: self.m.dock.map(f32::to_bits),
             translucent: self.translucent,
             focus_visible: self.focus_visible,
+            language: self.language,
             compact_pocket: self.compact_pocket(),
             time_chips: self.time_chips(),
             columns: self.columns() as u8,
@@ -149,6 +174,7 @@ pub(crate) struct LayoutMemoKey {
     dock: [u32; 4],
     translucent: bool,
     focus_visible: bool,
+    language: Language,
     compact_pocket: bool,
     time_chips: bool,
     columns: u8,

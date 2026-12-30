@@ -36,7 +36,7 @@ fn button(rect: El, focus: Focus, selected: bool, base: u32) -> El {
 }
 
 fn filter(s: &Guide, l: Layout) -> El {
-    l.text_field(&s.band.filter, "Find a group", 21., 28.)
+    l.text_field(&s.band.filter, text("Find a group", "Sök grupp"), 21., 28.)
         .input_mode(rune::InputMode::Search)
         .key("group-filter")
         .grow(1.)
@@ -72,7 +72,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
     let narrow = w < 490.;
     let dim = Color::srgba(DIM);
     let ink = |target| Color::srgb(if focus == target { ON_ACCENT } else { TEXT });
-    let pill = |rect: El, target, label: &'static str| {
+    let pill = |rect: El, target, label: Text| {
         button(rect, target, focus == target, PLATE)
             .radius(l.px(22.))
             .center()
@@ -81,11 +81,16 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
     let arrow = |rect: El, step, row, name: &str| {
         let target = Focus::Move(step, row);
         let focused = focus == target;
-        let (control, icon) = match step {
-            Step::Up => ("up", &icons::CHEVRON_UP),
-            Step::Down => ("down", &icons::CHEVRON_DOWN),
+        let (control, way, icon) = match step {
+            Step::Up => ("up", text("up", "upp"), &icons::CHEVRON_UP),
+            Step::Down => ("down", text("down", "ner"), &icons::CHEVRON_DOWN),
         };
-        let rect = rect.label(format!("Move {} {control}", group_name(name)));
+        let (group, way) = (group_name(name, l.language), way.get(l.language));
+        let rect = rect.label(say!(
+            l.language,
+            "Move {group} {way}",
+            "Flytta {group} {way}"
+        ));
         let (rect, color) = if chooser.neighbour(step, row).is_some() {
             (button(rect, target, focused, PLATE), ink(target))
         } else if focused {
@@ -104,11 +109,12 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
     let restore = screen.group_chooser_can_show_all();
     let fw = w - 60. - if restore { 248. } else { 136. };
     let counts = screen.group_roster_counts();
-    let tally = if counts.hidden == 0 {
-        format!("{} shown", counts.shown)
-    } else {
-        format!("{} shown\n{} hidden", counts.shown, counts.hidden)
-    };
+    let mut tally = say!(l.language, "{} shown", "{} visas", counts.shown);
+    match counts.hidden {
+        0 => {}
+        1 => tally += text("\n1 hidden", "\n1 dold").get(l.language),
+        hidden => tally += &say!(l.language, "\n{hidden} hidden", "\n{hidden} dolda"),
+    }
     let active = focus == Focus::Filter;
     let mut sheet = l
         .rect(l.width - w, 0., w, l.height)
@@ -119,7 +125,11 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         .child(
             l.rect(30., 30., w - 130., 48.).child(
                 l.text(
-                    if narrow { "Groups" } else { "Channel groups" },
+                    if narrow {
+                        text("Groups", "Grupper")
+                    } else {
+                        text("Channel groups", "Kanalgrupper")
+                    },
                     SAIRA_TITLE,
                     40.,
                     42.,
@@ -131,7 +141,10 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         .child(
             l.rect(30., 81., w - 130., 28.).child(
                 l.text(
-                    "Pick a group to watch, order them with the arrows, or hide the rest.",
+                    text(
+                        "Pick a group to watch, order them with the arrows, or hide the rest.",
+                        "Välj en grupp att titta på, ordna dem med pilarna eller dölj resten.",
+                    ),
                     SAIRA,
                     17.,
                     24.,
@@ -143,7 +156,8 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         )
         .child(
             button(
-                l.rect(w - 78., 30., 48., 48.).label("Close groups"),
+                l.rect(w - 78., 30., 48., 48.)
+                    .label(text("Close groups", "Stäng grupper").get(l.language)),
                 Focus::Close,
                 focus == Focus::Close,
                 PLATE,
@@ -190,8 +204,12 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         );
     if restore {
         sheet = sheet.child(
-            pill(l.rect(w - 126., 122., 96., 44.), Focus::ShowAll, "Show all")
-                .key("chooser-ShowAll"),
+            pill(
+                l.rect(w - 126., 122., 96., 44.),
+                Focus::ShowAll,
+                text("Show all", "Visa alla"),
+            )
+            .key("chooser-ShowAll"),
         );
     }
     if screen.group_chooser_can_reset_order() {
@@ -199,7 +217,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
             pill(
                 l.rect(w - 218., 32., 124., 44.),
                 Focus::ResetOrder,
-                "Reset order",
+                text("Reset order", "Återställ"),
             )
             .key("chooser-ResetOrder"),
         );
@@ -223,7 +241,9 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
         let selected = screen.selected_group().map(|g| g.as_str()) == group.map(|g| g.name());
         let target = Focus::Pick(row);
         let picked = focus == target;
-        let label = group.map_or("All channels", |g| group_name(g.name()));
+        let label = group.map_or(text("All channels", "Alla kanaler").get(l.language), |g| {
+            group_name(g.name(), l.language)
+        });
         let arrows = chooser.has_arrows(row);
         let hide_all = group.is_none() && screen.group_chooser_can_hide_all();
         let controls = match (group, arrows) {
@@ -237,7 +257,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
             .px(l.px(16.))
             .gap(l.px(16.))
             .child(
-                l.text(label, SAIRA, 20., 24., 700.)
+                l.text(label.to_owned(), SAIRA, 20., 24., 700.)
                     .color(if hidden && !picked {
                         Color::srgba(MUTE)
                     } else {
@@ -264,7 +284,11 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                 pill(
                     l.rect(width - 100., 8., 92., 44.),
                     Focus::Toggle(row),
-                    if hidden { "Show" } else { "Hide" },
+                    if hidden {
+                        text("Show", "Visa")
+                    } else {
+                        text("Hide", "Dölj")
+                    },
                 )
                 .key(key("toggle", group.name())),
             );
@@ -279,7 +303,7 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                 pill(
                     l.rect(width - 100., 8., 92., 44.),
                     Focus::HideAll,
-                    "Hide all",
+                    text("Hide all", "Dölj alla"),
                 )
                 .key("chooser-HideAll"),
             );
@@ -296,17 +320,26 @@ pub(super) fn render(s: &Guide, l: Layout) -> El {
                     .h(l.px(44.))
                     .center_y()
                     .px(l.px(16.))
-                    .child(l.text("Hidden", SAIRA, 17., 24., 600.).color(dim)),
+                    .child(
+                        l.text(text("Hidden", "Dolda"), SAIRA, 17., 24., 600.)
+                            .color(dim),
+                    ),
             );
         }
         list = list.child(tile);
     }
     let status = match screen.group_roster_status() {
         Some(PageStatus::Loading | PageStatus::Ready) if rows == 1 => {
-            Some("Loading channel groups…")
+            Some(text("Loading channel groups…", "Läser in kanalgrupper…"))
         }
-        Some(PageStatus::Failed) => Some("Couldn’t load channel groups."),
-        _ if rows == 1 && chooser.is_filtered() => Some("No group matches that search."),
+        Some(PageStatus::Failed) => Some(text(
+            "Couldn’t load channel groups.",
+            "Kunde inte läsa in kanalgrupperna.",
+        )),
+        _ if rows == 1 && chooser.is_filtered() => Some(text(
+            "No group matches that search.",
+            "Ingen grupp matchar sökningen.",
+        )),
         _ => None,
     };
     if let Some(message) = status {

@@ -7,6 +7,7 @@ use sparrow_guide_session::{
     safe_source_diagnostics,
 };
 use sparrow_installed_catalog::{GuideBackdrop, SavedSourceLocations};
+use sparrow_language::{Text, text};
 use sparrow_tv_guide::setup::{CatalogProgress, DraftView, SetupField, SetupMessage};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub(crate) enum SourceFocus {
     Close,
     Backdrop,
     Ambient,
+    Language,
     Update,
     AutomaticUpdates,
     Refresh,
@@ -26,6 +28,11 @@ pub(crate) enum SourceFocus {
     Save,
 }
 
+const REFRESH_FAILED: Text = text(
+    "Couldn’t refresh sources.",
+    "Kunde inte uppdatera källorna.",
+);
+
 #[derive(Default)]
 pub(crate) struct Sheet {
     pub focus: SourceFocus,
@@ -33,7 +40,7 @@ pub(crate) struct Sheet {
     pub refreshing: bool,
     pub diagnostics: Option<String>,
     pub copy: DiagnosticCopy,
-    pub feedback: Option<&'static str>,
+    pub feedback: Option<Text>,
 }
 
 async fn preference_saved(result: Option<tokio::sync::oneshot::Receiver<bool>>) -> bool {
@@ -84,10 +91,11 @@ impl SourceFlow {
 pub(crate) enum SourceResult {
     Seed(Result<Option<SavedSourceLocations>, ()>),
     Saved(Result<CatalogStatus, SourceSaveFailure>),
-    Refreshed(&'static str),
+    Refreshed(Text),
     Retry(Option<CatalogProgress>),
     Backdrop(u64, bool),
     Ambient(u64, bool),
+    Language(bool),
     AutomaticUpdates(u64, bool),
 }
 
@@ -111,7 +119,7 @@ impl Guide {
                 SourceFocus::Update | SourceFocus::AutomaticUpdates
             )
         {
-            sheet.focus = SourceFocus::Ambient;
+            sheet.focus = SourceFocus::Language;
         }
         true
     }
@@ -228,7 +236,10 @@ impl Guide {
                     && current
                     && let Some(sheet) = &mut source.sheet
                 {
-                    sheet.feedback = Some("Couldn’t save backdrop.");
+                    sheet.feedback = Some(text(
+                        "Couldn’t save backdrop.",
+                        "Kunde inte spara bakgrunden.",
+                    ));
                 }
                 return !ok;
             }
@@ -238,9 +249,21 @@ impl Guide {
                     && current
                     && let Some(sheet) = &mut source.sheet
                 {
-                    sheet.feedback = Some("Couldn’t save ambient light.");
+                    sheet.feedback = Some(text(
+                        "Couldn’t save ambient light.",
+                        "Kunde inte spara stämningsljuset.",
+                    ));
                 }
                 return !ok;
+            }
+            SourceResult::Language(false) if current => {
+                let Some(sheet) = &mut source.sheet else {
+                    return false;
+                };
+                sheet.feedback = Some(text(
+                    "Couldn’t save the language.",
+                    "Kunde inte spara språket.",
+                ));
             }
             SourceResult::AutomaticUpdates(id, ok)
                 if source.pending_automatic_updates.is_some_and(|p| p.0 == id) =>
@@ -250,7 +273,10 @@ impl Guide {
                     && current
                     && let Some(sheet) = &mut source.sheet
                 {
-                    sheet.feedback = Some("Couldn’t save automatic updates.");
+                    sheet.feedback = Some(text(
+                        "Couldn’t save automatic updates.",
+                        "Kunde inte spara valet av automatiska uppdateringar.",
+                    ));
                 }
                 self.start_automatic_update();
                 return !ok;
@@ -283,20 +309,29 @@ impl Guide {
                         Ok(_) => {
                             self.open_sources();
                             if let Some(sheet) = &mut self.source.sheet {
-                                sheet.feedback = Some("Sources saved.");
+                                sheet.feedback =
+                                    Some(text("Sources saved.", "Källorna är sparade."));
                             }
                         }
                         Err(reason) => {
                             sheet.feedback = Some(match reason {
                                 SourceSaveFailure::M3u => {
                                     sheet.focus = SourceFocus::M3u;
-                                    "Enter a valid channel source URL."
+                                    text(
+                                        "Enter a valid channel source URL.",
+                                        "Ange en giltig adress till kanalkällan.",
+                                    )
                                 }
                                 SourceSaveFailure::Epg => {
                                     sheet.focus = SourceFocus::Epg;
-                                    "Enter a valid Programme Guide URL."
+                                    text(
+                                        "Enter a valid Programme Guide URL.",
+                                        "Ange en giltig adress till programguiden.",
+                                    )
                                 }
-                                SourceSaveFailure::Unavailable => "Couldn’t save sources.",
+                                SourceSaveFailure::Unavailable => {
+                                    text("Couldn’t save sources.", "Kunde inte spara källorna.")
+                                }
                             });
                         }
                     }
@@ -353,7 +388,9 @@ impl Guide {
         match key {
             Key::Escape if !tx.key_repeat() => self.close_sources(tx),
             Key::Enter if !tx.key_repeat() => return self.source_action(focus, false, tx),
-            Key::Left | Key::Right if matches!(focus, Backdrop | Ambient | AutomaticUpdates) => {
+            Key::Left | Key::Right
+                if matches!(focus, Backdrop | Ambient | Language | AutomaticUpdates) =>
+            {
                 return self.source_action(focus, *key == Key::Left, tx);
             }
             Key::Up | Key::Down => {
@@ -363,6 +400,7 @@ impl Guide {
                     Close,
                     Backdrop,
                     Ambient,
+                    Language,
                     Update,
                     AutomaticUpdates,
                     Refresh,
@@ -445,6 +483,14 @@ impl Guide {
                     SourceResult::Ambient(id, preference_saved(saved).await)
                 });
             }
+            Language => {
+                let language = self.catalog.language().borrow().other();
+                let saved = self.catalog.set_language(language);
+                sheet.feedback = None;
+                self.source_task(
+                    async move { SourceResult::Language(preference_saved(saved).await) },
+                );
+            }
             AutomaticUpdates => {
                 sheet.feedback = None;
                 let enabled = !self.automatic_updates();
@@ -474,16 +520,16 @@ impl Guide {
             }
             Refresh if !sheet.refreshing => {
                 let Some(refresh) = self.catalog.refresh_now() else {
-                    sheet.feedback = Some("Couldn’t refresh sources.");
+                    sheet.feedback = Some(REFRESH_FAILED);
                     return true;
                 };
                 sheet.refreshing = true;
                 sheet.feedback = None;
                 self.source_task(async move {
                     SourceResult::Refreshed(
-                        refresh.await.map_or("Couldn’t refresh sources.", |report| {
-                            refresh_summary(&report)
-                        }),
+                        refresh
+                            .await
+                            .map_or(REFRESH_FAILED, |report| refresh_summary(&report)),
                     )
                 });
             }
@@ -527,7 +573,7 @@ impl Guide {
             Save if !self.source.saving => {
                 if self.source.m3u.is_empty() {
                     sheet.focus = M3u;
-                    sheet.feedback = Some("Enter the channel source.");
+                    sheet.feedback = Some(text("Enter the channel source.", "Ange kanalkällan."));
                     tx.instant();
                     tx.scroll_into_view("sources-M3u");
                 } else {

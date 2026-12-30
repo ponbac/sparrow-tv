@@ -4,6 +4,7 @@ use chrono::{TimeDelta, Timelike};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use sparrow_core::{GuideSearchScope, Interest};
 use sparrow_guide_session::search_flow::SearchFocus;
+use sparrow_language::{Language, text};
 use sparrow_tv_guide::{
     PageStatus,
     guide_screen::ScreenFocus,
@@ -915,11 +916,6 @@ mod player {
         let tune = tunes.next().expect("OK asks for a Channel");
         rt.state.inbox = inbox;
         tune
-    }
-
-    fn says(rt: &Runtime<Guide>, words: &str) -> bool {
-        let mut texts = rt.elements().into_iter().filter_map(|el| el.text);
-        texts.any(|text| text == words)
     }
 
     fn bounds(rt: &mut Runtime<Guide>, key: &str) -> [f32; 4] {
@@ -3022,7 +3018,7 @@ fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
         key(rt, Key::Down);
         assert_eq!(rt.state.source.sheet.as_ref().unwrap().focus, expected);
     };
-    for focus in [Backdrop, Ambient, Refresh, Diagnostics] {
+    for focus in [Backdrop, Ambient, Language, Refresh, Diagnostics] {
         down(&mut rt, focus);
     }
     key(&mut rt, Key::Enter);
@@ -3045,10 +3041,7 @@ fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
     assert!(Some(write.content().text()) == sheet.diagnostics.as_deref());
     assert!(rt.complete_copy(write.id().unwrap(), Ok(())));
     rt.frame(0.);
-    assert_eq!(
-        rt.state.source.sheet.as_ref().unwrap().copy.label("Copied"),
-        "Copied"
-    );
+    assert!(rt.state.source.sheet.as_ref().unwrap().copy == DiagnosticCopy::Copied);
     down(&mut rt, M3u);
     key(&mut rt, Key::Enter);
     key(&mut rt, Key::Text("invalid".into()));
@@ -3058,6 +3051,67 @@ fn sources_focus_follows_visible_controls_and_escape_cancels_before_closing() {
     assert!(rt.state.source.sheet.is_some());
     key(&mut rt, Key::Escape);
     assert!(rt.state.source.sheet.is_none());
+}
+
+fn at_language() -> (Runtime<Guide>, tempfile::TempDir) {
+    let (mut rt, dir) = open();
+    rt.update(|s, _| s.open_sources());
+    rt.frame(0.);
+    for _ in 0..3 {
+        key(&mut rt, Key::Down);
+    }
+    assert_eq!(
+        rt.state.source.sheet.as_ref().unwrap().focus,
+        source_flow::SourceFocus::Language
+    );
+    (rt, dir)
+}
+
+fn says(rt: &Runtime<Guide>, words: &str) -> bool {
+    let mut texts = rt.elements().into_iter().filter_map(|el| el.text);
+    texts.any(|text| text == words)
+}
+
+#[test]
+fn a_language_changes_every_window_at_once_and_stays() {
+    let (mut rt, dir) = at_language();
+    assert!(says(&rt, "Search") && says(&rt, "Settings"));
+    // A window in the background follows, also when nobody touches it.
+    let catalog = Arc::clone(&rt.state.catalog);
+    let other = Guide::new(Arc::clone(&catalog), Pixels::new(), SIZE);
+    let mut other = other.app().headless_runtime(SIZE, Env::default());
+    other.frame(0.);
+
+    key(&mut rt, Key::Right);
+    let swedish = |s: &Guide| s.layout.language == Language::Swedish;
+    wait_until(&mut rt, swedish);
+    assert!(says(&rt, "Inställningar") && !says(&rt, "Settings"));
+    // The toolbar behind the panel is drawn only when something in it changes.
+    assert!(says(&rt, "Sök"));
+    wait_until(&mut other, swedish);
+
+    resize(&mut rt, (480., 800.));
+    assert!(says(&rt, "Inställningar"));
+
+    // The next start says its first words in Swedish, before it has a catalog.
+    let next = Arc::new(Catalog::new(None));
+    next.start(dir.path().to_owned(), FormFactor::Television);
+    assert!(swedish(&Guide::new(next, Pixels::new(), SIZE)));
+}
+
+#[test]
+fn a_language_that_cannot_be_saved_is_not_shown() {
+    let (mut rt, dir) = at_language();
+    // A directory where the file belongs can't be replaced.
+    let file = dir.path().join("private-v1/appearance-v1.json");
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("in-the-way"), "").unwrap();
+    key(&mut rt, Key::Right);
+    wait_until(&mut rt, |s| {
+        let sheet = s.source.sheet.as_ref().unwrap();
+        sheet.feedback.is_some() && s.layout.language == Language::English
+    });
+    assert!(says(&rt, "Couldn’t save the language."));
 }
 
 #[test]
@@ -3100,7 +3154,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
         }));
     });
     rt.frame(0.);
-    for _ in 0..3 {
+    for _ in 0..4 {
         key(&mut rt, Key::Down);
     }
     assert_eq!(
@@ -3114,7 +3168,7 @@ fn update_row_follows_host_revisions_and_retires_focus_when_disabled() {
     });
     assert_eq!(
         rt.state.source.sheet.as_ref().unwrap().focus,
-        SourceFocus::Ambient
+        SourceFocus::Language
     );
 }
 
@@ -3222,7 +3276,7 @@ fn update_pill_opens_the_same_action_as_sources_and_blocks_board_keys() {
     assert!(matches!(
         activate(UpdatePhase::Failed {
             version: Some("2".into()),
-            message: "Download failed",
+            message: text("Download failed", "Hämtningen misslyckades"),
         }),
         Some(UpdateCommand::Start { automatic: false })
     ));
@@ -3292,7 +3346,7 @@ fn automatic_updates_start_what_a_check_finds_only_when_saved_on() {
 
     rt.update(|s, _| s.open_sources());
     rt.frame(0.);
-    for _ in 0..4 {
+    for _ in 0..5 {
         key(&mut rt, Key::Down);
     }
     assert_eq!(
@@ -3567,7 +3621,10 @@ fn largest(rt: &Runtime<Guide>) -> &str {
 /// The row with the focus on the Interests page, and what the viewer chose for it.
 fn chosen(rt: &Runtime<Guide>) -> (&str, Option<Interest>) {
     let row = rt.state.interests().unwrap().row();
-    (row.name(), row.interest(rt.state.home.state.taste()))
+    (
+        row.name(Language::English),
+        row.interest(rt.state.home.state.taste()),
+    )
 }
 
 #[test]

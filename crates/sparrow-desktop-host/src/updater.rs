@@ -22,6 +22,7 @@ use std::{
 };
 
 use sparrow_guide_session::{UpdatePhase, UpdateSnapshot};
+use sparrow_language::{Text, text};
 use sparrow_updater::{
     AvailableRelease, ProductVersion, ReleaseAssetKind, UpdateClient, UpdateError, sha256_reader,
 };
@@ -31,6 +32,15 @@ const PRODUCT_VERSION_STR: &str = env!("SPARROW_PRODUCT_VERSION");
 const FUSE_SUPER_MAGIC: i64 = 0x6573_5546;
 const APPIMAGE_TYPE2_MAGIC: &[u8; 3] = b"AI\x02";
 const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
+
+const REPLACE_FAILED: Text = text(
+    "Couldn’t replace the AppImage on disk.",
+    "Kunde inte ersätta AppImage-filen.",
+);
+const VERIFY_FAILED: Text = text(
+    "Couldn’t verify the updated AppImage.",
+    "Kunde inte kontrollera den uppdaterade AppImage-filen.",
+);
 
 const SCRUBBED_APPIMAGE_ENV: &[&str] = &[
     "APPDIR",
@@ -353,7 +363,10 @@ impl DesktopUpdater {
                         &events,
                         my_op_id,
                         &version_text,
-                        "Couldn’t lock the AppImage folder.",
+                        text(
+                            "Couldn’t lock the AppImage folder.",
+                            "Kunde inte låsa AppImage-filens mapp.",
+                        ),
                     );
                     return;
                 }
@@ -416,7 +429,7 @@ impl DesktopUpdater {
                 replace_verified_appimage(&target, temp, expected_sha256)
             })
             .await
-            .unwrap_or(Err("Couldn’t replace the AppImage on disk."));
+            .unwrap_or(Err(REPLACE_FAILED));
 
             let snapshot = {
                 let mut guard = inner.lock().unwrap();
@@ -531,7 +544,7 @@ fn finish_download_error(
     events: &mpsc::UnboundedSender<UpdateSnapshot>,
     my_op_id: u64,
     version: &str,
-    message: &'static str,
+    message: Text,
 ) {
     let snapshot = {
         let mut guard = inner.lock().unwrap();
@@ -720,9 +733,13 @@ fn parent_meta_is_safe_for_uid(dir_uid: u32, mode: u32, euid: u32) -> bool {
 fn open_verified_parent_dir(
     parent: &Path,
     expected_identity: Option<FileIdentity>,
-) -> Result<(OwnedFd, FileIdentity), &'static str> {
-    let c_parent = CString::new(parent.as_os_str().as_bytes())
-        .map_err(|_| "AppImage folder path is invalid.")?;
+) -> Result<(OwnedFd, FileIdentity), Text> {
+    let c_parent = CString::new(parent.as_os_str().as_bytes()).map_err(|_| {
+        text(
+            "AppImage folder path is invalid.",
+            "Sökvägen till AppImage-filens mapp är ogiltig.",
+        )
+    })?;
     // SAFETY: The path is NUL-terminated and the flags require no mode argument.
     let raw_fd = unsafe {
         libc::open(
@@ -731,7 +748,10 @@ fn open_verified_parent_dir(
         )
     };
     if raw_fd < 0 {
-        return Err("Couldn’t open the AppImage folder.");
+        return Err(text(
+            "Couldn’t open the AppImage folder.",
+            "Kunde inte öppna AppImage-filens mapp.",
+        ));
     }
     // SAFETY: The successful open returned a new descriptor with no other owner.
     let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
@@ -739,15 +759,24 @@ fn open_verified_parent_dir(
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: The descriptor is owned here and st is writable for the call.
     if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
-        return Err("Couldn’t inspect the AppImage folder.");
+        return Err(text(
+            "Couldn’t inspect the AppImage folder.",
+            "Kunde inte läsa AppImage-filens mapp.",
+        ));
     }
     if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
-        return Err("AppImage parent path is not a directory.");
+        return Err(text(
+            "AppImage parent path is not a directory.",
+            "AppImage-filen ligger inte i en mapp.",
+        ));
     }
     // SAFETY: geteuid has no caller preconditions.
     let euid = unsafe { libc::geteuid() };
     if !parent_meta_is_safe_for_uid(st.st_uid, st.st_mode, euid) {
-        return Err("AppImage folder is writable by other users.");
+        return Err(text(
+            "AppImage folder is writable by other users.",
+            "Andra användare kan skriva i AppImage-filens mapp.",
+        ));
     }
     let identity = FileIdentity {
         dev: st.st_dev,
@@ -756,12 +785,15 @@ fn open_verified_parent_dir(
     if let Some(expected) = expected_identity
         && identity != expected
     {
-        return Err("AppImage folder changed while updating.");
+        return Err(text(
+            "AppImage folder changed while updating.",
+            "AppImage-filens mapp ändrades under uppdateringen.",
+        ));
     }
     Ok((fd, identity))
 }
 
-fn fstatat_nofollow(dir_fd: &OwnedFd, name: &CString) -> Result<libc::stat, &'static str> {
+fn fstatat_nofollow(dir_fd: &OwnedFd, name: &CString) -> Result<libc::stat, Text> {
     // SAFETY: All fields of Linux stat admit zero initialization.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: The directory, NUL-terminated name and writable stat buffer remain live.
@@ -774,7 +806,10 @@ fn fstatat_nofollow(dir_fd: &OwnedFd, name: &CString) -> Result<libc::stat, &'st
         )
     };
     if rc != 0 {
-        return Err("The AppImage is no longer at its original path.");
+        return Err(text(
+            "The AppImage is no longer at its original path.",
+            "AppImage-filen ligger inte kvar där den låg.",
+        ));
     }
     Ok(st)
 }
@@ -861,12 +896,16 @@ struct ExclusiveLock {
 }
 
 impl ExclusiveLock {
-    fn try_acquire(parent: &Path, expected_parent: FileIdentity) -> Result<Self, &'static str> {
+    fn try_acquire(parent: &Path, expected_parent: FileIdentity) -> Result<Self, Text> {
         let (parent_fd, _) = open_verified_parent_dir(parent, Some(expected_parent))?;
         // SAFETY: geteuid has no caller preconditions.
         let euid = unsafe { libc::geteuid() };
-        let lock_name = CString::new(format!(".sparrow-update-{euid}.lock"))
-            .map_err(|_| "Couldn’t construct update lock name.")?;
+        let lock_name = CString::new(format!(".sparrow-update-{euid}.lock")).map_err(|_| {
+            text(
+                "Couldn’t construct update lock name.",
+                "Kunde inte skapa ett namn på uppdateringens låsfil.",
+            )
+        })?;
         // SAFETY: The directory and CString stay live and O_CREAT is supplied a mode.
         let raw_fd = unsafe {
             libc::openat(
@@ -877,14 +916,20 @@ impl ExclusiveLock {
             )
         };
         if raw_fd < 0 {
-            return Err("Couldn’t write to the AppImage folder.");
+            return Err(text(
+                "Couldn’t write to the AppImage folder.",
+                "Kunde inte skriva i AppImage-filens mapp.",
+            ));
         }
         // SAFETY: The successful open returned a new descriptor with no other owner.
         let file = unsafe { File::from_raw_fd(raw_fd) };
         // SAFETY: The file owns the descriptor for the duration of flock.
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
-            return Err("Another update is already in progress.");
+            return Err(text(
+                "Another update is already in progress.",
+                "En annan uppdatering pågår redan.",
+            ));
         }
         Ok(Self { _file: file })
     }
@@ -894,15 +939,22 @@ fn replace_verified_appimage(
     target: &AppImageTarget,
     mut temp: tempfile::NamedTempFile,
     expected_sha256: [u8; 32],
-) -> Result<InstalledReplacement, &'static str> {
+) -> Result<InstalledReplacement, Text> {
     let (parent_fd, _) = open_verified_parent_dir(&target.parent, Some(target.parent_identity))?;
 
     if !has_appimage_type2_header(temp.as_file_mut()) {
-        return Err("Downloaded file is not a valid AppImage.");
+        return Err(text(
+            "Downloaded file is not a valid AppImage.",
+            "Den hämtade filen är ingen giltig AppImage-fil.",
+        ));
     }
 
-    let c_dest = CString::new(target.file_name.as_bytes())
-        .map_err(|_| "The AppImage filename is invalid.")?;
+    let c_dest = CString::new(target.file_name.as_bytes()).map_err(|_| {
+        text(
+            "The AppImage filename is invalid.",
+            "AppImage-filens namn är ogiltigt.",
+        )
+    })?;
     let dest_st = fstatat_nofollow(&parent_fd, &c_dest)?;
     // SAFETY: geteuid has no caller preconditions.
     let euid = unsafe { libc::geteuid() };
@@ -912,7 +964,10 @@ fn replace_verified_appimage(
         || dest_st.st_dev != target.baseline.dev
         || dest_st.st_ino != target.baseline.ino
     {
-        return Err("The AppImage changed while downloading. Update cancelled.");
+        return Err(text(
+            "The AppImage changed while downloading. Update cancelled.",
+            "AppImage-filen ändrades under hämtningen. Uppdateringen avbröts.",
+        ));
     }
 
     // Derive ordinary permission bits at replacement time, strip group/other write bits,
@@ -920,25 +975,43 @@ fn replace_verified_appimage(
     let live_mode = ((dest_st.st_mode & 0o777) & !0o022) | 0o100;
     temp.as_file()
         .set_permissions(Permissions::from_mode(live_mode))
-        .map_err(|_| "Couldn’t set permissions on the downloaded update.")?;
+        .map_err(|_| {
+            text(
+                "Couldn’t set permissions on the downloaded update.",
+                "Kunde inte ställa in behörigheter för den hämtade uppdateringen.",
+            )
+        })?;
 
-    let temp_meta = temp
-        .as_file()
-        .metadata()
-        .map_err(|_| "Couldn’t verify the staged update.")?;
-    let temp_name = temp
-        .path()
-        .file_name()
-        .ok_or("Couldn’t resolve the staged update name.")?;
-    let c_temp =
-        CString::new(temp_name.as_bytes()).map_err(|_| "Staged update filename is invalid.")?;
-    let entry_st = fstatat_nofollow(&parent_fd, &c_temp)
-        .map_err(|_| "Staged update disappeared before replacement.")?;
+    let temp_meta = temp.as_file().metadata().map_err(|_| {
+        text(
+            "Couldn’t verify the staged update.",
+            "Kunde inte kontrollera den förberedda uppdateringen.",
+        )
+    })?;
+    let temp_name = temp.path().file_name().ok_or(text(
+        "Couldn’t resolve the staged update name.",
+        "Kunde inte läsa namnet på den förberedda uppdateringen.",
+    ))?;
+    let c_temp = CString::new(temp_name.as_bytes()).map_err(|_| {
+        text(
+            "Staged update filename is invalid.",
+            "Den förberedda uppdateringens filnamn är ogiltigt.",
+        )
+    })?;
+    let entry_st = fstatat_nofollow(&parent_fd, &c_temp).map_err(|_| {
+        text(
+            "Staged update disappeared before replacement.",
+            "Den förberedda uppdateringen försvann innan den kunde installeras.",
+        )
+    })?;
     if (entry_st.st_mode & libc::S_IFMT) != libc::S_IFREG
         || entry_st.st_dev != temp_meta.dev()
         || entry_st.st_ino != temp_meta.ino()
     {
-        return Err("Staged update changed before replacement.");
+        return Err(text(
+            "Staged update changed before replacement.",
+            "Den förberedda uppdateringen ändrades innan den kunde installeras.",
+        ));
     }
 
     // SAFETY: The directory and both NUL-terminated names remain live through renameat.
@@ -951,7 +1024,7 @@ fn replace_verified_appimage(
         )
     };
     if rc != 0 {
-        return Err("Couldn’t replace the AppImage on disk.");
+        return Err(REPLACE_FAILED);
     }
 
     // Disarm NamedTempFile cleanup now that the entry has been atomically renamed.
@@ -969,10 +1042,14 @@ fn replace_verified_appimage(
 fn open_verified_replacement(
     target: &AppImageTarget,
     expected: InstalledReplacement,
-) -> Result<OwnedFd, &'static str> {
+) -> Result<OwnedFd, Text> {
     let (parent_fd, _) = open_verified_parent_dir(&target.parent, Some(target.parent_identity))?;
-    let c_dest = CString::new(target.file_name.as_bytes())
-        .map_err(|_| "The updated AppImage filename is invalid.")?;
+    let c_dest = CString::new(target.file_name.as_bytes()).map_err(|_| {
+        text(
+            "The updated AppImage filename is invalid.",
+            "Den uppdaterade AppImage-filens namn är ogiltigt.",
+        )
+    })?;
     // SAFETY: The directory and CString stay live and the flags require no mode argument.
     let raw_fd = unsafe {
         libc::openat(
@@ -982,15 +1059,16 @@ fn open_verified_replacement(
         )
     };
     if raw_fd < 0 {
-        return Err("The updated AppImage is no longer at its install path.");
+        return Err(text(
+            "The updated AppImage is no longer at its install path.",
+            "Den uppdaterade AppImage-filen ligger inte kvar där den installerades.",
+        ));
     }
     // SAFETY: The successful open returned a new descriptor with no other owner.
     let mut file = unsafe { File::from_raw_fd(raw_fd) };
     // SAFETY: geteuid has no caller preconditions.
     let euid = unsafe { libc::geteuid() };
-    let meta = file
-        .metadata()
-        .map_err(|_| "Couldn’t verify the updated AppImage.")?;
+    let meta = file.metadata().map_err(|_| VERIFY_FAILED)?;
     if !meta.file_type().is_file()
         || meta.uid() != euid
         || meta.dev() != expected.identity.dev
@@ -998,18 +1076,26 @@ fn open_verified_replacement(
         || (meta.mode() & 0o100) == 0
         || (meta.mode() & 0o022) != 0
     {
-        return Err("The updated AppImage was modified after installation.");
+        return Err(text(
+            "The updated AppImage was modified after installation.",
+            "Den uppdaterade AppImage-filen ändrades efter installationen.",
+        ));
     }
     if !has_appimage_type2_header(&mut file) {
-        return Err("The updated AppImage failed header verification.");
+        return Err(text(
+            "The updated AppImage failed header verification.",
+            "Den uppdaterade AppImage-filen är ingen giltig AppImage-fil.",
+        ));
     }
     if file.seek(SeekFrom::Start(0)).is_err() {
-        return Err("Couldn’t verify the updated AppImage.");
+        return Err(VERIFY_FAILED);
     }
-    let actual_sha256 =
-        sha256_reader(&mut file).map_err(|_| "Couldn’t verify the updated AppImage.")?;
+    let actual_sha256 = sha256_reader(&mut file).map_err(|_| VERIFY_FAILED)?;
     if actual_sha256 != expected.sha256 {
-        return Err("The updated AppImage contents changed after installation.");
+        return Err(text(
+            "The updated AppImage contents changed after installation.",
+            "Den uppdaterade AppImage-filens innehåll ändrades efter installationen.",
+        ));
     }
     Ok(OwnedFd::from(file))
 }
@@ -1253,7 +1339,10 @@ mod tests {
         let mut temp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         temp.write_all(v2_bytes).unwrap();
         let err = replace_verified_appimage(&target, temp, v2_sha).unwrap_err();
-        assert!(err.contains("changed"));
+        assert!(
+            err.get(sparrow_language::Language::English)
+                .contains("changed")
+        );
 
         // Capture new baseline, tighten 0755 -> 0700 again, and verify replacement preserves live 0700.
         fs::set_permissions(&appimage, Permissions::from_mode(0o755)).unwrap();
@@ -1474,7 +1563,7 @@ mod tests {
         find("0.11.7");
         updater.inner.lock().unwrap().phase = UpdatePhase::Failed {
             version: Some("0.11.7".into()),
-            message: "Download failed",
+            message: text("Download failed", "Hämtningen misslyckades"),
         };
         assert!(!downloads(true), "the viewer retries a failed download");
     }

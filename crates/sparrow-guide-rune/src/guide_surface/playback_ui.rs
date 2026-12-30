@@ -22,6 +22,7 @@ use sparrow_installed_playback::{
         TvTuneTarget,
     },
 };
+use sparrow_language::{Language, text};
 use sparrow_tv_guide::{
     guide_screen::{ScreenFocus, ToolbarFocus},
     home::HomeAction,
@@ -316,14 +317,20 @@ impl PlaybackUi {
         }
         actions
     }
-    pub fn feedback(&self) -> Option<Cow<'static, str>> {
+    pub fn feedback(&self, language: Language) -> Option<String> {
         match self.state.phase {
             TvPlaybackPhase::Recovering { failure, .. }
-            | TvPlaybackPhase::Failed { failure, .. } => Some(failure_label(failure).into()),
-            _ => self.cast.feedback().or(self
-                .state
-                .quality_fallback
-                .then_some("Switched to a lower Quality Variant.".into())),
+            | TvPlaybackPhase::Failed { failure, .. } => {
+                Some(failure_label(failure).get(language).to_owned())
+            }
+            _ => self.cast.feedback(language).or_else(|| {
+                let lower = text(
+                    "Switched to a lower Quality Variant.",
+                    "Bytte till en lägre kvalitet.",
+                );
+                let switched = self.state.quality_fallback;
+                switched.then(|| lower.get(language).to_owned())
+            }),
         }
     }
     pub fn menu_index(&self, menu: PlayerMenu) -> usize {

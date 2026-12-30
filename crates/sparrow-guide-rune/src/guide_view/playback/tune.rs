@@ -55,16 +55,21 @@ pub(super) fn field(l: Layout, p: &PlaybackUi, w: f32, h: f32, clear: f32) -> El
                 .gradient(Color::TRANSPARENT, color.alpha(0.16))
                 .looping(LoopSpec::slide(period, [0., -1.], [0., 10.])),
         );
-        format!("Reconnecting · attempt {}", p.state.recovery_attempts)
+        say!(
+            l.language,
+            "Reconnecting · attempt {}",
+            "Återansluter · försök {}",
+            p.state.recovery_attempts
+        )
     } else if stage == Stage::Failed
         && !p.fullscreen()
         && !l.compact_pocket()
-        && let Some(reason) = p.feedback()
+        && let Some(reason) = p.feedback(l.language)
     {
         // Only here is the reason not already beside the picture.
-        reason.into_owned()
+        reason
     } else {
-        stage.label().into()
+        stage.label().get(l.language).to_owned()
     };
     let mut mark = el()
         .size(l.px(d), l.px(d))

@@ -5,8 +5,11 @@ use std::collections::HashMap;
 
 use sparrow_core::{Interest, Sport};
 
+use sparrow_language::{Language, Text, text};
+
 use crate::{
     home::{Home, Taste, Topic, own_teams},
+    names::local_name,
     now_focus::Direction,
 };
 
@@ -48,12 +51,12 @@ impl InterestSection {
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> Text {
         match self {
-            Self::Teams => "Your teams",
-            Self::Football => "Football",
-            Self::IceHockey => "Ice hockey",
-            Self::Others => "Other sports",
+            Self::Teams => text("Your teams", "Dina lag"),
+            Self::Football => text("Football", "Fotboll"),
+            Self::IceHockey => text("Ice hockey", "Ishockey"),
+            Self::Others => text("Other sports", "Andra sporter"),
         }
     }
 }
@@ -66,11 +69,12 @@ pub enum InterestRow {
 }
 
 impl InterestRow {
-    pub fn name(&self) -> &str {
-        match self {
+    pub fn name(&self, language: Language) -> &str {
+        let name = match self {
             Self::Team(name) => name,
             Self::Topic(topic) => topic.name(),
-        }
+        };
+        local_name(name, language)
     }
 
     pub fn interest(&self, taste: &Taste) -> Option<Interest> {
@@ -156,10 +160,11 @@ pub struct Interests {
 }
 
 impl Interests {
-    pub fn new(home: &Home) -> Self {
+    /// The language decides the order.
+    pub fn new(home: &Home, language: Language) -> Self {
         let taste = home.taste();
         let mut teams: Vec<_> = taste.teams.iter().cloned().collect();
-        teams.sort();
+        teams.sort_by(|a, b| local_name(a, language).cmp(local_name(b, language)));
         let league = |sport| move |&league: &&'static str| Topic::League(sport, league.into());
         let known = [
             Topic::Sport(Sport::Football),
@@ -175,7 +180,7 @@ impl Interests {
             InterestRow::Team(_) => None,
         });
         let mut others: Vec<_> = today.chain(taste.interests.keys().cloned()).collect();
-        others.sort_by(|a, b| a.name().cmp(b.name()));
+        others.sort_by(|a, b| local_name(a.name(), language).cmp(local_name(b.name(), language)));
 
         let teams = teams.into_iter().map(InterestRow::Team).collect();
         let mut page = Self {

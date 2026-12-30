@@ -16,6 +16,7 @@ sparrow-channel-icons = { path = "../sparrow-channel-icons" }
 sparrow-core = { path = "../sparrow-core" }
 sparrow-installed-catalog = { path = "../sparrow-installed-catalog" }
 sparrow-installed-playback = { path = "../sparrow-installed-playback" }
+sparrow-language = { path = "../sparrow-language" }
 sparrow-tv-guide = { path = "../sparrow-tv-guide" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 

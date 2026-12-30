@@ -42,12 +42,18 @@ pub(super) fn neighbour(l: Layout, p: &PlaybackUi, i: usize) -> El {
     if let Some((n, title)) = p.station().and_then(|s| s.reel[i].as_ref()) {
         line = line
             .child(
-                l.text(if i == 0 { "▲" } else { "▼" }, SAIRA, 24., 32., 500.)
-                    .color(Color::srgb(ACCENT)),
+                l.text(
+                    if i == 0 { "▲" } else { "▼" }.to_owned(),
+                    SAIRA,
+                    24.,
+                    32.,
+                    500.,
+                )
+                .color(Color::srgb(ACCENT)),
             )
             .child(l.text(n.to_string(), SAIRA_CLOCK, 26., 32., 600.))
             .child(
-                l.text(title, SAIRA, 26., 38., 500.)
+                l.text(title.clone(), SAIRA, 26., 38., 500.)
                     .truncate()
                     .shrink()
                     .color(Color::srgba(DIM)),

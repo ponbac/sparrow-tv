@@ -2,6 +2,7 @@ mod support;
 
 use chrono::{Local, NaiveDateTime};
 use sparrow_core::Interest;
+use sparrow_language::Language::{English, Swedish};
 use sparrow_tv_guide::{
     home::{Home, Taste, Topic},
     interests::{EventsToday, InterestSection, Interests},
@@ -57,7 +58,7 @@ fn rows(page: &Interests, home: &Home, section: InterestSection) -> Vec<(String,
     let today = EventsToday::new(home);
     let (_, rows) = page.sections().find(|(s, _)| *s == section).unwrap();
     let rows = rows.iter();
-    rows.map(|row| (row.name().to_owned(), row.events_today(&today)))
+    rows.map(|row| (row.name(English).to_owned(), row.events_today(&today)))
         .collect()
 }
 
@@ -71,7 +72,7 @@ async fn the_page_lists_the_known_what_is_on_today_and_what_was_chosen() {
         ],
     ))
     .await;
-    let page = Interests::new(&home);
+    let page = Interests::new(&home, English);
     let rows = |section| rows(&page, &home, section);
     // The match of tomorrow morning is not of today.
     let expected = [("Barcelona", 0), ("Frölunda HC", 1)];
@@ -97,7 +98,7 @@ async fn the_page_lists_the_known_what_is_on_today_and_what_was_chosen() {
 #[tokio::test]
 async fn ok_goes_through_the_choices_and_a_team_stays_listed() {
     let mut home = home(taste(&["Barcelona"], &[])).await;
-    let mut page = Interests::new(&home);
+    let mut page = Interests::new(&home, English);
     let mut press = |page: &Interests| {
         let mut taste = home.taste().clone();
         page.activate(&taste).apply(&mut taste);
@@ -105,11 +106,11 @@ async fn ok_goes_through_the_choices_and_a_team_stays_listed() {
         page.row().interest(home.taste())
     };
     assert_eq!(press(&page), None);
-    assert_eq!(page.row().name(), "Barcelona");
+    assert_eq!(page.row().name(English), "Barcelona");
     assert_eq!(press(&page), Some(Interest::Follow));
 
     page.move_focus(Right, false);
-    assert_eq!(page.row().name(), "Football");
+    assert_eq!(page.row().name(English), "Football");
     assert_eq!(press(&page), Some(Interest::Follow));
     assert_eq!(press(&page), Some(Interest::Hide));
     // Its leagues go with it.
@@ -120,10 +121,25 @@ async fn ok_goes_through_the_choices_and_a_team_stays_listed() {
 }
 
 #[tokio::test]
+async fn a_choice_in_swedish_is_saved_under_the_english_name() {
+    let home = home(Taste::default()).await;
+    let mut page = Interests::new(&home, Swedish);
+    let others = InterestSection::Others as usize;
+    page.set_place((others, 0));
+    while page.row().name(Swedish) != "Friidrott" {
+        assert!(page.move_focus(Down, false));
+    }
+    let mut taste = Taste::default();
+    page.activate(&taste).apply(&mut taste);
+    let saved: Vec<_> = taste.interests.keys().map(Topic::key).collect();
+    assert_eq!(saved, ["sport/Athletics"]);
+}
+
+#[tokio::test]
 async fn the_page_counts_the_events_until_the_morning_and_not_only_what_home_shows() {
     let day = "2026-12-19T07:00:00";
     let home = home_at(Taste::default(), day).await;
-    let page = Interests::new(&home);
+    let page = Interests::new(&home, English);
     let hockey = rows(&page, &home, InterestSection::IceHockey);
     // A match late at night is of this day, and one of the next morning is not.
     assert!(hockey.contains(&("NHL".into(), 1)), "{hockey:?}");
@@ -133,16 +149,16 @@ async fn the_page_counts_the_events_until_the_morning_and_not_only_what_home_sho
 #[tokio::test]
 async fn arrows_reach_every_row_in_columns_and_below_each_other() {
     let home = home(Taste::default()).await;
-    let mut page = Interests::new(&home);
+    let mut page = Interests::new(&home, English);
     // Without a team that section has nothing to go to.
-    assert_eq!(page.row().name(), "Football");
+    assert_eq!(page.row().name(English), "Football");
     assert!(!page.move_focus(Left, false) && !page.move_focus(Up, false));
     while page.move_focus(Down, false) {}
     let last = page.place();
     assert_eq!(last.0, InterestSection::Football as usize);
     // The next column can be shorter.
     page.move_focus(Right, false);
-    assert_eq!(page.row().name(), "NHL");
+    assert_eq!(page.row().name(English), "NHL");
     assert!(page.move_focus(Right, false) && !page.move_focus(Right, false));
 
     page.set_place((InterestSection::Football as usize, 0));

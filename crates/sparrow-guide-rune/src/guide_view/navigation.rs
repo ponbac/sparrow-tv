@@ -14,6 +14,16 @@ pub(crate) fn fits_update(s: &Guide) -> bool {
     !s.layout.compact_pocket() && page::canvas(s.layout).width >= 1280.
 }
 
+const fn tab_name(tab: HomeTab) -> Text {
+    match tab {
+        HomeTab::Home => HOME,
+        HomeTab::Guide => GUIDE,
+        HomeTab::Search => SEARCH,
+        HomeTab::Interests => home::INTERESTS,
+        HomeTab::Sources => SETTINGS,
+    }
+}
+
 /// Channel navigation leaves the tabs unchanged on most frames.
 pub(super) fn guide(s: &Guide, still: bool) -> El {
     let l = page::canvas(s.layout);
@@ -29,7 +39,7 @@ pub(super) fn guide(s: &Guide, still: bool) -> El {
             still,
         ),
         (
-            s.update.toolbar_pill_label(),
+            s.update.toolbar_pill_label(l.language),
             s.update.shows_indicator(),
             l.memo_key(),
         ),
@@ -92,7 +102,7 @@ fn tabs(
         let mut button = layout
             .key(format!("{prefix}-tab-{tab:?}"))
             .role("button")
-            .label(format!("{tab:?}"))
+            .label(tab_name(tab).get(l.language))
             .h(l.px(height))
             .center()
             .pressable()
@@ -130,10 +140,7 @@ fn tabs(
         } else {
             20.
         };
-        button = button.child(
-            l.text(format!("{tab:?}"), SAIRA, size, 26., 600.)
-                .color(ink),
-        );
+        button = button.child(l.text(tab_name(tab), SAIRA, size, 26., 600.).color(ink));
         if tab == HomeTab::Sources
             && s.update.shows_indicator()
             && !(open == HomeTab::Guide && fits_update(s))
@@ -147,9 +154,9 @@ fn tabs(
             bar = bar.child(el().grow(1.));
             if open == HomeTab::Guide
                 && fits_update(s)
-                && let Some(label) = s.update.toolbar_pill_label()
+                && let Some(label) = s.update.toolbar_pill_label(l.language)
             {
-                bar = bar.child(update(l, &label, focus == Some(ToolbarFocus::Update)));
+                bar = bar.child(update(l, label, focus == Some(ToolbarFocus::Update)));
             }
         }
     }
@@ -164,7 +171,7 @@ fn tabs(
         .child(bar)
 }
 
-fn update(l: Layout, label: &str, active: bool) -> El {
+fn update(l: Layout, label: String, active: bool) -> El {
     let ink = Color::srgb(if active { ON_ACCENT } else { ACCENT });
     let mut pill = el()
         .key("update-open")

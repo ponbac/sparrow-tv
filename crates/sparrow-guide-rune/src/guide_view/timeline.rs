@@ -10,7 +10,7 @@ use chrono::TimeDelta;
 use rune::{Color, Phase, Tx, el};
 use sparrow_tv_guide::{
     guide_screen::ScreenFocus,
-    time::{Timeline, timeline_day_label},
+    time::{Day, Timeline},
     timeline_focus::TimelineFocus,
 };
 
@@ -148,7 +148,7 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
                 ),
         );
     }
-    let day = timeline_day_label(axis.starts_at().with_timezone(&Local).fixed_offset(), s.now);
+    let day = Day::of(axis.starts_at().with_timezone(&Local).fixed_offset(), s.now).name();
     board = board.child(
         l.rect(6., 12., CHANNEL_WIDTH - 6., 24.)
             .child(l.text(day, SAIRA, 18., 24., 600.)),
@@ -186,7 +186,11 @@ pub(super) fn render(s: &Guide, axis: Timeline) -> El {
                 .center_y()
                 .child(
                     l.text(
-                        format!("Now {}", clock_time(s.now.to_utc())),
+                        format!(
+                            "{} {}",
+                            lane::NOW.get(l.language),
+                            clock_time(s.now.to_utc())
+                        ),
                         SAIRA,
                         15.,
                         30.,
@@ -289,7 +293,7 @@ fn channel(s: &Guide, l: Layout, index: usize, focused: bool, tv: bool, solid_bo
             plate(l, Plate::Timeline, family.number(), focused, icon).absolute(l.px(6.), l.px(6.5)),
         )
         .child(
-            l.text(family.title(), SAIRA, 22., 24.2, 600.)
+            l.text(family.title().to_owned(), SAIRA, 22., 24.2, 600.)
                 .absolute(l.px(94.), l.px(if quality.is_some() { 8.8 } else { 22.9 }))
                 .size(l.px(width - 106.), l.px(24.2))
                 .color(Color::srgb(if focused { ON_ACCENT } else { TEXT }))

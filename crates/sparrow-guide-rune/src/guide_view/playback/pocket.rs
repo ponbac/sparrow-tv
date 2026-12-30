@@ -17,7 +17,7 @@ pub(in crate::guide_view) fn idle(l: Layout) -> El {
                 .border(l.px(1.), Color::srgba(FAINT))
                 .gradient(l.surface(CELL_ELAPSED), l.surface(CELL))
                 .child(signal_mark::waves(l, Color::srgb(ACCENT), 0.9, false))
-                .child(l.text("Zippa", SAIRA_TITLE, 30., 36., 700.)),
+                .child(l.text("Zippa".to_owned(), SAIRA_TITLE, 30., 36., 700.)),
         )
         .child(
             l.rect(ix, iy, iw, ih.min(h)).center_y().child(
@@ -25,12 +25,27 @@ pub(in crate::guide_view) fn idle(l: Layout) -> El {
                     .w_full()
                     .gap(l.px(6.))
                     .child(
-                        l.text("Pick a channel", SAIRA_TITLE, 28., 34., 650.)
-                            .truncate(),
+                        l.text(
+                            text("Pick a channel", "Välj en kanal"),
+                            SAIRA_TITLE,
+                            28.,
+                            34.,
+                            650.,
+                        )
+                        .truncate(),
                     )
                     .child(
-                        l.text("Tap a row to start watching.", SAIRA, 21., 28., 400.)
-                            .color(l.secondary(DIM)),
+                        l.text(
+                            text(
+                                "Tap a row to start watching.",
+                                "Tryck på en rad för att titta.",
+                            ),
+                            SAIRA,
+                            21.,
+                            28.,
+                            400.,
+                        )
+                        .color(l.secondary(DIM)),
                     ),
             ),
         )
@@ -51,7 +66,14 @@ pub(super) fn render(mut root: El, s: &Guide, station: &Station) -> El {
         .rect(x, y - 5., w, h + 5.)
         .key("player-dock")
         .role("button")
-        .label(if opens_watch { "Watch" } else { "Fullscreen" })
+        .label(
+            if opens_watch {
+                text("Watch", "Titta")
+            } else {
+                FULLSCREEN
+            }
+            .get(l.language),
+        )
         .pressable()
         .on_press(Guide::press_pocket_picture)
         .child(l.rect(0., 0., w, 5.).fill(p.stage().color()));
@@ -103,16 +125,22 @@ fn portrait(s: &Guide, station: &Station, [x, y, w, h]: [f32; 4]) -> El {
             l.secondary(DIM),
         ))
         .child(
-            l.text(station.name, SAIRA, 22., 28., 600.)
+            l.text(station.name.to_owned(), SAIRA, 22., 28., 600.)
                 .shrink()
                 .truncate(),
         );
     if stage != Stage::Playing {
         line = line.child(
-            l.text(stage.label().to_uppercase(), SAIRA, 15., 22., 700.)
-                .color(stage.color())
-                .fill(stage.color().alpha(0.16))
-                .px(l.px(6.)),
+            l.text(
+                stage.short_label().get(l.language).to_uppercase(),
+                SAIRA,
+                15.,
+                22.,
+                700.,
+            )
+            .color(stage.color())
+            .fill(stage.color().alpha(0.16))
+            .px(l.px(6.)),
         );
     }
     l.rect(x, y, w, h)
@@ -127,7 +155,7 @@ fn portrait(s: &Guide, station: &Station, [x, y, w, h]: [f32; 4]) -> El {
                 .child(line)
                 .child(
                     l.text(
-                        station.programme.unwrap_or(station.name),
+                        station.programme.unwrap_or(station.name).to_owned(),
                         SAIRA_TITLE,
                         28.,
                         36.,
@@ -135,7 +163,7 @@ fn portrait(s: &Guide, station: &Station, [x, y, w, h]: [f32; 4]) -> El {
                     )
                     .truncate(),
                 )
-                .child(match p.feedback() {
+                .child(match p.feedback(l.language) {
                     Some(feedback) => l
                         .text(feedback, SAIRA, 19., 26., 500.)
                         .truncate()
@@ -179,7 +207,7 @@ fn meter(s: &Guide, station: &Station, w: f32, times: bool) -> El {
     }
     line.child(
         l.text(
-            station.remaining.as_deref().unwrap_or_default(),
+            station.remaining.clone().unwrap_or_default(),
             SAIRA,
             19.,
             26.,
@@ -216,13 +244,13 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
                 .grow(1.)
                 .min_w(0.)
                 .child(
-                    l.text(station.name, SAIRA, 21., 26., 500.)
+                    l.text(station.name.to_owned(), SAIRA, 21., 26., 500.)
                         .color(dim)
                         .truncate(),
                 )
                 .child(
                     l.text(
-                        station.programme.unwrap_or(station.name),
+                        station.programme.unwrap_or(station.name).to_owned(),
                         SAIRA_TITLE,
                         30.,
                         36.,
@@ -251,9 +279,9 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
         }
         head = head.child(chips);
     }
-    let feedback = p.feedback();
+    let feedback = p.feedback(l.language);
     let line = if let Some(feedback) = &feedback {
-        l.text(&**feedback, SAIRA, 21., 28., 500.)
+        l.text(feedback.clone(), SAIRA, 21., 28., 500.)
             .truncate()
             .color(if stage == Stage::Failed {
                 stage.color()
@@ -266,10 +294,10 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
                 .and_then(|sub| sub.family.variants().first())
                 .map_or("", |ch| ch.group())
         } else {
-            stage.label()
+            stage.label().get(l.language)
         };
         let mut line = row().center_y().gap(l.px(10.)).child(
-            l.text(meta, SAIRA, 21., 28., 500.)
+            l.text(meta.to_owned(), SAIRA, 21., 28., 500.)
                 .max_w(l.px(w * 0.5))
                 .truncate()
                 .color(dim),
@@ -277,7 +305,13 @@ fn details(s: &Guide, station: &Station, [x, y, w, _]: [f32; 4]) -> El {
         if let Some(next) = p.station().and_then(|sub| sub.next(s.now.to_utc())) {
             line = line.child(
                 l.text(
-                    format!("Next {} {}", clock_time(next.starts_at()), next.title()),
+                    say!(
+                        l.language,
+                        "Next {} {}",
+                        "Härnäst {} {}",
+                        clock_time(next.starts_at()),
+                        next.title()
+                    ),
                     SAIRA,
                     21.,
                     28.,
@@ -308,16 +342,16 @@ fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
     } else {
         ((w - 50.) / 6.).clamp(24., 68.)
     };
-    let button = |control, name: &'static str, icon: &Pixels| {
+    let button = |control, name: Text, icon: &Pixels| {
         let active = matches!(
             (control, p.menu),
             (Control::More, Some(PlayerMenu::More(_)))
                 | (Control::AudioTrack, Some(PlayerMenu::Audio(_)))
         );
         let mut b = el()
-            .key(format!("player-{name}"))
+            .key(corner::control_key(name))
             .role("button")
-            .label(name)
+            .label(name.get(l.language))
             .size(l.px(size), l.px(size))
             .radius(l.px(size / 2.))
             .center()
@@ -341,34 +375,34 @@ fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
     let mut bar = l.rect(x, y, w, h).center_y().gap(l.px(10.));
     if p.actions().contains(&Control::Restart) {
         bar = bar.child(
-            button(Control::Restart, "Retry", &RESTART)
-                .w(l.px(size + 70.))
+            button(Control::Restart, corner::RETRY, &RESTART)
+                .w(l.px(size + 90.))
                 .gap(l.px(8.))
-                .child(l.text("Retry", SAIRA, 21., 26., 600.)),
+                .child(l.text(corner::RETRY, SAIRA, 21., 26., 600.)),
         );
     }
     if actions.contains(&Control::Mute) {
         bar = bar
             .child(if p.stage() == Stage::Paused {
-                button(Control::Transport, "Resume", &PLAY)
+                button(Control::Transport, corner::RESUME, &PLAY)
             } else {
-                button(Control::Transport, "Pause", &PAUSE)
+                button(Control::Transport, corner::PAUSE_NAME, &PAUSE)
             })
             .child(if p.state.controls.muted {
-                button(Control::Mute, "Unmute", &MUTED)
+                button(Control::Mute, corner::UNMUTE, &MUTED)
             } else {
-                button(Control::Mute, "Mute", &VOLUME)
+                button(Control::Mute, corner::MUTE, &VOLUME)
             });
     }
     if actions.contains(&Control::AudioTrack) {
-        bar = bar.child(button(Control::AudioTrack, "Audio", &AUDIO));
+        bar = bar.child(button(Control::AudioTrack, corner::AUDIO_NAME, &AUDIO));
     }
     let status = p
         .selected_audio_track()
         .map(|t| t.display_name())
         .unwrap_or_default();
     bar = bar.child(
-        l.text(status, SAIRA, 19., 24., 400.)
+        l.text(status.to_owned(), SAIRA, 19., 24., 400.)
             .grow(1.)
             .min_w(0.)
             .truncate()
@@ -377,15 +411,15 @@ fn bar(l: Layout, p: &PlaybackUi, [x, y, w, h]: [f32; 4]) -> El {
     if pip {
         bar = bar.child(button(
             Control::PictureInPicture,
-            "Picture in picture",
+            corner::PICTURE_IN_PICTURE,
             &PIP,
         ));
     }
     bar = bar
-        .child(button(Control::Fullscreen, "Fullscreen", &EXPAND))
-        .child(button(Control::More, "More", &MORE));
+        .child(button(Control::Fullscreen, FULLSCREEN, &EXPAND))
+        .child(button(Control::More, corner::MORE_NAME, &MORE));
     if actions.contains(&Control::Stop) {
-        bar = bar.child(button(Control::Stop, "Stop", &STOP));
+        bar = bar.child(button(Control::Stop, corner::STOP_NAME, &STOP));
     }
     bar
 }
@@ -409,11 +443,14 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
             .center_y()
             .gap(l.px(12.))
             .child(signal_mark::waves(l, Color::srgb(ACCENT), 0.9, false))
-            .child(l.text("Zippa", SAIRA_TITLE, 32., 36., 700.).grow(1.))
+            .child(
+                l.text("Zippa".to_owned(), SAIRA_TITLE, 32., 36., 700.)
+                    .grow(1.),
+            )
             .child(
                 el().key("watch-search")
                     .role("button")
-                    .label("Search")
+                    .label(SEARCH.get(l.language))
                     .size(l.px(64.), l.px(64.))
                     .radius(l.px(32.))
                     .fill(l.surface(CELL))
@@ -459,17 +496,15 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
         let now = s.now.to_utc();
         let current = sub.current(now);
         if let Some(description) = current.and_then(|slot| slot.description()) {
-            list = list.child(l.text(description, SAIRA, 24., 34., 400.).w_full().wrap());
+            list = list.child(
+                l.text(description.to_owned(), SAIRA, 24., 34., 400.)
+                    .w_full()
+                    .wrap(),
+            );
         } else if current.is_none() {
             list = list.child(
-                l.text(
-                    "No guide data. The channel still plays.",
-                    SAIRA,
-                    21.,
-                    32.,
-                    400.,
-                )
-                .color(l.secondary(DIM)),
+                l.text(NO_GUIDE_DATA, SAIRA, 21., 32., 400.)
+                    .color(l.secondary(DIM)),
             );
         }
         let start = current.map_or(now, |slot| slot.ends_at());
@@ -483,7 +518,7 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
         {
             if i == 0 {
                 list = list.child(
-                    l.text("UP NEXT", SAIRA, 18., 24., 700.)
+                    l.text(text("UP NEXT", "HÄRNÄST"), SAIRA, 18., 24., 700.)
                         .color(l.secondary(DIM)),
                 );
             }
@@ -498,7 +533,7 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
                             .color(l.secondary(DIM)),
                     )
                     .child(
-                        l.text(slot.title(), SAIRA, 23., 32., 600.)
+                        l.text(slot.title().to_owned(), SAIRA, 23., 32., 600.)
                             .grow(1.)
                             .truncate(),
                     )
@@ -509,15 +544,18 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
             );
         }
     }
-    let neighbour = |i: usize, direction, fallback: &'static str| {
+    let neighbour = |i: usize, direction, fallback: Text| {
         let title = p
             .station()
             .and_then(|sub| sub.reel[i].as_ref())
-            .map_or_else(|| fallback.to_owned(), |(n, title)| format!("{n}  {title}"));
+            .map_or_else(
+                || fallback.get(l.language).to_owned(),
+                |(n, title)| format!("{n}  {title}"),
+            );
         let arrow = if i == 0 { "◀" } else { "▶" };
-        el().key(format!("watch-{fallback}"))
+        el().key(format!("watch-{}", fallback.get(Language::English)))
             .role("button")
-            .label(fallback)
+            .label(fallback.get(l.language))
             .grow(1.)
             .min_w(0.)
             .h(l.px(84.))
@@ -531,7 +569,7 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
                 s.zap(direction, false, tx.clock());
             })
             .child(
-                l.text(arrow, SAIRA, 22., 28., 700.)
+                l.text(arrow.to_owned(), SAIRA, 22., 28., 700.)
                     .color(Color::srgb(ACCENT)),
             )
             .child(l.text(title, SAIRA, 22., 28., 600.).truncate().shrink())
@@ -541,11 +579,11 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
         l.rect(x, y, w, h)
             .center_y()
             .gap(l.px(12.))
-            .child(neighbour(0, Previous, "Previous"))
+            .child(neighbour(0, Previous, corner::PREVIOUS))
             .child(
                 el().key("watch-guide")
                     .role("button")
-                    .label("Guide")
+                    .label(GUIDE.get(l.language))
                     .h(l.px(84.))
                     .px(l.px(26.))
                     .center()
@@ -559,11 +597,11 @@ fn watch(mut root: El, s: &Guide, station: &Station, watch: layout::WatchGeometr
                         }
                     })
                     .child(
-                        l.text("Guide", SAIRA, 22., 28., 650.)
+                        l.text(GUIDE, SAIRA, 22., 28., 650.)
                             .color(Color::srgb(ON_ACCENT)),
                     ),
             )
-            .child(neighbour(1, Next, "Next")),
+            .child(neighbour(1, Next, corner::NEXT)),
     );
     if let Some(menu) = p.menu {
         root = root.child(corner::menu(l, p, menu, controls));

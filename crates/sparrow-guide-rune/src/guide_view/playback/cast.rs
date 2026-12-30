@@ -7,21 +7,23 @@ pub(super) static CAST: LazyLock<Pixels> = icon!(
     r#"<path d="M2 16a5 5 0 0 1 5 5M2 12a9 9 0 0 1 9 9M2 20v.01M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"/>"#
 );
 
+pub(super) const CAST_TO_TV: Text = text("Cast to a TV", "Casta till en tv");
+
 /// Stands where the picture would be while the TV shows it.
 pub(super) fn card(l: Layout, p: &PlaybackUi, w: f32) -> El {
     let name = p.cast.device().map_or("", |device| &*device.name);
     let action = match p.stage() {
-        Stage::Playing => "Playing on",
-        Stage::Paused => "Paused on",
-        Stage::Tuning => "Starting on",
-        Stage::Reconnecting => "Reconnecting on",
-        Stage::Stopping => "Stopping on",
-        Stage::Failed => "Couldn’t play on",
+        Stage::Playing => text("Playing on", "Spelas på"),
+        Stage::Paused => text("Paused on", "Pausad på"),
+        Stage::Tuning => text("Starting on", "Startar på"),
+        Stage::Reconnecting => text("Reconnecting on", "Återansluter till"),
+        Stage::Stopping => text("Stopping on", "Stoppar på"),
+        Stage::Failed => text("Couldn’t play on", "Kunde inte spela på"),
     };
     let small = w < 420.;
-    let mut text = col().center().max_w(l.px(w - 24.));
+    let mut words = col().center().max_w(l.px(w - 24.));
     if !small {
-        text = text.child(
+        words = words.child(
             l.text(action, SAIRA, 22., 28., 500.)
                 .color(l.secondary(DIM)),
         );
@@ -37,7 +39,12 @@ pub(super) fn card(l: Layout, p: &PlaybackUi, w: f32) -> El {
                 .center()
                 .gap(l.px(if small { 6. } else { 12. }))
                 .child(l.icon(&CAST, if small { 36. } else { 64. }, Color::srgb(ACCENT)))
-                .child(text.child(l.text(name, SAIRA_TITLE, size, line, 650.).truncate())),
+                .child(
+                    words.child(
+                        l.text(name.to_owned(), SAIRA_TITLE, size, line, 650.)
+                            .truncate(),
+                    ),
+                ),
         )
 }
 
@@ -45,7 +52,14 @@ pub(super) fn button(l: Layout, p: &PlaybackUi) -> El {
     let on = p.cast.device().is_some();
     el().key("watch-cast")
         .role("button")
-        .label(if on { "Casting" } else { "Cast to a TV" })
+        .label(
+            if on {
+                text("Casting", "Castar")
+            } else {
+                CAST_TO_TV
+            }
+            .get(l.language),
+        )
         .size(l.px(64.), l.px(64.))
         .radius(l.px(32.))
         .fill(if on {
@@ -117,16 +131,15 @@ pub(super) fn sheet(l: Layout, p: &PlaybackUi, focus: usize) -> El {
         .clip_rounded(l.px(round))
         .on_backdrop_press(|_: &mut Guide| {})
         .child(
-            l.rect(PAD, 24., inner - 72., 56.).center_y().child(
-                l.text("Cast to a TV", SAIRA_TITLE, 36., 44., 700.)
-                    .truncate(),
-            ),
+            l.rect(PAD, 24., inner - 72., 56.)
+                .center_y()
+                .child(l.text(CAST_TO_TV, SAIRA_TITLE, 36., 44., 700.).truncate()),
         )
         .child(
             l.rect(w - PAD - 60., 22., 60., 60.)
                 .key("cast-close")
                 .role("button")
-                .label("Close")
+                .label(text("Close", "Stäng").get(l.language))
                 .radius(l.px(30.))
                 .center()
                 .fill(Color::srgb(PLATE))
@@ -155,7 +168,7 @@ fn tv(l: Layout, choice: CastChoice<'_>, focus: bool) -> El {
     let (key, label, detail, icon, device) = match choice {
         CastChoice::Stop(device) => (
             "cast-stop".into(),
-            "Stop casting",
+            text("Stop casting", "Sluta casta").get(l.language),
             Some(&*device.name),
             &STOP,
             None,
@@ -183,7 +196,7 @@ fn tv(l: Layout, choice: CastChoice<'_>, focus: bool) -> El {
         .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_cast(device.as_deref(), tx))
         .child(l.icon(icon, 32., ink))
         .child(
-            l.text(label, SAIRA, 28., 34., 600.)
+            l.text(label.to_owned(), SAIRA, 28., 34., 600.)
                 .grow(1.)
                 .min_w(0.)
                 .truncate()
@@ -196,7 +209,7 @@ fn tv(l: Layout, choice: CastChoice<'_>, focus: bool) -> El {
     };
     if let Some(detail) = detail {
         row = row.child(
-            l.text(detail, SAIRA, 24., 34., 500.)
+            l.text(detail.to_owned(), SAIRA, 24., 34., 500.)
                 .max_w(l.px(280.))
                 .truncate()
                 .color(ink),
@@ -209,12 +222,27 @@ const MESSAGE: f32 = 214.;
 
 fn no_tvs(l: Layout, reason: NoTvs, w: f32) -> El {
     let (title, hint) = match reason {
-        NoTvs::Looking => ("Looking for TVs…", "This takes a few seconds."),
-        NoTvs::NoneFound => (
-            "No TVs found",
-            "Is the TV on, and on the same Wi-Fi as this phone? Guest Wi-Fi often keeps them apart.",
+        NoTvs::Looking => (
+            text("Looking for TVs…", "Söker efter tv-apparater…"),
+            text("This takes a few seconds.", "Det tar några sekunder."),
         ),
-        NoTvs::Failed => ("Couldn’t look for TVs", "Is this phone connected to Wi-Fi?"),
+        NoTvs::NoneFound => (
+            text("No TVs found", "Hittade ingen tv"),
+            text(
+                "Is the TV on, and on the same Wi-Fi as this phone? Guest Wi-Fi often keeps them apart.",
+                "Är tv:n på och ansluten till samma wifi som telefonen? På gästnätverk hittar de ofta inte varandra.",
+            ),
+        ),
+        NoTvs::Failed => (
+            text(
+                "Couldn’t look for TVs",
+                "Kunde inte söka efter tv-apparater",
+            ),
+            text(
+                "Is this phone connected to Wi-Fi?",
+                "Är telefonen ansluten till wifi?",
+            ),
+        ),
     };
     let mut head = row()
         .center_y()
@@ -250,7 +278,7 @@ fn no_tvs(l: Layout, reason: NoTvs, w: f32) -> El {
                 .pressable()
                 .on_press(|s: &mut Guide| s.search_again())
                 .child(
-                    l.text("Search again", SAIRA, 25., 32., 650.)
+                    l.text(text("Search again", "Sök igen"), SAIRA, 25., 32., 650.)
                         .color(Color::srgb(ON_ACCENT)),
                 ),
         );

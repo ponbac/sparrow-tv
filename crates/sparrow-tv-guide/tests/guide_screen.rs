@@ -1229,7 +1229,7 @@ async fn chooser_filters_across_catalog_pages_and_unhides_ungrouped_when_picked(
     };
     assert_eq!(screen.group_roster()[match_index].name(), "Group 119");
 
-    screen.group_chooser_intent(GroupChooserIntent::Filter("ungrouped".into()));
+    screen.group_chooser_intent(GroupChooserIntent::Filter("utan grupp".into()));
     assert_eq!(
         screen.group_chooser().unwrap().focus(),
         GroupChooserFocus::Filter

@@ -1,11 +1,11 @@
 mod support;
 
-use chrono::{DateTime, FixedOffset, Offset, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, Offset, TimeDelta, TimeZone, Utc, Weekday};
 use sparrow_core::{ChannelQuery, GuideProgramme, GuideWindowQuery, PageLimit, PageRequest};
 use sparrow_tv_guide::time::{
-    GuideWindow, ProgrammeCellAppearance, ProgrammeCellContent, ProgrammeFocus, ProgrammePlacement,
-    ProgrammeStep, Timeline, elapsed_fraction, minutes_left, next_after, next_full_local_hours,
-    programme_at, timeline_day_label,
+    Day, GuideWindow, ProgrammeCellAppearance, ProgrammeCellContent, ProgrammeFocus,
+    ProgrammePlacement, ProgrammeStep, Timeline, elapsed_fraction, minutes_left, next_after,
+    next_full_local_hours, programme_at,
 };
 
 #[test]
@@ -104,18 +104,15 @@ fn timeline_day_follows_local_midnight_and_the_offset_at_each_instant() {
     let daylight = FixedOffset::west_opt(4 * 3600).unwrap();
     let standard = FixedOffset::west_opt(5 * 3600).unwrap();
     let now = utc(1, 3, 45).with_timezone(&daylight);
-    for (visible, offset, label) in [
-        (utc(1, 3, 30), daylight, "Today"),
-        (utc(1, 4, 0), daylight, "Tomorrow"),
-        (utc(1, 6, 30), standard, "Tomorrow"),
+    for (visible, offset, day) in [
+        (utc(1, 3, 30), daylight, Day::Today),
+        (utc(1, 4, 0), daylight, Day::Tomorrow),
+        (utc(1, 6, 30), standard, Day::Tomorrow),
         // At this instant the previous offset would label it Monday, before midnight locally.
-        (utc(2, 4, 30), standard, "Tomorrow"),
-        (utc(2, 5, 0), standard, "Monday"),
+        (utc(2, 4, 30), standard, Day::Tomorrow),
+        (utc(2, 5, 0), standard, Day::Other(Weekday::Mon)),
     ] {
-        assert_eq!(
-            timeline_day_label(visible.with_timezone(&offset), now),
-            label
-        );
+        assert_eq!(Day::of(visible.with_timezone(&offset), now), day);
     }
 }
 

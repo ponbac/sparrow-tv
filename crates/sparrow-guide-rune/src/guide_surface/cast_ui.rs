@@ -6,7 +6,8 @@ use super::{
 };
 use rune::Tx;
 use sparrow_installed_playback::tv::{CastDevice, CastLink, CastProblem, CastState, Casting};
-use std::{borrow::Cow, sync::Arc};
+use sparrow_language::{Language, say, text};
+use std::sync::Arc;
 
 /// Long enough to look down from the TV and read it.
 const PROBLEM_SECONDS: f64 = 30.;
@@ -94,19 +95,42 @@ impl CastUi {
         }
     }
 
-    pub fn feedback(&self) -> Option<Cow<'static, str>> {
+    pub fn feedback(&self, language: Language) -> Option<String> {
         if let Some((problem, _)) = self.problem {
-            return Some(Cow::Borrowed(match problem {
-                CastProblem::Unreachable => "The TV didn’t answer.",
-                CastProblem::Isolated => "The TV can’t reach this phone. Avoid guest Wi-Fi.",
-                CastProblem::Lost => "Lost the connection to the TV.",
-                CastProblem::TakenOver => "Casting was stopped on the TV.",
-                CastProblem::SearchFailed => "Couldn’t look for TVs on this network.",
-            }));
+            let problem = match problem {
+                CastProblem::Unreachable => text("The TV didn’t answer.", "Tv:n svarade inte."),
+                CastProblem::Isolated => text(
+                    "The TV can’t reach this phone. Avoid guest Wi-Fi.",
+                    "Tv:n når inte telefonen. Undvik gästnätverk.",
+                ),
+                CastProblem::Lost => text(
+                    "Lost the connection to the TV.",
+                    "Anslutningen till tv:n bröts.",
+                ),
+                CastProblem::TakenOver => text(
+                    "Casting was stopped on the TV.",
+                    "Castningen stoppades på tv:n.",
+                ),
+                CastProblem::SearchFailed => text(
+                    "Couldn’t look for TVs on this network.",
+                    "Kunde inte söka efter tv-apparater på nätverket.",
+                ),
+            };
+            return Some(problem.get(language).to_owned());
         }
         match &self.state.link {
-            CastLink::Connecting(tv) => Some(format!("Connecting to {}…", tv.name).into()),
-            CastLink::Reconnecting(tv) => Some(format!("Reconnecting to {}…", tv.name).into()),
+            CastLink::Connecting(tv) => Some(say!(
+                language,
+                "Connecting to {}…",
+                "Ansluter till {}…",
+                tv.name
+            )),
+            CastLink::Reconnecting(tv) => Some(say!(
+                language,
+                "Reconnecting to {}…",
+                "Återansluter till {}…",
+                tv.name
+            )),
             CastLink::Off | CastLink::Connected(_) => None,
         }
     }

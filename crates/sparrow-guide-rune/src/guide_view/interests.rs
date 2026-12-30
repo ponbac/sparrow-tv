@@ -123,7 +123,7 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
         .size(g.px(width), g.px(height))
         .gap(g.px(page::GAP))
         .children(columns);
-    let title = g.text("Interests", SAIRA_TITLE, 40., 48., 700.);
+    let title = g.text(home::INTERESTS, SAIRA_TITLE, 40., 48., 700.);
     let key = legend(s, g, width);
     let intro = if compact {
         col().gap(g.px(8.)).child(title).child(key)
@@ -133,9 +133,15 @@ pub(super) fn render(s: &Guide, page: &Interests) -> El {
             .gap(g.px(24.))
             .child(title)
             .child(
-                g.text("Choose what appears on Home", SAIRA, 24., 32., 500.)
-                    .color(Color::srgba(DIM))
-                    .grow(1.),
+                g.text(
+                    text("Choose what appears on Home", "Välj vad som visas på Hem"),
+                    SAIRA,
+                    24.,
+                    32.,
+                    500.,
+                )
+                .color(Color::srgba(DIM))
+                .grow(1.),
             )
             .child(key)
     };
@@ -195,12 +201,12 @@ fn column(
 
 fn legend(s: &Guide, l: Layout, width: f32) -> El {
     let change = if width < 900. {
-        "Sports & leagues"
+        text("Sports & leagues", "Sporter och ligor")
     } else {
         match s.form {
-            FormFactor::Handheld => "Tap a sport or league",
-            FormFactor::Television => "OK on a sport or league",
-            FormFactor::Desktop => "Click a sport or league",
+            FormFactor::Handheld => text("Tap a sport or league", "Tryck på en sport eller liga"),
+            FormFactor::Television => text("OK on a sport or league", "OK på en sport eller liga"),
+            FormFactor::Desktop => text("Click a sport or league", "Klicka på en sport eller liga"),
         }
     };
     let tight = width < 656.;
@@ -211,14 +217,18 @@ fn legend(s: &Guide, l: Layout, width: f32) -> El {
     } else {
         24.
     };
-    let caption = |text| {
-        l.text(text, SAIRA, size, 32., 600.)
+    let caption = |words: Text| {
+        l.text(words, SAIRA, size, 32., 600.)
             .color(Color::srgba(SECONDARY))
     };
     let states = [
-        (&icons::STAR, Color::srgba(DIM), "Default"),
-        (&icons::STAR_FILLED, Color::srgb(home::STAR), "Following"),
-        (&icons::HIDDEN, Color::srgba(DIM), "Hidden"),
+        (&icons::STAR, Color::srgba(DIM), text("Default", "Standard")),
+        (
+            &icons::STAR_FILLED,
+            Color::srgb(home::STAR),
+            text("Following", "Följer"),
+        ),
+        (&icons::HIDDEN, Color::srgba(DIM), text("Hidden", "Dold")),
     ];
     row()
         .center_y()
@@ -246,7 +256,10 @@ fn team_tip(l: Layout, empty: bool, single: bool) -> El {
     if single && !empty {
         return l
             .text(
-                "Star teams on Home. Select a team here to unfollow.",
+                text(
+                    "Star teams on Home. Select a team here to unfollow.",
+                    "Stjärnmärk lag på Hem. Välj ett lag här för att sluta följa det.",
+                ),
                 SAIRA,
                 23.,
                 30.,
@@ -258,9 +271,9 @@ fn team_tip(l: Layout, empty: bool, single: bool) -> El {
             .wrap();
     }
     let title = if empty {
-        "Follow your first team"
+        text("Follow your first team", "Följ ditt första lag")
     } else {
-        "How to add teams"
+        text("How to add teams", "Så lägger du till lag")
     };
     col()
         .w_full()
@@ -274,7 +287,10 @@ fn team_tip(l: Layout, empty: bool, single: bool) -> El {
         .child(l.text(title, SAIRA_TITLE, 30., 36., 700.).wrap())
         .child(
             l.text(
-                "Open a match on Home and select the star beside a team. Select it again to unfollow.",
+                text(
+"Open a match on Home and select the star beside a team. Select it again to unfollow.",
+"Öppna en match på Hem och välj stjärnan bredvid ett lag. Välj den igen för att sluta följa.",
+),
                 SAIRA,
                 24.,
                 32.,
@@ -302,10 +318,11 @@ fn heading(
     track: f32,
     show_count: bool,
 ) -> El {
+    let name = section.name().get(l.language);
     let title = if show_count {
-        format!("{} ({count})", section.name())
+        format!("{name} ({count})")
     } else {
-        section.name().to_owned()
+        name.to_owned()
     };
     let tint = match section {
         InterestSection::Teams => 0x493648,
@@ -340,9 +357,9 @@ fn heading(
         .children((count > 0).then(|| {
             l.text(
                 if width < 420. {
-                    "Today"
+                    text("Today", "Idag")
                 } else {
-                    "Events today"
+                    text("Events today", "Sändningar idag")
                 },
                 SAIRA,
                 23.,
@@ -369,11 +386,21 @@ fn line(
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
     let quiet = if focused { ink } else { Color::srgba(DIM) };
     let (icon, tint, state) = match interest {
-        Some(Interest::Follow) => (&icons::STAR_FILLED, Color::srgb(home::STAR), "followed"),
-        Some(Interest::Hide) => (&icons::HIDDEN, quiet, "hidden"),
-        None if matches!(item, InterestRow::Team(_)) => (&icons::STAR, quiet, "not followed"),
-        None if inherited.is_some() => (&icons::HIDDEN, quiet, "hidden with its sport"),
-        None => (&icons::STAR, quiet, "default"),
+        Some(Interest::Follow) => (
+            &icons::STAR_FILLED,
+            Color::srgb(home::STAR),
+            text("followed", "följs"),
+        ),
+        Some(Interest::Hide) => (&icons::HIDDEN, quiet, text("hidden", "dold")),
+        None if matches!(item, InterestRow::Team(_)) => {
+            (&icons::STAR, quiet, text("not followed", "följs inte"))
+        }
+        None if inherited.is_some() => (
+            &icons::HIDDEN,
+            quiet,
+            text("hidden with its sport", "sporten är dold"),
+        ),
+        None => (&icons::STAR, quiet, text("default", "standard")),
     };
     let hidden = interest == Some(Interest::Hide) || (interest.is_none() && inherited.is_some());
     let all = matches!(
@@ -381,9 +408,14 @@ fn line(
         InterestRow::Topic(Topic::Sport(Sport::Football | Sport::IceHockey))
     );
     let name = if all {
-        &format!("All {}", item.name().to_lowercase())
+        &say!(
+            l.language,
+            "All {}",
+            "All {}",
+            item.name(l.language).to_lowercase()
+        )
     } else {
-        item.name()
+        item.name(l.language)
     };
     let single = stacked(s.layout);
     let narrow = !single && l.width < 1700.;
@@ -404,27 +436,30 @@ fn line(
             "Enter"
         };
         let action = match page.activate(taste) {
-            InterestChange::Team { follow: false, .. } => "unfollow",
+            InterestChange::Team { follow: false, .. } => text("unfollow", "sluta följa"),
             InterestChange::Topic {
                 interest: Some(Interest::Hide),
                 ..
-            } => "hide",
+            } => text("hide", "dölja"),
             InterestChange::Topic { interest: None, .. } if inherited.is_some() => {
-                "use sport setting"
+                text("use sport setting", "använda sportens val")
             }
-            InterestChange::Topic { interest: None, .. } => "restore",
-            _ => "follow",
+            InterestChange::Topic { interest: None, .. } => text("restore", "återställa"),
+            _ => text("follow", "följa"),
         };
-        Some(format!("{key} to {action}"))
+        let action = action.get(l.language);
+        Some(say!(
+            l.language,
+            "{key} to {action}",
+            "{key} för att {action}"
+        ))
     } else if hidden {
-        Some(
-            if interest.is_none() {
-                "Sport hidden"
-            } else {
-                "Hidden"
-            }
-            .into(),
-        )
+        let hidden = if interest.is_none() {
+            text("Sport hidden", "Sporten är dold")
+        } else {
+            text("Hidden", "Dold")
+        };
+        Some(hidden.get(l.language).to_owned())
     } else {
         None
     };
@@ -433,7 +468,7 @@ fn line(
         .shrink()
         .child(
             l.text(
-                name,
+                name.to_owned(),
                 if narrow { SAIRA_TITLE } else { SAIRA },
                 if narrow { 25. } else { 26. },
                 30.,
@@ -466,7 +501,7 @@ fn line(
     let line = row()
         .key(row_key(place))
         .role("button")
-        .label(format!("{name}, {state}"))
+        .label(format!("{name}, {}", state.get(l.language)))
         .w_full()
         .min_h(l.px(height))
         .py(l.px(4.))

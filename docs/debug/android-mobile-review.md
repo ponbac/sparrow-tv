@@ -43,7 +43,7 @@ Keep Source Configuration and private playback data out of captures and logs.
 - Use previous and next in the channel bar, including quick presses and a
   hidden Channel Group. Check that the final Channel matches the selection
   and the lower third settles when it tunes.
-- Open Search from Watch, then **Choose groups** and **Sources** while
+- Open Search from Watch, then **Choose groups** and **Settings** while
   playing. Verify that controls remain reachable with the keyboard up in
   both orientations. Scroll the Guide and the Watch description and check
   picture placement. Fail and restore a refresh to check placement when
@@ -76,7 +76,7 @@ synthetic run. Drive focus with `adb shell input keyevent KEYCODE_DPAD_DOWN`,
 controller on Shield.
 
 - Switch between Now and Timeline and check D-pad focus on the Guide,
-  Channel Groups, and Sources. Check keyboard dismissal.
+  Channel Groups, and Settings. Check keyboard dismissal.
 - Center or gamepad **A** tunes a Channel in the dock. A fresh press on the
   playing Channel opens fullscreen. Back returns to the Guide, restores focus,
   and leaves playback docked. Try it with a paused picture.

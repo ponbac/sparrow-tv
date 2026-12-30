@@ -20,7 +20,7 @@ impl Guide {
         let page = self
             .home
             .interests
-            .get_or_insert_with(|| Interests::new(home));
+            .get_or_insert_with(|| Interests::new(home, self.layout.language));
         page.set_on_tabs(false);
         if self.layout.focus_visible {
             tx.scroll_into_view(row_key(page.place()));

@@ -56,11 +56,6 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
         }
     }
     let stage = p.stage();
-    let status = match stage {
-        Stage::Failed => "Failed",
-        Stage::Reconnecting => "Retrying",
-        _ => stage.label(),
-    };
     let mut tag = row().center().gap(l.px(9.));
     if stage == Stage::Playing {
         tag = tag.child(signal_mark::dot(l, stage.color()));
@@ -78,12 +73,18 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
         ))
         .child(
             tag.child(
-                l.text(status, SAIRA, if small { 19. } else { 23. }, 28., 600.)
-                    .color(if stage == Stage::Failed {
-                        stage.color()
-                    } else {
-                        Color::srgb(TEXT)
-                    }),
+                l.text(
+                    stage.short_label(),
+                    SAIRA,
+                    if small { 19. } else { 23. },
+                    28.,
+                    600.,
+                )
+                .color(if stage == Stage::Failed {
+                    stage.color()
+                } else {
+                    Color::srgb(TEXT)
+                }),
             ),
         );
     let mut line = l
@@ -115,21 +116,38 @@ pub(super) fn island(l: Layout, s: &Guide, station: &Station, [x, y, w, h]: [f32
     panel.child(line)
 }
 
+pub(super) const RETRY: Text = text("Retry", "Försök igen");
+pub(super) const PAUSE_NAME: Text = text("Pause", "Pausa");
+pub(super) const RESUME: Text = text("Resume", "Fortsätt");
+pub(super) const MORE_NAME: Text = text("More", "Mer");
+pub(super) const MUTE: Text = text("Mute", "Stäng av ljudet");
+pub(super) const UNMUTE: Text = text("Unmute", "Slå på ljudet");
+pub(super) const AUDIO_NAME: Text = text("Audio", "Ljud");
+pub(super) const STOP_NAME: Text = text("Stop", "Stoppa");
+pub(super) const PICTURE_IN_PICTURE: Text = text("Picture in picture", "Bild i bild");
+pub(super) const PREVIOUS: Text = text("Previous", "Föregående");
+pub(super) const NEXT: Text = text("Next", "Nästa");
+
+/// The same in every language.
+pub(super) fn control_key(name: Text) -> String {
+    format!("player-{}", name.get(Language::English))
+}
+
 /// Pause, Retry or More.
 pub(super) fn action_button(l: Layout, p: &PlaybackUi, c: Control, size: f32, small: bool) -> El {
     let focused =
         (l.focus_visible && p.control == Some(c)) || (c == Control::More && p.menu.is_some());
     let ink = Color::srgb(if focused { ON_ACCENT } else { TEXT });
     let (name, icon) = match c {
-        Control::Restart => ("Retry", &RESTART),
-        Control::Transport if p.stage() == Stage::Playing => ("Pause", &PAUSE),
-        Control::Transport => ("Resume", &PLAY),
-        _ => ("More", &MORE),
+        Control::Restart => (RETRY, &RESTART),
+        Control::Transport if p.stage() == Stage::Playing => (PAUSE_NAME, &PAUSE),
+        Control::Transport => (RESUME, &PLAY),
+        _ => (MORE_NAME, &MORE),
     };
     let mut button = row()
-        .key(format!("player-{name}"))
+        .key(control_key(name))
         .role("button")
-        .label(name)
+        .label(name.get(l.language))
         .center()
         .fill(Color::srgb(if focused { ACCENT } else { CELL_ELAPSED }))
         .pressable()
@@ -177,12 +195,12 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
     } else {
         station.name
     };
-    let feedback = p.feedback();
+    let feedback = p.feedback(l.language);
     let detail = feedback.as_deref().unwrap_or(channel);
     let dim = Color::srgba(DIM);
     let mut secondary = row().center_y().gap(l.px(14.)).child(
         l.text(
-            detail,
+            detail.to_owned(),
             SAIRA,
             if l.compact_pocket() && feedback.is_some() {
                 18.
@@ -202,7 +220,7 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
     secondary = secondary.children(volume(l, p, small));
     if feedback.is_none() {
         if !small && let Some(left) = &station.remaining {
-            secondary = secondary.child(l.text(left, SAIRA, 26., 32., 500.).color(dim));
+            secondary = secondary.child(l.text(left.clone(), SAIRA, 26., 32., 500.).color(dim));
         }
         if !small || detail.is_empty() {
             secondary =
@@ -214,8 +232,14 @@ fn identity(s: &Guide, station: &Station, small: bool) -> El {
         .min_w(0.)
         .gap(l.px(4.))
         .child(
-            l.text(title, SAIRA_TITLE, if small { 32. } else { 44. }, 50., 700.)
-                .truncate(),
+            l.text(
+                title.to_owned(),
+                SAIRA_TITLE,
+                if small { 32. } else { 44. },
+                50.,
+                700.,
+            )
+            .truncate(),
         )
         .child(secondary)
 }
@@ -234,35 +258,40 @@ impl<'a> Entry<'a> {
             slider: false,
         }
     }
-    fn action(c: Control, p: &'a PlaybackUi) -> Self {
+    fn action(c: Control, p: &'a PlaybackUi, language: Language) -> Self {
         let (label, icon, detail) = match c {
-            Control::PictureInPicture => ("Picture in picture", &PIP, None),
+            Control::PictureInPicture => (PICTURE_IN_PICTURE, &PIP, None),
             Control::Cast => (
-                "Cast to a TV",
+                cast::CAST_TO_TV,
                 &cast::CAST,
                 p.cast.device().map(|device| &*device.name),
             ),
-            Control::Fullscreen if !p.fullscreen() => ("Fullscreen", &EXPAND, None),
-            Control::Fullscreen => ("Back to Guide", &SHRINK, None),
-            Control::Mute if p.state.controls.muted => ("Unmute", &MUTED, None),
-            Control::Mute => ("Mute", &VOLUME, None),
+            Control::Fullscreen if !p.fullscreen() => (FULLSCREEN, &EXPAND, None),
+            Control::Fullscreen => (text("Back to Guide", "Tillbaka till guiden"), &SHRINK, None),
+            Control::Mute if p.state.controls.muted => (UNMUTE, &MUTED, None),
+            Control::Mute => (MUTE, &VOLUME, None),
             Control::AudioTrack => (
-                "Audio",
+                AUDIO_NAME,
                 &AUDIO,
                 p.selected_audio_track().map(|t| t.display_name()),
             ),
             Control::Quality => (
-                "Quality",
+                text("Quality", "Kvalitet"),
                 &QUALITY,
                 p.shown().and_then(|t| t.quality).map(quality_name),
             ),
-            Control::Restart => ("Restart stream", &RESTART, None),
-            Control::Stop => ("Stop", &STOP, None),
-            Control::CopyDiagnostics => (p.copy.label("Diagnostics copied"), &CLIPBOARD, None),
+            Control::Restart => (text("Restart stream", "Starta om strömmen"), &RESTART, None),
+            Control::Stop => (STOP_NAME, &STOP, None),
+            Control::CopyDiagnostics => (
+                p.copy
+                    .label(text("Diagnostics copied", "Diagnostiken är kopierad")),
+                &CLIPBOARD,
+                None,
+            ),
             _ => unreachable!("island control in More menu"),
         };
         Self {
-            label,
+            label: label.get(language),
             icon: Some(icon),
             detail,
             slider: c == Control::Mute,
@@ -290,7 +319,7 @@ impl<'a> Entry<'a> {
             item = item.child(l.icon(icon, 32., ink));
         }
         item = item.child(
-            l.text(self.label, SAIRA, 28., 34., 600.)
+            l.text(self.label.to_owned(), SAIRA, 28., 34., 600.)
                 .grow(1.)
                 .min_w(0.)
                 .truncate()
@@ -298,7 +327,7 @@ impl<'a> Entry<'a> {
         );
         if let Some(detail) = self.detail {
             item = item.child(
-                l.text(detail, SAIRA, 28., 34., 600.)
+                l.text(detail.to_owned(), SAIRA, 28., 34., 600.)
                     .max_w(l.px(180.))
                     .truncate()
                     .color(ink),
@@ -309,7 +338,7 @@ impl<'a> Entry<'a> {
             let slider = el()
                 .key("player-volume")
                 .role("slider")
-                .label("Volume")
+                .label(text("Volume", "Volym").get(l.language))
                 .size(l.px(180.), l.px(76.))
                 .group_opacity(0., 1.)
                 .on_drag(|s: &mut Guide, drag, _| {
@@ -334,7 +363,7 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
         PlayerMenu::More(_) => p
             .more_actions()
             .into_iter()
-            .map(|a| Entry::action(a, p))
+            .map(|a| Entry::action(a, p, l.language))
             .collect(),
         PlayerMenu::Audio(_) => p
             .state
@@ -399,7 +428,7 @@ pub(super) fn menu(l: Layout, p: &PlaybackUi, menu: PlayerMenu, [x, y, w, h]: [f
                 } else {
                     "player-next-page"
                 })
-                .label(if previous { "Previous" } else { "Next" })
+                .label(if previous { PREVIOUS } else { NEXT }.get(l.language))
                 .pressable()
                 .on_press(move |s: &mut Guide, tx: &mut Tx| s.pick_player(i, false, tx))
                 .control_hover()

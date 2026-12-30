@@ -8,6 +8,7 @@ publish.workspace = true
 chrono = { version = "0.4", default-features = false }
 sparrow-bounded-blocking = { path = "../sparrow-bounded-blocking" }
 sparrow-core = { path = "../sparrow-core" }
+sparrow-language = { path = "../sparrow-language" }
 unicode-normalization = "0.1"
 
 [dev-dependencies]

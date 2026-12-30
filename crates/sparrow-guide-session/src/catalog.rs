@@ -29,6 +29,7 @@ use crate::{
     channel_icons::disk_budget,
     viewing::{HomeLog, ViewingLog},
 };
+use sparrow_language::{Language, Text, text};
 use sparrow_tv_guide::VariantPreferences;
 use sparrow_tv_guide::guide_screen::{GuideRead, GuideScreen};
 use sparrow_tv_guide::home::{Taste, Topic};
@@ -163,6 +164,7 @@ struct State {
     next_group_write: AtomicU64,
     searches: BoundedBlocking,
     variant_preferences: watch::Sender<Arc<VariantPreferences>>,
+    language: watch::Sender<Language>,
     playback_queries: BoundedBlocking,
     playback_subject_queries: BoundedBlocking,
     schedule_changed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
@@ -294,6 +296,7 @@ impl Catalog {
                 next_group_write: AtomicU64::new(0),
                 searches: BoundedBlocking::serial(),
                 variant_preferences: watch::channel(Arc::new(VariantPreferences::default())).0,
+                language: watch::Sender::default(),
                 playback_queries: BoundedBlocking::serial(),
                 playback_subject_queries: BoundedBlocking::serial(),
                 publication: watch::channel(Publication {
@@ -420,6 +423,9 @@ impl Catalog {
             ))
         });
         if !self.foreground_attached.swap(true, Ordering::AcqRel) {
+            // The first frame comes before the catalog is open.
+            let language = sparrow_installed_catalog::saved_language(&data_dir);
+            self.state.language.send_replace(language);
             if self.state.catalog.get().is_none() {
                 self.state
                     .modify_snapshot(|state| state.phase = Phase::Starting);
@@ -700,6 +706,15 @@ impl Catalog {
         Some(result)
     }
 
+    /// The saved choice.
+    pub fn language(&self) -> watch::Receiver<Language> {
+        self.state.language.subscribe()
+    }
+
+    pub fn set_language(&self, language: Language) -> Option<oneshot::Receiver<bool>> {
+        self.save_preference(GuidePreferenceWrite::SetLanguage(language))
+    }
+
     /// The saved choice. A change that is still being written doesn't count yet.
     pub fn automatic_updates(&self) -> bool {
         self.state
@@ -914,21 +929,31 @@ pub enum SourceSaveFailure {
     Unavailable,
 }
 
-pub fn refresh_summary(report: &RefreshReport) -> &'static str {
+pub fn refresh_summary(report: &RefreshReport) -> Text {
     match report.m3u() {
-        RefreshOutcome::Failed { .. } => "The channel source couldn’t refresh.",
-        _ if matches!(report.epg(), Some(RefreshOutcome::Failed { .. })) => {
-            "The Programme Guide couldn’t refresh."
-        }
+        RefreshOutcome::Failed { .. } => text(
+            "The channel source couldn’t refresh.",
+            "Kanalkällan kunde inte uppdateras.",
+        ),
+        _ if matches!(report.epg(), Some(RefreshOutcome::Failed { .. })) => text(
+            "The Programme Guide couldn’t refresh.",
+            "Programguiden kunde inte uppdateras.",
+        ),
         RefreshOutcome::Skipped {
             reason: RefreshSkipReason::Fresh,
             ..
-        } => "The channel source was already fresh, so only the guide was refreshed.",
-        RefreshOutcome::NotModified { .. } => {
-            "The channel source has not changed since the last check."
+        } => text(
+            "The channel source was already fresh, so only the guide was refreshed.",
+            "Kanalkällan var redan aktuell, så bara guiden uppdaterades.",
+        ),
+        RefreshOutcome::NotModified { .. } => text(
+            "The channel source has not changed since the last check.",
+            "Kanalkällan har inte ändrats sedan den senaste kontrollen.",
+        ),
+        _ if report.status().generation().is_none() => {
+            text("No catalog is available yet.", "Det finns inga kanaler än.")
         }
-        _ if report.status().generation().is_none() => "No catalog is available yet.",
-        _ => "The catalog is up to date.",
+        _ => text("The catalog is up to date.", "Kanalerna är aktuella."),
     }
 }
 
@@ -1230,6 +1255,15 @@ impl State {
             )));
     }
 
+    /// A write that failed can still have replaced the file.
+    async fn publish_saved_language(&self, catalog: &Arc<InstalledCatalog>) {
+        if let Ok(preferences) = catalog.load_guide_preferences().await {
+            let saved = preferences.language();
+            self.language
+                .send_if_modified(|language| std::mem::replace(language, saved) != saved);
+        }
+    }
+
     async fn write_preferences(
         self: Arc<Self>,
         catalog: Arc<InstalledCatalog>,
@@ -1259,6 +1293,7 @@ impl State {
                 }
                 PreferenceWrite::Save { write, completed } => {
                     let saved = catalog.update_guide_preferences(write).await.is_ok();
+                    self.publish_saved_language(&catalog).await;
                     completed.send(saved).ok();
                 }
                 PreferenceWrite::Variant { change, completed } => {

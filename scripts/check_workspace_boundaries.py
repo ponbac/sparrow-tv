@@ -14,6 +14,7 @@ INSTALLED = (
     "sparrow-guide-session",
     "sparrow-installed-catalog",
     "sparrow-installed-playback",
+    "sparrow-language",
     "sparrow-mpv-player",
     "sparrow-shield",
     "sparrow-tv-guide",

@@ -24,15 +24,9 @@ pub(super) fn track(
                 .pl(l.px(13.))
                 .center_y()
                 .child(
-                    l.text(
-                        "No guide data. The channel still plays.",
-                        SAIRA,
-                        18.,
-                        26.,
-                        400.,
-                    )
-                    .color(Color::srgba(MUTE))
-                    .truncate(),
+                    l.text(NO_GUIDE_DATA, SAIRA, 18., 26., 400.)
+                        .color(Color::srgba(MUTE))
+                        .truncate(),
                 ),
         );
     }

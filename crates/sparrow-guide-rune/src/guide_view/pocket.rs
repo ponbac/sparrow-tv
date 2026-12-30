@@ -13,16 +13,16 @@ pub(super) const ACTIONS_WIDTH: f32 = 124.;
 
 pub(super) fn actions(l: Layout, x: f32, y: f32, focused: bool) -> El {
     static PALETTE: LazyLock<rune::Pixels> = LazyLock::new(|| icons::mask(APPEARANCE, 96));
-    let button = |name: &'static str, icon: &rune::Pixels, active, target| {
+    let button = |key: &'static str, name: Text, icon: &rune::Pixels, active, target| {
         let ink = if active {
             Color::srgb(ON_ACCENT)
         } else {
             l.guide_text()
         };
         let button = el()
-            .key(name)
+            .key(key)
             .role("button")
-            .label(name)
+            .label(name.get(l.language))
             .size(l.px(54.), l.px(54.))
             .radius(l.px(27.))
             .center()
@@ -47,20 +47,22 @@ pub(super) fn actions(l: Layout, x: f32, y: f32, focused: bool) -> El {
         .gap(l.px(8.))
         .child(button(
             "choose-groups",
+            CHOOSE_GROUPS,
             &icons::CHOOSE_GROUPS,
             focused,
             ScreenFocus::GroupLane(LaneFocus::ChooseGroups),
         ))
         .child(button(
             "appearance",
+            text("Appearance", "Utseende"),
             &PALETTE,
             false,
             ScreenFocus::Toolbar(ToolbarFocus::Sources),
         ))
 }
 
-pub(super) fn hour_label(hour: Option<DateTime<Utc>>) -> String {
-    hour.map_or_else(|| "Now".into(), clock_time)
+pub(super) fn hour_label(hour: Option<DateTime<Utc>>, language: Language) -> String {
+    hour.map_or_else(|| lane::NOW.get(language).to_owned(), clock_time)
 }
 
 pub(super) fn hours(s: &Guide, l: Layout, focus: usize) -> El {
@@ -89,7 +91,7 @@ pub(super) fn hours(s: &Guide, l: Layout, focus: usize) -> El {
             .pressable()
             .on_press(move |s: &mut Guide, tx: &mut Tx| s.choose_hour(hour, tx))
             .child(
-                l.text(hour_label(hour), SAIRA, font, 28., 600.)
+                l.text(hour_label(hour, l.language), SAIRA, font, 28., 600.)
                     .color(if active {
                         Color::srgb(ON_ACCENT)
                     } else {
@@ -165,8 +167,13 @@ pub(super) fn channel(
     }
     let title = match live {
         Some(p) => programme_title(p),
-        None if programmes.is_empty() => "No guide data. The channel still plays.".into(),
-        None => format!("Nothing listed at {}", clock_time(instant)),
+        None if programmes.is_empty() => NO_GUIDE_DATA.get(l.language).to_owned(),
+        None => say!(
+            l.language,
+            "Nothing listed at {}",
+            "Inget program klockan {}",
+            clock_time(instant)
+        ),
     };
     let mut line = l.rect(x, 80., w, 26.).center_y().gap(l.px(7.));
     if let Some(next) = next_after(programmes, instant) {
@@ -189,7 +196,7 @@ pub(super) fn channel(
     if let Some(p) = live {
         line = line.child(
             l.text(
-                board::remaining(p, instant, viewing.is_some()),
+                board::remaining(p, instant, viewing.is_some(), l.language),
                 SAIRA,
                 19.,
                 26.,
@@ -213,7 +220,7 @@ pub(super) fn channel(
                         .color(dim),
                 )
                 .child(
-                    l.text(family.title(), SAIRA, 22., 28., 600.)
+                    l.text(family.title().to_owned(), SAIRA, 22., 28., 600.)
                         .truncate()
                         .shrink()
                         .grow(1.)

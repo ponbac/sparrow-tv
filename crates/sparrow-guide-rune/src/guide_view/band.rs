@@ -111,7 +111,11 @@ fn render_preview(s: &Guide, l: Layout, docked: bool) -> El {
             l.text(f.number().to_string(), SAIRA, 20., 30., 600.)
                 .color(dim),
         )
-        .children(current.map(|_| l.text(f.title(), SAIRA, 22., 30., 600.).truncate().shrink()));
+        .children(current.map(|_| {
+            l.text(f.title().to_owned(), SAIRA, 22., 30., 600.)
+                .truncate()
+                .shrink()
+        }));
     let preferred = f
         .preferred_variant(s.screen.variant_preferences())
         .channel();
@@ -119,7 +123,7 @@ fn render_preview(s: &Guide, l: Layout, docked: bool) -> El {
     meta = meta.children(board::quality_tags(l, channels, preferred, false));
     if !f.group().is_empty() {
         meta = meta.child(
-            l.text(f.group(), SAIRA, 20., 30., 400.)
+            l.text(f.group().to_owned(), SAIRA, 20., 30., 400.)
                 .truncate()
                 .shrink()
                 .color(dim),
@@ -164,23 +168,35 @@ fn render_preview(s: &Guide, l: Layout, docked: bool) -> El {
                             ),
                     )
                     .child(detail(end))
-                    .child(l.text(format!("{minutes_left} min left"), SAIRA, 20., 24., 600.))
+                    .child(l.text(
+                        board::minutes_left_label(minutes_left, l.language),
+                        SAIRA,
+                        20.,
+                        24.,
+                        600.,
+                    ))
             }
             PreviewTiming::Upcoming {
                 in_minutes,
                 duration_minutes,
             } => meter
-                .child(detail(format!("Starts  {start}  ·")))
+                .child(detail(say!(
+                    l.language,
+                    "Starts  {start}  ·",
+                    "Börjar  {start}  ·"
+                )))
                 .child(l.text(
-                    format!("in {}", duration(in_minutes)),
+                    say!(l.language, "in {}", "om {}", duration(in_minutes)),
                     SAIRA,
                     20.,
                     24.,
                     600.,
                 ))
                 .child(detail(format!("· {}", duration(duration_minutes)))),
-            PreviewTiming::Ended { duration_minutes } => meter.child(detail(format!(
+            PreviewTiming::Ended { duration_minutes } => meter.child(detail(say!(
+                l.language,
                 "Ended  {end}  ·  {}",
+                "Slutade  {end}  ·  {}",
                 duration(duration_minutes)
             ))),
         };
@@ -189,7 +205,7 @@ fn render_preview(s: &Guide, l: Layout, docked: bool) -> El {
         {
             preview = preview.child(
                 l.rect(0., meter_y + 40., w.min(768.), 52.).child(
-                    l.text(description, SAIRA, 20., 26., 400.)
+                    l.text(description.clone(), SAIRA, 20., 26., 400.)
                         .w_full()
                         .max_lines(if height >= meter_y + 92. { 2 } else { 1 })
                         .color(dim),
@@ -227,7 +243,7 @@ fn render_preview(s: &Guide, l: Layout, docked: bool) -> El {
             );
         }
     } else {
-        meter = meter.child(detail("No guide data. The channel still plays.".into()));
+        meter = meter.child(detail(NO_GUIDE_DATA.get(l.language).to_owned()));
     }
     band.child(preview.child(meter).instant_changes())
 }
