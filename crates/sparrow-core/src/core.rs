@@ -45,6 +45,10 @@ const FRESHNESS: chrono::Duration = chrono::Duration::hours(6);
 const PLAYBACK_RECHECK_DELAY: chrono::Duration = chrono::Duration::minutes(15);
 const EVENT_CAPACITY: usize = 32;
 const BACKOFF_MINUTES: [i64; 4] = [1, 5, 15, 60];
+const MIN_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+/// A device that wakes from sleep can need some seconds to get its network back.
+const RESUME_WINDOW: chrono::Duration = chrono::Duration::seconds(30);
+const RESUME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct CancelInner {
     cancelled: AtomicBool,
@@ -628,7 +632,10 @@ impl CatalogAccess {
     pub fn report_lifecycle(&self, signal: LifecycleSignal) {
         let trigger = match signal {
             LifecycleSignal::Started => Some(RefreshTrigger::Startup),
-            LifecycleSignal::Resumed => Some(RefreshTrigger::Resume),
+            LifecycleSignal::Resumed => {
+                self.runtime.expedite_retries();
+                Some(RefreshTrigger::Resume)
+            }
             LifecycleSignal::Suspended => None,
         };
         if let Some(trigger) = trigger {
@@ -860,6 +867,8 @@ struct RefreshPolicy {
     next_attempt_at: Option<chrono::DateTime<chrono::Utc>>,
     explicit_retry_after: bool,
     restored_from_disk: bool,
+    /// Until then a failure is retried soon and does not count toward the backoff.
+    resume_window_ends_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 struct RefreshFlight {
@@ -2071,6 +2080,23 @@ impl CoreRuntime {
             .expect("cache queue poisoned")
             .last_verified_generation
             == Some(expected_generation)
+    }
+
+    /// Makes failed Sources due now, except where the provider said when to return.
+    fn expedite_retries(&self) {
+        let now = self.adapters.clock().now();
+        for kind in [SourceKind::M3u, SourceKind::Epg] {
+            let mut policy = self
+                .control(kind)
+                .policy
+                .lock()
+                .expect("refresh policy poisoned");
+            policy.resume_window_ends_at = now.checked_add_signed(RESUME_WINDOW);
+            if policy.next_attempt_at.is_some() && !policy.explicit_retry_after {
+                policy.next_attempt_at = Some(now);
+                policy.consecutive_failures = 0;
+            }
+        }
     }
 
     fn spawn_refresh(self: &Arc<Self>, trigger: RefreshTrigger) {
@@ -3345,17 +3371,21 @@ impl CoreRuntime {
         let snapshot_source = self.snapshot_source_for_epoch(epoch, kind)?;
         let control = self.control(kind);
         let mut policy = control.policy.lock().expect("refresh policy poisoned");
-        let index = policy
-            .consecutive_failures
-            .min(BACKOFF_MINUTES.len().saturating_sub(1));
-        let base = std::time::Duration::from_secs(BACKOFF_MINUTES[index] as u64 * 60);
-        policy.consecutive_failures = policy.consecutive_failures.saturating_add(1);
+        let now = self.adapters.clock().now();
+        let base = if policy.resume_window_ends_at.is_some_and(|end| now < end) {
+            RESUME_RETRY_DELAY
+        } else {
+            let index = policy
+                .consecutive_failures
+                .min(BACKOFF_MINUTES.len().saturating_sub(1));
+            policy.consecutive_failures = policy.consecutive_failures.saturating_add(1);
+            std::time::Duration::from_secs(BACKOFF_MINUTES[index] as u64 * 60)
+        };
         let retry_after = match failure {
             SafeFailure::SourceAccess { retry_after, .. } => *retry_after,
             _ => None,
         };
-        let delay = retry_after.map_or(base, |delay| delay.max(base));
-        let now = self.adapters.clock().now();
+        let delay = retry_after.map_or(base, |delay| delay.max(MIN_RETRY_AFTER));
         let next_attempt_at = chrono::Duration::from_std(delay)
             .ok()
             .and_then(|delay| now.checked_add_signed(delay))
