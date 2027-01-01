@@ -151,6 +151,11 @@ fn event_habits(event: &SportsEvent) -> Vec<String> {
     habits
 }
 
+/// Whether one part of a day of tennis follows the other.
+fn is_next_part(part: &SportsEvent, next: &SportsEvent) -> bool {
+    next.competition == Some("Tennis") && next.starts_at == part.ends_at && next.title == part.title
+}
+
 fn channel_habit(channel: &ChannelId) -> String {
     format!("{CHANNEL_HABIT}{}", channel.as_str())
 }
@@ -603,6 +608,11 @@ impl Home {
     fn resolve_playing(&self) -> Option<usize> {
         let shows = |index: usize, dedicated: bool| {
             let event = &self.events[index];
+            // The next part of a day of tennis took its place.
+            if event.ends_at <= self.now && self.events.iter().any(|next| is_next_part(event, next))
+            {
+                return false;
+            }
             let mut ways = event.ways.iter();
             ways.any(|way| {
                 let on = way.dedicated || !dedicated && self.is_live(event);
@@ -782,9 +792,19 @@ impl Home {
     /// A day of tennis has a part for each Channel that shows it best. They are one
     /// event to the viewer, so the next part waits until the one before it ends.
     fn goes_on(&self, event: &SportsEvent) -> bool {
-        let before =
-            |other: &SportsEvent| other.ends_at == event.starts_at && other.title == event.title;
-        event.competition == Some("Tennis") && self.events.iter().any(before)
+        self.events.iter().any(|other| is_next_part(other, event))
+    }
+
+    /// From the start of the first part of an event to the end of the last one.
+    pub fn whole(&self, event: &SportsEvent) -> Range<DateTime<Utc>> {
+        let (mut first, mut last) = (event, event);
+        while let Some(part) = self.events.iter().find(|part| is_next_part(part, first)) {
+            first = part;
+        }
+        while let Some(part) = self.events.iter().find(|part| is_next_part(last, part)) {
+            last = part;
+        }
+        first.starts_at..last.ends_at
     }
 
     /// What is on and what starts before the morning, with what the viewer has hidden.
@@ -900,7 +920,8 @@ impl Home {
         });
         let live = self.live.iter().map(|&index| {
             let event = &self.events[index];
-            let (gone, whole) = (self.now - event.starts_at, event.ends_at - event.starts_at);
+            let whole = self.whole(event);
+            let (gone, whole) = (self.now - whole.start, whole.end - whole.start);
             let ending = gone.num_seconds() * 4 > whole.num_seconds() * 3;
             (index, scores[index] * if ending { 0.5 } else { 1.25 })
         });

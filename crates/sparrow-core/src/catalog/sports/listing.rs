@@ -68,6 +68,12 @@ pub(super) fn country(name: &str) -> Option<&str> {
     is_country(last).then_some(last)
 }
 
+/// The country code anywhere in a name: "SE" in "Arena SE (ENG)" and "DE" in "DE: Arena HD".
+pub(super) fn country_in(name: &str) -> Option<&str> {
+    let mut words = name.split(|character: char| !character.is_alphanumeric());
+    words.rfind(|word| is_country(word) && !["SD", "HD", "TV"].contains(word))
+}
+
 fn is_country(word: &str) -> bool {
     word.len() == 2 && word.bytes().all(|byte| byte.is_ascii_uppercase())
 }
@@ -134,6 +140,15 @@ pub(super) struct Listing {
     /// The age group in the cup, such as "u16".
     pub age_group: Option<String>,
     pub service: String,
+}
+
+impl Listing {
+    /// All that it says, folded.
+    pub fn said(&self) -> String {
+        let around = [self.cup.as_deref(), self.label.as_deref()];
+        let said = around.into_iter().flatten().chain([self.title.as_str()]);
+        fold(&said.collect::<Vec<_>>().join(" "))
+    }
 }
 
 /// An event that only the Programme Guide has, without its sides.
