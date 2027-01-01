@@ -259,6 +259,19 @@ impl Draft {
             }
     }
 
+    /// All that the listing says, folded.
+    fn said(&self) -> String {
+        let around = [self.cup.as_deref(), self.label.as_deref()];
+        let said = around.into_iter().flatten().chain([self.title.as_str()]);
+        fold(&said.collect::<Vec<_>>().join(" "))
+    }
+
+    /// AFC Wimbledon plays football, but countries play tennis too.
+    fn can_be_tennis(&self) -> bool {
+        let mut teams = self.sides.iter().flatten().flat_map(|side| &side.teams);
+        self.race.is_none() && teams.all(|team| team.is_country())
+    }
+
     fn add_airings(&mut self, airings: &[Airing]) {
         self.airings = airings.iter().map(|airing| airing.programme).collect();
         self.airings.sort_unstable();
@@ -570,9 +583,19 @@ impl ChannelCatalog {
             .collect();
         let (mut feeds, mut listed) = (Vec::new(), Vec::new());
         drafts.retain_mut(|draft| {
-            let Some(feed) = self.tennis_feed(draft, &titled, &sessions) else {
+            if !draft.can_be_tennis() {
                 return true;
-            };
+            }
+            let (said, starts_at) = (draft.said(), draft.starts_at);
+            if tennis::is_old(&said, "", starts_at) {
+                // An old match has no card.
+                return !tennis::is_tournament(&said, starts_at);
+            }
+            // One word, such as "Studio", tells nothing.
+            let key = Some(draft.key.as_str()).filter(|key| key.contains(' '));
+            let run = |airing: &Airing| self.run(airing);
+            let feed = tennis::feed(&said, &draft.title, key, starts_at, &titled, run, &sessions);
+            let Some(feed) = feed else { return true };
             for way in &mut draft.ways {
                 // The card has the name of the tournament.
                 way.title = tennis::without_tournament(&way.title, feed.tournament);
@@ -584,7 +607,7 @@ impl ChannelCatalog {
             listed.push(std::mem::take(&mut draft.ways));
             false
         });
-        let sessions = tennis::with_feeds(&sessions, &feeds, &airings);
+        let sessions = tennis::with_feeds(&sessions, &feeds);
         drafts.extend(sessions.into_iter().map(|session| {
             let ways = session.feeds.iter().flat_map(|&feed| &listed[feed]);
             Draft {
@@ -597,33 +620,6 @@ impl ChannelCatalog {
                 ..Draft::new(in_guide(session.title, session.starts_at))
             }
         }));
-    }
-
-    /// What a listing shows of a tennis tournament, if it does.
-    fn tennis_feed(
-        &self,
-        draft: &Draft,
-        airings: &[(&Airing, String)],
-        sessions: &[tennis::Session],
-    ) -> Option<tennis::Feed> {
-        let mut teams = draft.sides.iter().flatten().flat_map(|side| &side.teams);
-        // AFC Wimbledon plays football, but countries play tennis too.
-        if draft.race.is_some() || teams.any(|team| !team.is_country()) {
-            return None;
-        }
-        let said = [draft.cup.as_deref(), draft.label.as_deref()];
-        let said = said.into_iter().flatten().chain([draft.title.as_str()]);
-        let said: Vec<_> = said.collect();
-        tennis::feed(
-            &said.join(" "),
-            &draft.title,
-            // One word, such as "Studio", tells nothing.
-            Some(draft.key.as_str()).filter(|key| key.contains(' ')),
-            draft.starts_at,
-            airings,
-            |airing| self.run(airing),
-            sessions,
-        )
     }
 
     /// A Programme and those with the same title that follow it live on its Channel.
@@ -790,7 +786,7 @@ impl ChannelCatalog {
             .filter(|draft| !airings.iter().any(|airing| shows(draft, airing)))
             .filter_map(|draft| {
                 let by = draft.ways.iter().filter_map(|way| broadcaster(&way.label));
-                let series = (draft.race?, races::is_ski_classics(&draft.title));
+                let series = (draft.race?, races::is_ski_classics(&draft.said()));
                 Some((series, day(draft.starts_at), by.collect::<HashSet<_>>()))
             })
             .collect();

@@ -1,6 +1,7 @@
 //! Live tennis from the Programme Guide. No entry there says "live", and tennis
 //! channels fill whole days with old matches. So a broadcast counts only while its
-//! tournament is played, at an hour when people play there, and on two networks.
+//! tournament is played, at an hour when people play there, and on two networks. What
+//! the playlist lists counts by itself, unless it says that it is old.
 
 use std::ops::RangeInclusive;
 
@@ -215,7 +216,8 @@ pub(super) fn tournament_in<'a>(
 
 /// The tournament in a folded title, if it is played that day.
 fn named(title: &str, starts_at: DateTime<Utc>) -> Option<&'static Tournament> {
-    if !TENNIS.iter().any(|name| mentions(title, name)) {
+    let is_other = || title.split(' ').any(|word| OTHER_SPORTS.contains(&word));
+    if !TENNIS.iter().any(|name| mentions(title, name)) || is_other() {
         return None;
     }
     TOURNAMENTS.iter().find(|tournament| {
@@ -224,18 +226,20 @@ fn named(title: &str, starts_at: DateTime<Utc>) -> Option<&'static Tournament> {
     })
 }
 
+/// Whether a folded title is about a tournament that is played that day.
+pub(super) fn is_tournament(title: &str, starts_at: DateTime<Utc>) -> bool {
+    named(title, starts_at).is_some()
+}
+
 /// Whether a Programme says that it is an old match, or no match at all. `title` is folded.
 pub(super) fn is_old(title: &str, description: &str, starts_at: DateTime<Utc>) -> bool {
     let begins = |word: &str, with: &[&str]| with.iter().any(|with| word.starts_with(with));
     let year = starts_at.year().to_string();
     let is_year =
         |word: &&str| word.len() == 4 && (word.starts_with("19") || word.starts_with("20"));
-    let old = title.split(' ').any(|word| {
-        is_year(&word) && word != year
-            || OTHER_SPORTS.contains(&word)
-            || begins(word, &REPLAY)
-            || begins(word, &SHOW)
-    });
+    let old = title
+        .split(' ')
+        .any(|word| is_year(&word) && word != year || begins(word, &REPLAY) || begins(word, &SHOW));
     let description = fold(description);
     let words = || description.split(' ');
     // What is live can tell who won last year, but then it tells this year too.
@@ -283,10 +287,12 @@ pub(super) struct Feed {
     ends_at: DateTime<Utc>,
     /// The guide entries that have the same title.
     airings: Vec<Airing>,
+    /// When each of their Channels goes over to something else.
+    ends: Vec<DateTime<Utc>>,
 }
 
 /// Finds the tournament of a listing and how long its Channels show it. `said` is all that it
-/// says. `key` is its folded title, if the guide can tell what that is.
+/// says, folded. `key` is its folded title, if the guide can tell what that is.
 /// `airings` have their folded titles, and `run` adds the entries after one that go on with it.
 pub(super) fn feed(
     said: &str,
@@ -297,28 +303,21 @@ pub(super) fn feed(
     run: impl Fn(&Airing) -> Vec<Airing>,
     sessions: &[Session],
 ) -> Option<Feed> {
-    // A late match starts after the hours for broadcasts, when the tournament is on already.
-    let said = fold(said);
-    let named = named(&said, starts_at).filter(|known| {
-        let is_on = |s: &Session| s.starts_at <= starts_at && starts_at < s.ends_at;
-        let mut sessions = sessions.iter().filter(|s| s.title == known.name);
-        let is_hour = PLAY.contains(&known.at(starts_at).hour());
-        (is_hour || sessions.any(is_on)) && !is_old(&said, "", starts_at)
-    });
-    let mut tournament = named.map(|known| known.name);
-    let mut shown = Vec::new();
+    let mut tournament = named(said, starts_at).map(|known| known.name);
+    let (mut shown, mut ends) = (Vec::new(), Vec::new());
     for (airing, airing_title) in airings {
         if (airing.starts_at - starts_at).abs() <= SAME_MATCH
             && tournament.is_none_or(|tournament| tournament == airing.sport)
             && key.is_some_and(|key| mentions(airing_title, key))
         {
             tournament = Some(airing.sport);
-            shown.extend(run(airing));
+            let run = run(airing);
+            ends.extend(run.iter().map(|airing| airing.ends_at).max());
+            shown.extend(run);
         }
     }
-    let ends_at = shown.iter().map(|airing| airing.ends_at).max();
     let tournament = tournament?;
-    let ends_at = ends_at.unwrap_or_else(|| {
+    let ends_at = ends.iter().copied().max().unwrap_or_else(|| {
         let least = starts_at + MATCH;
         if is_match(&without_tournament(title, tournament)) {
             return least;
@@ -341,6 +340,7 @@ pub(super) fn feed(
         starts_at,
         ends_at,
         airings: shown,
+        ends,
     })
 }
 
@@ -369,8 +369,8 @@ pub(super) fn without_tournament(title: &str, tournament: &str) -> String {
 
 /// Adds `feeds` to the sessions of their tournaments, cut where what is on changes, so that
 /// there is one at a time and its Channels work for all of it. What only a feed covers is a
-/// session too, because the playlist has no Channels for old matches.
-pub(super) fn with_feeds(sessions: &[Session], feeds: &[Feed], airings: &[Airing]) -> Vec<Session> {
+/// session too.
+pub(super) fn with_feeds(sessions: &[Session], feeds: &[Feed]) -> Vec<Session> {
     let mut parts: Vec<Session> = Vec::new();
     for tournament in &TOURNAMENTS {
         let sessions = sessions.iter().filter(|s| s.title == tournament.name);
@@ -380,11 +380,10 @@ pub(super) fn with_feeds(sessions: &[Session], feeds: &[Feed], airings: &[Airing
             .clone()
             .flat_map(|s| [s.starts_at, s.ends_at])
             .collect();
-        times.extend(
-            feeds
-                .clone()
-                .flat_map(|(_, feed)| [feed.starts_at, feed.ends_at]),
-        );
+        for (_, feed) in feeds.clone() {
+            times.extend([feed.starts_at, feed.ends_at]);
+            times.extend(&feed.ends);
+        }
         times.sort_unstable();
         times.dedup();
         for time in times.windows(2) {
@@ -398,22 +397,15 @@ pub(super) fn with_feeds(sessions: &[Session], feeds: &[Feed], airings: &[Airing
             let mut on: Vec<_> = on.collect();
             // The last one to start is the least likely to be over.
             on.sort_by_key(|(_, feed)| std::cmp::Reverse(feed.starts_at));
-            let of_session = session.map_or(&[][..], |session| &session.programmes);
-            let of_session = airings.iter().filter(|a| of_session.contains(&a.programme));
-            let shown = of_session.chain(on.iter().flat_map(|(_, feed)| &feed.airings));
-            let mut programmes: Vec<_> = shown
-                .filter(|airing| airing.starts_at < to && from < airing.ends_at)
-                .map(|airing| airing.programme)
-                .collect();
-            programmes.sort_unstable();
-            programmes.dedup();
-            if programmes.is_empty() && on.is_empty() {
-                // Every Channel of a session has the same short break.
-                if let Some(last) = parts.last_mut().filter(|_| session.is_some()) {
-                    last.ends_at = to;
-                }
+            if session.is_none() && on.is_empty() {
                 continue;
             }
+            let shown = on.iter().flat_map(|(_, feed)| &feed.airings);
+            let shown = shown.filter(|airing| airing.starts_at < to && from < airing.ends_at);
+            let mut programmes: Vec<_> = shown.map(|airing| airing.programme).collect();
+            programmes.extend(session.into_iter().flat_map(|session| &session.programmes));
+            programmes.sort_unstable();
+            programmes.dedup();
             parts.push(Session {
                 title: tournament.name,
                 starts_at: from,

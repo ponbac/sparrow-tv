@@ -566,8 +566,13 @@ async fn a_moved_race_leaves_its_old_time_and_no_real_race_is_hidden() {
     let listed = races(&[first, half_past], &near).await;
     assert_eq!(listed, ["08:30", "09:00", "14:15"]);
     // Ski Classics are no part of the World Cup.
-    let classics = ("Arena Play SE", "08:30 Längd: Ski Classics Arena SE 19/12");
-    assert_eq!(races(&[classics], &guide[1..]).await, ["08:30", "14:15"]);
+    for classics in [
+        "08:30 Längd: Ski Classics Arena SE 19/12",
+        "08:30 [Ski Classics] Längd: 50 km Arena SE 19/12",
+    ] {
+        let found = races(&[("Arena Play SE", classics)], &guide[1..]).await;
+        assert_eq!(found, ["08:30", "14:15"], "{classics}");
+    }
     // Another service has races of its own.
     let all = ["08:30", "10:00", "11:45", "14:15"];
     assert_eq!(races(&others, &guide).await, all);
@@ -1049,12 +1054,6 @@ async fn what_the_playlist_has_of_a_tournament_joins_its_card() {
             "05:00 Australian Open: Berg ‧ Dahl Arena SE 20/01",
         ),
         ("Kampen NO", "01:00 Australian Open Court 3 Kampen NO 20/01"),
-        // A football club, a match between countries and an old final.
-        (
-            "Arena Play SE",
-            "04:00 AFC Wimbledon ‧ Barnsley Arena SE 20/01",
-        ),
-        ("Arena Play SE", "04:10 Sverige ‧ Norge Arena SE 20/01"),
         ("Sport", "Racket SE"),
         ("Sport", "DE: Alpen 1"),
     ];
@@ -1100,8 +1099,56 @@ async fn what_the_playlist_has_of_a_tournament_joins_its_card() {
             ("08:00", "08:59", vec![long, court]),
         ]
     );
-    let others = events.iter().filter(|event| event.sides.is_some());
-    assert_eq!(others.count(), 2);
+    assert_eq!(events.len(), found.len());
+}
+
+#[tokio::test]
+async fn an_old_match_has_no_card_and_other_sports_keep_theirs() {
+    let listings = [
+        "14:00 Wimbledon 2024 Repris Arena SE 01/07",
+        "14:00 [Wimbledon 2024] Ek-Lind Arena SE 01/07",
+        "14:10 AFC Wimbledon ‧ Barnsley Arena SE 01/07",
+        "14:20 Wimbledon Padel Classic Arena SE 01/07",
+        "14:30 Sverige ‧ Norge Repris Arena SE 01/07",
+    ];
+    let listings = listings.map(|name| ("Arena Play SE", name));
+    let channels = [&listings[..], &[("Sport", "Racket SE")]].concat();
+    let title = "Tennis: Wimbledon, Ek-Lind";
+    let programmes = [("Racket SE", "202707011400-16", title, "")];
+    let events = events("2027-07-01T12:00:00+02:00", &channels, &programmes).await;
+    let titles: Vec<_> = events.iter().map(|event| event.title.as_str()).collect();
+    let others = ["AFC Wimbledon ‧ Barnsley", "Wimbledon Padel Classic"];
+    assert_eq!(titles[..2], others);
+    assert_eq!(titles.len(), 3, "{titles:?}");
+}
+
+#[tokio::test]
+async fn a_channel_that_goes_over_to_a_replay_leaves_the_card() {
+    let channels = [
+        (
+            "Arena Play SE",
+            "04:00 Australian Open Ek-Lind Arena SE 20/01",
+        ),
+        // One network, so the guide alone has no card.
+        ("Sport", "Racket 1 SE"),
+        ("Sport", "Racket 2 SE"),
+    ];
+    let title = "Tennis: Australian Open, Ek-Lind";
+    let programmes = [
+        ("Racket 1 SE", "202701200400-05", title, ""),
+        ("Racket 1 SE", "202701200600-08", title, "Repris från 2024."),
+        ("Racket 2 SE", "202701200400-08", title, ""),
+    ];
+    let events = events("2027-01-20T00:30:00+01:00", &channels, &programmes).await;
+    let made = "Ek-Lind · Arena SE";
+    let found: Vec<_> = events.iter().map(labels).collect();
+    assert_eq!(
+        found,
+        [
+            vec![made, "Racket 1 SE", "Racket 2 SE"],
+            vec![made, "Racket 2 SE"]
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1153,11 +1200,11 @@ async fn a_break_between_matches_is_no_card_without_channels() {
     let channels = [
         (
             "Arena Play SE",
-            "04:00 Australian Open Ek-Lind Arena SE 20/01",
+            "03:00 Australian Open Ek-Lind Arena SE 20/01",
         ),
         (
             "Arena Play SE",
-            "06:15 Australian Open Berg-Dahl Arena SE 20/01",
+            "06:05 Australian Open Berg-Dahl Arena SE 20/01",
         ),
         ("Sport", "Racket SE"),
         ("Sport", "DE: Alpen 1"),
@@ -1205,21 +1252,22 @@ async fn a_late_match_goes_on_in_the_next_programme() {
 
 #[tokio::test]
 async fn a_tournament_that_only_the_playlist_has_gets_one_card_too() {
+    // It is 22:00 in Melbourne.
     let channels = [
         (
             "Arena Play SE",
-            "04:00 Australian Open Ek-Lind Arena SE 20/01",
+            "12:00 Australian Open Ek-Lind Arena SE 20/01",
         ),
         (
             "Arena Play SE",
-            "04:00 Australian Open Berg-Dahl Arena SE 20/01",
+            "12:00 Australian Open Berg-Dahl Arena SE 20/01",
         ),
     ];
     let events = events("2027-01-20T00:30:00+01:00", &channels, &[]).await;
     let made = vec!["Ek-Lind · Arena SE", "Berg-Dahl · Arena SE"];
     assert_eq!(
         open(&events),
-        [("04:00".to_owned(), "07:00".to_owned(), made)]
+        [("12:00".to_owned(), "15:00".to_owned(), made)]
     );
     assert_eq!(events.len(), 1);
 }
