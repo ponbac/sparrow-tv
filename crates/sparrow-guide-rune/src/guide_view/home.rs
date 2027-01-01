@@ -967,7 +967,7 @@ fn list_line(s: &Guide, l: Layout, item: HomeItem, width: f32, height: f32) -> E
     let time = match item {
         HomeItem::Event(index) => {
             let event = &s.home.state.events()[index];
-            let minutes = (s.now.to_utc() - event.starts_at).num_minutes();
+            let minutes = minutes_in(s, event);
             let time = |text: String| l.text(text, SAIRA, 26., 32., 600.).color(ink);
             Some(if live {
                 let size = if !(3..600).contains(&minutes) {
@@ -1382,10 +1382,12 @@ fn when(s: &Guide, event: &SportsEvent) -> String {
     if is_ending(s, event) {
         return ENDING_SOON.get(language).to_owned();
     }
-    elapsed(
-        (now - s.home.state.whole(event).start).num_minutes(),
-        language,
-    )
+    elapsed(minutes_in(s, event), language)
+}
+
+/// How long the viewer has missed of it, with the parts that are over.
+fn minutes_in(s: &Guide, event: &SportsEvent) -> i64 {
+    (s.now.to_utc() - s.home.state.whole(event).start).num_minutes()
 }
 
 fn elapsed(minutes: i64, language: Language) -> String {

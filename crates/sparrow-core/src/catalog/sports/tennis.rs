@@ -210,31 +210,45 @@ pub(super) fn tournament_in<'a>(
     let starts_at = starts_at();
     let tournament = named(&title, starts_at)?;
     let is_live = PLAY.contains(&tournament.at(starts_at).hour())
-        && !is_old(&title, description().unwrap_or_default(), starts_at);
+        && !is_old(
+            tournament.name,
+            &title,
+            description().unwrap_or_default(),
+            starts_at,
+        );
     is_live.then_some(tournament.name)
+}
+
+/// The tournaments that a folded title can mean.
+fn all_named(title: &str) -> impl Iterator<Item = &'static Tournament> {
+    let is_other = || title.split(' ').any(|word| OTHER_SPORTS.contains(&word));
+    let is_tennis = TENNIS.iter().any(|name| mentions(title, name)) && !is_other();
+    let tournaments = TOURNAMENTS.iter().filter(move |_| is_tennis);
+    tournaments.filter(move |known| known.names.iter().any(|name| mentions(title, name)))
 }
 
 /// The tournament in a folded title, if it is played that day.
 fn named(title: &str, starts_at: DateTime<Utc>) -> Option<&'static Tournament> {
-    let is_other = || title.split(' ').any(|word| OTHER_SPORTS.contains(&word));
-    if !TENNIS.iter().any(|name| mentions(title, name)) || is_other() {
-        return None;
-    }
-    TOURNAMENTS.iter().find(|tournament| {
-        let named = tournament.names.iter().any(|name| mentions(title, name));
-        named && tournament.is_played(starts_at)
-    })
+    all_named(title).find(|tournament| tournament.is_played(starts_at))
 }
 
-/// Whether a folded title is about a tournament that is played that day.
-pub(super) fn is_tournament(title: &str, starts_at: DateTime<Utc>) -> bool {
-    named(title, starts_at).is_some()
+/// Whether a listing says that it is old tennis, or no match at all. `said` is folded.
+pub(super) fn is_old_listing(said: &str, starts_at: DateTime<Utc>) -> bool {
+    all_named(said).any(|tournament| is_old(tournament.name, said, "", starts_at))
 }
 
 /// Whether a Programme says that it is an old match, or no match at all. `title` is folded.
-pub(super) fn is_old(title: &str, description: &str, starts_at: DateTime<Utc>) -> bool {
+pub(super) fn is_old(
+    tournament: &str,
+    title: &str,
+    description: &str,
+    starts_at: DateTime<Utc>,
+) -> bool {
     let begins = |word: &str, with: &[&str]| with.iter().any(|with| word.starts_with(with));
-    let year = starts_at.year().to_string();
+    // It is the new year in Australia first.
+    let known = TOURNAMENTS.iter().find(|known| known.name == tournament);
+    let year = known.map_or(starts_at, |known| known.at(starts_at)).year();
+    let year = year.to_string();
     let is_year =
         |word: &&str| word.len() == 4 && (word.starts_with("19") || word.starts_with("20"));
     let old = title
@@ -370,7 +384,7 @@ pub(super) fn without_tournament(title: &str, tournament: &str) -> String {
 /// Adds `feeds` to the sessions of their tournaments, cut where what is on changes, so that
 /// there is one at a time and its Channels work for all of it. What only a feed covers is a
 /// session too.
-pub(super) fn with_feeds(sessions: &[Session], feeds: &[Feed]) -> Vec<Session> {
+pub(super) fn with_feeds(sessions: &[Session], feeds: &[Feed], airings: &[Airing]) -> Vec<Session> {
     let mut parts: Vec<Session> = Vec::new();
     for tournament in &TOURNAMENTS {
         let sessions = sessions.iter().filter(|s| s.title == tournament.name);
@@ -400,10 +414,15 @@ pub(super) fn with_feeds(sessions: &[Session], feeds: &[Feed]) -> Vec<Session> {
             if session.is_none() && on.is_empty() {
                 continue;
             }
-            let shown = on.iter().flat_map(|(_, feed)| &feed.airings);
+            let of_session = session.map_or(&[][..], |session| &session.programmes);
+            let shown = airings.iter().filter(|a| of_session.contains(&a.programme));
+            let shown = shown.chain(on.iter().flat_map(|(_, feed)| &feed.airings));
             let shown = shown.filter(|airing| airing.starts_at < to && from < airing.ends_at);
             let mut programmes: Vec<_> = shown.map(|airing| airing.programme).collect();
-            programmes.extend(session.into_iter().flat_map(|session| &session.programmes));
+            if programmes.is_empty() {
+                // All of its Channels can have the same short break.
+                programmes.extend(of_session);
+            }
             programmes.sort_unstable();
             programmes.dedup();
             parts.push(Session {

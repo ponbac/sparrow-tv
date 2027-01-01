@@ -8,7 +8,7 @@ use support::{MemorySnapshotStore, ScriptedSource, adapters};
 /// `channels` are pairs of a Channel Group and a Channel name, which can end with "@" and
 /// the Channel whose guide it shares. The guide has one
 /// entry per Channel that its Programme names, from "202612192000" to the end of the
-/// day or to the hour in "202612192000-21".
+/// day, to the hour in "202612192000-21" or to the time in "202612192000-2105".
 async fn events(
     now: &str,
     channels: &[(&str, &str)],
@@ -24,9 +24,10 @@ async fn events(
     let mut epg = "<tv>".to_owned();
     for (channel, times, title, description) in programmes {
         let (start, end) = times.split_once('-').unwrap_or((times, "23"));
+        let minutes = if end.len() == 2 { "59" } else { "" };
         epg += &format!(
             "<channel id=\"{channel}\"><display-name>{channel}</display-name></channel>\
-             <programme start=\"{start}00 +0100\" stop=\"{}5900 +0100\" channel=\"{channel}\">\
+             <programme start=\"{start}00 +0100\" stop=\"{}{minutes}00 +0100\" channel=\"{channel}\">\
              <title>{title}</title><desc>{description}</desc></programme>",
             start[..8].to_owned() + end
         );
@@ -573,6 +574,18 @@ async fn a_moved_race_leaves_its_old_time_and_no_real_race_is_hidden() {
         let found = races(&[("Arena Play SE", classics)], &guide[1..]).await;
         assert_eq!(found, ["08:30", "14:15"], "{classics}");
     }
+    // Only the second service to list it says so.
+    let words = [
+        (
+            "Arena Play SE",
+            "08:30 [Långlopp] Längd: 50 km Arena SE 19/12",
+        ),
+        (
+            "Kampen NO",
+            "08:30 [Ski Classics] Langrenn: 50 km Kampen NO 19/12",
+        ),
+    ];
+    assert_eq!(races(&words, &guide[1..]).await, ["08:30", "14:15"]);
     // Another service has races of its own.
     let all = ["08:30", "10:00", "11:45", "14:15"];
     assert_eq!(races(&others, &guide).await, all);
@@ -1149,6 +1162,23 @@ async fn a_channel_that_goes_over_to_a_replay_leaves_the_card() {
             vec![made, "Racket 2 SE"]
         ]
     );
+
+    // The card ends soon after one of three networks goes over to it.
+    let channels = [
+        channels[0],
+        channels[1],
+        ("Sport", "Kanal 1 NO"),
+        ("Sport", "DE: Alpen 1"),
+    ];
+    let programmes = [
+        ("Racket 1 SE", "202701200400-0605", title, ""),
+        ("DE: Alpen 1", "202701200400-0605", title, ""),
+        ("Kanal 1 NO", "202701200400-05", title, ""),
+        ("Kanal 1 NO", "202701200600-08", title, "Repris från 2024."),
+    ];
+    let events = self::events("2027-01-20T00:30:00+01:00", &channels, &programmes).await;
+    let last = events.last().unwrap();
+    assert_eq!(labels(last), [made, "Racket 1 SE", "DE: Alpen 1"]);
 }
 
 #[tokio::test]
@@ -1193,6 +1223,30 @@ async fn a_match_ends_before_its_replay_and_can_start_late() {
         ]
     );
     assert_eq!(events.len(), found.len());
+}
+
+#[tokio::test]
+async fn an_old_match_never_joins_a_live_one() {
+    let at = async |now, listings: [&str; 2]| {
+        let services = [("Arena Play SE", listings[0]), ("Kampen NO", listings[1])];
+        let events = events(now, &services, &[]).await;
+        let ways = events.iter().map(|event| event.ways.len());
+        ways.collect::<Vec<_>>()
+    };
+    let old = "14:00 [Wimbledon 2024] Ek-Lind Arena SE 01/07";
+    let live = "14:00 [Wimbledon 2027] Ek-Lind Arena SE 01/07";
+    let july = "2027-07-01T12:00:00+02:00";
+    assert_eq!(at(july, [old, live]).await, [1]);
+    assert_eq!(at(july, [live, old]).await, [1]);
+    // Nobody plays at Wimbledon in February.
+    let winter = ["14:00 Wimbledon 2024 Repris Arena SE 01/02"; 2];
+    assert_eq!(at("2027-02-01T12:00:00+01:00", winter).await, [0; 0]);
+    // It is 2027 in Australia and 2026 in London.
+    let night = "2027-01-01T00:10:00+01:00";
+    let last_year = ["00:30 United Cup 2026 Ek-Lind Arena SE 01/01"; 2];
+    assert_eq!(at(night, last_year).await, [0; 0]);
+    let this_year = ["00:30 United Cup 2027 Ek-Lind Arena SE 01/01"; 2];
+    assert_eq!(at(night, this_year).await, [2]);
 }
 
 #[tokio::test]

@@ -142,6 +142,15 @@ pub(super) struct Listing {
     pub service: String,
 }
 
+impl Listing {
+    /// All that it says, folded.
+    pub fn said(&self) -> String {
+        let around = [self.cup.as_deref(), self.label.as_deref()];
+        let said = around.into_iter().flatten().chain([self.title.as_str()]);
+        fold(&said.collect::<Vec<_>>().join(" "))
+    }
+}
+
 /// An event that only the Programme Guide has, without its sides.
 pub(super) fn in_guide(title: &str, starts_at: DateTime<Utc>) -> Listing {
     Listing {

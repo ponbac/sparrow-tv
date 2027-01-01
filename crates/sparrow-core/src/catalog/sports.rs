@@ -158,6 +158,8 @@ struct Draft {
     label: Option<String>,
     /// The cup that a listing names, folded.
     cup: Option<String>,
+    /// All that the listings say, folded.
+    said: String,
     age_group: Option<String>,
     /// The sport, for a race and for tennis from the guide.
     race: Option<&'static str>,
@@ -214,9 +216,16 @@ fn is_region_of(part: &str, whole: &str) -> bool {
     REGIONAL.contains(&whole.as_str()) && starts.any(|start| start.replace(' ', "") == whole)
 }
 
+/// AFC Wimbledon plays football, but countries play tennis too.
+fn can_be_tennis(sides: &Option<[Side; 2]>) -> bool {
+    let mut teams = sides.iter().flatten().flat_map(|side| &side.teams);
+    teams.all(|team| team.is_country())
+}
+
 impl Draft {
     fn new(listing: Listing) -> Self {
         Self {
+            said: listing.said(),
             starts_at: listing.starts_at,
             ends_at: None,
             race: listing.race,
@@ -257,19 +266,6 @@ impl Draft {
                 (None, None) => self.key == listing.key,
                 _ => false,
             }
-    }
-
-    /// All that the listing says, folded.
-    fn said(&self) -> String {
-        let around = [self.cup.as_deref(), self.label.as_deref()];
-        let said = around.into_iter().flatten().chain([self.title.as_str()]);
-        fold(&said.collect::<Vec<_>>().join(" "))
-    }
-
-    /// AFC Wimbledon plays football, but countries play tennis too.
-    fn can_be_tennis(&self) -> bool {
-        let mut teams = self.sides.iter().flatten().flat_map(|side| &side.teams);
-        self.race.is_none() && teams.all(|team| team.is_country())
     }
 
     fn add_airings(&mut self, airings: &[Airing]) {
@@ -491,6 +487,10 @@ impl ChannelCatalog {
                     let name = self.flat.channel_name(channel);
                     Some((channel, listing::parse(name, &service, now)?))
                 })
+                .filter(|(_, listing)| {
+                    !can_be_tennis(&listing.sides)
+                        || !tennis::is_old_listing(&listing.said(), listing.starts_at)
+                })
                 .collect();
             let count = listings.len() as u32;
             for (channel, listing) in listings {
@@ -517,6 +517,7 @@ impl ChannelCatalog {
                 } else {
                     let draft = &mut drafts[index];
                     draft.starts_at = draft.starts_at.max(listing.starts_at);
+                    draft.said = format!("{} {}", draft.said, listing.said());
                     draft.label = draft.label.take().or(listing.label);
                     draft.cup = draft.cup.take().or(listing.cup);
                 }
@@ -583,19 +584,23 @@ impl ChannelCatalog {
             .collect();
         let (mut feeds, mut listed) = (Vec::new(), Vec::new());
         drafts.retain_mut(|draft| {
-            if !draft.can_be_tennis() {
+            if !can_be_tennis(&draft.sides) {
                 return true;
-            }
-            let (said, starts_at) = (draft.said(), draft.starts_at);
-            if tennis::is_old(&said, "", starts_at) {
-                // An old match has no card.
-                return !tennis::is_tournament(&said, starts_at);
             }
             // One word, such as "Studio", tells nothing.
             let key = Some(draft.key.as_str()).filter(|key| key.contains(' '));
             let run = |airing: &Airing| self.run(airing);
-            let feed = tennis::feed(&said, &draft.title, key, starts_at, &titled, run, &sessions);
-            let Some(feed) = feed else { return true };
+            let Some(feed) = tennis::feed(
+                &draft.said,
+                &draft.title,
+                key,
+                draft.starts_at,
+                &titled,
+                run,
+                &sessions,
+            ) else {
+                return true;
+            };
             for way in &mut draft.ways {
                 // The card has the name of the tournament.
                 way.title = tennis::without_tournament(&way.title, feed.tournament);
@@ -607,7 +612,7 @@ impl ChannelCatalog {
             listed.push(std::mem::take(&mut draft.ways));
             false
         });
-        let sessions = tennis::with_feeds(&sessions, &feeds);
+        let sessions = tennis::with_feeds(&sessions, &feeds, &airings);
         drafts.extend(sessions.into_iter().map(|session| {
             let ways = session.feeds.iter().flat_map(|&feed| &listed[feed]);
             Draft {
@@ -635,7 +640,12 @@ impl ChannelCatalog {
             if starts_at > first.starts_at
                 && starts_at <= ends_at + tennis::BREAK
                 && self.flat.matched_programme_title(programme as usize) == title
-                && !tennis::is_old(&fold(title), description.unwrap_or_default(), starts_at)
+                && !tennis::is_old(
+                    first.sport,
+                    &fold(title),
+                    description.unwrap_or_default(),
+                    starts_at,
+                )
             {
                 run.push(Airing {
                     starts_at,
@@ -786,7 +796,7 @@ impl ChannelCatalog {
             .filter(|draft| !airings.iter().any(|airing| shows(draft, airing)))
             .filter_map(|draft| {
                 let by = draft.ways.iter().filter_map(|way| broadcaster(&way.label));
-                let series = (draft.race?, races::is_ski_classics(&draft.said()));
+                let series = (draft.race?, races::is_ski_classics(&draft.said));
                 Some((series, day(draft.starts_at), by.collect::<HashSet<_>>()))
             })
             .collect();
