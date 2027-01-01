@@ -232,6 +232,51 @@ async fn names_are_read_the_way_services_write_them() {
 }
 
 #[tokio::test]
+async fn a_date_can_have_one_digit_and_a_title_can_look_like_one() {
+    let events = events(
+        "2027-01-01T17:00:00+01:00",
+        &[
+            (
+                "KINO PLUS SE",
+                "20:00 World Darts Championship (SVE) KINO 1/1 PLUSSE",
+            ),
+            ("KINO PLUS SE", "21:00 Leeds ‧ Everton KINO 1/1 PLUSSE"),
+            ("KINO PLUS SE", "22:00 Semifinal 1/2 KINO 2/1 PLUSSE"),
+            ("Sport", "Pilen SE"),
+            ("Sport", "News UK"),
+        ],
+        // The playlist has this day, so it is not taken from the guide.
+        &[
+            (
+                "Pilen SE",
+                "202701011600-17",
+                "Premier League: Sunderland - Hull City",
+                "",
+            ),
+            (
+                "News UK",
+                "202701011600-17",
+                "Premier League: Sunderland v Hull City",
+                "",
+            ),
+        ],
+    )
+    .await;
+
+    let found: Vec<_> = events
+        .iter()
+        .map(|event| (event.starts_at.to_rfc3339(), event.title.as_str()))
+        .collect();
+    let expected = [
+        ("2027-01-01T19:00:00+00:00", "World Darts Championship"),
+        ("2027-01-01T20:00:00+00:00", "Leeds ‧ Everton"),
+        ("2027-01-02T21:00:00+00:00", "Semifinal 1/2"),
+    ];
+    assert_eq!(found, expected.map(|(at, title)| (at.to_owned(), title)));
+    assert_eq!(labels(&events[0]), ["KINO SE (SVE)"]);
+}
+
+#[tokio::test]
 async fn a_tournament_joins_its_languages_and_lasts_as_long_as_the_guide_says() {
     let events = events(
         SATURDAY,
