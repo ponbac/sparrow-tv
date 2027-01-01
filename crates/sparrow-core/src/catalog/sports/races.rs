@@ -40,6 +40,11 @@ const SPORTS: [(&str, &[&str]); 3] = [
         "esqui de fondo", "sci di fondo", "ski de fond", "tour de ski",
     ]),
 ];
+/// Long-distance races, which have nothing to do with those of the World Cup on one day.
+pub(super) fn is_ski_classics(title: &str) -> bool {
+    mentions(&fold(title), "ski classics")
+}
+
 /// Nordic combined has a cross-country race too, a studio has none, and "Atletik Bilbao"
 /// is a football club.
 const OTHERS: [&str; 7] = [
@@ -179,15 +184,14 @@ pub(super) fn network(channel: &str) -> String {
     }
 }
 
-/// Whose guide entry and whose listing of one race have to agree: the owner of a Channel or
-/// a service in one country.
-pub(super) fn broadcaster(name: &str) -> Option<(String, &str)> {
+/// Who shows a race, and in which country. A Channel and the service of its owner give the
+/// same.
+pub(super) fn broadcaster(name: &str) -> Option<(String, String)> {
     let owner = match network(name) {
-        // What its Channels show live is listed by the service.
         network if network == "vsport" => "viaplay".to_owned(),
         network => network,
     };
-    Some((owner, country_in(name)?))
+    Some((owner, country_in(name)?.to_owned()))
 }
 
 #[cfg(test)]

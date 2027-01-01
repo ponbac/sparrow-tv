@@ -1008,12 +1008,18 @@ async fn a_channel_for_one_match_plays_the_part_of_the_day_that_is_on() {
     events[1].ways = events[0].ways.clone();
     let channel = events[0].ways[0].channel.id().clone();
     home.set_events(home.generation().unwrap(), events);
-    // The first part ends in ten minutes, but the day does not.
-    assert_eq!(home.ends_at(&home.events()[0]), home.events()[1].ends_at);
+    let whole = home.events()[0].starts_at..home.events()[1].ends_at;
+    assert!(home.events().iter().all(|part| home.whole(part) == whole));
     home.set_playing(vec![channel]);
     assert_eq!(home.playing_event(), Some(0));
     home.set_clock(clock("19:10").to_utc());
     assert_eq!(home.playing_event(), Some(1));
+
+    // A match that is over leaves the card to the rest of the day.
+    let mut events = home.events().to_vec();
+    events[1].ways = home_with(&catalog, "18:50").await.events()[1].ways.clone();
+    home.set_events(home.generation().unwrap(), events);
+    assert_eq!(home.playing_event(), None);
 }
 
 const SHL: &str = "Frölunda ‧ Luleå";

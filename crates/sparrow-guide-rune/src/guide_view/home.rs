@@ -1359,7 +1359,7 @@ fn said_first(s: &Guide, item: HomeItem) -> Option<Text> {
 }
 
 fn is_ending(s: &Guide, event: &SportsEvent) -> bool {
-    (s.home.state.ends_at(event) - s.now.to_utc()).num_minutes() <= ENDING
+    (s.home.state.whole(event).end - s.now.to_utc()).num_minutes() <= ENDING
 }
 
 /// Compact units keep even long broadcasts in the schedule’s time column.
@@ -1382,7 +1382,10 @@ fn when(s: &Guide, event: &SportsEvent) -> String {
     if is_ending(s, event) {
         return ENDING_SOON.get(language).to_owned();
     }
-    elapsed((now - event.starts_at).num_minutes(), language)
+    elapsed(
+        (now - s.home.state.whole(event).start).num_minutes(),
+        language,
+    )
 }
 
 fn elapsed(minutes: i64, language: Language) -> String {
@@ -1442,8 +1445,9 @@ fn progress(
         return None;
     };
     let event = &s.home.state.events()[index];
-    let gone = (s.now.to_utc() - event.starts_at).as_seconds_f32();
-    let whole = (s.home.state.ends_at(event) - event.starts_at).as_seconds_f32();
+    let whole = s.home.state.whole(event);
+    let gone = (s.now.to_utc() - whole.start).as_seconds_f32();
+    let whole = (whole.end - whole.start).as_seconds_f32();
     s.home.state.is_live(event).then(|| {
         let thick = if height < 100. { 5. } else { 8. };
         let bar = |width: f32| el().absolute(0., 0.).size(l.px(width), l.px(thick));
