@@ -301,8 +301,8 @@ pub(super) struct Feed {
     ends_at: DateTime<Utc>,
     /// The guide entries that have the same title.
     airings: Vec<Airing>,
-    /// When each of their Channels goes over to something else.
-    ends: Vec<DateTime<Utc>>,
+    /// When each of their Channels starts with it and goes over to something else.
+    turns: Vec<DateTime<Utc>>,
 }
 
 /// Finds the tournament of a listing and how long its Channels show it. `said` is all that it
@@ -318,7 +318,7 @@ pub(super) fn feed(
     sessions: &[Session],
 ) -> Option<Feed> {
     let mut tournament = named(said, starts_at).map(|known| known.name);
-    let (mut shown, mut ends) = (Vec::new(), Vec::new());
+    let (mut shown, mut turns) = (Vec::new(), Vec::new());
     for (airing, airing_title) in airings {
         if (airing.starts_at - starts_at).abs() <= SAME_MATCH
             && tournament.is_none_or(|tournament| tournament == airing.sport)
@@ -326,12 +326,14 @@ pub(super) fn feed(
         {
             tournament = Some(airing.sport);
             let run = run(airing);
-            ends.extend(run.iter().map(|airing| airing.ends_at).max());
+            turns.push(airing.starts_at);
+            turns.extend(run.iter().map(|airing| airing.ends_at).max());
             shown.extend(run);
         }
     }
     let tournament = tournament?;
-    let ends_at = ends.iter().copied().max().unwrap_or_else(|| {
+    let ends_at = shown.iter().map(|airing| airing.ends_at).max();
+    let ends_at = ends_at.unwrap_or_else(|| {
         let least = starts_at + MATCH;
         if is_match(&without_tournament(title, tournament)) {
             return least;
@@ -354,7 +356,7 @@ pub(super) fn feed(
         starts_at,
         ends_at,
         airings: shown,
-        ends,
+        turns,
     })
 }
 
@@ -396,7 +398,7 @@ pub(super) fn with_feeds(sessions: &[Session], feeds: &[Feed], airings: &[Airing
             .collect();
         for (_, feed) in feeds.clone() {
             times.extend([feed.starts_at, feed.ends_at]);
-            times.extend(&feed.ends);
+            times.extend(&feed.turns);
         }
         times.sort_unstable();
         times.dedup();

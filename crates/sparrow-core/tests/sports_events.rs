@@ -1136,7 +1136,7 @@ async fn an_old_match_has_no_card_and_other_sports_keep_theirs() {
 }
 
 #[tokio::test]
-async fn a_channel_that_goes_over_to_a_replay_leaves_the_card() {
+async fn a_channel_is_on_the_card_only_while_it_shows_the_match() {
     let channels = [
         (
             "Arena Play SE",
@@ -1162,6 +1162,12 @@ async fn a_channel_that_goes_over_to_a_replay_leaves_the_card() {
             vec![made, "Racket 2 SE"]
         ]
     );
+
+    // It is not on the card before it starts with the match either.
+    let late = [("Racket 1 SE", "202701200415-08", title, "")];
+    let events = self::events("2027-01-20T00:30:00+01:00", &channels, &late).await;
+    let found: Vec<_> = events.iter().map(labels).collect();
+    assert_eq!(found, [vec![made], vec![made, "Racket 1 SE"]]);
 
     // The card ends soon after one of three networks goes over to it.
     let channels = [
