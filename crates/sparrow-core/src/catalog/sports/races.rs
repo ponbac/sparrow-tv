@@ -7,7 +7,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::domain::Sport;
 
-use super::text::{fold, mentions};
+use super::{
+    listing::country_in,
+    text::{fold, mentions},
+};
 
 /// Broadcasts of one race start at most this far apart. A sport has one race at a time.
 pub(super) const SAME_RACE: TimeDelta = TimeDelta::minutes(20);
@@ -174,6 +177,17 @@ pub(super) fn network(channel: &str) -> String {
         letters if letters.len() >= 3 => letters.to_owned(),
         _ => network,
     }
+}
+
+/// Whose guide entry and whose listing of one race have to agree: the owner of a Channel or
+/// a service in one country.
+pub(super) fn broadcaster(name: &str) -> Option<(String, &str)> {
+    let owner = match network(name) {
+        // What its Channels show live is listed by the service.
+        network if network == "vsport" => "viaplay".to_owned(),
+        network => network,
+    };
+    Some((owner, country_in(name)?))
 }
 
 #[cfg(test)]

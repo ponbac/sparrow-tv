@@ -1359,7 +1359,7 @@ fn said_first(s: &Guide, item: HomeItem) -> Option<Text> {
 }
 
 fn is_ending(s: &Guide, event: &SportsEvent) -> bool {
-    (event.ends_at - s.now.to_utc()).num_minutes() <= ENDING
+    (s.home.state.ends_at(event) - s.now.to_utc()).num_minutes() <= ENDING
 }
 
 /// Compact units keep even long broadcasts in the schedule’s time column.
@@ -1443,7 +1443,7 @@ fn progress(
     };
     let event = &s.home.state.events()[index];
     let gone = (s.now.to_utc() - event.starts_at).as_seconds_f32();
-    let whole = (event.ends_at - event.starts_at).as_seconds_f32();
+    let whole = (s.home.state.ends_at(event) - event.starts_at).as_seconds_f32();
     s.home.state.is_live(event).then(|| {
         let thick = if height < 100. { 5. } else { 8. };
         let bar = |width: f32| el().absolute(0., 0.).size(l.px(width), l.px(thick));

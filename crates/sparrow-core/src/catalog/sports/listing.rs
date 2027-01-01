@@ -68,6 +68,12 @@ pub(super) fn country(name: &str) -> Option<&str> {
     is_country(last).then_some(last)
 }
 
+/// The country code anywhere in a name: "SE" in "Arena SE (ENG)" and "DE" in "DE: Arena".
+pub(super) fn country_in(name: &str) -> Option<&str> {
+    let mut words = name.split(|character: char| !character.is_alphanumeric());
+    words.rfind(|word| is_country(word))
+}
+
 fn is_country(word: &str) -> bool {
     word.len() == 2 && word.bytes().all(|byte| byte.is_ascii_uppercase())
 }

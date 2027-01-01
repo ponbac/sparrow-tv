@@ -14,13 +14,17 @@ use super::{
 pub(super) const SPORT: &str = "Tennis";
 /// Broadcasts of one day at a tournament that are this close are one. It is also how
 /// much sooner or later another Channel can start and end.
-const BREAK: TimeDelta = TimeDelta::minutes(10);
+pub(super) const BREAK: TimeDelta = TimeDelta::minutes(10);
 /// Highlights are shorter.
 const SHORTEST: TimeDelta = TimeDelta::minutes(90);
 /// What is left of a day when the best Channel for it changes.
 const SHORTEST_PART: TimeDelta = TimeDelta::minutes(30);
 /// When broadcasts of live matches start, on the clock of the tournament.
 const PLAY: std::ops::Range<u32> = 10..21;
+/// A Programme that shows the same match as a listing starts this close to it.
+const SAME_MATCH: TimeDelta = TimeDelta::minutes(20);
+/// How long a match lasts when the guide does not tell.
+const MATCH: TimeDelta = TimeDelta::hours(2);
 /// The last days of a tournament count for more.
 const LATE_ROUNDS: i64 = 3;
 const LATE_ROUNDS_DRAW: u32 = 2;
@@ -158,6 +162,12 @@ impl Tournament {
         })
     }
 
+    fn appeal(&self, starts_at: DateTime<Utc>) -> u32 {
+        let left = self.days_left(self.at(starts_at).date_naive());
+        let late = left.is_some_and(|left| left < LATE_ROUNDS);
+        self.draw + if late { LATE_ROUNDS_DRAW } else { 0 }
+    }
+
     fn is_played(&self, starts_at: DateTime<Utc>) -> bool {
         let at = self.at(starts_at);
         PLAY.contains(&at.hour()) && self.days_left(at.date_naive()).is_some()
@@ -254,6 +264,154 @@ pub(super) struct Session {
     pub appeal: u32,
     /// The guide entries of the Channels that show all of it.
     pub programmes: Vec<u32>,
+    /// What the playlist made Channels for, by index.
+    pub feeds: Vec<usize>,
+}
+
+/// What the playlist made Channels for at a tournament: one match, one court or all of it.
+pub(super) struct Feed {
+    pub tournament: &'static str,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    /// The guide entries that have the same title.
+    airings: Vec<Airing>,
+}
+
+/// Finds the tournament of a listing and how long its Channels show it. `said` is all that it
+/// says, in lowercase. `key` is its folded title, if the guide can tell what that is.
+/// `airings` have their folded titles, and `run` adds the entries after one that go on with it.
+pub(super) fn feed(
+    said: &str,
+    title: &str,
+    key: Option<&str>,
+    starts_at: DateTime<Utc>,
+    airings: &[(&Airing, String)],
+    run: impl Fn(&Airing) -> Vec<Airing>,
+    sessions: &[Session],
+) -> Option<Feed> {
+    let mut tournament = tournament_in(said, || None, || starts_at);
+    let mut shown = Vec::new();
+    for (airing, airing_title) in airings {
+        if (airing.starts_at - starts_at).abs() <= SAME_MATCH
+            && tournament.is_none_or(|tournament| tournament == airing.sport)
+            && key.is_some_and(|key| mentions(airing_title, key))
+        {
+            tournament = Some(airing.sport);
+            shown.extend(run(airing));
+        }
+    }
+    let ends_at = shown.iter().map(|airing| airing.ends_at).max();
+    let tournament = tournament?;
+    let ends_at = ends_at.unwrap_or_else(|| {
+        let least = starts_at + MATCH;
+        if is_match(&without_tournament(title, tournament)) {
+            return least;
+        }
+        // A court is in use for as long as the tournament is on.
+        let play = sessions
+            .iter()
+            .filter(|session| session.title == tournament);
+        let end = play.fold(starts_at, |end, session| {
+            if session.starts_at <= end + BREAK {
+                end.max(session.ends_at)
+            } else {
+                end
+            }
+        });
+        end.max(least)
+    });
+    Some(Feed {
+        tournament,
+        starts_at,
+        ends_at,
+        airings: shown,
+    })
+}
+
+/// "Polen-Schweiz" and not "Court 3".
+fn is_match(name: &str) -> bool {
+    name.contains(['-', '–', '‧']) || name.contains(" v ") || name.contains(" vs")
+}
+
+/// "Polen-Schweiz" in "United Cup Polen-Schweiz".
+pub(super) fn without_tournament(title: &str, tournament: &str) -> String {
+    let names = TOURNAMENTS.iter().find(|known| known.name == tournament);
+    let names = names.map_or(&[][..], |known| known.names);
+    let words: Vec<_> = title.split_whitespace().collect();
+    let is_name =
+        |from: usize, to: usize| names.contains(&fold(&words[from..to].join(" ")).as_str());
+    let found = (0..words.len())
+        .flat_map(|from| (from + 1..=words.len()).map(move |to| (from, to)))
+        .find(|&(from, to)| is_name(from, to));
+    let left = match found {
+        Some((from, to)) => [&words[..from], &words[to..]].concat().join(" "),
+        None => title.to_owned(),
+    };
+    let separator = |character: char| !character.is_alphanumeric() && !"()".contains(character);
+    left.trim_matches(separator).to_owned()
+}
+
+/// Adds `feeds` to the sessions of their tournaments, cut where what is on changes, so that
+/// there is one at a time and its Channels work for all of it. What only a feed covers is a
+/// session too, because the playlist has no Channels for old matches.
+pub(super) fn with_feeds(
+    sessions: Vec<Session>,
+    feeds: &[Feed],
+    airings: &[Airing],
+) -> Vec<Session> {
+    let has_feeds = |name: &str| feeds.iter().any(|feed| feed.tournament == name);
+    let (cut, mut whole): (Vec<_>, Vec<_>) = sessions
+        .into_iter()
+        .partition(|session| has_feeds(session.title));
+    for tournament in TOURNAMENTS.iter().filter(|known| has_feeds(known.name)) {
+        let sessions = cut.iter().filter(|s| s.title == tournament.name);
+        let feeds = feeds.iter().enumerate();
+        let feeds = feeds.filter(|(_, feed)| feed.tournament == tournament.name);
+        let mut times: Vec<_> = sessions
+            .clone()
+            .flat_map(|s| [s.starts_at, s.ends_at])
+            .collect();
+        times.extend(
+            feeds
+                .clone()
+                .flat_map(|(_, feed)| [feed.starts_at, feed.ends_at]),
+        );
+        times.sort_unstable();
+        times.dedup();
+        for time in times.windows(2) {
+            let (from, to) = (time[0], time[1]);
+            let session = sessions
+                .clone()
+                .find(|s| s.starts_at <= from && to <= s.ends_at);
+            let on = feeds
+                .clone()
+                .filter(|(_, f)| f.starts_at <= from && to <= f.ends_at);
+            let mut on: Vec<_> = on.collect();
+            if session.is_none() && on.is_empty() {
+                continue;
+            }
+            // The last one to start is the least likely to be over.
+            on.sort_by_key(|(_, feed)| std::cmp::Reverse(feed.starts_at));
+            let of_session = session.map_or(&[][..], |session| &session.programmes);
+            let of_session = airings.iter().filter(|a| of_session.contains(&a.programme));
+            let shown = of_session.chain(on.iter().flat_map(|(_, feed)| &feed.airings));
+            let mut programmes: Vec<_> = shown
+                .filter(|airing| airing.starts_at < to && from < airing.ends_at)
+                .map(|airing| airing.programme)
+                .collect();
+            programmes.sort_unstable();
+            programmes.dedup();
+            whole.push(Session {
+                title: tournament.name,
+                starts_at: from,
+                ends_at: to,
+                appeal: tournament.appeal(from),
+                programmes,
+                feeds: on.into_iter().map(|(index, _)| index).collect(),
+            });
+        }
+    }
+    whole
 }
 
 /// What two networks show at the same time, for as long as they do. `airings` have the
@@ -305,14 +463,13 @@ pub(super) fn live<'a>(
                 .collect();
             programmes.sort_unstable();
             programmes.dedup();
-            let left = tournament.days_left(tournament.at(starts_at).date_naive());
-            let late = left.is_some_and(|left| left < LATE_ROUNDS);
             sessions.push(Session {
                 title: tournament.name,
                 starts_at,
                 ends_at,
-                appeal: tournament.draw + if late { LATE_ROUNDS_DRAW } else { 0 },
+                appeal: tournament.appeal(starts_at),
                 programmes,
+                feeds: Vec::new(),
             });
         }
     }

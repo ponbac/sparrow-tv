@@ -151,6 +151,11 @@ fn event_habits(event: &SportsEvent) -> Vec<String> {
     habits
 }
 
+/// Whether one part of a day of tennis follows the other.
+fn is_next_part(part: &SportsEvent, next: &SportsEvent) -> bool {
+    next.competition == Some("Tennis") && next.starts_at == part.ends_at && next.title == part.title
+}
+
 fn channel_habit(channel: &ChannelId) -> String {
     format!("{CHANNEL_HABIT}{}", channel.as_str())
 }
@@ -611,6 +616,10 @@ impl Home {
         };
         let find = |dedicated| (0..self.events.len()).find(|&index| shows(index, dedicated));
         let chosen = self.chosen.filter(|&index| shows(index, false));
+        // A Channel for a match of tennis is in every part of the day that the match is on.
+        let is_on = |index: &usize| self.is_live(&self.events[*index]);
+        let on = || (0..self.events.len()).find(|index| is_on(index) && shows(*index, true));
+        let chosen = chosen.filter(is_on).or_else(on).or(chosen);
         chosen.or_else(|| find(true)).or_else(|| find(false))
     }
 
@@ -782,9 +791,16 @@ impl Home {
     /// A day of tennis has a part for each Channel that shows it best. They are one
     /// event to the viewer, so the next part waits until the one before it ends.
     fn goes_on(&self, event: &SportsEvent) -> bool {
-        let before =
-            |other: &SportsEvent| other.ends_at == event.starts_at && other.title == event.title;
-        event.competition == Some("Tennis") && self.events.iter().any(before)
+        self.events.iter().any(|other| is_next_part(other, event))
+    }
+
+    /// When the last part of an event ends.
+    pub fn ends_at(&self, event: &SportsEvent) -> DateTime<Utc> {
+        let mut last = event;
+        while let Some(next) = self.events.iter().find(|next| is_next_part(last, next)) {
+            last = next;
+        }
+        last.ends_at
     }
 
     /// What is on and what starts before the morning, with what the viewer has hidden.
@@ -900,7 +916,8 @@ impl Home {
         });
         let live = self.live.iter().map(|&index| {
             let event = &self.events[index];
-            let (gone, whole) = (self.now - event.starts_at, event.ends_at - event.starts_at);
+            let whole = self.ends_at(event) - event.starts_at;
+            let gone = self.now - event.starts_at;
             let ending = gone.num_seconds() * 4 > whole.num_seconds() * 3;
             (index, scores[index] * if ending { 0.5 } else { 1.25 })
         });

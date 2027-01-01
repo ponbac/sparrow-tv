@@ -479,10 +479,117 @@ async fn a_world_cup_race_that_no_playlist_lists_comes_from_the_guide() {
     };
     assert_eq!(race.title, "Längdskidor: Världscupen");
     assert_eq!(race.competition, Some("Cross-country skiing"));
-    assert_eq!(race.starts_at.to_rfc3339(), "2026-12-19T17:00:00+00:00");
+    // When the Swedish Channel starts, and not rounded to the hour.
+    assert_eq!(race.starts_at.to_rfc3339(), "2026-12-19T16:55:00+00:00");
     assert_eq!(race.description.as_deref(), Some("Sprint i Davos."));
     assert_eq!(labels(race)[..2], ["Vinter SE", "Kanal 1 NO"]);
     assert_eq!(race.ways.len(), 4);
+}
+
+/// The races of a day, with their local start, when these are listed and the guide has one
+/// on the Channels of each `shown`.
+async fn races(listings: &[(&str, &str)], shown: &[(&str, &[&str])]) -> Vec<String> {
+    let mut channels = vec![("Arena Play SE", "20:00 Arsenal ‧ Chelsea Arena SE 19/12")];
+    channels.extend(listings);
+    let mut programmes = Vec::new();
+    for (times, on) in shown {
+        for channel in *on {
+            if !channels.contains(&("Sport", channel)) {
+                channels.push(("Sport", channel));
+            }
+            programmes.push((*channel, *times, "Langrenn: V-cup", ""));
+        }
+    }
+    let events = events(SATURDAY, &channels, &programmes).await;
+    let races = events.iter().filter(|event| event.sides.is_none());
+    races
+        .map(|race| {
+            let start = race.starts_at.with_timezone(&Stockholm);
+            start.format("%H:%M").to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_race_starts_when_the_channel_of_the_viewers_country_does() {
+    let at = async |times: [&str; 3]| {
+        let on: [&[&str]; 3] = [&["Loipe AT"], &["Arena Sport SE"], &["Kanal DK"]];
+        let shown: Vec<_> = times.into_iter().zip(on).collect();
+        races(&[], &shown).await
+    };
+    let times = ["202612191215-13", "202612191225-13", "202612191235-13"];
+    assert_eq!(at(times).await, ["12:25"]);
+    // Nobody at home shows it, and most of the others start with a studio.
+    let shown: [(&str, &[&str]); 2] = [
+        ("202612191215-13", &["Loipe AT", "Kanal DK"]),
+        ("202612191225-13", &["DE: Alpen 1"]),
+    ];
+    assert_eq!(races(&[], &shown).await, ["12:25"]);
+}
+
+#[tokio::test]
+async fn a_moved_race_leaves_its_old_time_and_no_real_race_is_hidden() {
+    const ON: &[&str] = &["Arena Sport SE", "Loipe AT", "Kanal DK"];
+    const ABROAD: &[&str] = &["Kampen NO", "Loipe AT", "Kanal DK"];
+    let guide: [(&str, &[&str]); 2] = [("202612191145-12", ON), ("202612191415-15", ON)];
+    let abroad = [guide[0], ("202612191415-15", ABROAD)];
+    let first = ("Arena Play SE", "08:30 Längd (D/H) Sprint Arena SE 19/12");
+    let second = ("Arena Play SE", "10:00 Längd (D/H) Sprint Arena SE 19/12");
+    let norwegian = ("Kampen NO", "08:30 Langrenn (K/M) Sprint Kampen NO 19/12");
+    let on_time = ("Arena Play SE", "11:45 Längd (D) Sprint Arena SE 19/12");
+    let others = [
+        ("Stream SE", "08:30 Längd: Fjällcupen Stream SE 19/12"),
+        ("Stream SE", "10:00 Längd: Fjällcupen Stream SE 19/12"),
+    ];
+    let both = ["08:30", "10:00"];
+    assert_eq!(races(&[first, second], &guide).await, both);
+    // One was moved, and the guide is right about the other one.
+    let moved = races(&[second, on_time], &guide).await;
+    assert_eq!(moved, ["10:00", "11:45"]);
+    // One is listed by now, and nothing says which of the two it is.
+    let one = races(&[first], &guide).await;
+    assert_eq!(one, ["08:30", "11:45", "14:15"]);
+    // It is the same race in two countries.
+    let twice = races(&[first, norwegian], &abroad).await;
+    assert_eq!(twice, ["08:30", "11:45", "14:15"]);
+    // Another service has races of its own.
+    let all = ["08:30", "10:00", "11:45", "14:15"];
+    assert_eq!(races(&others, &guide).await, all);
+}
+
+#[tokio::test]
+async fn a_channel_with_regions_is_shown_once() {
+    let shown = async |names: &[&str]| {
+        let channels: Vec<_> = names.iter().map(|name| ("Sport", *name)).collect();
+        let programmes: Vec<_> = channels
+            .iter()
+            .map(|(_, channel)| {
+                // It is no region, and has a Programme of its own.
+                let title = match channel.contains("Hockey") {
+                    true => "Skidskytte: Sprint",
+                    false => "Skidskytte: Världscupen",
+                };
+                (*channel, "202612191125-12", title, "")
+            })
+            .collect();
+        let events = events(SATURDAY, &channels, &programmes).await;
+        labels(&events[0])
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let regions = ["SVT1 Norrbotten SE", "SVT1 Väst SE", "NRK1 Rogaland NO"];
+    let others = ["TV4 HD Uppsala", "TV4 Hockey SE", "Loipe AT"];
+    let plain = ["SVT1 SD SE", "SVT1 FHD SE", "NRK 1 HD NO", "TV4 HD SE"];
+    let found = shown(&[&regions[..], &others, &plain].concat()).await;
+    for label in ["SVT1 SE", "NRK 1 NO", "TV4 SE", "TV4 Hockey SE", "Loipe AT"] {
+        let times = found.iter().filter(|other| *other == label).count();
+        assert_eq!(times, 1, "{label} in {found:?}");
+    }
+    assert_eq!(found.len(), 5, "{found:?}");
+    // Without the Channel for the whole country, all of them stay.
+    let found = shown(&[&regions[..], &others].concat()).await;
+    assert_eq!(found.len(), 6, "{found:?}");
 }
 
 #[tokio::test]
@@ -887,6 +994,114 @@ async fn live_tennis_comes_from_the_guide_and_old_matches_do_not() {
     assert_eq!(labels(day), ["Racket SE", "Kanal 1 NO", "DE: Alpen 1"]);
     // Less than the ten of a World Cup race.
     assert_eq!(day.appeal, 6);
+}
+
+/// The cards at the Australian Open: start, end and the Channels made for a match.
+fn open(events: &[SportsEvent]) -> Vec<(String, String, Vec<&str>)> {
+    let clock = |at: DateTime<chrono::Utc>| at.with_timezone(&Stockholm).format("%H:%M");
+    let tennis = events
+        .iter()
+        .filter(|event| event.title == "Australian Open");
+    tennis
+        .map(|event| {
+            assert_eq!(event.competition, Some("Tennis"));
+            assert_eq!(event.appeal, 6);
+            let made = event.ways.iter().filter(|way| way.dedicated);
+            let made = made.map(|way| way.label.as_str()).collect();
+            let (start, end) = (clock(event.starts_at), clock(event.ends_at));
+            (start.to_string(), end.to_string(), made)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn what_the_playlist_has_of_a_tournament_joins_its_card() {
+    let channels = [
+        // The guide knows when this match ends.
+        (
+            "Arena Play SE",
+            "04:00 Australian Open Ek-Lind Arena SE 20/01",
+        ),
+        // Nobody knows when this one does.
+        (
+            "Arena Play SE",
+            "05:00 Australian Open: Berg ‧ Dahl Arena SE 20/01",
+        ),
+        ("Kampen NO", "01:00 Australian Open Court 3 Kampen NO 20/01"),
+        // A football club, a match between countries and an old final.
+        (
+            "Arena Play SE",
+            "04:00 AFC Wimbledon ‧ Barnsley Arena SE 20/01",
+        ),
+        ("Arena Play SE", "04:10 Sverige ‧ Norge Arena SE 20/01"),
+        ("Sport", "Racket SE"),
+        ("Sport", "DE: Alpen 1"),
+    ];
+    let title = "Tennis: Australian Open, Ek-Lind";
+    let events = events(
+        "2027-01-20T00:30:00+01:00",
+        &channels,
+        &[
+            (
+                "DE: Alpen 1",
+                "202701200100-08",
+                "Tennis: Australian Open",
+                "",
+            ),
+            (
+                "Racket SE",
+                "202701200100-03",
+                "Tennis: Australian Open",
+                "",
+            ),
+            ("Racket SE", "202701200400-05", title, ""),
+            ("Racket SE", "202701200600-08", title, ""),
+        ],
+    )
+    .await;
+
+    let (long, short, court) = (
+        "Ek-Lind · Arena SE",
+        "Berg ‧ Dahl · Arena SE",
+        "Court 3 · Kampen NO",
+    );
+    let found = open(&events);
+    let found: Vec<_> = found
+        .iter()
+        .map(|(from, to, made)| (from.as_str(), to.as_str(), made.clone()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("01:00", "04:00", vec![court]),
+            ("04:00", "05:00", vec![long, court]),
+            ("05:00", "07:00", vec![short, long, court]),
+            ("07:00", "08:59", vec![long, court]),
+        ]
+    );
+    let others = events.iter().filter(|event| event.sides.is_some());
+    assert_eq!(others.count(), 2);
+}
+
+#[tokio::test]
+async fn a_tournament_that_only_the_playlist_has_gets_one_card_too() {
+    let channels = [
+        (
+            "Arena Play SE",
+            "04:00 Australian Open Ek-Lind Arena SE 20/01",
+        ),
+        (
+            "Arena Play SE",
+            "04:00 Australian Open Berg-Dahl Arena SE 20/01",
+        ),
+    ];
+    let events = events("2027-01-20T00:30:00+01:00", &channels, &[]).await;
+    let made = vec!["Ek-Lind · Arena SE", "Berg-Dahl · Arena SE"];
+    assert_eq!(
+        open(&events),
+        [("04:00".to_owned(), "06:00".to_owned(), made)]
+    );
+    assert_eq!(events.len(), 1);
 }
 
 /// What starts on the day after the playlist's own, with its local start.
