@@ -158,10 +158,11 @@ pub(super) fn parse<Tz: TimeZone>(
     now: &DateTime<Tz>,
 ) -> Option<Listing> {
     let mut words = name.split_whitespace();
-    let (hour, minute) = pair(words.next()?, ':')?;
+    let (hour, minute) = clock(words.next()?)?;
     let words: Vec<_> = words.collect();
-    let dated = words.iter().position(|word| pair(word, '/').is_some())?;
-    let (day, month) = pair(words[dated], '/')?;
+    // The title comes first, and can have "1/2" in it.
+    let dated = words.iter().rposition(|word| date(word).is_some())?;
+    let (day, month) = date(words[dated])?;
     let words = match &words[..dated] {
         [words @ .., "-"] => words,
         words => words,
@@ -244,10 +245,21 @@ pub(super) fn parse<Tz: TimeZone>(
     })
 }
 
-fn pair(word: &str, separator: char) -> Option<(u32, u32)> {
-    let (first, second) = word.split_once(separator)?;
+fn clock(word: &str) -> Option<(u32, u32)> {
+    let (hour, minute) = word.split_once(':')?;
     let number = |part: &str| (part.len() == 2).then(|| part.parse().ok()).flatten();
-    Some((number(first)?, number(second)?))
+    Some((number(hour)?, number(minute)?))
+}
+
+/// The day and the month of "31/12" or "1/1".
+fn date(word: &str) -> Option<(u32, u32)> {
+    let (day, month) = word.split_once('/')?;
+    let number = |part: &str, most: u32| {
+        let digits = part.len() <= 2 && part.bytes().all(|byte| byte.is_ascii_digit());
+        let number = digits.then(|| part.parse().ok()).flatten()?;
+        (1..=most).contains(&number).then_some(number)
+    };
+    Some((number(day, 31)?, number(month, 12)?))
 }
 
 fn versus(title: &str) -> Option<[Side; 2]> {
